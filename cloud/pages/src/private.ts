@@ -18,6 +18,7 @@ import {
   type CommentScope,
 } from "../../src/page-comments";
 import { BODY_BYTES as STORAGE_BODY_BYTES, deleteStorage, readStorage, writeStorage, type StorageAnswer, type StorageCaller } from "../../src/page-storage";
+import { RATE_LIMITS, rateLimit, type RateLimitName } from "../../src/rate-limit";
 import { readJson } from "../../src/validate";
 import { readSession, sameOrigin, signInPath } from "./auth";
 import type { PagesEnv } from "./env";
@@ -194,6 +195,9 @@ export async function authorize(env: PagesEnv, request: Request, session: WebSes
 
 /** The full check on the primary, then a fresh ticket. Epochs are read before the role, so a change in between fails the next ticket check. */
 async function recheck(env: PagesEnv, session: WebSession, artifactId: string): Promise<Allowed | Refused> {
+  // Every recheck reads the primary and mints a ticket; one reader looping
+  // on new ids without a ticket is metered here, per person, not per IP.
+  await rateLimit(env.RL_TOKEN_MINT, "RL_TOKEN_MINT", `person:${session.personId}`);
   const db = primary(env);
   const person = await db.prepare("SELECT authz_epoch FROM persons WHERE id = ?1").bind(session.personId).first<{ authz_epoch: number }>();
   if (!person || (await sessionRevoked(db, session.sid))) return { ok: false, reason: "signed_out", canRequest: false };
@@ -262,6 +266,16 @@ export function mayReadVersion(allowed: Allowed, hash: string): boolean {
 
 function privateHeaders(extra: Record<string, string>): Headers {
   return new Headers({ ...SECURITY_HEADERS, "cache-control": PRIVATE_CACHE, ...extra });
+}
+
+/** Counts one call for the signed-in person; the `429` to answer past the limit, else null. */
+async function overLimit(binding: RateLimit | undefined, name: RateLimitName, personId: string): Promise<Response | null> {
+  if (!binding || (await binding.limit({ key: `person:${personId}` })).success) return null;
+  const seconds = RATE_LIMITS[name].period;
+  return new Response(JSON.stringify({ error: "rate_limited", retry_after_s: seconds }), {
+    status: 429,
+    headers: privateHeaders({ "content-type": "application/json", "content-security-policy": DATA_CSP, "retry-after": String(seconds) }),
+  });
 }
 
 /** The ticket goes to the page's path and its API path; each artifact keeps its own. */
@@ -439,6 +453,9 @@ export async function inviteRoute(request: Request, env: PagesEnv, url: URL, tok
   const session = await readSession(env, request);
   if (!session) return new Response(null, { status: request.method === "POST" ? 303 : 302, headers: privateHeaders({ location: signInPath(url.pathname) }) });
   if (request.method === "GET") return page(env, request, url, 200, GENERIC_TITLE, { mode: "invite" }, () => {}, INVITE_CSP);
+  // Each accept asks WorkOS and the primary, so token probes are metered.
+  const limited = await overLimit(env.RL_INVITE, "RL_INVITE", session.personId);
+  if (limited) return limited;
   try {
     const accepted = await acceptInvite(acting(env, session), token);
     return new Response(null, { status: 303, headers: privateHeaders({ location: `/a/${accepted.artifact_id}` }) });
@@ -471,6 +488,8 @@ export async function apiRoute(request: Request, env: PagesEnv, url: URL, parts:
   if (action === "storage") return rest.length > 0 ? apiJson(404, { error: "not_found" }) : storageRoute(request, env, session, artifactId, url);
   if (rest.length > 0) return apiJson(404, { error: "not_found" });
   if (action === "access-requests" && request.method === "POST") {
+    const limited = await overLimit(env.RL_INVITE, "RL_INVITE", session.personId);
+    if (limited) return limited;
     let body: unknown;
     try {
       body = await request.json();

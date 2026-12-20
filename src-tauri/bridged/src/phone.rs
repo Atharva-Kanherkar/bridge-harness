@@ -377,7 +377,7 @@ struct DaemonSlot(Arc<DaemonState>);
 
 impl Drop for DaemonSlot {
     fn drop(&mut self) {
-        self.0.connections.fetch_sub(1, Ordering::SeqCst);
+        self.0.release_connection();
     }
 }
 

@@ -19,6 +19,9 @@ const COLOR_LITERAL_ALLOWLIST = new Set([
   // An Excalidraw scene's own background, stored in the drawing file the way
   // Excalidraw writes it; data, not a UI colour.
   "components/notes/editor/drawingScene.ts",
+  // A public link's preview image (A10): pixels in a PNG other sites show,
+  // always the light paper card whatever theme the person uses.
+  "linkCard.ts",
 ]);
 
 const BANNED_PALETTES = [
@@ -81,6 +84,35 @@ describe("design system", () => {
   it("has source files to check", () => {
     expect(files.length).toBeGreaterThan(20);
     expect(files.some(file => file.name.startsWith("../cloud/admin/src/"))).toBe(true);
+  });
+
+  it("does not let feature code silently opt out of UI lint", () => {
+    // These exceptions are explained beside the affected controls. Removing one
+    // must also shorten this list, so the allowance cannot migrate to a new file.
+    const allowed: Record<string, string[]> = {
+      "bridge/no-raw-controls": [
+        "components/CodePanel.tsx", "components/MissionControl.tsx",
+        "components/SessionDock.tsx", "components/github/Media.tsx", "components/notes/NotePageView.tsx",
+        "components/notes/database/PropertyCell.tsx", "components/notes/editor/views.tsx", "components/notes/editor/views.tsx",
+        "components/trails/TrailPage.tsx", "components/trails/TrailPage.tsx", "previews/RightRailPreview.tsx",
+      ],
+      "bridge/no-native-title-tooltip": [
+        "components/MissionControl.tsx", "components/SessionDock.tsx", "components/TerminalWorkspace.tsx",
+        "components/notes/NotesAgentPanel.tsx", "components/notes/editor/views.tsx", "components/settings/StoragePage.tsx",
+      ],
+      "shadcn/no-arbitrary-values": [
+        "components/DiagramFigure.tsx", "components/DiagramFigure.tsx", "components/Markdown.tsx", "components/UsageLayoutParts.tsx",
+      ],
+      "bridge/button-standard": ["previews/design/Controls.tsx"],
+    };
+    const expected = Object.entries(allowed).flatMap(([rule, names]) => names.map(name => rule + " " + name));
+    const actual = files.filter(file => !file.name.startsWith("components/ui/")).flatMap(({ name, text }) =>
+      [...text.matchAll(/(?:\/\/|\/\*)[ \t]*(?:ox|es)lint-disable(?:-next-line|-line)?\b([^\n*]*)/g)].flatMap(([, directive]) => {
+        const rules = directive.split("--")[0].trim();
+        if (!rules) return ["all rules " + name];
+        return rules.split(/[,\s]+/).filter(rule => /^(bridge|shadcn)\//.test(rule)).map(rule => rule + " " + name);
+      }));
+    expect(actual.sort(), "Use the shared kit instead of disabling UI lint").toEqual(expected.sort());
   });
 
   it("routes every colour through a semantic token, never a palette class", () => {

@@ -332,6 +332,10 @@ describe("normalizeSessionEntry", () => {
       .toMatchObject({ type: "compaction", phase: "completed", title: "Checkpoint saved", text: "Kept the API stable" });
     expect(normalizeSessionEntry(durable("compaction.requested", { reason: "manual" })))
       .toMatchObject({ type: "compaction", phase: "requested", title: "Compaction requested" });
+    expect(normalizeSessionEntry(durable("compaction.requested", { reason: "before_downgrade", background: true })))
+      .toMatchObject({ type: "compaction", phase: "requested", background: true });
+    expect(normalizeAgentEvent(live("compaction.requested", { data: { reason: "before_downgrade", background: true } })))
+      .toMatchObject({ type: "compaction", phase: "requested", background: true });
     expect(normalizeSessionEntry(durable("compaction.failed", { reason: "timed out", message: "The summary did not arrive" })))
       .toMatchObject({ type: "compaction", phase: "failed", title: "Compaction failed" });
   });

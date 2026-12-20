@@ -22,6 +22,8 @@ import type { Context } from "./routes";
 import { enqueuePurge, openPublicToken } from "./artifact-tokens";
 import { publicPolicy, type PublicPolicy } from "./policy";
 import { queryInt, readBody, readJson, strictObject, strictQuery } from "./validate";
+import { rateLimit } from "./rate-limit";
+import { currentUsage, ensureUsageRow, QuotaExceededError, releaseOwnerBytes, reserveOwnerBytes, resolveOwnerQuota } from "./quotas";
 
 /**
  * Published artifacts and their versions (A2). A version is a deterministic
@@ -113,6 +115,43 @@ export async function loadGoverned(db: D1Database, artifactId: string): Promise<
 
 const artifactPrefix = (artifactId: string) => `artifacts/${artifactId}/`;
 const versionKey = (artifactId: string, hash: string) => `${artifactPrefix(artifactId)}versions/${hash}.json`;
+
+/** In a publish's UPDATE (title ?4, summary ?5): drop the image when either changes. */
+const RETIRE_OG_SQL = "og_image_hash = CASE WHEN published_title IS ?4 AND published_summary IS ?5 THEN og_image_hash ELSE NULL END";
+const OG_KEY_SQL = "'artifacts/' || id || '/og/' || og_image_hash || '.png'";
+
+/**
+ * Queue the artifact's current preview image, read in SQL so a write that
+ * landed after the row was loaded is never missed. `except` keeps an image
+ * that is staying; `ifRetitled` queues only when the published title or
+ * summary is about to change.
+ */
+export function queueOgImage(
+  db: D1Database,
+  artifactId: string,
+  at: string,
+  options: { except?: string; ifRetitled?: { title: string | null; summary: string | null } } = {},
+): D1PreparedStatement {
+  const retitled = options.ifRetitled ? "AND (published_title IS NOT ?4 OR published_summary IS NOT ?5)" : "";
+  return db
+    .prepare(
+      `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+       SELECT ${OG_KEY_SQL}, owner_id, 'og', 0, ?2, ?2 FROM artifacts
+       WHERE id = ?1 AND og_image_hash IS NOT NULL AND og_image_hash IS NOT ?3 ${retitled}
+       ON CONFLICT (r2_key) DO NOTHING`,
+    )
+    .bind(artifactId, at, options.except ?? null, ...(options.ifRetitled ? [options.ifRetitled.title, options.ifRetitled.summary] : []));
+}
+
+/** Never leave the live preview image queued: the last statement of any batch that queues one. */
+export function unqueueLiveOgImage(db: D1Database, artifactId: string): D1PreparedStatement {
+  return db
+    .prepare(
+      `DELETE FROM r2_gc_queue WHERE r2_key =
+         (SELECT ${OG_KEY_SQL} FROM artifacts WHERE id = ?1 AND deleted_at IS NULL AND og_image_hash IS NOT NULL)`,
+    )
+    .bind(artifactId);
+}
 
 export async function getArtifact(db: D1Database, artifactId: string): Promise<ArtifactRow | null> {
   return db.prepare("SELECT * FROM artifacts WHERE id = ? AND deleted_at IS NULL").bind(artifactId).first<ArtifactRow>();
@@ -477,18 +516,23 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   // The unique live-per-page index settles a race: the loser's insert is skipped.
   // A new link shares the latest version: an edit reaches it without another
   // Publish. Pinning a version, or turning it off, freezes the link.
+  // The quota gates the INSERT directly inside the same batch, so a parallel
+  // burst never leaves more artifacts than the limit and no ghost row is written.
+  const quota = await resolveOwnerQuota(db, page.owner_id);
   const results = await db.batch([
+    ensureUsageRow(db, page.owner_id, at),
     db
       .prepare(
         `INSERT INTO artifacts (id, page_id, owner_id, org_id, created_by, created_at, updated_at, share_latest)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1) ON CONFLICT DO NOTHING`,
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, 1
+         WHERE (SELECT artifact_count FROM owner_usage WHERE owner_id = ?3) + 1 <= ?7
+         ON CONFLICT DO NOTHING`,
       )
-      .bind(id, pageId, page.owner_id, page.org_id, ctx.caller.personId, at),
+      .bind(id, pageId, page.owner_id, page.org_id, ctx.caller.personId, at, quota.maxArtifacts),
     db
       .prepare(
-        `INSERT INTO owner_usage (owner_id, artifact_count, updated_at)
-         SELECT ?1, 1, ?2 WHERE EXISTS (SELECT 1 FROM artifacts WHERE id = ?3)
-         ON CONFLICT (owner_id) DO UPDATE SET artifact_count = artifact_count + 1, updated_at = ?2`,
+        `UPDATE owner_usage SET artifact_count = artifact_count + 1, updated_at = ?2
+         WHERE owner_id = ?1 AND EXISTS (SELECT 1 FROM artifacts WHERE id = ?3)`,
       )
       .bind(page.owner_id, at, id),
     db
@@ -498,10 +542,17 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
       )
       .bind(newAuditId(), created.org_id, ctx.caller.personId, ctx.deviceId, id, JSON.stringify({ page_id: pageId }), at),
   ]);
-  const winner = (results[0]?.meta.changes ?? 0) > 0
+  const inserted = (results[1]?.meta.changes ?? 0) > 0;
+  const winner = inserted
     ? id
     : (await db.prepare("SELECT id FROM artifacts WHERE page_id = ? AND deleted_at IS NULL").bind(pageId).first<{ id: string }>())?.id;
-  if (!winner) throw notFound();
+  if (!winner) {
+    const used = await currentUsage(db, page.owner_id);
+    if (used.artifacts >= quota.maxArtifacts) {
+      throw new QuotaExceededError("artifacts", quota.maxArtifacts, used.artifacts, quota.ownerKind);
+    }
+    throw notFound();
+  }
   const access = await artifactAccess(ctx.env, ctx.caller.personId, winner, "editor");
   return json(winner === id ? 201 : 200, { artifact: await artifactView(ctx.env, access) });
 }
@@ -559,7 +610,9 @@ export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
   const db = primary(ctx.env);
   const at = iso(ctx.now);
   const auditId = newAuditId();
-  const [deleted] = await db.batch([
+  const [, deleted] = await db.batch([
+    // Read in SQL inside the batch: an image set after the row was loaded is queued too.
+    queueOgImage(db, artifactId, at),
     db
       .prepare(
         `UPDATE artifacts SET deleted_at = ?2, public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL, public_token_created_at = NULL,
@@ -638,6 +691,9 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   const hash = ctx.params[1] ?? "";
   if (!HASH.test(hash)) throw notFound();
   const access = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "editor");
+  // Counted only for someone who may publish here, so a stranger who knows
+  // the id cannot use up the artifact's publish budget.
+  await rateLimit(ctx.env.RL_PUBLISH, "RL_PUBLISH", `art:${artifactId}`);
   const { artifact } = access;
   if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
   requireArtifactsOn(access.policy);
@@ -666,25 +722,81 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   }
   const prefix = artifactPrefix(artifactId);
   const key = versionKey(artifactId, hash);
-  await ctx.env.PAGES_BUCKET.put(key, bytes, {
-    sha256: hash,
-    httpMetadata: { contentType: "application/json" },
-    customMetadata: { title, summary },
-  });
-  const recorded = await room(ctx.env, artifact.page_id).recordVersion(artifact.owner_id, prefix, {
-    hash,
-    roomSeq,
-    r2Key: key,
-    sizeBytes: bytes.byteLength,
-    name,
-    authorPersonId: ctx.caller.personId,
-    actor,
-    createdAt: iso(ctx.now),
-    images,
-  });
-  if (!recorded) throw notFound();
+  const pageRoom = room(ctx.env, artifact.page_id);
+  // Idempotent fast path: an already-recorded version succeeds even at or over quota.
+  const existing = await pageRoom.getVersion(artifact.owner_id, prefix, hash);
+  if (existing) {
+    return json(200, { created: false, version: versionView(existing, artifact) });
+  }
+  const at = iso(ctx.now);
+  // Reserved before anything reaches R2; given back when a racing publish
+  // already recorded it or when recording is confirmed not to have committed.
+  await reserveOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
+  let putSucceeded = false;
+  let recorded: { created: boolean; version: VersionRow } | null;
+  try {
+    await ctx.env.PAGES_BUCKET.put(key, bytes, {
+      sha256: hash,
+      httpMetadata: { contentType: "application/json" },
+      customMetadata: { title, summary },
+    });
+    putSucceeded = true;
+    recorded = await pageRoom.recordVersion(artifact.owner_id, prefix, {
+      hash,
+      roomSeq,
+      r2Key: key,
+      sizeBytes: bytes.byteLength,
+      name,
+      authorPersonId: ctx.caller.personId,
+      actor,
+      createdAt: at,
+      images,
+    });
+  } catch (error) {
+    let committedInRoom = false;
+    if (putSucceeded) {
+      try {
+        committedInRoom = (await pageRoom.getVersion(artifact.owner_id, prefix, hash)) !== null;
+      } catch {
+        // Unknown room state: keep reservation rather than risk double-decrement on later delete.
+        committedInRoom = true;
+      }
+    }
+    if (!committedInRoom) {
+      try {
+        await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
+      } catch {
+        // Keep the original error.
+      }
+      if (putSucceeded) {
+        try {
+          await db
+            .prepare(
+              `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+               VALUES (?1, ?2, 'version', ?3, ?4, ?5) ON CONFLICT (r2_key) DO NOTHING`,
+            )
+            .bind(key, artifact.owner_id, bytes.byteLength, iso(ctx.now + ROOM_LIMITS.versionGraceMs), at)
+            .run();
+        } catch {
+          // Best-effort cleanup queue; keep the original error.
+        }
+      }
+    }
+    throw error;
+  }
+  if (!recorded) {
+    await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
+    await db
+      .prepare(
+        `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+         VALUES (?1, ?2, 'version', ?3, ?4, ?5) ON CONFLICT (r2_key) DO NOTHING`,
+      )
+      .bind(key, artifact.owner_id, bytes.byteLength, iso(ctx.now + ROOM_LIMITS.versionGraceMs), at)
+      .run();
+    throw notFound();
+  }
+  if (!recorded.created) await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
   if (recorded.created) {
-    const at = iso(ctx.now);
     await db.batch([
       db.prepare("DELETE FROM r2_gc_queue WHERE r2_key = ?1").bind(key),
       ...images.map((sha) =>
@@ -695,12 +807,6 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
           )
           .bind(artifactId, sha, artifact.owner_id),
       ),
-      db
-        .prepare(
-          `INSERT INTO owner_usage (owner_id, bundle_bytes, updated_at) VALUES (?1, ?2, ?3)
-           ON CONFLICT (owner_id) DO UPDATE SET bundle_bytes = bundle_bytes + ?2, updated_at = ?3`,
-        )
-        .bind(artifact.owner_id, bytes.byteLength, at),
     ]);
   }
   return json(recorded.created ? 201 : 200, { created: recorded.created, version: versionView(recorded.version, artifact) });
@@ -882,7 +988,7 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
     const since = iso(ctx.now - VERSION_LIMITS.autoPublishIntervalMs);
     statement = db
       .prepare(
-        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, published_title = ?4,
+        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, ${RETIRE_OG_SQL}, published_title = ?4,
            published_summary = ?5, last_published_at = ?6, updated_at = ?6
          WHERE id = ?1 AND deleted_at IS NULL AND takedown_at IS NULL AND grant_epoch = ?8
            AND share_latest = 1 AND pinned_version IS NULL AND current_version_room_seq < ?3
@@ -892,14 +998,17 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
   } else {
     statement = db
       .prepare(
-        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, published_title = ?4,
+        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, ${RETIRE_OG_SQL}, published_title = ?4,
            published_summary = ?5, last_published_at = ?6, updated_at = ?6, pinned_version = ?8
          WHERE id = ?1 AND deleted_at IS NULL AND takedown_at IS NULL AND grant_epoch = ?9 AND current_version IS ?7`,
       )
       .bind(artifactId, target, version.room_seq, title, summary, at, expected, mode === "pin" ? target : null, artifact.grant_epoch);
   }
   const action: AuditAction = restore ? "artifact.version_restore" : "artifact.publish";
-  const [result] = await db.batch([
+  // A new title or summary retires the preview image drawn from the old ones:
+  // the link shows the default card until the owner's Bridge draws the new one.
+  const [, result] = await db.batch([
+    queueOgImage(db, artifactId, at, { ifRetitled: { title, summary } }),
     statement,
     db
       .prepare(
@@ -916,6 +1025,7 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
         JSON.stringify({ before: artifact.current_version, after: target, mode }),
         at,
       ),
+    unqueueLiveOgImage(db, artifactId),
   ]);
   if ((result?.meta.changes ?? 0) === 0) {
     if (mode === "auto") {

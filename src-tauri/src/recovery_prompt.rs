@@ -15,7 +15,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use bridge_core::database_recovery::{self, RecoveryChoice};
 use bridge_core::ownership::DataDirLease;
@@ -366,7 +366,8 @@ fn log_since(log: &Path, offset: u64) -> String {
 /// quit asked for meanwhile is remembered and carried out once the recovery
 /// has finished or rolled back, so Cmd-Q never ends it midway.
 pub(crate) struct ExitGuard {
-    recovering: AtomicBool,
+    recovering: Mutex<bool>,
+    recovered: Condvar,
     quit_requested: AtomicBool,
 }
 
@@ -377,25 +378,43 @@ pub(crate) struct Held<'a>(&'a ExitGuard);
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        self.0.recovering.store(false, Ordering::SeqCst);
+        let mut recovering = self
+            .0
+            .recovering
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *recovering = false;
+        self.0.recovered.notify_all();
     }
 }
 
 impl ExitGuard {
     pub(crate) const fn new() -> ExitGuard {
-        ExitGuard { recovering: AtomicBool::new(false), quit_requested: AtomicBool::new(false) }
+        ExitGuard {
+            recovering: Mutex::new(false),
+            recovered: Condvar::new(),
+            quit_requested: AtomicBool::new(false),
+        }
     }
 
     pub(crate) fn hold(&self) -> Held<'_> {
+        let mut recovering = self
+            .recovering
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.quit_requested.store(false, Ordering::SeqCst);
-        self.recovering.store(true, Ordering::SeqCst);
+        *recovering = true;
         Held(self)
     }
 
     /// For `RunEvent::ExitRequested`: true means prevent this exit, because
     /// a recovery is running; the quit happens when it ends.
     pub(crate) fn should_prevent_exit(&self) -> bool {
-        if self.recovering.load(Ordering::SeqCst) {
+        let recovering = self
+            .recovering
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *recovering {
             self.quit_requested.store(true, Ordering::SeqCst);
             return true;
         }
@@ -414,9 +433,14 @@ impl ExitGuard {
     /// after `Exit` returns. Waiting here lets the recovery finish or roll
     /// back first.
     pub(crate) fn wait_for_recovery(&self) {
-        while self.recovering.load(Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let recovering = self
+            .recovering
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _recovering = self
+            .recovered
+            .wait_while(recovering, |r| *r)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
     }
 }
 

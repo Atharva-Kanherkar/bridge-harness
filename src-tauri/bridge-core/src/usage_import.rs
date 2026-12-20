@@ -154,33 +154,51 @@ pub(crate) fn scan_listed(
     scan::run_listed(db, request, env, listing)
 }
 
-/// The slow half of a Claude or Codex scan, done before the caller takes the
-/// writer: read the stored cursors on `read` (a read connection) and parse
-/// every changed transcript in `listing`. `None` for other sources, or when
-/// the plan could not be made; [`scan_planned`] then parses for itself.
+/// The slow half of a scan, done before the caller takes the writer: read
+/// the stored cursors on `read` (a read connection) and parse what changed
+/// (the transcripts in `listing` for Claude and Codex, the history database
+/// for OpenCode, the conversation files for Antigravity). `None` for other
+/// sources, or when the plan could not be made; [`scan_planned`] then parses
+/// for itself.
 pub(crate) fn plan_listed(
     read: &Connection,
     request: &AnalyticsScanRequest,
     listing: Option<&[scan::ListedFile]>,
-) -> Option<scan::JsonlPlan> {
+) -> Option<scan::SourcePlan> {
     request.validate().ok()?;
-    scan::plan_jsonl(read, request, listing?).ok().flatten()
+    scan::plan_source(read, request, listing).ok().flatten()
 }
 
 /// [`scan_listed`] with a plan from [`plan_listed`] over the same listing.
 /// The batch is saved as planned when the stored cursors are still what the
 /// plan read, inside this scan's transaction; otherwise it is parsed again
 /// here, exactly as [`scan_listed`] would.
+#[cfg(test)]
 pub(crate) fn scan_planned(
     db: &Connection,
     request: &AnalyticsScanRequest,
     env: &SourceEnv,
     listing: Option<Vec<scan::ListedFile>>,
-    plan: Option<scan::JsonlPlan>,
+    plan: Option<scan::SourcePlan>,
+) -> Result<AnalyticsScanResult, BridgeError> {
+    scan_planned_after(db, request, env, listing, plan, scan::Prewritten::default())
+}
+
+/// [`scan_planned`] for a plan whose first records [`write_plan_chunk`]
+/// already saved: the counts and result include them.
+pub(crate) fn scan_planned_after(
+    db: &Connection,
+    request: &AnalyticsScanRequest,
+    env: &SourceEnv,
+    listing: Option<Vec<scan::ListedFile>>,
+    plan: Option<scan::SourcePlan>,
+    prewritten: scan::Prewritten,
 ) -> Result<AnalyticsScanResult, BridgeError> {
     request.validate()?;
-    scan::run_planned(db, request, env, listing, plan)
+    scan::run_planned(db, request, env, listing, plan, prewritten)
 }
+
+pub(crate) use scan::{prepare_source, write_plan_chunk};
 
 /// Walks a JSONL source's transcript tree. Needs no database, so a caller
 /// holding a shared connection can do it before taking the lock; other
@@ -445,6 +463,7 @@ mod tests {
     use std::fs;
     use std::io::Write;
 
+    mod chunked;
     mod plan_property;
 
     struct Harness {
@@ -705,18 +724,18 @@ mod tests {
     }
 
     #[test]
-    fn only_supported_jsonl_sources_plan() {
+    fn only_sources_an_importer_reads_plan() {
         let t = twin();
-        for agent in ["opencode", "antigravity-acp", "cursor"] {
-            let request = request_for(&t.planned.env, agent, 100);
-            let listing = list_source_files(&request.source);
-            assert!(plan_listed(&t.reader, &request, listing.as_deref()).is_none(), "{agent}");
-        }
+        let request = request_for(&t.planned.env, "cursor", 100);
+        assert!(plan_listed(&t.reader, &request, None).is_none(), "cursor has no importer");
+        let request = request_for(&t.planned.env, "opencode", 100);
+        assert!(plan_listed(&t.reader, &request, None).is_none(), "an OpenCode source with no history file");
         let request = request_for(&t.planned.env, "claude", 100);
         assert!(plan_listed(&t.reader, &request, None).is_none(), "no listing, no plan");
         let invalid = AnalyticsScanRequest { max_records: 0, ..request };
         assert!(plan_listed(&t.reader, &invalid, Some(&[])).is_none(), "an invalid request");
     }
+
 
     #[test]
     fn claude_scan_persists_observations_and_drops_repeats() {

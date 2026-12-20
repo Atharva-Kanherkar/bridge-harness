@@ -31,6 +31,8 @@ use crate::BridgeError;
 const NOT_SET_UP: &str = "Bridge Cloud is not set up in this version of Bridge, so pages cannot be published.";
 const SIGN_IN: &str = "Sign in to Bridge to publish and share pages.";
 const NO_IMAGES: &str = "This Bridge Cloud cannot store images yet, so a page with images cannot be published.";
+const STORAGE_FULL: &str = "Storage for shared pages is full. Delete shared pages or old versions to make room.";
+const PENDING_UPLOADS_FULL: &str = "Too many images are still uploading. Wait a few minutes and try again.";
 const IN_USE: &str = "The version the link shows, or a pinned one, cannot be deleted. Publish or restore another version first.";
 
 pub(super) fn invalid(message: impl Into<String>) -> ArtifactError {
@@ -41,6 +43,31 @@ pub(super) fn call_error(error: CallError) -> ArtifactError {
     match PassError::from(error) {
         PassError::PersonChanged => invalid("Someone else signed in to Bridge, so nothing was changed."),
         other => invalid(other.message()),
+    }
+}
+
+/// A `quota_exceeded` refusal in the protocol's terms.
+fn quota_refused(refusal: &Refusal) -> ArtifactError {
+    let fallback = || if refusal.status == 429 { invalid(PENDING_UPLOADS_FULL) } else { invalid(STORAGE_FULL) };
+    let Some(numbers) = &refusal.quota else { return fallback() };
+    let resource = match numbers.resource.as_str() {
+        "artifacts" => wire::ArtifactQuotaResource::Artifacts,
+        "total_bytes" => wire::ArtifactQuotaResource::TotalBytes,
+        "pending_uploads" => wire::ArtifactQuotaResource::PendingUploads,
+        "versions_per_artifact" => wire::ArtifactQuotaResource::VersionsPerArtifact,
+        "asset_bytes" => wire::ArtifactQuotaResource::AssetBytes,
+        _ => return fallback(),
+    };
+    ArtifactError::QuotaExceeded { resource, limit: numbers.limit, used: numbers.used }
+}
+
+/// The edge limits (A12) answer with a one-minute `Retry-After`; the hourly
+/// invite cap answers without one.
+fn rate_limited(refusal: &Refusal) -> ArtifactError {
+    if refusal.retry_after.is_some_and(|wait| wait.as_secs() <= 60) {
+        invalid("Too many changes to shared pages in a short time. Wait a minute and try again.")
+    } else {
+        invalid("Too many invites or requests in the last hour. Try again later.")
     }
 }
 
@@ -57,7 +84,8 @@ pub(crate) fn refused(refusal: &Refusal, current_rev: u64) -> ArtifactError {
         (409, "already_has_access") => invalid("You can already open this page."),
         (409, "artifact_changed") => invalid("This page's sharing changed while you were editing it, so nothing was changed. Look again and retry."),
         (409, "share_limit") => invalid("This page has as many people and open invites as it can hold. Remove some first."),
-        (429, "rate_limited") => invalid("Too many invites or requests in the last hour. Try again later."),
+        (402 | 429, "quota_exceeded") => quota_refused(refusal),
+        (429, "rate_limited") => rate_limited(refusal),
         (503, "artifacts_unavailable") => invalid("This Bridge Cloud cannot make share links yet."),
         (400, code) => invalid(format!("Bridge Cloud did not accept this change ({code}).")),
         (404, _) => invalid("Bridge Cloud has no such shared page, or you cannot change it."),
@@ -212,6 +240,9 @@ fn page_target(notes: &NotesService, cloud: &mut Cloud<'_>, page_id: &str) -> Re
 /// the room seq the version is built from.
 fn push(notes: &NotesService, cloud: &mut Cloud<'_>, target: &SpaceTarget, page_id: &str) -> Result<u64> {
     let report = page_sync::push_page(notes, &mut cloud.session, target, page_id).map_err(call_error)?;
+    if let Some((_, refusal)) = report.page_refusals.iter().find(|(page, _)| page == page_id) {
+        return Err(refused(refusal, 0));
+    }
     if let Some((_, message)) = report.page_errors.iter().find(|(page, _)| page == page_id) {
         return Err(invalid(message.clone()));
     }
@@ -426,8 +457,10 @@ fn put_version(
 ) -> Result<wire::PublishArtifactResult> {
     let page_id = artifact.page_id.clone();
     for image in &bundle.images {
-        if !page_sync::upload_image(&mut cloud.session, &page_id, &image.sha256, &image.mime, image.bytes.clone()).map_err(call_error)? {
-            return Err(invalid(NO_IMAGES));
+        match page_sync::upload_image(&mut cloud.session, &page_id, &image.sha256, &image.mime, image.bytes.clone()).map_err(call_error)? {
+            Ok(true) => {}
+            Ok(false) => return Err(invalid(NO_IMAGES)),
+            Err(refusal) => return Err(refused(&refusal, 0)),
         }
     }
     let name = name.map(str::trim).filter(|name| !name.is_empty());
@@ -748,6 +781,40 @@ pub fn reset_link_as(core: &Arc<BridgeCore>, params: &wire::ResetArtifactLinkPar
     Ok(artifact)
 }
 
+/// A link card image may be at most this many bytes (the cloud's own cap).
+pub const OG_IMAGE_MAX_BYTES: usize = 500 * 1024;
+
+/// The PNG a preview image must be, decoded and checked before upload.
+pub(crate) fn og_png(base64_png: &str) -> Result<Vec<u8>> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(base64_png.trim()).map_err(|_| invalid("The preview image is not base64."))?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(invalid("The preview image must be a PNG."));
+    }
+    if bytes.len() > OG_IMAGE_MAX_BYTES {
+        return Err(invalid("The preview image is larger than 500 KB."));
+    }
+    Ok(bytes)
+}
+
+/// Set the public link's preview image (A10). Only while the link is on.
+pub fn put_og_image(core: &Arc<BridgeCore>, params: &wire::PutArtifactOgImageParams) -> Result<wire::Artifact> {
+    let bytes = og_png(&params.png)?;
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let path = format!("/v1/artifacts/{}/og/{:x}", segment(&params.artifact_id)?, Sha256::digest(&bytes));
+    // The cloud reads the bytes and checks them itself; it ignores the content type.
+    let answer = cloud
+        .session
+        .call(|client, token, device| client.bytes_call(Method::PUT, &path, token, device, &[], bytes.clone()))
+        .map_err(call_error)?
+        .map_err(|refusal| match (refusal.status, refusal.code.as_str()) {
+            (409, "public_link_off") => invalid("Turn the public link on before adding its preview image."),
+            _ => refused(&refusal, 0),
+        })?;
+    parse(answer.get("artifact"))
+}
+
 /// An open email invite stops working.
 pub fn revoke_invite(core: &Arc<BridgeCore>, params: &wire::RevokeArtifactInviteParams) -> Result<wire::Artifact> {
     let (config, auth) = open(core)?;
@@ -799,6 +866,20 @@ pub fn delete(core: &Arc<BridgeCore>, params: &wire::DeleteArtifactParams) -> Re
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_preview_image_must_be_a_png_of_at_most_500_kb() {
+        use base64::Engine;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend([0u8; 16]);
+        assert_eq!(super::og_png(&encode(&png)).unwrap(), png);
+        assert!(super::og_png("not base64!").unwrap_err().to_string().contains("base64"));
+        assert!(super::og_png(&encode(b"<svg onload=alert(1)>")).unwrap_err().to_string().contains("PNG"));
+        let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+        big.resize(super::OG_IMAGE_MAX_BYTES + 1, 0);
+        assert!(super::og_png(&encode(&big)).unwrap_err().to_string().contains("500 KB"));
+    }
+
     use super::*;
 
     #[test]
@@ -834,6 +915,31 @@ mod tests {
     }
 
     #[test]
+    fn quota_and_rate_limit_refusals_read_plainly() {
+        let full = Refusal::from_body(
+            402,
+            None,
+            Some(json!({"error": "quota_exceeded", "resource": "total_bytes", "limit": 100, "used": 90, "message": "ignored"})),
+        );
+        assert!(matches!(
+            refused(&full, 0),
+            ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::TotalBytes, limit: 100, used: 90 }
+        ));
+        let pending = Refusal::from_body(429, None, Some(json!({"error": "quota_exceeded", "resource": "pending_uploads", "limit": 50, "used": 50})));
+        assert!(matches!(refused(&pending, 0), ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::PendingUploads, .. }));
+        let odd = Refusal::from_body(402, None, Some(json!({"error": "quota_exceeded", "resource": "<b>bad</b>", "limit": 1, "used": 1})));
+        assert_eq!(odd.quota, None);
+        assert!(refused(&odd, 0).to_string().contains("Storage for shared pages is full"));
+        let burst = Refusal { retry_after: Some(std::time::Duration::from_secs(60)), ..Refusal::new(429, "rate_limited") };
+        assert!(refused(&burst, 0).to_string().contains("Wait a minute"));
+        assert!(refused(&Refusal::new(429, "rate_limited"), 0).to_string().contains("last hour"));
+        // No Retry-After header (a proxy dropped it): the body's retry_after_s still marks a short window.
+        let bodied = Refusal::from_body(429, None, Some(json!({"error": "rate_limited", "retry_after_s": 60})));
+        assert_eq!(bodied.retry_after, Some(std::time::Duration::from_secs(60)));
+        assert!(refused(&bodied, 0).to_string().contains("Wait a minute"));
+    }
+
+    #[test]
     fn a_share_is_one_body_naming_only_what_it_changes() {
         let mut params = wire::ShareArtifactParams { artifact_id: "art_x".into(), ..Default::default() };
         assert_eq!(share_body(&params), json!({}));
@@ -863,6 +969,16 @@ mod tests {
                 "public_link_role": "viewer",
             })
         );
+    }
+
+    #[test]
+    fn quota_refusals_reject_empty_resource_and_separate_429_fallbacks() {
+        let empty = Refusal::from_body(402, None, Some(json!({"error": "quota_exceeded", "resource": "", "limit": 1, "used": 1})));
+        assert_eq!(empty.quota, None);
+        let odd_pending = Refusal::from_body(429, None, Some(json!({"error": "quota_exceeded", "resource": "future_limit", "limit": 1, "used": 1})));
+        assert!(refused(&odd_pending, 0).to_string().contains("Too many images are still uploading"));
+        let rate_limited = Refusal::from_body(429, None, Some(json!({"error": "rate_limited"})));
+        assert!(refused(&rate_limited, 0).to_string().contains("Too many invites or requests"));
     }
 
     #[test]

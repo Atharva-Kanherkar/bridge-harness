@@ -22,6 +22,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tip } from "@/components/ui/tooltip";
 import { bridgeApi, MEMORY_PAGE_SIZE } from "../api";
 import { friendlyError } from "../errors";
+import { useLatest } from "../useLatest";
 import { searchRecords } from "../memoryStats";
 import { harnessLabel } from "../utils";
 import { relative } from "./UsageInsights";
@@ -235,15 +236,14 @@ export function MemoryDialog({
     }
   };
 
+  const showMoreLatest = useLatest(showMore);
   const searching = query.trim() !== "" || filter !== null;
   const activeCursor = activeList?.cursor;
   useEffect(() => {
     // Search and the kind filter run over loaded records, so a narrowed view
     // reads the rest of the list first rather than miss what is unloaded.
-    if (open && searching && activeCursor && activeCursor !== failedCursor.current && loadingMore === null) void showMore("active");
-    // showMore is a fresh closure each render; the cursor is what drives this.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, searching, activeCursor, loadingMore]);
+    if (open && searching && activeCursor && activeCursor !== failedCursor.current && loadingMore === null) void showMoreLatest.current("active");
+  }, [open, searching, activeCursor, loadingMore, showMoreLatest]);
 
   // A closed dialog keeps no state. The fields reset before the closed frame
   // paints; the read counters move in the same commit, so an in-flight read

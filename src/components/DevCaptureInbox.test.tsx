@@ -3,10 +3,18 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DevCaptureInbox } from "./DevCaptureInbox";
+import { DevRecordingControls } from "./DevRecordingControls";
 import type { DevCaptureRecord, DevCaptureSessionSummary } from "@/devCapture/types";
 
 vi.mock("@/devCapture/api", () => ({
   readDevCaptureImage: vi.fn().mockResolvedValue("data:image/png;base64,AA=="),
+  readDevCaptureVideo: vi.fn().mockResolvedValue({
+    dataBase64: "AAAA",
+    mediaType: "video/mp4",
+    filename: "recording.mp4",
+    sizeBytes: 4096,
+  }),
+  videoPayloadToBlobUrl: vi.fn(() => "blob:mock-video-url"),
   readStoredIssueLabels: vi.fn(() => "ui-ux"),
   readStoredParentIssue: vi.fn(() => ""),
   writeStoredIssueLabels: vi.fn(),
@@ -140,6 +148,7 @@ describe("DevCaptureInbox", () => {
           activeSessionId={null}
           bridgeRepoPath="/Users/dev/worktrees/ui-polish"
           onStartCapture={vi.fn()}
+          onStartRecording={vi.fn()}
           onDiscussNewChat={vi.fn().mockResolvedValue(undefined)}
           onAttachToSession={onAttachToSession}
           onLinkSession={onLinkSession}
@@ -171,5 +180,164 @@ describe("DevCaptureInbox", () => {
     });
     expect(onLinkSession).toHaveBeenCalledWith(expect.objectContaining({ id: "cap-1" }), "s-other");
     expect(onOpenSession).toHaveBeenCalledWith("s-other");
+  });
+
+  it("triggers screen recording from the header and plays back saved video captures with storyboard toggle", async () => {
+    const onStartRecording = vi.fn();
+    const onOpenChange = vi.fn();
+    const videoRecord = makeRecord({
+      id: "cap-vid",
+      kind: "video",
+      hasVideo: true,
+      hasAnnotated: true,
+      videoDurationSec: 8,
+      videoFilename: "recording.mp4",
+      videoMediaType: "video/mp4",
+      videoPath: "/tmp/cap-vid/recording.mp4",
+      note: "Hover flicker on tree row",
+      sessionId: null,
+      sessionIds: [],
+    });
+
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    await act(async () => {
+      root!.render(
+        <DevCaptureInbox
+          open
+          onOpenChange={onOpenChange}
+          records={[videoRecord]}
+          workspaces={WORKSPACES}
+          targetWorkspaceId="ws-bugfix"
+          onSelectTargetWorkspace={vi.fn()}
+          sessions={SESSIONS}
+          activeSessionId={null}
+          bridgeRepoPath="/Users/dev/worktrees/ui-polish"
+          onStartCapture={vi.fn()}
+          onStartRecording={onStartRecording}
+          onDiscussNewChat={vi.fn().mockResolvedValue(undefined)}
+          onAttachToSession={vi.fn().mockResolvedValue(undefined)}
+          onLinkSession={vi.fn().mockResolvedValue(undefined)}
+          onUnlinkSession={vi.fn().mockResolvedValue(undefined)}
+          onOpenSession={vi.fn()}
+          onUpdateStatus={vi.fn().mockResolvedValue(undefined)}
+          onUpdateNote={vi.fn().mockResolvedValue(undefined)}
+          onDelete={vi.fn().mockResolvedValue(undefined)}
+          onFileGithubIssue={vi.fn().mockResolvedValue(undefined)}
+        />,
+      );
+    });
+
+    expect(document.body.textContent).toContain("Video · 0:08");
+    const videoEl = document.body.querySelector("video");
+    expect(videoEl?.getAttribute("src")).toBe("blob:mock-video-url");
+
+    act(() => {
+      findButtonByText("Storyboard").click();
+    });
+    const imgEl = document.body.querySelector('img[alt="Recorded video storyboard frames"]');
+    expect(imgEl?.getAttribute("src")).toBe("data:image/png;base64,AA==");
+
+    act(() => {
+      findButtonByText("Record").click();
+    });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onStartRecording).toHaveBeenCalledWith(false);
+  });
+});
+
+describe("DevRecordingControls", () => {
+  it("renders the live recording bar and triggers stop and cancel actions", () => {
+    const onStop = vi.fn().mockResolvedValue(undefined);
+    const onCancel = vi.fn().mockResolvedValue(undefined);
+
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    act(() => {
+      root!.render(
+        <DevRecordingControls
+          recording={{
+            recordingId: "rec-1",
+            startedAtMs: Date.now() - 3000,
+            fullScreen: false,
+            appState: makeRecord().appState,
+          }}
+          recordingBusy={null}
+          pendingRecording={null}
+          onStop={onStop}
+          onCancel={onCancel}
+          onDiscardPending={vi.fn().mockResolvedValue(undefined)}
+          onCompletePending={vi.fn().mockResolvedValue(undefined)}
+        />,
+      );
+    });
+
+    expect(document.body.textContent).toContain("Recording window");
+    act(() => {
+      findButtonByText("Stop").click();
+    });
+    expect(onStop).toHaveBeenCalledTimes(1);
+
+    const cancelBtn = document.body.querySelector('button[aria-label="Cancel recording"]') as HTMLButtonElement | null;
+    expect(cancelBtn).toBeTruthy();
+    act(() => {
+      cancelBtn!.click();
+    });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders the review dialog and saves or discusses a finished recording", async () => {
+    const onCompletePending = vi.fn().mockResolvedValue(undefined);
+    const onDiscardPending = vi.fn().mockResolvedValue(undefined);
+
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    act(() => {
+      root!.render(
+        <DevRecordingControls
+          recording={null}
+          recordingBusy={null}
+          pendingRecording={{
+            stopped: {
+              recordingId: "rec-1",
+              recordingToken: "tok-1",
+              filename: "recording.mp4",
+              mediaType: "video/mp4",
+              durationSec: 6.2,
+              sizeBytes: 1_500_000,
+              gitSha: "b171871bd",
+              gitBranch: "main",
+            },
+            appState: makeRecord().appState,
+            videoUrl: "blob:pending-video",
+            storyboardDataUri: "data:image/png;base64,BB==",
+            thumbnailDataUri: "data:image/jpeg;base64,CC==",
+          }}
+          onStop={vi.fn().mockResolvedValue(undefined)}
+          onCancel={vi.fn().mockResolvedValue(undefined)}
+          onDiscardPending={onDiscardPending}
+          onCompletePending={onCompletePending}
+        />,
+      );
+    });
+
+    expect(document.body.textContent).toContain("Save screen recording");
+    expect(document.body.querySelector("video")?.getAttribute("src")).toBe("blob:pending-video");
+
+    await act(async () => {
+      findButtonByText("Save to inbox").click();
+    });
+    expect(onCompletePending).toHaveBeenCalledWith("", "inbox");
+
+    await act(async () => {
+      findButtonByText("Discard").click();
+    });
+    expect(onDiscardPending).toHaveBeenCalledTimes(1);
   });
 });

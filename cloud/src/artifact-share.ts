@@ -28,16 +28,20 @@ import {
   loadGoverned,
   pagesOrigin,
   parseArtifactId,
+  queueOgImage,
   reread,
   requireAgentAllowed,
   requireArtifactsOn,
+  unqueueLiveOgImage,
   type ArtifactAccess,
   type ArtifactRow,
 } from "./artifacts";
 import { enqueuePurge, INVITE_TOKEN, newInviteToken, sealPublicToken, tokenHash, tokenKeyReady } from "./artifact-tokens";
-import { iso } from "./bytes";
+import { iso, sha256Hex } from "./bytes";
 import { newAuditId, ownerAccess } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
+import { readBody } from "./validate";
+import { rateLimit } from "./rate-limit";
 import { atLeast, grantRole, highest, inheritedRole, primary } from "./page-access";
 import type { ArtifactAudience, PublicPolicy } from "./policy";
 import type { Env } from "./env";
@@ -609,6 +613,9 @@ export async function shareHandler(ctx: Context): Promise<Response> {
   const settings = settingsOf(body);
   const link = linkOf(body);
   const plan = await newPlan(ctx);
+  // Invites through `/share` count like `/invites`; a change without them
+  // (a link off, a grant removed) is never limited.
+  if (invites.length > 0) await rateLimit(ctx.env.RL_INVITE, "RL_INVITE", `person:${ctx.caller.personId}`);
   for (const removal of removals) planRemove(plan, removal.kind, removal.id);
   for (const inviteId of revokes) planRevokeInvite(plan, inviteId);
   for (const change of grants) await planGrant(plan, change.kind, change.id, change.role);
@@ -658,6 +665,65 @@ export async function resetLinkHandler(ctx: Context): Promise<Response> {
   );
   for (const tag of artifactPurgeTags(artifact)) plan.purge.add(tag);
   await commit(plan);
+  return respond(plan);
+}
+
+/** A link card image: a PNG of at most this many bytes. */
+export const OG_IMAGE_MAX_BYTES = 500 * 1024;
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const SHA256 = /^[0-9a-f]{64}$/;
+
+export const ogImageKey = (artifactId: string, sha256: string) => `artifacts/${artifactId}/og/${sha256}.png`;
+
+/**
+ * PUT /v1/artifacts/:id/og/:sha256 (A10): the public link's preview image.
+ * Only someone who may share the page sets it, only while the public link is
+ * on; the image it replaces is queued for deletion.
+ */
+export async function putOgImageHandler(ctx: Context): Promise<Response> {
+  const sha256 = ctx.params[1] ?? "";
+  if (!SHA256.test(sha256)) throw notFound();
+  const plan = await newPlan(ctx);
+  const { artifact, db } = plan;
+  if (artifact.public_link_role === null || artifact.public_token_hash === null) {
+    throw new HttpError(409, "public_link_off", "Turn the public link on before adding its preview image.");
+  }
+  // Gated like a link reset: org policy must allow public links, and the
+  // commit re-checks takedown and the policy epoch.
+  requireAudience(plan.policy, "public_link");
+  requireNoTakedown(artifact);
+  plan.widening = true;
+  if (artifact.og_image_hash === sha256) return respond(plan);
+  const bytes = await readBody(ctx.request, OG_IMAGE_MAX_BYTES);
+  if (bytes.byteLength < PNG_MAGIC.length || PNG_MAGIC.some((byte, index) => bytes[index] !== byte)) throw badRequest("body: not a PNG");
+  if ((await sha256Hex(bytes)) !== sha256) throw badRequest("body: does not hash to the image");
+  const key = ogImageKey(artifact.id, sha256);
+  await ctx.env.PAGES_BUCKET.put(key, bytes, { sha256, httpMetadata: { contentType: "image/png" } });
+  // The replaced image is read in SQL at commit, so two racing uploads queue
+  // each other's loser; the batch ends by unqueuing whatever is live.
+  plan.statements.push(
+    queueOgImage(db, artifact.id, plan.at, { except: sha256 }),
+    db.prepare("UPDATE artifacts SET og_image_hash = ?2, updated_at = ?3 WHERE id = ?1 AND deleted_at IS NULL").bind(artifact.id, sha256, plan.at),
+    unqueueLiveOgImage(db, artifact.id),
+  );
+  for (const tag of artifactPurgeTags(artifact)) plan.purge.add(tag);
+  try {
+    await commit(plan);
+  } catch (error) {
+    // The bytes are in R2 but the row never pointed at them: queue them,
+    // unless a live row already does (the same image, uploaded meanwhile).
+    await db
+      .prepare(
+        `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+         SELECT ?1, ?2, 'og', 0, ?3, ?3
+         WHERE NOT EXISTS (SELECT 1 FROM artifacts WHERE id = ?4 AND deleted_at IS NULL AND og_image_hash = ?5)
+         ON CONFLICT (r2_key) DO NOTHING`,
+      )
+      .bind(key, artifact.owner_id, plan.at, artifact.id, sha256)
+      .run()
+      .catch(() => {});
+    throw error;
+  }
   return respond(plan);
 }
 

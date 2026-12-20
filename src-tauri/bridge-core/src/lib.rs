@@ -23,6 +23,7 @@ mod device_tools_eval;
 pub mod devices;
 pub mod disk_space;
 pub mod storage_agent;
+pub mod storage_sweep;
 pub mod agent;
 pub mod agent_config;
 pub mod agent_integration;

@@ -53,7 +53,7 @@ PR, personal code rules (they stay packet-only), shared skills (PR 2 and 3).
 - At most 8 rules and 2,000 characters a turn. Rules past that stay owed and
   go out on a later turn.
 - Recorded in a new table `team_rule_reminders (session_id, record_id,
-  reminded_at)`, migration 144, only after the provider took the turn. A send
+  reminded_at)`, migration 146, only after the provider took the turn. A send
   that failed reminds again next time. Survives an app restart. Rows go when
   the session is deleted.
 - A rule without globs is never reminded here (it was in the start packet).
@@ -105,7 +105,7 @@ PR, personal code rules (they stay packet-only), shared skills (PR 2 and 3).
 - Delivery (`live_turn`): the reminder rides in the application context of a
   delivered turn and is recorded; a failed send records nothing; a runtime
   without trusted context gets none.
-- Migration 144 creates the table and the delete trigger; the schema test
+- Migration 146 creates the table and the delete trigger; the schema test
   passes.
 - The packet heading carries the new sentence.
 - Claude: the `commit_rules` frame is written once for an unchanged list and

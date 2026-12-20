@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 144;
+const LATEST_SCHEMA_VERSION: i64 = 146;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,8 +176,12 @@ pub fn open_telemetry(path: &Path) -> Result<Connection, BridgeError> {
         std::fs::create_dir_all(parent)?;
     }
     let connection = Connection::open(path)?;
+    // `auto_vacuum` only takes on a file with no tables yet, so it comes
+    // first. A file made before this keeps mode 0 until the maintenance
+    // thread rebuilds it (`convert_telemetry_to_incremental_vacuum`).
     connection.execute_batch(
-        "PRAGMA journal_mode=WAL;
+        "PRAGMA auto_vacuum=INCREMENTAL;
+         PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
          PRAGMA busy_timeout=50;
          CREATE TABLE IF NOT EXISTS telemetry_spans (
@@ -272,6 +276,49 @@ pub fn prune_telemetry(db: &Connection, cutoff: &str, batch: usize) -> Result<us
         Some(rowid) => Ok(db.execute("DELETE FROM telemetry_spans WHERE rowid<=?1", params![rowid])?),
         None => Ok(0),
     }
+}
+
+/// Rebuild a telemetry file that was created with `auto_vacuum = NONE` so
+/// that pruned pages can be handed back. Without it the file never shrinks:
+/// deleted spans only join the free list. Returns whether a rebuild ran.
+///
+/// `VACUUM` copies every live page, so this belongs on a background thread,
+/// never on the boot path. The WAL it fills is truncated afterwards.
+pub fn convert_telemetry_to_incremental_vacuum(db: &Connection) -> Result<bool, BridgeError> {
+    let mode: i64 = db.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))?;
+    if mode == 2 {
+        return Ok(false);
+    }
+    db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
+    checkpoint_truncate(db)?;
+    Ok(true)
+}
+
+/// Hand back at most `pages` free pages of an incremental-vacuum telemetry
+/// file. Returns how many pages it freed and how many free pages are left.
+/// Frees nothing on a file still in `auto_vacuum = NONE`.
+pub fn telemetry_incremental_vacuum(
+    db: &Connection,
+    pages: u32,
+) -> Result<(i64, i64), BridgeError> {
+    let before: i64 = db.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+    {
+        // Each step of this pragma frees one page; walk it to the end.
+        let mut statement = db.prepare(&format!("PRAGMA incremental_vacuum({pages})"))?;
+        let mut rows = statement.query([])?;
+        while rows.next()?.is_some() {}
+    }
+    let after: i64 = db.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+    Ok((before - after, after))
+}
+
+/// Fold the WAL back into the file and cut it to zero bytes, so space freed
+/// by a vacuum leaves the disk instead of moving into the WAL.
+pub fn checkpoint_truncate(db: &Connection) -> Result<(), BridgeError> {
+    let mut statement = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    let mut rows = statement.query([])?;
+    while rows.next()?.is_some() {}
+    Ok(())
 }
 
 pub fn export_history_snapshot(
@@ -1086,10 +1133,20 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
                 crate::apps::published::install_store(&transaction)?;
                 crate::apps::artifact_open::install_store(&transaction)?;
             }
+            // Worker launches used to queue an `integration` outbox row that
+            // nothing ever delivered. Drop the ones already written.
+            144 => migration_144_drop_unread_worker_spawned_outbox(&transaction)?,
+            // The usage scan reads each source's first and last observation
+            // time on every save; without this it read every observation of
+            // the source to find them.
+            145 => transaction.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_agent_usage_observations_source_time
+                 ON agent_usage_observations(source_id, occurred_at);",
+            )?,
             // Which team rules each chat was reminded of at a turn's start,
             // so each is sent again once per chat (#1483). See
             // `taste::rule_reminders`.
-            144 => crate::taste::rule_reminders::install_store(&transaction)?,
+            146 => crate::taste::rule_reminders::install_store(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -1127,6 +1184,16 @@ fn migration_115_sessions_visibility_indexes(
              WHERE archived_at IS NULL
                AND coalesce(kind, 'direct') NOT IN ({MIGRATION_115_HIDDEN_KINDS_SQL});"
     ))?;
+    Ok(())
+}
+
+fn migration_144_drop_unread_worker_spawned_outbox(
+    transaction: &Transaction<'_>,
+) -> Result<(), BridgeError> {
+    transaction.execute(
+        "DELETE FROM durable_outbox WHERE destination='integration' AND event_type='worker.spawned'",
+        [],
+    )?;
     Ok(())
 }
 
@@ -2063,12 +2130,19 @@ fn backup_database(connection: &Connection, path: &Path) -> Result<PathBuf, Brid
     let suffix = Utc::now().format(MIGRATION_BACKUP_TIMESTAMP_FORMAT);
     let backup = path.with_file_name(format!("{file_name}.backup-{suffix}"));
     let pending = path.with_file_name(format!("{file_name}.backup-{suffix}.pending"));
-    if let Err(error) = connection.execute("VACUUM INTO ?1", params![pending.to_string_lossy()]) {
+    // `VACUUM INTO` journals its target; a copy cut short leaves that
+    // journal beside the partial file, so both go.
+    let journal = path.with_file_name(format!("{file_name}.backup-{suffix}.pending-journal"));
+    let discard = || {
         let _ = std::fs::remove_file(&pending);
+        let _ = std::fs::remove_file(&journal);
+    };
+    if let Err(error) = connection.execute("VACUUM INTO ?1", params![pending.to_string_lossy()]) {
+        discard();
         return Err(error.into());
     }
     if let Err(error) = std::fs::rename(&pending, &backup) {
-        let _ = std::fs::remove_file(&pending);
+        discard();
         return Err(error.into());
     }
     Ok(backup)
@@ -2129,7 +2203,12 @@ fn prune_migration_backups(
         let Some(suffix) = name.strip_prefix(&prefix) else {
             continue;
         };
-        if let Some(timestamp) = suffix.strip_suffix(".pending") {
+        // A backup the process was killed during leaves its staging copy and
+        // that copy's journal; both are debris once no backup is running.
+        let staging = suffix
+            .strip_suffix(".pending")
+            .or_else(|| suffix.strip_suffix(".pending-journal"));
+        if let Some(timestamp) = staging {
             if chrono::NaiveDateTime::parse_from_str(timestamp, MIGRATION_BACKUP_TIMESTAMP_FORMAT)
                 .is_ok()
             {
@@ -5689,6 +5768,98 @@ mod tests {
         assert_eq!(prune_telemetry(&telemetry, cutoff, 10).unwrap(), 0);
     }
 
+    fn telemetry_spans_for_test(count: usize, at: &str) -> Vec<TelemetrySpan> {
+        (0..count)
+            .map(|index| TelemetrySpan {
+                span_id: format!("span-{at}-{index}"),
+                trace_id: "trace".into(),
+                name: "frame".into(),
+                attributes: "x".repeat(2_000),
+                started_at: at.into(),
+                ended_at: at.into(),
+            })
+            .collect()
+    }
+
+    fn pragma_i64(db: &Connection, name: &str) -> i64 {
+        db.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_new_telemetry_database_is_incremental_vacuum() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = open_telemetry(&dir.path().join("telemetry.db")).unwrap();
+        assert_eq!(pragma_i64(&telemetry, "auto_vacuum"), 2);
+        drop(telemetry);
+        let reopened = open_telemetry(&dir.path().join("telemetry.db")).unwrap();
+        assert_eq!(pragma_i64(&reopened, "auto_vacuum"), 2, "the mode is stored in the file");
+    }
+
+    #[test]
+    fn an_old_telemetry_database_is_converted_and_keeps_its_spans() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("telemetry.db");
+        {
+            // The file as Bridge used to make it: no auto_vacuum pragma.
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE telemetry_spans (span_id TEXT PRIMARY KEY,trace_id TEXT NOT NULL,parent_span_id TEXT,name TEXT NOT NULL,attributes TEXT NOT NULL,started_at TEXT NOT NULL,ended_at TEXT);",
+            )
+            .unwrap();
+            assert_eq!(pragma_i64(&old, "auto_vacuum"), 0);
+        }
+        let telemetry = open_telemetry(&path).unwrap();
+        assert_eq!(pragma_i64(&telemetry, "auto_vacuum"), 0, "opening alone never rebuilds the file");
+        append_telemetry_batch(&telemetry, &telemetry_spans_for_test(400, "2026-01-01T00:00:00+00:00")).unwrap();
+        append_telemetry_batch(&telemetry, &telemetry_spans_for_test(50, "2026-11-01T00:00:00+00:00")).unwrap();
+        prune_telemetry(&telemetry, "2026-06-01T00:00:00+00:00", 1_000).unwrap();
+        let (freed, remaining) = telemetry_incremental_vacuum(&telemetry, 100).unwrap();
+        assert_eq!(freed, 0, "a mode 0 file cannot hand pages back");
+        assert!(remaining > 0);
+
+        assert!(convert_telemetry_to_incremental_vacuum(&telemetry).unwrap());
+        assert_eq!(pragma_i64(&telemetry, "auto_vacuum"), 2);
+        assert_eq!(pragma_i64(&telemetry, "freelist_count"), 0, "the rebuild drops the free pages");
+        let kept: i64 = telemetry.query_row("SELECT COUNT(*) FROM telemetry_spans", [], |row| row.get(0)).unwrap();
+        assert_eq!(kept, 50, "every span survives the rebuild");
+        assert!(!convert_telemetry_to_incremental_vacuum(&telemetry).unwrap(), "the rebuild runs once");
+    }
+
+    #[test]
+    fn pruning_gives_the_space_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("telemetry.db");
+        let telemetry = open_telemetry(&path).unwrap();
+        append_telemetry_batch(&telemetry, &telemetry_spans_for_test(3_000, "2026-01-01T00:00:00+00:00")).unwrap();
+        append_telemetry_batch(&telemetry, &telemetry_spans_for_test(10, "2026-11-01T00:00:00+00:00")).unwrap();
+        checkpoint_truncate(&telemetry).unwrap();
+        let full_pages = pragma_i64(&telemetry, "page_count");
+        let full_bytes = std::fs::metadata(&path).unwrap().len();
+
+        assert_eq!(prune_telemetry(&telemetry, "2026-06-01T00:00:00+00:00", 5_000).unwrap(), 3_000);
+        let free = pragma_i64(&telemetry, "freelist_count");
+        assert!(free > 1_000, "the delete leaves the pages on the free list: {free}");
+        let mut steps = 0;
+        loop {
+            let (freed, remaining) = telemetry_incremental_vacuum(&telemetry, 100).unwrap();
+            assert!(freed <= 100, "one step frees at most its page budget");
+            steps += 1;
+            if remaining == 0 {
+                break;
+            }
+            assert!(freed > 0);
+        }
+        assert!(steps > 1, "the free list is handed back in steps");
+        checkpoint_truncate(&telemetry).unwrap();
+        let pages = pragma_i64(&telemetry, "page_count");
+        let bytes = std::fs::metadata(&path).unwrap().len();
+        assert!(pages * 10 < full_pages, "{pages} pages left of {full_pages}");
+        assert!(bytes * 10 < full_bytes, "{bytes} bytes left of {full_bytes}");
+        let kept: i64 = telemetry.query_row("SELECT COUNT(*) FROM telemetry_spans", [], |row| row.get(0)).unwrap();
+        assert_eq!(kept, 10);
+    }
+
     #[test]
     fn stores_commit_without_waiting_on_fsync() {
         let dir = tempfile::tempdir().unwrap();
@@ -7338,6 +7509,34 @@ mod tests {
     }
 
     #[test]
+    fn the_migration_drops_integration_rows_and_keeps_parent_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "DELETE FROM schema_version WHERE version>=144;
+             INSERT INTO durable_outbox(id,destination,event_type,payload,idempotency_key,status,next_attempt_at,created_at) VALUES
+                 ('spawned-1','integration','worker.spawned','{}','worker-spawn:a','pending','now','now'),
+                 ('spawned-2','integration','worker.spawned','{}','worker-spawn:b','delivered','now','now'),
+                 ('result-1','parent','worker.result','{}','worker-result:a','pending','now','now'),
+                 ('other-1','integration','something.else','{}','other:a','pending','now','now');",
+        )
+        .unwrap();
+        drop(db);
+
+        let db = open(&path).unwrap();
+        let mut ids = db
+            .prepare("SELECT id FROM durable_outbox ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        ids.sort();
+        assert_eq!(ids, vec!["other-1".to_owned(), "result-1".to_owned()]);
+    }
+
+    #[test]
     fn migration_45_compacts_historical_bodies_and_keeps_old_writers_compatible() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bridge.db");
@@ -7607,6 +7806,50 @@ mod tests {
         assert_eq!(outcome.removed_files, 1);
         assert!(recoverable.exists(), "the structurally readable rollback survives");
         assert!(!truncated.exists(), "a header-only newer file cannot displace it");
+    }
+
+    #[test]
+    fn a_migration_backup_leaves_no_journal_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch("DELETE FROM schema_version WHERE version>=144;").unwrap();
+        drop(db);
+
+        drop(open(&path).unwrap());
+
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(backup_paths(dir.path()).len(), 1, "the upgrade took its backup: {names:?}");
+        assert!(
+            names.iter().all(|name| !name.ends_with("-journal") || name == "bridge.db-journal"),
+            "nothing of the backup's is left beside it: {names:?}"
+        );
+    }
+
+    #[test]
+    fn the_backup_prune_removes_stray_journals_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        drop(open(&path).unwrap());
+        let stray = dir.path().join("bridge.db.backup-20260101T000000000000000Z.pending-journal");
+        let malformed = dir.path().join("bridge.db.backup-not-a-timestamp.pending-journal");
+        let other_database = dir.path().join("other.db.backup-20260101T000000000000000Z.pending-journal");
+        let live_journal = dir.path().join("bridge.db-journal");
+        for file in [&stray, &malformed, &other_database, &live_journal] {
+            std::fs::write(file, [0_u8; 1024]).unwrap();
+        }
+
+        let outcome = prune_migration_backups(&path, None).unwrap();
+
+        assert_eq!(outcome.removed_files, 1);
+        assert!(!stray.exists(), "a journal a backup left behind is reclaimed");
+        assert!(malformed.exists(), "only exact Bridge backup names are reclaimed");
+        assert!(other_database.exists());
+        assert!(live_journal.exists(), "the live database's own journal is never touched");
     }
 
     #[test]

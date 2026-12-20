@@ -4,7 +4,7 @@ import { parsePolicy } from "../../src/directory";
 import { linkCounts } from "../../src/page-access";
 import { publicPolicy } from "../../src/policy";
 import type { PagesEnv } from "./env";
-import { cardText, fallbackImage, renderShell, viewerTemplate } from "./html";
+import { cardText, fallbackImage, ogImage, renderShell, viewerTemplate } from "./html";
 import { ASSET_CSP, DATA_CSP, EMBED_CSP, PUBLIC_CACHE, SECURITY_HEADERS, publicNotFound, sandboxOrigin, viewerCsp } from "./http";
 
 /**
@@ -89,7 +89,8 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
     // No interactive blocks in an embed: the sandbox relay may be framed by
     // this host only, and CSP checks every ancestor, so they show their notice.
     const sandbox = embed ? null : sandboxOrigin(env.SANDBOX_ORIGIN);
-    const base = cacheHeaders(artifact, `${embed ? "e" : "p"}-${version}-${template.build}`);
+    // The card names the preview image, so a new image is a new ETag too.
+    const base = cacheHeaders(artifact, `${embed ? "e" : "p"}-${version}-${template.build}-${artifact.og_image_hash?.slice(0, 16) ?? "og0"}`);
     const headers: Record<string, string> = { ...base, "content-type": "text/html; charset=utf-8", "content-security-policy": viewerCsp(sandbox, embed ? EMBED_CSP : undefined) };
     if (embed) {
       delete headers["x-frame-options"];
@@ -100,7 +101,7 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
     const origin = env.PAGES_ORIGIN ?? url.origin;
     const html = renderShell(template.html, {
       title: cardText(artifact.published_title, 200) || "Untitled",
-      card: { title: cardText(artifact.published_title, 120) || "Untitled", description: cardText(artifact.published_summary, 200), image: fallbackImage(origin) },
+      card: { title: cardText(artifact.published_title, 120) || "Untitled", description: cardText(artifact.published_summary, 200), image: artifact.og_image_hash ? ogImage(origin, token, artifact.og_image_hash) : fallbackImage(origin) },
       boot: { mode: "public", title: artifact.published_title, currentVersion: version, sandboxOrigin: sandbox, ...(embed ? { embed: true } : {}) },
     });
     return new Response(request.method === "HEAD" ? null : html, { headers });
@@ -134,6 +135,23 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
     const same = notModified(request, headers);
     if (same) return same;
     const object = await env.PAGES_BUCKET.get(`artifacts/${artifact.id}/versions/${version}.json`);
+    if (!object) return publicNotFound();
+    return new Response(request.method === "HEAD" ? null : object.body, { headers });
+  }
+  if (kind === "og" && file !== undefined) {
+    // The link card's image (A10): only the one the row names, readable by
+    // the unfurl proxies of Slack, X and iMessage on any origin.
+    if (artifact.og_image_hash === null || file !== `${artifact.og_image_hash}.png`) return publicNotFound();
+    const headers = {
+      ...cacheHeaders(artifact, `og-${artifact.og_image_hash}`),
+      "content-type": "image/png",
+      "content-security-policy": ASSET_CSP,
+      "cross-origin-resource-policy": "cross-origin",
+      "referrer-policy": "no-referrer",
+    };
+    const same = notModified(request, headers);
+    if (same) return same;
+    const object = await env.PAGES_BUCKET.get(`artifacts/${artifact.id}/og/${artifact.og_image_hash}.png`);
     if (!object) return publicNotFound();
     return new Response(request.method === "HEAD" ? null : object.body, { headers });
   }

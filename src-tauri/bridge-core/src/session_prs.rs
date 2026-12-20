@@ -12,8 +12,10 @@ use chrono::Utc;
 use regex::Regex;
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::Duration;
 
 use crate::agent::NormalizedEvent;
 use crate::events::CoreEvent;
@@ -660,6 +662,67 @@ fn stale_view(row: &SessionPullRequestRow, error: &str) -> SessionPrView {
 
 // --- the live-turn hook --------------------------------------------------------
 
+struct PendingDetections {
+    counts: Mutex<HashMap<String, usize>>,
+    changed: Condvar,
+}
+
+static PENDING_DETECTIONS: LazyLock<PendingDetections> = LazyLock::new(|| PendingDetections {
+    counts: Mutex::new(HashMap::new()),
+    changed: Condvar::new(),
+});
+
+struct PendingDetectionGuard {
+    session_id: String,
+}
+
+impl PendingDetectionGuard {
+    fn enter(session_id: &str) -> Self {
+        let mut counts = PENDING_DETECTIONS
+            .counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *counts.entry(session_id.to_owned()).or_insert(0) += 1;
+        Self {
+            session_id: session_id.to_owned(),
+        }
+    }
+}
+
+impl Drop for PendingDetectionGuard {
+    fn drop(&mut self) {
+        let mut counts = PENDING_DETECTIONS
+            .counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = counts.get_mut(&self.session_id) {
+            if *count <= 1 {
+                counts.remove(&self.session_id);
+            } else {
+                *count -= 1;
+            }
+        }
+        PENDING_DETECTIONS.changed.notify_all();
+    }
+}
+
+/// Wait until any in-flight pull-request detection threads for `session_id`
+/// finish attaching, up to `timeout`. Returns `true` if all in-flight
+/// detections drained (or none were running), and `false` on timeout.
+pub fn wait_for_pending_detection(session_id: &str, timeout: Duration) -> bool {
+    let counts = PENDING_DETECTIONS
+        .counts
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_guard, result) = PENDING_DETECTIONS
+        .changed
+        .wait_timeout_while(counts, timeout, |c| {
+            c.get(session_id).is_some_and(|n| *n > 0)
+        })
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    !result.timed_out()
+}
+
 /// Called for every completed command tool event. Extraction is cheap and
 /// synchronous; the GitHub verification is detached so a slow or offline `gh`
 /// never stalls the turn loop (which holds the database mutex).
@@ -671,7 +734,9 @@ pub fn detect_pull_request_creation(
     let Some(candidate) = creation_candidate(event) else { return };
     let core = Arc::clone(core);
     let session_id = session_id.to_owned();
+    let guard = PendingDetectionGuard::enter(&session_id);
     std::thread::spawn(move || {
+        let _guard = guard;
         // A rejection here is silent by design: detection is a heuristic
         // sitting on untrusted output, and the explicit Attach PR action is
         // the user's path when capture misses.
@@ -1159,5 +1224,56 @@ esac
         assert_eq!(stale.state, PullRequestState::Merged, "a merged PR stays merged through an outage");
         assert_eq!(stale.checks.passed, 2, "last known checks survive, labelled stale");
         assert_eq!(stale.fetched_at.as_deref(), Some("earlier"));
+    }
+
+    #[test]
+    fn pending_detection_wait_returns_immediately_wakes_on_drop_and_handles_multiple_guards() {
+        let session = format!("pending-detect-{}", uuid::Uuid::new_v4());
+        // No guard held: returns immediately with true.
+        let started = std::time::Instant::now();
+        assert!(wait_for_pending_detection(&session, Duration::from_secs(2)));
+        assert!(started.elapsed() < Duration::from_millis(200));
+
+        // Single guard: waiter wakes promptly when dropped.
+        let guard = PendingDetectionGuard::enter(&session);
+        let session_for_waiter = session.clone();
+        let waiter = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let drained = wait_for_pending_detection(&session_for_waiter, Duration::from_secs(2));
+            (drained, started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        drop(guard);
+        let (drained, elapsed) = waiter.join().unwrap();
+        assert!(drained);
+        assert!(elapsed < Duration::from_millis(500), "wait took {elapsed:?}");
+
+        // Guard held past timeout: returns false around timeout.
+        let _stuck = PendingDetectionGuard::enter(&session);
+        let started = std::time::Instant::now();
+        assert!(!wait_for_pending_detection(&session, Duration::from_millis(40)));
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        drop(_stuck);
+
+        // Two guards on the same session: waiter does not return until both drop.
+        let first = PendingDetectionGuard::enter(&session);
+        let second = PendingDetectionGuard::enter(&session);
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished_for_waiter = Arc::clone(&finished);
+        let session_for_waiter = session.clone();
+        let waiter = std::thread::spawn(move || {
+            let drained = wait_for_pending_detection(&session_for_waiter, Duration::from_secs(2));
+            finished_for_waiter.store(true, std::sync::atomic::Ordering::SeqCst);
+            drained
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        drop(first);
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(
+            !finished.load(std::sync::atomic::Ordering::SeqCst),
+            "waiter must remain blocked while second guard is held"
+        );
+        drop(second);
+        assert!(waiter.join().unwrap());
     }
 }

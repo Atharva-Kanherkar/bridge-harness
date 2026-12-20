@@ -25,7 +25,7 @@ use rusqlite::{params, Connection, Transaction};
 use super::chat_rules;
 use crate::BridgeError;
 
-/// Migration 144: which team rules each chat was reminded of.
+/// Migration 146: which team rules each chat was reminded of.
 pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS team_rule_reminders (

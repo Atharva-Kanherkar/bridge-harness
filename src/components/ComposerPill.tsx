@@ -1,8 +1,9 @@
 import type { ClipboardEvent, KeyboardEvent, MutableRefObject, ReactNode } from "react";
-import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
+import { useLatest } from "../useLatest";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ComposerField, ComposerFrame, type ComposerLayout } from "@/components/ui/composer";
@@ -25,6 +26,25 @@ import { shellCommand } from "@/transcript/shellRun";
 export function ComposerHarnessLabel({ harness }: { harness: string }) {
   const label = harnessLabel(harness);
   return <span data-composer-harness-label="" className="inline-flex h-control min-w-0 max-w-full items-center overflow-hidden rounded-control px-1.5 text-ui text-foreground/75"><span className="truncate">{label}</span></span>;
+}
+
+export type ComposerCaretRequest = { text: string; caret: number; nonce: number };
+
+export function useCaretRequest(): readonly [
+  ComposerCaretRequest | undefined,
+  (text: string, caret: number) => void,
+  () => void,
+] {
+  const [request, setRequest] = useState<ComposerCaretRequest | undefined>(undefined);
+  const nonceRef = useRef(0);
+  const requestCaret = useCallback((text: string, caret: number) => {
+    nonceRef.current += 1;
+    setRequest({ text, caret, nonce: nonceRef.current });
+  }, []);
+  const clearCaret = useCallback(() => {
+    setRequest(undefined);
+  }, []);
+  return [request, requestCaret, clearCaret] as const;
 }
 
 export type ComposerPillProps = {
@@ -88,6 +108,11 @@ export type ComposerPillProps = {
   /// own — opening the file picker is useless if the user then has to click
   /// into the box to filter it.
   inputRef?: MutableRefObject<HTMLTextAreaElement | null>;
+  /// Programmatic caret placement to apply once the composer commits `text`.
+  caretRequest?: ComposerCaretRequest;
+  /// Called once `caretRequest` has been applied so the owner clears it and
+  /// remounts do not replay a stale focus/selection command.
+  onCaretRequestApplied?: () => void;
   /// Optional control immediately after the attachment button.
   leading?: ReactNode;
   trailing?: ReactNode;
@@ -180,6 +205,8 @@ export function ComposerPill(props: ComposerPillProps) {
   agentsWorking = false,
   stopping = false,
   inputRef,
+  caretRequest,
+  onCaretRequestApplied,
   leading,
   trailing,
   modelControl,
@@ -228,6 +255,18 @@ export function ComposerPill(props: ComposerPillProps) {
   };
   const reportedSelection = useRef<[number, number]>();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const onCaretRequestAppliedLatest = useLatest(onCaretRequestApplied);
+  const appliedCaretNonceRef = useRef(0);
+  useLayoutEffect(() => {
+    if (!caretRequest || caretRequest.nonce === appliedCaretNonceRef.current) return;
+    if (draft !== caretRequest.text) return;
+    const node = textareaRef.current;
+    if (!node || node.value !== caretRequest.text) return;
+    appliedCaretNonceRef.current = caretRequest.nonce;
+    node.focus();
+    node.setSelectionRange(caretRequest.caret, caretRequest.caret);
+    onCaretRequestAppliedLatest.current?.();
+  }, [caretRequest, draft, onCaretRequestAppliedLatest]);
   // Ghost text only makes sense continuing from where typing left off. Selection
   // changes do not re-render on their own, so a click into the middle of the
   // draft would leave the overlay painted; `caretEpoch` exists only to force a

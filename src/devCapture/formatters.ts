@@ -1,4 +1,9 @@
 import type { DevCaptureRecord, DevCaptureSessionSummary } from "./types";
+import { formatVideoDuration } from "./videoCompose";
+
+export function isVideoCapture(record: Pick<DevCaptureRecord, "kind" | "hasVideo">): boolean {
+  return record.kind === "video" || !!record.hasVideo;
+}
 
 export interface WorkspaceLike {
   id: string;
@@ -127,9 +132,18 @@ function formatContextLines(record: DevCaptureRecord): string[] {
     }
   }
 
-  lines.push(
-    `- **Selected region:** \`x:${Math.round(region.x)}, y:${Math.round(region.y)}, w:${Math.round(region.width)}, h:${Math.round(region.height)}\` (viewport ${Math.round(region.viewportWidth)}×${Math.round(region.viewportHeight)})`,
-  );
+  if (isVideoCapture(record)) {
+    const duration = formatVideoDuration(record.videoDurationSec);
+    const videoBits = [`Screen recording (${duration})`];
+    if (record.videoPath) {
+      videoBits.push(`\`${record.videoPath}\``);
+    }
+    lines.push(`- **Recording:** ${videoBits.join(" · ")}`);
+  } else {
+    lines.push(
+      `- **Selected region:** \`x:${Math.round(region.x)}, y:${Math.round(region.y)}, w:${Math.round(region.width)}, h:${Math.round(region.height)}\` (viewport ${Math.round(region.viewportWidth)}×${Math.round(region.viewportHeight)})`,
+    );
+  }
 
   if (appState.workspaceName || appState.harness) {
     const runtime = [
@@ -151,12 +165,21 @@ function formatContextLines(record: DevCaptureRecord): string[] {
 
 /**
  * Formats an opening discussion message for a Bridge chat so the agent
- * investigates the screenshot and discusses root cause before editing or filing.
+ * investigates the screenshot or recording and discusses root cause before editing or filing.
  */
 export function buildDiscussPrompt(record: DevCaptureRecord): string {
-  const note = record.note.trim() || "(No note written — inspect the highlighted region in the screenshot.)";
+  const video = isVideoCapture(record);
+  const note = record.note.trim()
+    || (video
+      ? "(No note written — inspect the attached recording storyboard and video file.)"
+      : "(No note written — inspect the highlighted region in the screenshot.)");
+  const intro = video
+    ? record.hasAnnotated
+      ? "I recorded a UI/UX issue while using Bridge. Please inspect the attached timestamped storyboard frames (and the full local video file listed below if you need specific frames), investigate the relevant code, and let's discuss the root cause and best fix before making any edits or opening a GitHub issue."
+      : "I recorded a UI/UX issue while using Bridge. Please inspect the recorded video file listed below and context, investigate the relevant code, and let's discuss the root cause and best fix before making any edits or opening a GitHub issue."
+    : "I captured a UI/UX issue while using Bridge. Please inspect the attached screenshot(s) and context below, investigate the relevant code, and let's discuss the root cause and best fix before making any edits or opening a GitHub issue.";
   return [
-    "I captured a UI/UX issue while using Bridge. Please inspect the attached screenshot(s) and context below, investigate the relevant code, and let's discuss the root cause and best fix before making any edits or opening a GitHub issue.",
+    intro,
     "",
     `**Note:** ${note}`,
     "",
@@ -172,22 +195,29 @@ export function buildGithubIssueDraft(record: DevCaptureRecord, parentIssue?: st
   title: string;
   body: string;
 } {
+  const video = isVideoCapture(record);
   const note = record.note.trim() || "Visual or interaction issue captured from Bridge dev mode.";
   const title = deriveShortTitle(note);
   const { appState, element } = record;
   const parentRef = parentIssue?.trim().replace(/^#/, "");
 
+  const captureSummary = video
+    ? `Recorded (${formatVideoDuration(record.videoDurationSec)}) on the \`${appState.view}\` screen (\`${appState.selectionSummary}\`) in ${appState.theme} mode at ${appState.windowWidth}×${appState.windowHeight}${appState.gitSha ? ` on commit \`${appState.gitSha}\`` : ""}.`
+    : `Observed on the \`${appState.view}\` screen (\`${appState.selectionSummary}\`) in ${appState.theme} mode at ${appState.windowWidth}×${appState.windowHeight}${appState.gitSha ? ` on commit \`${appState.gitSha}\`` : ""}.`;
+
   const humanSummary = [
     note,
     "",
-    `Observed on the \`${appState.view}\` screen (\`${appState.selectionSummary}\`) in ${appState.theme} mode at ${appState.windowWidth}×${appState.windowHeight}${appState.gitSha ? ` on commit \`${appState.gitSha}\`` : ""}.`,
+    captureSummary,
   ].join("\n");
 
   const agentLines = [
     ...formatContextLines(record),
     element?.sourceLocation
       ? `- **Starting point:** Inspect \`${element.sourceLocation}\` and the surrounding component state.`
-      : "- **Starting point:** Inspect the component matching the selector and screen state above.",
+      : video
+        ? "- **Starting point:** Inspect the UI flow shown in the attached recording and screen state above."
+        : "- **Starting point:** Inspect the component matching the selector and screen state above.",
     parentRef ? `- **Parent tracker:** #${parentRef}` : null,
     "- **Expected outcome:** Confirm root cause from first principles, add regression coverage, and verify in both dark and light modes.",
   ].filter(Boolean);

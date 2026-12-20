@@ -5,8 +5,25 @@ import { authRoute } from "./auth";
 import { apiRoute, inviteRoute, markerResponse, privateRoute } from "./private";
 import { publicRoute } from "./public";
 import { validTag, type PurgeResult } from "./purge-queue";
+import { HttpError } from "../../src/http";
+import { ipKey, RATE_LIMITS, type RateLimitName } from "../../src/rate-limit";
 
 export { PurgeQueue } from "./purge-queue";
+
+/** `429 rate_limited`, never cached. */
+function tooMany(name: RateLimitName): Response {
+  const seconds = RATE_LIMITS[name].period;
+  return new Response(JSON.stringify({ error: "rate_limited", retry_after_s: seconds }), {
+    status: 429,
+    headers: { ...SECURITY_HEADERS, "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "retry-after": String(seconds), "content-security-policy": DATA_CSP },
+  });
+}
+
+/** Whether this address is past the edge limit `name` (A12). Only runs when the cache missed. */
+async function over(binding: RateLimit | undefined, request: Request): Promise<boolean> {
+  if (!binding) return false;
+  return !(await binding.limit({ key: ipKey(request) })).success;
+}
 
 function notFound(): Response {
   return new Response("Not found", { status: 404, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", "content-security-policy": DATA_CSP } });
@@ -42,8 +59,12 @@ export class PublicPages extends WorkerEntrypoint<PagesEnv> {
     try {
       response = await this.route(request, url, parts);
     } catch (error) {
-      console.log(JSON.stringify({ event: "error", route: routeName(parts), error: error instanceof Error ? error.name : typeof error }));
-      response = new Response("Something went wrong", { status: 500, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", "content-security-policy": DATA_CSP } });
+      if (error instanceof HttpError && error.code === "rate_limited") {
+        response = tooMany("RL_TOKEN_MINT");
+      } else {
+        console.log(JSON.stringify({ event: "error", route: routeName(parts), error: error instanceof Error ? error.name : typeof error }));
+        response = new Response("Something went wrong", { status: 500, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", "content-security-policy": DATA_CSP } });
+      }
     }
     logRequest({ method: request.method, route: routeName(parts), status: response.status, ms: Date.now() - started });
     return response;
@@ -56,7 +77,12 @@ export class PublicPages extends WorkerEntrypoint<PagesEnv> {
       const internal = (this.ctx as unknown as { props?: { internal?: boolean } }).props?.internal === true;
       return internal && request.method === "GET" ? markerResponse(this.env, parts.slice(1)) : notFound();
     }
-    if (head === "auth") return authRoute(request, this.env, url, parts[1]);
+    if (head === "auth") {
+      // Only sign-in reaches WorkOS; signing out is never refused.
+      const signIn = parts[1] === "start" || parts[1] === "callback";
+      if (signIn && (await over(this.env.RL_AUTH, request))) return tooMany("RL_AUTH");
+      return authRoute(request, this.env, url, parts[1]);
+    }
     if (head === "api") return apiRoute(request, this.env, url, parts.slice(1));
     // An invite is accepted by POST only, so it takes its own methods.
     if (head === "i") return parts.length === 2 ? inviteRoute(request, this.env, url, parts[1]) : notFound();
@@ -64,7 +90,12 @@ export class PublicPages extends WorkerEntrypoint<PagesEnv> {
       return new Response("Method not allowed", { status: 405, headers: { ...SECURITY_HEADERS, allow: "GET, HEAD", "cache-control": "no-store" } });
     }
     if (url.pathname === "/health") return new Response("ok", { headers: { "cache-control": "no-store", ...SECURITY_HEADERS } });
-    if (head === "p") return publicRoute(request, this.env, url, parts.slice(1));
+    if (head === "p") {
+      // A cached public page never reaches this line, so this only meters
+      // misses: token sprays and 404 probes, not readers of a popular page.
+      if (await over(this.env.RL_PUBLIC_MISS, request)) return tooMany("RL_PUBLIC_MISS");
+      return publicRoute(request, this.env, url, parts.slice(1));
+    }
     if (head === "a") return privateRoute(request, this.env, url, parts.slice(1));
     return notFound();
   }

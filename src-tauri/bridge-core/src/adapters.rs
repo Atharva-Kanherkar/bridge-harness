@@ -251,16 +251,6 @@ pub trait AdapterRuntime: Send {
             self.send_turn_with_images(text, context, images)
         }
     }
-    fn supports_voice_dictation(&self) -> bool { false }
-    fn voice_start(&self) -> Result<(), BridgeError> {
-        Err(BridgeError::Invalid("This provider does not support voice dictation".into()))
-    }
-    fn voice_append(&self, _data: &str, _sample_rate: u32, _channels: u16, _samples_per_channel: u32) -> Result<(), BridgeError> {
-        Err(BridgeError::Invalid("This provider does not support voice dictation".into()))
-    }
-    fn voice_stop(&self) -> Result<(), BridgeError> {
-        Err(BridgeError::Invalid("This provider does not support voice dictation".into()))
-    }
     fn interrupt(&self) -> Result<(), BridgeError>;
     fn stop_subagent(&self, _provider_id: &str, _turn_id: Option<&str>) -> Result<(), BridgeError> {
         Err(BridgeError::Invalid("This harness does not support subagent Stop".into()))

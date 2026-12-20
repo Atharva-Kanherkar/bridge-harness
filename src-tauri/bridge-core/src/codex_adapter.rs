@@ -47,7 +47,6 @@ pub struct CodexRuntime {
     turn_steer_id: AtomicI64,
     sandbox_policy: Option<Value>,
     context_inventory: Mutex<Vec<AdapterContextInventory>>,
-    realtime_voice: bool,
     /// The chat's speed (`StartRequest::speed`), re-stated on every turn.
     service_tier: Option<String>,
     stopped: bool,
@@ -464,7 +463,6 @@ fn launch(
     let thread_request = json!({"method":method,"id":2,"params":params});
     let Opened { spawned, response, startup_messages, skills_dropped } =
         open_thread(spawn, tools, cwd, &thread_request, on_progress, CONFIG_READ_WAIT)?;
-    let realtime_voice = supports_realtime_voice();
     let Spawned { child, writer, reader, stderr_tail, .. } = spawned;
     let thread_id = response
         .pointer("/result/thread/id")
@@ -490,7 +488,6 @@ fn launch(
             turn_steer_id: AtomicI64::new(TURN_STEER_REQUEST_ID_BASE),
             sandbox_policy,
             context_inventory: Mutex::new(codex_context_inventory(lifecycle_phase)?),
-            realtime_voice,
             service_tier: speed.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned),
             stopped: false,
             stderr_tail,
@@ -710,7 +707,6 @@ pub fn start_lookup(request: StartRequest<'_>, scope: &[String], wait: std::time
             turn_steer_id: AtomicI64::new(TURN_STEER_REQUEST_ID_BASE),
             sandbox_policy: None,
             context_inventory: Mutex::new(codex_context_inventory(ContextLifecyclePhase::Start)?),
-            realtime_voice: false,
             service_tier: None,
             stopped: false,
             stderr_tail,
@@ -1065,47 +1061,6 @@ fn schema_supports_resume(schema: &str) -> bool {
     schema.contains("thread/resume") && schema.contains("ThreadResumeParams")
 }
 
-fn schema_supports_realtime_voice(schema: &str) -> bool {
-    ["thread/realtime/start", "thread/realtime/appendAudio", "thread/realtime/stop", "ThreadRealtimeStartParams", "ThreadRealtimeAppendAudioParams"]
-        .into_iter().all(|needle| schema.contains(needle))
-}
-
-fn realtime_start_params(thread_id: &str) -> Value {
-    json!({
-        "threadId": thread_id,
-        "outputModality": "text",
-        "clientManagedHandoffs": true,
-        "includeStartupContext": false,
-    })
-}
-
-fn realtime_append_audio_params(
-    thread_id: &str,
-    data: &str,
-    sample_rate: u32,
-    channels: u16,
-    samples_per_channel: u32,
-) -> Value {
-    json!({
-        "threadId": thread_id,
-        "audio": {
-            "data": data,
-            "sampleRate": sample_rate,
-            "numChannels": channels,
-            "samplesPerChannel": samples_per_channel,
-        },
-    })
-}
-
-fn realtime_stop_params(thread_id: &str) -> Value {
-    json!({"threadId": thread_id})
-}
-
-pub fn supports_realtime_voice() -> bool {
-    static SUPPORTS: OnceLock<bool> = OnceLock::new();
-    *SUPPORTS.get_or_init(|| schema_declares(schema_supports_realtime_voice))
-}
-
 impl CodexRuntime {
     fn terminate(&mut self) {
         if self.stopped {
@@ -1157,24 +1112,6 @@ impl CodexRuntime {
             &self.writer,
             &json!({"method":method,"id":id,"params":params}),
         )
-    }
-    fn start_voice_dictation(&self) -> Result<(), BridgeError> {
-        self.request("thread/realtime/start", realtime_start_params(&self.thread_id))
-    }
-    fn append_voice_audio(&self, data: &str, sample_rate: u32, channels: u16, samples_per_channel: u32) -> Result<(), BridgeError> {
-        self.request(
-            "thread/realtime/appendAudio",
-            realtime_append_audio_params(
-                &self.thread_id,
-                data,
-                sample_rate,
-                channels,
-                samples_per_channel,
-            ),
-        )
-    }
-    fn stop_voice_dictation(&self) -> Result<(), BridgeError> {
-        self.request("thread/realtime/stop", realtime_stop_params(&self.thread_id))
     }
 }
 
@@ -1303,10 +1240,6 @@ impl AdapterRuntime for CodexRuntime {
     fn send_turn_with_images(&self, text: &str, context: TurnContext<'_>, images: &[bridge_protocol::messages::TurnImage]) -> Result<(), BridgeError> {
         self.start_turn_with_images(text, context, images)
     }
-    fn supports_voice_dictation(&self) -> bool { self.realtime_voice }
-    fn voice_start(&self) -> Result<(), BridgeError> { self.start_voice_dictation() }
-    fn voice_append(&self, data: &str, sample_rate: u32, channels: u16, samples_per_channel: u32) -> Result<(), BridgeError> { self.append_voice_audio(data, sample_rate, channels, samples_per_channel) }
-    fn voice_stop(&self) -> Result<(), BridgeError> { self.stop_voice_dictation() }
     fn interrupt(&self) -> Result<(), BridgeError> {
         CodexRuntime::interrupt(self)
     }
@@ -1736,7 +1669,7 @@ mod tests {
             turn_start_id: AtomicI64::new(TURN_START_REQUEST_ID_BASE),
             turn_steer_id: AtomicI64::new(TURN_STEER_REQUEST_ID_BASE),
             sandbox_policy: None, context_inventory: Mutex::new(vec![]),
-            stopped: false, stderr_tail: Default::default(), realtime_voice: false, service_tier: None,
+            stopped: false, stderr_tail: Default::default(), service_tier: None,
         };
         assert!(runtime.supports_active_turn_steering());
         let images = [bridge_protocol::messages::TurnImage { media_type: "image/png".into(), base64_data: "cG5n".into() }];
@@ -1949,39 +1882,6 @@ mod tests {
         assert!(!is_supported_version("codex-cli 0.153.4-beta.1"));
         assert!(!is_supported_version("codex-cli 0.155.0-"));
         assert!(!is_supported_version("codex-cli 0.155.0+"));
-    }
-
-    #[test]
-    fn realtime_voice_requires_the_complete_experimental_surface() {
-        let complete = "thread/realtime/start thread/realtime/appendAudio thread/realtime/stop ThreadRealtimeStartParams ThreadRealtimeAppendAudioParams";
-        assert!(schema_supports_realtime_voice(complete));
-        assert!(!schema_supports_realtime_voice("thread/realtime/start thread/realtime/appendAudio ThreadRealtimeStartParams ThreadRealtimeAppendAudioParams"));
-    }
-
-    #[test]
-    fn realtime_voice_requests_match_the_generated_codex_schema() {
-        assert_eq!(
-            realtime_start_params("thread-1"),
-            json!({
-                "threadId": "thread-1",
-                "outputModality": "text",
-                "clientManagedHandoffs": true,
-                "includeStartupContext": false,
-            })
-        );
-        assert_eq!(
-            realtime_append_audio_params("thread-1", "AAE=", 16_000, 1, 2),
-            json!({
-                "threadId": "thread-1",
-                "audio": {
-                    "data": "AAE=",
-                    "sampleRate": 16_000,
-                    "numChannels": 1,
-                    "samplesPerChannel": 2,
-                },
-            })
-        );
-        assert_eq!(realtime_stop_params("thread-1"), json!({"threadId":"thread-1"}));
     }
 
     #[test]
@@ -2928,7 +2828,7 @@ done"#;
             turn_start_id: AtomicI64::new(TURN_START_REQUEST_ID_BASE),
             turn_steer_id: AtomicI64::new(TURN_STEER_REQUEST_ID_BASE),
             sandbox_policy: None, context_inventory: Mutex::new(vec![]),
-            stopped: false, stderr_tail: Default::default(), realtime_voice: false, service_tier: None,
+            stopped: false, stderr_tail: Default::default(), service_tier: None,
         };
         let mut next = || {
             let mut line = String::new();

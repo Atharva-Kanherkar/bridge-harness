@@ -1931,6 +1931,97 @@ MD, HTML and PDF; screenshots of the menu (dark, light) and the opened files.
    the export rejects with that message after the deadline, and nothing
    stays mounted.
 
+### A10 part 3 plan (locked before code)
+
+Part 3 is the optional preview image for public links.
+
+- **The card is drawn, not screenshotted.** The issue asked for the page's
+  first viewport. WKWebView taints a canvas that draws HTML through an SVG
+  `foreignObject`, so a DOM screenshot cannot become a PNG in Bridge without a
+  native snapshot. A link card is also read at thumbnail size, where a page's
+  body text is unreadable. Bridge draws the card with Canvas 2D instead:
+  1200x630, the page's published title and summary in the reading face, the
+  Bridge mark, light paper background. It uses the same title and summary the
+  card text already shows, so it reveals nothing new.
+- **Cloud.** `PUT /v1/artifacts/:id/og/:sha256` (registered device, sharing
+  authority as for `link:reset`): the public link must be on (409
+  `public_link_off`), the body is a PNG (magic bytes), at most 500 KB, and
+  hashes to `:sha256`. It is stored at `artifacts/<id>/og/<sha256>.png`,
+  `artifacts.og_image_hash` is set, the replaced image goes to `r2_gc_queue`
+  (kind `og`), and the artifact's purge tags are queued. The same hash again is
+  a no-op 200. Deleting the artifact queues its image too. Takedown blocks the
+  upload (403).
+- **Pages.** `GET /p/:token/og/:sha256.png` resolves the token like `/p`, then
+  answers the image only when `:sha256` is the row's `og_image_hash`
+  (otherwise the uniform 404), with `image/png`, `s-maxage=30`, the same cache
+  tags, `Cross-Origin-Resource-Policy: cross-origin`, `nosniff` and
+  `no-referrer`. A `/p/<token>` card points `og:image` at it when set, and at
+  `og-default.png` otherwise. `/a/` cards never change.
+- **Bridge.** `artifacts/put_artifact_og_image { artifactId, png }` (protocol
+  1.123, base64 PNG) uploads it. The share dialog and the publish panel call it
+  after a publish while the public link is on, and right after the link is
+  turned on. It is best effort: a failure is logged and never shown as a
+  publish error, and nothing waits on it. A headless or agent publish never
+  draws a card, so those links keep the fallback.
+
+### A10 part 3 test plan (locked before code)
+
+- `cloud/test/artifact-og.test.ts`: upload refused while the link is off,
+  for a non-PNG, over 500 KB, on a hash mismatch, under takedown, and for an
+  editor without sharing authority; accepted otherwise with `og_image_hash`
+  set; replacing queues the old key; the same hash is a no-op; delete queues it.
+- `cloud/pages/test/meta-embed.test.ts`: `og:image` names
+  `/p/<token>/og/<hash>.png` when set; the route serves the PNG with the
+  headers above; a wrong hash, an old token and an unpublished artifact give
+  404; `/a/` still shows the generic card.
+- Rust: `put_og_image` sends the bytes to the path and maps 409 to the link
+  message; the protocol gates as in part 2.
+- Frontend: `drawLinkCard` returns a 1200x630 PNG; the share dialog uploads
+  after turning the link on and swallows a failure.
+- Staging: publish, turn the link on, the `/p` card names the image, the
+  image route serves it with CORP, and a link reset still serves it under the
+  new token.
+
+### A10 part 3 review amendments (PR #1623 review, locked before the fixes)
+
+1. **Org policy gates the upload like a link reset.** The upload requires
+   artifacts on and `public_link` among the organization's audiences, and
+   counts as widening, so a takedown or policy change that lands during the
+   upload aborts its commit. Test: 403 when the policy turns artifacts off,
+   403 when `public_link` leaves the audiences, `og_image_hash` unchanged.
+2. **No preview image is ever orphaned.** The replaced image is read and
+   queued in SQL inside the commit, never from the row read before the
+   upload, so two racing uploads queue each other's losers. A commit that
+   fails queues the bytes it just wrote, unless a live row already points at
+   them. Every write that changes or retires an image (upload, publish,
+   delete) ends by unqueuing the live image, so a live key is never queued.
+   Test: two uploads committed against the same stale row leave every
+   non-live key queued; an upload whose commit fails queues its key; a
+   failed upload of the live image does not queue it.
+3. **A changed title or summary retires the old card.** Publishing or
+   restoring a version whose title or summary differs clears
+   `og_image_hash` and queues the old image, so the link falls back to the
+   default card until the owner's Bridge draws the new one. The publish
+   panel draws it after any publish (not only `published`), after a
+   restore, and whenever the artifact refreshes. Test (cloud): an auto
+   publish with a new title clears the hash and queues the image; one with
+   the same title keeps it. Test (frontend): restore uploads the restored
+   card.
+4. **The card never overflows.** A word wider than the line breaks by code
+   points, and the ellipsis trims by code points. Test: a 200-character
+   title with no spaces gives lines all within the width; an emoji at the
+   cut is never split.
+5. **Delete queues the live image.** The delete reads the image to queue in
+   SQL inside its batch. Test: an image set after the row was read is
+   queued by the delete.
+6. **Uploads skip takedown and never race.** No upload under takedown; a
+   failure clears the dedupe entry only if it is still its own; an upload
+   superseded by a newer card for the same artifact is dropped before it is
+   sent. Test: takedown sends nothing; a stale failure keeps the newer
+   entry; two quick refreshes send only the newer card.
+7. **The mock forgets its images.** `resetArtifactsMock` clears
+   `mockOgImages`.
+
 ## A11: admin console and compliance (#1467)
 
 - An org admin lists (filters, keyset pages), unpublishes, takes down with a
@@ -1969,6 +2060,155 @@ MD, HTML and PDF; screenshots of the menu (dark, light) and the opened files.
 - A private view with a valid ticket stays under 2 ms CPU p95 on staging.
 - Billing alerts at 50% and 80%; the Durable Object spending caveat is in
   `docs/artifacts.md`.
+
+### A12 ships in four parts
+
+1. Atomic storage quotas (this part).
+2. Rate limit bindings and the per-artifact publish cap.
+3. Abuse reports: the Report button, Turnstile, operator triage.
+4. Hibernation guard test, cost report, staging load script, docs.
+
+### A12 part 1 plan (locked before code)
+
+- **`cloud/src/quotas.ts`.** Defaults: personal owner 200 artifacts and
+  512 MiB; team or org owner 2,000 artifacts and 5 GiB; 50 pending uploads per
+  owner. `owner_quotas` columns override per owner; a null column falls back.
+  `resolveOwnerQuota(db, ownerId)`, `reserveOwnerBytes`, `releaseOwnerBytes`,
+  `QuotaExceededError`. Every check is one conditional statement inside a D1
+  batch on the primary, never read then write.
+- **Refusal body.** `{ error: "quota_exceeded", resource, limit, used,
+  message }`. `402` for `artifacts` and `total_bytes`, `429` for
+  `pending_uploads`. `used` is read once after the refusal. `HttpError`
+  gains an optional extra body.
+- **Artifact create.** In one batch: make the usage row, insert the artifact,
+  count it only while under the limit, and delete the new artifact again if it
+  was not counted. A parallel burst never leaves more artifacts than the limit.
+- **Presign.** The pending row is written only when the owner holds fewer than
+  50 live pending uploads, or this hash is already pending, and committed
+  bytes plus live pending bytes plus this upload stay under the byte limit.
+- **Commit.** The bytes are counted only when under the byte limit, and the
+  asset turns committed only when they were. A refused commit stays pending
+  and expires as today.
+- **Publish.** Bundle bytes are reserved before the R2 put and released when
+  the version already existed or recording it failed.
+- **Snapshot bytes** keep being counted by `PageRoom`; compaction is never
+  refused (refusing would strand edits). They count toward `total_bytes`.
+- **Mac.** `Refusal` keeps `resource`, `limit`, `used` of a `quota_exceeded`
+  answer. `cloud_sync::artifacts::refused` maps it to
+  `ArtifactError::QuotaExceeded` (3102). Image upload through the sync engine
+  turns a 402 or 429 `quota_exceeded` into the same error. Its message is
+  plain: "This page's owner has used all 512 MB of storage for shared pages."
+  with byte sizes in MB or GB, and "Shared pages are at their limit of 200."
+- No protocol change: `ArtifactQuotaResource` already has `artifacts`,
+  `total_bytes`, `pending_uploads`.
+
+### A12 part 1 test plan (locked before code)
+
+Cloud (`cloud/test/quotas.test.ts`):
+- Defaults: personal 200 and 512 MiB, team 2,000 and 5 GiB; an
+  `owner_quotas` row overrides one column and leaves the other on default.
+- 20 parallel artifact creates on 20 pages with a limit of 5: exactly 5
+  artifacts exist, `artifact_count` is 5, the rest answer 402 with
+  `resource: "artifacts"`, `limit: 5`, `used: 5` and a message.
+- Delete frees a slot: the next create succeeds.
+- 10 parallel commits of distinct assets against a byte limit that fits 3:
+  `asset_bytes` never exceeds the limit, exactly 3 are committed, the others
+  stay pending and answer 402 `total_bytes`.
+- Presign with 50 live pending uploads answers 429 `pending_uploads`; an
+  already pending hash may presign again; an expired pending row does not
+  count.
+- Presign whose size would push committed plus pending past the limit
+  answers 402 `total_bytes`.
+- Publish past the byte limit answers 402 before anything reaches R2; a
+  publish of a version that already exists releases its reservation, so
+  `bundle_bytes` is unchanged.
+
+Rust (`bridge-core`):
+- `refused` maps 402 and 429 `quota_exceeded` with the body's numbers to
+  `QuotaExceeded`; the message names MB or GB.
+
+Staging (throwaway users and orgs on the preview Workers):
+- A personal owner with a 3-artifact override: 12 parallel creates leave 3.
+- Parallel commits against a small byte override never pass it.
+- 60 parallel presigns stop at 50 pending.
+
+### A12 part 2 plan (locked before code)
+
+- **`cloud/src/rate-limit.ts`.** `RATE_LIMITS` lists every binding with its
+  limit and a 60 s period: `RL_PRESIGN` 60 per owner, `RL_PUBLISH` 10 per
+  artifact (the issue's 10 publishes a minute), `RL_INVITE` 20 per person
+  (invites and access requests), `RL_TOKEN_MINT` 30 per person, `RL_AUTH` 30
+  per IP, `RL_PUBLIC_MISS` 120 per IP. `RL_REPORT` comes with part 3.
+- **Config.** `ratelimits` blocks in `cloud/wrangler.jsonc` and
+  `cloud/pages/wrangler.jsonc` for staging and production with those numbers,
+  each with its own `namespace_id`. The local and test config uses the same
+  names with a limit of 100,000, so bulk suites are not throttled.
+- **Where.** A route-table field `limit` runs after the caller is known and
+  before the handler (publish, invites, access requests, token mint). Presign
+  limits inside its handler, after access, keyed by the page's owner.
+  bridge-pages limits `/auth/*` and `/p/*`, keyed by IP (IPv6 by its /64);
+  `/p/*` only runs on a cache miss, so readers of a cached page never count.
+- **Refusal.** `429 { error: "rate_limited", retry_after_s: 60 }` with
+  `Retry-After: 60`; bridge-pages adds `cache-control: no-store`.
+- **Mac.** A `429 rate_limited` with a `Retry-After` of a minute or less reads
+  "Too many changes to shared pages in a short time. Wait a minute and try
+  again."; the hourly invite cap keeps its wording.
+
+### A12 part 2 test plan (locked before code)
+
+- Config: staging and production of both Workers declare exactly their
+  bindings, with the numbers in `RATE_LIMITS` and a 10 or 60 s period; every
+  `namespace_id` is unique; the local config has the same names.
+- Keys: IPv4 whole, IPv6 by /64, a missing header is one bucket.
+- Routes (binding stubbed to refuse): publish keys `art:<id>`, invites and
+  access requests and token mint key `person:<id>`, presign keys
+  `owner:<id>` and never runs for someone without access; each answers 429
+  with `Retry-After: 60` and the body. Under the limit the call goes through.
+- bridge-pages: `/p/<token>` and a junk token answer 429 `no-store` keyed by
+  IP; `/health` and `/a/` never call the limiter; `/auth/start` and
+  `/auth/callback` are limited per IP.
+- Rust: the burst 429 and the hourly 429 read differently.
+- Staging: 11 publishes to one artifact inside a minute, the 11th is 429;
+  a minute later it goes through. 150 misses from one machine hit 429 near
+  120 while a cached page keeps answering.
+
+### A12 part 2 review amendments (PR #1626 review, locked before the fixes)
+
+1. **The publish limit is counted only after access.** `RL_PUBLISH` runs in
+   the version upload after the editor check, keyed `art:<id>`. Route-table
+   limits key only on the person. Test: a stranger's upload to someone
+   else's artifact gets 404 and never touches `RL_PUBLISH`; the owner's
+   upload is counted under `art:<id>`.
+2. **IPv6 buckets are the real /64.** `::` is expanded against eight groups
+   before the first four are taken, and leading zeros are dropped. Test:
+   `2001::1:a:b:c:d` and `2001:0:0:1::1` share a bucket,
+   `2001::1:a:b:c:d` and `2001::2:a:b:c:d` do not, `2001:0db8::1` equals
+   `2001:db8::1`, and `::1` is `ip6:0:0:0:0`.
+3. **Invites through `/share` count too.** `shareHandler` charges
+   `RL_INVITE` per person when the change carries invites; a share change
+   with no invites (turning a link off, removing a grant) is never limited.
+   Test: invites through `/share` are refused 429 when the limit says no; a
+   share without invites passes with the limiter saying no.
+4. **The web paths count the same.** `bridge-pages` charges `RL_INVITE` per
+   person on `POST /api/a/:id/access-requests` and on `POST /i/:token`, and
+   `bridge-cloud` on `POST /v1/artifact-invites/accept`. Test: each answers
+   429 with the limiter saying no, keyed `person:<id>`.
+5. **`RL_AUTH` meters only sign-in, and primary rechecks are metered per
+   person.** `RL_AUTH` covers `/auth/start` and `/auth/callback` only, so
+   sign-out is never refused. The private gate's primary recheck charges
+   `RL_TOKEN_MINT` per person on `bridge-pages`; over it, the reader gets
+   429. Test: logout passes with `RL_AUTH` saying no; start is refused;
+   a recheck is refused 429 keyed `person:<id>`.
+6. **Presign counts only real uploads, and Bridge words it right.**
+   `RL_PRESIGN` runs after the `committed` fast path, so republishing known
+   images is never limited. Bridge keeps the refusal body on presign, so a
+   `rate_limited` presign uses the one-minute wording, not the pending
+   uploads one. Test (cloud): a committed image passes with the limiter
+   saying no. Test (Rust): a presign `429 rate_limited` maps to "Wait a
+   minute".
+7. **The body's `retry_after_s` counts when the header is gone.**
+   `Refusal::from_body` falls back to `retry_after_s`. Test (Rust): a 429
+   body with `retry_after_s: 60` and no header reads as one minute.
 
 ## A13: browser editing (#1469)
 

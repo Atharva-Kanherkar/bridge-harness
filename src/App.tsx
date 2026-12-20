@@ -148,7 +148,7 @@ import { AccessControl, type AccessMode } from "./components/AccessControl";
 import type { Section as SettingsSection } from "./components/SettingsScreen";
 import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
-import { ComposerHarnessLabel, ComposerPill } from "./components/ComposerPill";
+import { ComposerHarnessLabel, ComposerPill, useCaretRequest } from "./components/ComposerPill";
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
 import { IncognitoBadge, IncognitoIntro, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
@@ -165,6 +165,7 @@ import { ContextRing } from "./components/ContextRing";
 import { ContextLensDialog } from "./components/ContextLensDialog";
 import { DevCaptureOverlay } from "./components/DevCaptureOverlay";
 import { DevCaptureInbox } from "./components/DevCaptureInbox";
+import { DevRecordingControls } from "./components/DevRecordingControls";
 import { getRecentDevErrors } from "./devCapture/errorBuffer";
 import { useDevCapture } from "./devCapture/useDevCapture";
 import { formatShortcut } from "./lib/platform";
@@ -802,8 +803,11 @@ function AppContent() {
     // pseudo-workspace; when the vendor process exits, re-read health so a
     // completed sign-in populates the widget without a restart.
     void bridgeApi.onTerminalExited(exit => {
-      if (exit.sessionId === "provider-login") reloadHealth();
-    }).then(fn => offProviderLogin = fn);
+      if (active && exit.sessionId === "provider-login") reloadHealth();
+    }).then(fn => {
+      if (!active) { fn(); return; }
+      offProviderLogin = fn;
+    });
     // Adapter availability can change after startup (OpenCode catalog discovery
     // runs in the background) — re-read health when the backend says so.
     void bridgeApi.onAdaptersChanged(reloadHealth).then(fn => {
@@ -855,6 +859,7 @@ function AppContent() {
       offLagged = fn;
     });
     void bridgeApi.onAccountUsage(payload => {
+      if (!active) return;
       // Codex quota comes from the versioned shared overview. A legacy
       // rollout tick must not overwrite it with an inferred fresh zero.
       if (payload.provider === "codex") return;
@@ -872,7 +877,10 @@ function AppContent() {
         return;
       }
       setUsageByProvider(current => ({ ...current, [payload.provider]: snapshot }));
-    }).then(fn => offUsage = fn);
+    }).then(fn => {
+      if (!active) { fn(); return; }
+      offUsage = fn;
+    });
     // Native tray (menu-bar meter companion): left-click opens the meter
     // popover, the tray menu's refresh triggers a shared usage refresh. Both
     // route through the same handler as the Usage screen refresh.
@@ -1132,7 +1140,9 @@ function AppContent() {
   );
   useEffect(() => {
     if (!registryHarnessIds) return;
-    void Promise.resolve().then(() => bridgeApi.acpRegistry()).catch(() => undefined);
+    void Promise.resolve()
+      .then(() => bridgeApi.acpRegistry())
+      .catch(cause => { console.warn("[bridge] acpRegistry refresh failed", cause); });
   }, [registryHarnessIds]);
   const adaptersReady = adapters.some(adapter => adapter.available);
   const topSessions = useMemo(() => visibleSessions.filter(s => s.harness !== "shell" && !s.parentSessionId), [visibleSessions]);
@@ -1540,7 +1550,12 @@ function AppContent() {
   // in the browser instead of failing in Notes.
   useEffect(() => {
     let live = true;
-    const read = () => { void bridgeApi.accountStatus().then(status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); }, () => {}); };
+    const read = () => {
+      void bridgeApi.accountStatus().then(
+        status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); },
+        cause => { console.warn("[bridge] accountStatus refresh failed", cause); },
+      );
+    };
     read();
     const unlisten = bridgeApi.onAccountChanged(read);
     return () => { live = false; void unlisten.then(stop => stop()); };
@@ -1649,6 +1664,7 @@ function AppContent() {
   }
 
   useEffect(() => {
+    if (!INBOX_PANE_ENABLED) return;
     let active = true;
     const stops: Array<() => void> = [];
     const track = (pending: Promise<() => void>) => {
@@ -2077,7 +2093,7 @@ function AppContent() {
   const refreshVoiceConfig = useCallback(() => {
     void bridgeApi.voiceConfigGet()
       .then(cfg => setVoiceConfig(cfg))
-      .catch(() => {});
+      .catch(cause => { console.warn("[bridge] voiceConfigGet failed", cause); });
   }, []);
   useEffect(() => { refreshVoiceConfig(); }, [refreshVoiceConfig]);
   const voice = useVoiceDictation({
@@ -4059,6 +4075,7 @@ function AppContent() {
     forestCacheRef.current.set(session.id, next);
     setForest(next);
   }, [session]);
+  const [composerCaretRequest, requestComposerCaret, clearComposerCaret] = useCaretRequest();
   async function applySlash(command: import("./types").SlashCommand) {
     if (session?.kind === "direct" && command.harness !== "bridge" && command.harness !== session.harness) {
       const adapter = adapters.find(item => item.id === command.harness);
@@ -4069,12 +4086,9 @@ function AppContent() {
     const inserted = insertComposerSlash(composer, slashToken, command.name);
     setComposer(inserted.text);
     setComposerSelection([inserted.caret, inserted.caret]);
+    requestComposerCaret(inserted.text, inserted.caret);
     setSlashIndex(0);
     setSlashDismissed(true);
-    window.setTimeout(() => {
-      const input = composerRef.current;
-      if (input?.value === inserted.text) { input.focus(); input.setSelectionRange(inserted.caret, inserted.caret); }
-    }, 0);
   }
   // The `+` control: the system file dialog, so any file on the machine can be
   // attached to any chat — including one with no folder connected. The chosen
@@ -4632,13 +4646,14 @@ function AppContent() {
   });
 
   const captureShortcut = formatShortcut({ meta: true, shift: true }, "B");
+  const recordShortcut = formatShortcut({ meta: true, shift: true }, "R");
   const railTrailing = (
     <div className="flex items-center gap-0.5">
       {devCapture.enabled && (
         <Button
           variant="ghost"
           size={devCapture.openCount > 0 ? "compact" : "icon-compact"}
-          tooltip={`Dev capture inbox (${captureShortcut} to capture)`}
+          tooltip={`Dev capture inbox (${captureShortcut} screenshot · ${recordShortcut} record)`}
           aria-label={devCapture.openCount > 0 ? `Dev capture inbox (${devCapture.openCount} open)` : "Dev capture inbox"}
           onClick={() => devCapture.setInboxOpen(true)}
         >
@@ -4984,10 +4999,7 @@ function AppContent() {
                   })}
                 />
               )}
-              {/* A mask, not a painted fade: the canvas can be translucent, and
-                  no opaque color matches it. */}
-              {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the fade is the last 2rem at any height, which no percentage token expresses */}
-              <div className={cn("flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]", overviewShown && "-mr-75")}>
+              <div className={cn("flex-1 min-h-0 relative", overviewShown && "-mr-75")}>
                 <AgentConversation
                   besideOverview={overviewShown}
                   session={session}
@@ -5050,6 +5062,10 @@ function AppContent() {
                   leading={memoryUsedChip}
                   onBackgroundWork={backgroundWork.publish}
                 />
+                {/* Soft bottom fade into the composer without a CSS mask-image
+                    on the scroller ancestor, which triggers WKWebView backing-
+                    store flashes when streaming lines grow the scroll height. */}
+                <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent" />
               </div>
               <div className="relative z-10 flex-none safe-bottom">
                 {/* A follow-up the provider cannot take mid-turn is held, not
@@ -5206,6 +5222,8 @@ function AppContent() {
                     onVoiceSetup={() => { setSettingsSection("voice"); setView("settings"); }}
                     onVoicePrewarm={voice.prewarm}
                     inputRef={composerRef}
+                    caretRequest={composerCaretRequest}
+                    onCaretRequestApplied={clearComposerCaret}
                     header={<ChatWorkShelf sessionId={session.id} harness={session.harness} prs={chatPrs.prs} onOpen={showWorkInDock} onFix={draftPullRequestFix} />}
                     leading={contextRing}
                     modelControl={composerHasModelPicker
@@ -5576,6 +5594,17 @@ function AppContent() {
         onComplete={devCapture.completeCapture}
       />
     )}
+    {devCapture.enabled && (devCapture.recording || devCapture.pendingRecording) && (
+      <DevRecordingControls
+        recording={devCapture.recording}
+        recordingBusy={devCapture.recordingBusy}
+        pendingRecording={devCapture.pendingRecording}
+        onStop={devCapture.stopRecording}
+        onCancel={devCapture.cancelRecording}
+        onDiscardPending={devCapture.discardPendingRecording}
+        onCompletePending={devCapture.completeRecording}
+      />
+    )}
     {devCapture.enabled && (
       <DevCaptureInbox
         open={devCapture.inboxOpen}
@@ -5587,7 +5616,9 @@ function AppContent() {
         sessions={devCaptureSessions}
         activeSessionId={session?.id ?? null}
         bridgeRepoPath={devCapture.bridgeRepoPath}
+        recordingActive={!!devCapture.recording || !!devCapture.recordingBusy}
         onStartCapture={() => void devCapture.startCapture()}
+        onStartRecording={fullScreen => void devCapture.startRecording(fullScreen)}
         onDiscussNewChat={devCapture.discussInNewChat}
         onAttachToSession={devCapture.attachToSession}
         onLinkSession={devCapture.linkSession}
@@ -5771,16 +5802,14 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   const slashMatches = composerSlashMatches(slashCommandsForHarness(slashCommands, harness), slashToken);
   const slashOpen = !!slashToken && slashMatches.length > 0 && !slashDismissed;
   const completion = useComposerSuggestion(draft, suggestionSettings, `welcome:${harness}`, slashToken !== undefined || /^\s*[$#@]/.test(draft));
+  const [welcomeCaretRequest, requestWelcomeCaret, clearWelcomeCaret] = useCaretRequest();
   const applySlash = (command: import("./types").SlashCommand) => {
     if (!slashToken) return;
     const inserted = insertComposerSlash(draft, slashToken, command.name);
     setDraft(inserted.text);
     setSelection([inserted.caret, inserted.caret]);
+    requestWelcomeCaret(inserted.text, inserted.caret);
     setSlashDismissed(true);
-    window.setTimeout(() => {
-      const input = inputRef.current;
-      if (input?.value === inserted.text) { input.focus(); input.setSelectionRange(inserted.caret, inserted.caret); }
-    }, 0);
   };
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [composerError, setComposerError] = useState<string>();
@@ -5855,6 +5884,8 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       layout="hero"
       value={draft}
       inputRef={inputRef}
+      caretRequest={welcomeCaretRequest}
+      onCaretRequestApplied={clearWelcomeCaret}
       onChange={value => { setDraft(value); setSlashDismissed(false); setSlashIndex(0); onDraftChange(); }}
       onSelectionChange={(start, end) => setSelection([start, end])}
       autocomplete={slashOpen ? { controls: "welcome-slash-listbox", activeDescendant: `welcome-slash-listbox-option-${Math.min(slashIndex, slashMatches.length - 1)}` } : undefined}

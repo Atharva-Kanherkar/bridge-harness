@@ -19,6 +19,54 @@ flowchart LR
   L -- clean --> M[Merge]
 ```
 
+## Gallery and checks
+
+The gallery runs only in development. Search works across all four sections.
+The theme switch and sample actions stay local to the preview.
+
+| Section | Examples |
+| --- | --- |
+| Foundations | Semantic colors, typography, spacing, corners, elevation and motion |
+| Components | Actions, rows, validation, selection, tabs, badges and alerts |
+| Patterns | Menus, dialogs, popovers, notifications, activity, approvals and pane states |
+| Screens | Workflows, settings, a chat with its composer and a code editor |
+
+Add examples under [src/previews/design](../../src/previews/design) and register
+their titles, search terms and components in
+[DesignSystemPreview.tsx](../../src/previews/DesignSystemPreview.tsx). Use the
+real control and local data. Include applicable disabled, busy, invalid and
+selected states. The typed example lists require every standard button, badge
+and alert variant and every row tone.
+
+Frontend CI runs the following checks on pushes and pull requests.
+
+- TypeScript and lint check the variant lists, tokens and control rules.
+- Vitest checks declared public components against JSX in the gallery and the
+  kit, including parts composed inside other controls. It also checks the list
+  of existing UI lint exceptions.
+- Chromium loads the development route, checks each shared TSX module has a
+  rendered example in both themes, and exercises controls and keyboard focus.
+  A module normally exposes a matching `data-slot`. If it does not, add its
+  observable selector to [check-design-system.mjs](../../scripts/check-design-system.mjs).
+  Open hidden surfaces in the test before checking them.
+- At 420, 540, 760 and 1280 CSS pixels, the browser checks for horizontal
+  overflow and overlapping buttons. It checks control dimensions and the
+  app's muted ink against the standard.
+
+To run these locally after installing dependencies, use the following commands.
+
+```bash
+bun run build
+bun run lint
+bunx vitest run src/designSystem.test.ts src/components/ui/ src/previews/
+bunx playwright install chromium --only-shell
+bun run test:design
+```
+
+Set `BRIDGE_DESIGN_SHOTS` to a directory to capture each viewport for review.
+The checks cover the desktop gallery. Review native surfaces, animations and
+changes to screen-specific layouts separately.
+
 ## The button standard
 
 **Every button is 29px tall with 4px corners, a 13px medium label and a 14px
