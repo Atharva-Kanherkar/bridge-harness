@@ -5,8 +5,19 @@
 import { createConnection } from "node:net";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
+
+/** The protocol minor of the checkout this script lives in. A daemon refuses
+ *  a client newer than itself and many older ones, so the seeder speaks its
+ *  own checkout's version to its own checkout's daemon. */
+export function protocolMinor() {
+  const generated = join(dirname(fileURLToPath(import.meta.url)), "../../../src/protocol/generated/protocol.ts");
+  const match = readFileSync(generated, "utf8").match(/PROTOCOL_VERSION = \{ major: 1, minor: (\d+) \}/);
+  if (!match) throw new Error(`no PROTOCOL_VERSION in ${generated}`);
+  return Number(match[1]);
+}
 
 export class RpcClient {
   constructor(socketPath) {
@@ -65,7 +76,7 @@ export class RpcClient {
   close() { this.socket.end(); }
 }
 
-export async function connect(dataDir, { minor = 1, name = "chat-switch-bench" } = {}) {
+export async function connect(dataDir, { minor = protocolMinor(), name = "chat-switch-bench" } = {}) {
   const client = new RpcClient(join(dataDir, "bridged.sock"));
   await client.ready;
   const authToken = readFileSync(join(dataDir, "daemon.token"), "utf8").trim();
@@ -92,7 +103,18 @@ export function benchEnv(root) {
   };
 }
 
-export async function startDaemon({ bridged, root, dataDir, listen, allowedOrigin, log }) {
+/** Accepts a connection on its socket: up, whatever protocol it speaks. */
+function accepting(socketPath) {
+  return new Promise(resolve => {
+    const socket = createConnection(socketPath);
+    socket.once("connect", () => { socket.destroy(); resolve(true); });
+    socket.once("error", () => resolve(false));
+  });
+}
+
+/** Starts a daemon and waits until it accepts connections. With `handshake`,
+ *  also returns a client that has completed the handshake at `minor`. */
+export async function startDaemon({ bridged, root, dataDir, listen, allowedOrigin, log, handshake = true, minor }) {
   const args = ["--data-dir", dataDir, "--health-addr", "none"];
   if (listen) args.push("--listen", listen);
   if (allowedOrigin) args.push("--allowed-origin", allowedOrigin);
@@ -101,11 +123,14 @@ export async function startDaemon({ bridged, root, dataDir, listen, allowedOrigi
   const started = Date.now();
   while (Date.now() - started < 60_000) {
     if (child.exitCode !== null) throw new Error(`bridged exited with ${child.exitCode}`);
-    if (existsSync(socket) && existsSync(join(dataDir, "daemon.token"))) {
+    if (existsSync(socket) && existsSync(join(dataDir, "daemon.token")) && await accepting(socket)) {
+      if (!handshake) return { child, client: null };
       try {
-        const client = await connect(dataDir);
+        const client = await connect(dataDir, minor === undefined ? {} : { minor });
         return { child, client };
-      } catch { /* not accepting yet */ }
+      } catch (error) {
+        if (Date.now() - started > 20_000) throw new Error(`handshake refused: ${error.message}`);
+      }
     }
     await new Promise(resolve => setTimeout(resolve, 100));
   }

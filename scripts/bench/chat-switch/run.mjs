@@ -265,7 +265,8 @@ async function main() {
 
   const daemonLog = join(artifacts, "bridged.log");
   const log = openSync(daemonLog, "w");
-  const daemon = await startDaemon({ bridged, root, dataDir, listen: `127.0.0.1:${DAEMON_PORT}`, allowedOrigin: APP_ORIGIN, log });
+  // No handshake here: the app speaks its own side's protocol version.
+  const daemon = await startDaemon({ bridged, root, dataDir, listen: `127.0.0.1:${DAEMON_PORT}`, allowedOrigin: APP_ORIGIN, log, handshake: false });
   const server = await serve(dist, APP_PORT);
   const chrome = await launchChrome();
   const cdp = new Cdp(chrome.page.webSocketDebuggerUrl);

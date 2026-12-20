@@ -18,7 +18,7 @@
 // the runner waits for, and nothing else in it means anything.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -177,7 +177,8 @@ async function main() {
   const dataDir = join(out, "data");
   const harness = installAgent(dataDir);
 
-  const daemon = await startDaemon({ bridged, root: out, dataDir });
+  const logPath = flag("--log");
+  const daemon = await startDaemon({ bridged, root: out, dataDir, log: logPath ? openSync(logPath, "w") : undefined });
   const { client } = daemon;
   let state = await client.result("workspaces/create_workspace", { title: "bench-repo" });
   const workspace = state.workspaces.find(item => item.title === "bench-repo");

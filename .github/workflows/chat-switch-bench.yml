@@ -16,6 +16,7 @@ on:
   push:
     branches:
       - perf/chat-open-p0
+      - perf/chat-open-p0-bench
 
 permissions:
   contents: read
@@ -72,24 +73,28 @@ jobs:
       - name: Build both sides
         shell: bash
         run: |
-          # One target directory: dependencies build once. Each side's
-          # daemon is copied out as soon as it is built.
-          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/src-tauri/target"
+          # A target directory per side. Cargo leaves the source path out of
+          # a workspace crate's fingerprint, so one shared directory would call
+          # the second side fresh and hand back the first side's daemon.
           build() {
-            local side=$1 checkout=$2
+            local side=$1 checkout=$2 target=$3
             (
               cd "$checkout"
               bun install --frozen-lockfile
               bunx vite build --outDir "$RUNNER_TEMP/dist-$side" --emptyOutDir
-              cargo build --release --locked --manifest-path src-tauri/Cargo.toml -p bridged
+              CARGO_TARGET_DIR="$target" cargo build --release --locked --manifest-path src-tauri/Cargo.toml -p bridged
             )
-            cp "$CARGO_TARGET_DIR/release/bridged" "$RUNNER_TEMP/bridged-$side"
+            cp "$target/release/bridged" "$RUNNER_TEMP/bridged-$side"
+            sha256sum "$RUNNER_TEMP/bridged-$side" | tee -a "$REPORT_DIR/revisions.txt"
           }
-          build base "$BASE_DIR"
-          build head "$GITHUB_WORKSPACE"
+          build head "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/src-tauri/target"
+          build base "$BASE_DIR" "$RUNNER_TEMP/target-base"
+          if cmp -s "$RUNNER_TEMP/bridged-head" "$RUNNER_TEMP/bridged-base"; then
+            echo "::error::base and head daemons are byte-identical"; exit 1
+          fi
 
       - name: Seed the fixture
-        run: node scripts/bench/chat-switch/seed.mjs --bridged "$RUNNER_TEMP/bridged-head" --out "$RUNNER_TEMP/fixture"
+        run: node scripts/bench/chat-switch/seed.mjs --bridged "$RUNNER_TEMP/bridged-head" --out "$RUNNER_TEMP/fixture" --log "$REPORT_DIR/seed-bridged.log"
 
       - name: Measure base and head, interleaved
         shell: bash
