@@ -1,11 +1,11 @@
-import { REPORT_ID } from "./artifact-ids";
+import { ARTIFACT_ID, REPORT_ID } from "./artifact-ids";
 import { iso } from "./bytes";
 import type { PublicContext } from "./companion";
 import { loadGoverned } from "./artifacts";
 import { primary } from "./page-access";
 import { badRequest, json, notFound } from "./http";
 import { takedownArtifact } from "./takedown";
-import { readJson, strictObject } from "./validate";
+import { readJson, strictObject, strictQuery } from "./validate";
 
 /**
  * Operator triage for reports on personal artifacts (A12), the ones no
@@ -28,21 +28,48 @@ async function requireReviewer(ctx: PublicContext): Promise<void> {
 
 const STATUSES = ["open", "dismissed", "actioned"] as const;
 
-/** GET /v1/ops/artifact-reports?status=open */
+/** Reports a page of the list holds; `next_before` reaches the rest. */
+export const REPORTS_PAGE = 200;
+const CURSOR = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)\|(arep_[A-Za-z0-9]{24})$/;
+
+/**
+ * Whether a report's artifact is personal now: no organization governs it
+ * through its owner or itself. An owner who joined an organization after the
+ * report moves it to that organization's console.
+ */
+const PERSONAL_SQL = "r.org_id IS NULL AND coalesce(ow.org_id, a.org_id) IS NULL AND a.deleted_at IS NULL";
+
+/**
+ * GET /v1/ops/artifact-reports?status=open&artifact=<id>&before=<created_at>|<id>
+ * Newest first, on the primary, so a list right after a resolve is current.
+ */
 export async function listReportsHandler(ctx: PublicContext): Promise<Response> {
   await requireReviewer(ctx);
-  const status = ctx.url.searchParams.get("status") ?? "open";
+  const query = strictQuery(ctx.url, ["status", "artifact", "before"]);
+  const status = query.get("status") ?? "open";
   if (!(STATUSES as readonly string[]).includes(status)) throw badRequest("status: invalid");
-  const rows = await ctx.env.DB.prepare(
-    `SELECT r.id, r.artifact_id, r.reason, r.detail, r.status, r.created_at, r.resolved_at,
-            a.published_title AS title, a.takedown_at,
-            (SELECT count(*) FROM artifact_reports o WHERE o.artifact_id = r.artifact_id AND o.status = 'open') AS open_on_artifact
-     FROM artifact_reports r JOIN artifacts a ON a.id = r.artifact_id
-     WHERE r.org_id IS NULL AND r.status = ?1 ORDER BY r.created_at DESC LIMIT 200`,
-  )
-    .bind(status)
-    .all();
-  return json(200, { reports: rows.results });
+  const artifact = query.get("artifact") ?? null;
+  if (artifact !== null && !ARTIFACT_ID.test(artifact)) throw badRequest("artifact: invalid");
+  const before = query.get("before");
+  const cursor = before === undefined ? null : CURSOR.exec(before);
+  if (before !== undefined && !cursor) throw badRequest("before: invalid");
+  const rows = await primary(ctx.env)
+    .prepare(
+      `SELECT r.id, r.artifact_id, r.reason, r.detail, r.status, r.created_at, r.resolved_at,
+              a.published_title AS title, a.takedown_at,
+              (SELECT count(*) FROM artifact_reports o WHERE o.artifact_id = r.artifact_id AND o.status = 'open' AND o.org_id IS NULL) AS open_on_artifact
+       FROM artifact_reports r JOIN artifacts a ON a.id = r.artifact_id LEFT JOIN owners ow ON ow.id = a.owner_id
+       WHERE ${PERSONAL_SQL} AND r.status = ?1
+         AND (?2 IS NULL OR r.artifact_id = ?2)
+         AND (?3 IS NULL OR r.created_at < ?3 OR (r.created_at = ?3 AND r.id < ?4))
+       ORDER BY r.created_at DESC, r.id DESC LIMIT ?5`,
+    )
+    .bind(status, artifact, cursor?.[1] ?? null, cursor?.[2] ?? null, REPORTS_PAGE + 1)
+    .all<{ id: string; created_at: string }>();
+  const reports = rows.results.slice(0, REPORTS_PAGE);
+  const last = reports.at(-1);
+  const nextBefore = rows.results.length > REPORTS_PAGE && last ? `${last.created_at}|${last.id}` : null;
+  return json(200, { reports, next_before: nextBefore });
 }
 
 /** POST /v1/ops/artifact-reports/:id/resolve { action, reason } */

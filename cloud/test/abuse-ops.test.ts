@@ -96,6 +96,43 @@ describe("triage", () => {
     expect((await ops("/v1/ops/artifact-reports?status=bogus")).status).toBe(400);
   });
 
+  it("drops a report whose owner joined an organization, and refuses unknown query keys", async () => {
+    const alice = await fixture.person("alice");
+    const art = await sharedPage(alice);
+    const id = await fileReport(art);
+    const org = await fixture.organization();
+    await env.DB.prepare("UPDATE owners SET org_id = ?2 WHERE id = ?1").bind(alice.ownerId, org.id).run();
+    const listed = (await (await ops(`/v1/ops/artifact-reports?artifact=${art}`)).json()) as { reports: { id: string }[] };
+    expect(listed.reports.map((report) => report.id)).not.toContain(id);
+    expect((await ops("/v1/ops/artifact-reports?statuz=open")).status).toBe(400);
+    expect((await ops("/v1/ops/artifact-reports?before=nope")).status).toBe(400);
+  });
+
+  it("pages past 200 reports and filters by artifact", async () => {
+    const alice = await fixture.person("alice");
+    const art = await sharedPage(alice);
+    const other = await sharedPage(alice);
+    const statement = env.DB.prepare(
+      "INSERT INTO artifact_reports (id, artifact_id, org_id, reason, detail, reporter_ip_hash, status, created_at) VALUES (?1, ?2, NULL, 'other', '', ?3, 'open', ?4)",
+    );
+    await env.DB.batch(
+      Array.from({ length: 201 }, (_, i) =>
+        statement.bind(`arep_${String(i).padStart(24, "0")}`, art, i.toString(16).padStart(64, "0"), new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString()),
+      ),
+    );
+    const otherReport = await fileReport(other);
+    const first = (await (await ops(`/v1/ops/artifact-reports?artifact=${art}`)).json()) as { reports: { id: string }[]; next_before: string | null };
+    expect(first.reports).toHaveLength(200);
+    expect(first.reports.map((report) => report.id)).not.toContain(otherReport);
+    expect(first.next_before).toBeTruthy();
+    const second = (await (await ops(`/v1/ops/artifact-reports?artifact=${art}&before=${encodeURIComponent(first.next_before ?? "")}`)).json()) as {
+      reports: { id: string }[];
+      next_before: string | null;
+    };
+    expect(second.reports.map((report) => report.id)).toEqual([`arep_${"0".repeat(24)}`]);
+    expect(second.next_before).toBeNull();
+  });
+
   it("dismisses one report", async () => {
     const alice = await fixture.person("alice");
     const art = await sharedPage(alice);
