@@ -1,16 +1,19 @@
-// Team rules checked again at `git commit` and `gh pr create`.
+// Team rules checked at `git commit` and `gh pr create`, on every harness
+// Bridge can hook: Claude (this sidecar), Codex (`commit-check.mjs`, a Codex
+// `PreToolUse` hook) and OpenCode 1.x (`opencode-commit-plugin.mjs`).
 //
-// Bridge sends a chat's shared rules that name files (`path_globs`) in a
-// `commit_rules` frame before a turn, and again only when the list changes
-// (bridge-core `taste::rule_reminders`). When Claude runs a Bash command that
-// commits or opens a pull request, this hook lists the files that commit or
-// pull request holds, and hands the agent the rules that cover any of them as
-// `additionalContext`. It never denies or rewrites a command: a rule is the
-// agent's to apply, and a slow or failed git read means no reminder, not a
-// blocked commit.
+// Bridge hands a chat's shared rules that name files (`path_globs`) to the
+// harness before a turn (bridge-core `taste::rule_reminders`). When the agent
+// runs a shell command that commits or opens a pull request, the check lists
+// the files that command carries. The first time a rule covers one of them,
+// the command is paused once, before it runs, and the agent gets the rules;
+// the retry goes through. A later commit for a rule already paused for gets
+// the rules as a note and runs. A slow or failed git read, a bad rules file,
+// or any error means the command runs untouched: the check never fails closed.
 
 import { execFile } from "node:child_process";
-import { resolve } from "node:path";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
 
 /** Rules one reminder may hold, as in bridge-core `MAX_REMINDERS_PER_TURN`. */
 export const MAX_RULES = 8;
@@ -160,36 +163,155 @@ export async function changedFiles({ kind, dir }, run = runGit, timeoutMs = GIT_
   return [];
 }
 
-/** The reminder for these rules and files, or null when none covers one. */
-export function reminderFor(rules, files, kind) {
-  const covering = rules.filter((rule) => rule.globs.some((glob) => files.some((file) => globCovers(glob, file))));
-  if (!covering.length) return null;
+/** Paths written in the command itself, relative to `dir`. A command that
+ *  writes a file and commits it in one go (`printf ... > src/a.ts && git add
+ *  src/a.ts && git commit`) has nothing on disk when the check runs. A
+ *  heuristic: a word with a `/` that is not an option, a URL or a variable. */
+export function pathsInCommand(command, dir) {
+  if (typeof command !== "string" || !command) return [];
+  const found = new Set();
+  for (const word of words(command.replace(/[<>|;&()]+/g, " "))) {
+    let path = word.replace(/[,:]+$/, "");
+    if (!path.includes("/") || path.startsWith("-") || path.includes("://") || path.includes("$") || /\s/.test(path)) continue;
+    if (isAbsolute(path)) {
+      if (!dir) continue;
+      path = relative(dir, path);
+      if (!path || path.startsWith("..")) continue;
+    }
+    path = path.replace(/^(\.\/)+/, "");
+    if (path && !path.startsWith("../")) found.add(path);
+  }
+  return [...found];
+}
+
+/** The rules whose globs cover any of these files. */
+function covering(rules, files) {
+  return rules.filter((rule) => rule.globs.some((glob) => files.some((file) => globCovers(glob, file))));
+}
+
+/** Up to `MAX_RULES` rules and `MAX_CHARS` characters of their lines; the
+ *  first always goes, however long. */
+function pick(rules) {
   const chosen = [];
   let chars = 0;
-  for (const rule of covering) {
+  for (const rule of rules) {
     const length = rule.line.length + 1;
     if (chosen.length === MAX_RULES || (chosen.length && chars + length > MAX_CHARS)) break;
     chars += length;
-    chosen.push(rule.line);
+    chosen.push(rule);
   }
-  const what = kind === "pr" ? "this pull request" : "this commit";
-  const left = covering.length - chosen.length;
-  const more = left === 0 ? "" : left === 1 ? "\n1 more team rule covers these files; it is in this chat's team rules." : `\n${left} more team rules cover these files; they are in this chat's team rules.`;
-  return `Team rules your organization's admins set cover files in ${what}. Check the changes against them first, and fix anything that breaks one:\n${chosen.join("\n")}${more}`;
+  return { chosen, left: rules.length - chosen.length };
+}
+
+function moreLine(left) {
+  if (left === 0) return "";
+  return left === 1
+    ? "\n1 more team rule covers these files; it is in this chat's team rules."
+    : `\n${left} more team rules cover these files; they are in this chat's team rules.`;
+}
+
+const what = (kind) => (kind === "pr" ? "this pull request" : "this commit");
+
+/** The note for these rules and files, or null when none covers one. */
+export function reminderFor(rules, files, kind) {
+  const { chosen, left } = pick(covering(rules, files));
+  if (!chosen.length) return null;
+  return `Team rules your organization's admins set cover files in ${what(kind)}. Check the changes against them first, and fix anything that breaks one:\n${chosen.map((rule) => rule.line).join("\n")}${moreLine(left)}`;
+}
+
+/** What to do with a commit or pull request whose files are these:
+ *  `{ action: "pause", ids, text }` the first time a rule covers them,
+ *  `{ action: "note", ids: [], text }` when every covering rule was already
+ *  paused for, or null. Only the rules a pause shows are in `ids`: rules past
+ *  the caps pause a later commit. */
+export function decide(rules, files, kind, paused = new Set()) {
+  const covered = covering(rules, files);
+  if (!covered.length) return null;
+  const fresh = covered.filter((rule) => !paused.has(rule.id));
+  if (!fresh.length) return { action: "note", ids: [], text: reminderFor(covered, files, kind) };
+  const { chosen, left } = pick(fresh);
+  const text = `Bridge paused ${what(kind)} once, before it ran. This is not an error. Team rules your organization's admins set cover files in it. Check the changes against them and fix anything that breaks one, then run the same command again; it will go through:\n${chosen.map((rule) => rule.line).join("\n")}${moreLine(left)}`;
+  return { action: "pause", ids: chosen.map((rule) => rule.id), text };
+}
+
+/** The verdict for one shell command, marking the rules a pause showed in
+ *  `paused`. Null for a command that neither commits nor opens a PR, or when
+ *  no rule covers its files. Throws when git does: callers let the command
+ *  run. */
+export async function check({ command, cwd, rules, paused, run = runGit, timeoutMs = GIT_TIMEOUT_MS }) {
+  if (!rules?.length) return null;
+  const checkpoint = checkpointOf(command, cwd);
+  if (!checkpoint?.dir) return null;
+  const started = Date.now();
+  const files = new Set(await changedFiles(checkpoint, run, timeoutMs));
+  const written = pathsInCommand(command, checkpoint.dir);
+  if (written.length) {
+    // Paths in the command are relative to its folder; git's are relative to
+    // the repository's top.
+    const left = timeoutMs - (Date.now() - started);
+    const prefix = (await run(checkpoint.dir, ["rev-parse", "--show-prefix"], left).catch(() => "")).trim();
+    for (const path of written) files.add(`${prefix}${path}`);
+  }
+  const verdict = decide(rules, [...files], checkpoint.kind, paused);
+  if (verdict?.action === "pause") for (const id of verdict.ids) paused.add(id);
+  return verdict;
+}
+
+/** The rules in a file Bridge wrote (a JSON array), or none. */
+export function rulesFromFile(path, read = readFileSync) {
+  try {
+    return sanitizeRules(JSON.parse(read(path, "utf8")));
+  } catch {
+    return [];
+  }
+}
+
+/** The rule ids a hook process already paused for, kept beside the rules
+ *  file, since a Codex hook is a new process every time. */
+export function pausedFromFile(path, read = readFileSync) {
+  try {
+    const ids = JSON.parse(read(path, "utf8"));
+    return new Set(Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function savePaused(path, paused) {
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, JSON.stringify([...paused]));
+  renameSync(temporary, path);
+}
+
+/** `check` for a hook that runs outside the sidecar (Codex, OpenCode): the
+ *  rules come from the file `BRIDGE_COMMIT_RULES` names, and what it paused
+ *  for is kept in `<file>.paused`. */
+export async function checkWithFile({ command, cwd, rulesPath, run = runGit, timeoutMs = GIT_TIMEOUT_MS }) {
+  if (typeof rulesPath !== "string" || !rulesPath) return null;
+  const rules = rulesFromFile(rulesPath);
+  if (!rules.length) return null;
+  const pausedPath = `${rulesPath}.paused`;
+  const paused = pausedFromFile(pausedPath);
+  const verdict = await check({ command, cwd, rules, paused, run, timeoutMs });
+  if (verdict?.action === "pause") savePaused(pausedPath, paused);
+  return verdict;
 }
 
 /** The rules Bridge last sent, and the PreToolUse hook that applies them. */
 export function createCommitRules({ run = runGit, timeoutMs = GIT_TIMEOUT_MS, log = (message) => process.stderr.write(`${message}\n`) } = {}) {
   let rules = [];
+  // Rules this sidecar paused a command for. Lives as long as the process: a
+  // relaunched chat may pause once more.
+  const paused = new Set();
   async function commitRulesPreToolUse(input = {}) {
     try {
       if (!rules.length || input.tool_name !== "Bash") return { continue: true };
-      const checkpoint = checkpointOf(input.tool_input?.command, input.cwd);
-      if (!checkpoint?.dir) return { continue: true };
-      const files = await changedFiles(checkpoint, run, timeoutMs);
-      const context = reminderFor(rules, files, checkpoint.kind);
-      if (!context) return { continue: true };
-      return { continue: true, hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: context } };
+      const verdict = await check({ command: input.tool_input?.command, cwd: input.cwd, rules, paused, run, timeoutMs });
+      if (!verdict) return { continue: true };
+      if (verdict.action === "pause") {
+        return { continue: true, hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: verdict.text } };
+      }
+      return { continue: true, hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: verdict.text } };
     } catch (error) {
       log(`[bridge] team rules not checked at ${input.tool_name ?? "a tool"}: ${error?.message ?? error}`);
       return { continue: true };

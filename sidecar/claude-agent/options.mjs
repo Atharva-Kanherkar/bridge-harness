@@ -267,7 +267,8 @@ export function buildOptions({ sessionId, model, cwd, resume, instructions, writ
     authority.hooks = { ...existing, PreToolUse: [...(existing.PreToolUse ?? []), { hooks: [makeTopLevelOnlyHook()] }] };
   }
   // A chat's team rules, checked again at `git commit` and `gh pr create`
-  // (commit-rules.mjs). Adds context only; never decides a permission.
+  // (commit-rules.mjs): the first commit a rule covers is denied once with
+  // the rules, so the agent checks before it commits; the retry runs.
   if (!isBriefing({ briefing }) && commitRules?.hook) {
     const existing = authority.hooks ?? {};
     authority.hooks = { ...existing, PreToolUse: [...(existing.PreToolUse ?? []), { matcher: "Bash", hooks: [commitRules.hook] }] };
