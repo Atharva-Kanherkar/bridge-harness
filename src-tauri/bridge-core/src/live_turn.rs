@@ -13378,6 +13378,10 @@ fn send_prepared_input(
     // Admin-written rules are trusted application context; a runtime that
     // cannot carry that gets no reminder, and none is recorded for it.
     let rule_reminder = rule_reminder.filter(|_| supports_context);
+    if !commit_rules.is_empty() {
+        // Later Codex and OpenCode launches add the commit hook from here on.
+        crate::taste::commit_hook::mark_rules_seen();
+    }
     if let Err(error) = runtime.set_commit_rules(&commit_rules) {
         eprintln!("[bridge] commit rules for {session_id} not sent: {error}");
     }

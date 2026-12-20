@@ -23,6 +23,11 @@ pub fn register_data_dir(path: impl Into<PathBuf>) {
     }
 }
 
+/// The data directory core registered at boot, if it did.
+pub(crate) fn registered_data_dir() -> Option<PathBuf> {
+    REGISTERED_DATA_DIR.read().ok().and_then(|guard| guard.clone())
+}
+
 /// Record the daemon's Unix socket path so read-only workers cannot connect to
 /// it even when `--socket` places the socket outside `<data_dir>`.
 pub fn register_daemon_socket(path: impl Into<PathBuf>) {

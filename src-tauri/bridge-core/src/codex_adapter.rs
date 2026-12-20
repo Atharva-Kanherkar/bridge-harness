@@ -51,6 +51,9 @@ pub struct CodexRuntime {
     service_tier: Option<String>,
     stopped: bool,
     stderr_tail: crate::adapters::StderrTail,
+    /// The chat's team rules for Bridge's commit hook, when the hook is on
+    /// (`taste::commit_hook`).
+    commit_rules: Option<crate::taste::commit_hook::RulesFile>,
 }
 
 pub struct StartedCodex {
@@ -394,8 +397,21 @@ fn launch(
     // An interactive chat gets Bridge's `bridge` server alongside the
     // user's own servers.
     let bridge_server = crate::mcp_apps::server_for(bridge_session_id, interactive, write_mode, read_only_sandbox, briefing);
+    // A chat gets Bridge's team-rule commit hook once this Mac has seen team
+    // rules with paths; its rules come through a file named in the
+    // environment (`taste::commit_hook`).
+    let commit_hook = bridge_server
+        .as_ref()
+        .and_then(|_| crate::taste::commit_hook::CodexHook::for_chat())
+        .and_then(|hook| Some((hook, crate::taste::commit_hook::RulesFile::for_session(bridge_session_id)?)));
+    let hook_overrides = commit_hook.as_ref().map(|(hook, _)| hook.overrides()).unwrap_or_default();
     let spawn = |tools: Option<&ToolLaunch>| -> Result<Spawned, BridgeError> {
-        let mut command = app_server_command(&binary, cwd, outer_sandbox, bridge_server.as_ref(), tools)?;
+        let mut command = app_server_command(&binary, cwd, outer_sandbox, bridge_server.as_ref(), tools, &hook_overrides)?;
+        if let Some((hook, file)) = &commit_hook {
+            command
+                .env(crate::taste::commit_hook::RULES_ENV, file.path())
+                .env(crate::taste::commit_hook::NODE_ENV, &hook.node);
+        }
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -462,7 +478,7 @@ fn launch(
     keep_no_rollout(&mut params, crate::incognito::launch_is_incognito(bridge_session_id));
     let thread_request = json!({"method":method,"id":2,"params":params});
     let Opened { spawned, response, startup_messages, skills_dropped } =
-        open_thread(spawn, tools, cwd, &thread_request, on_progress, CONFIG_READ_WAIT)?;
+        open_thread(spawn, tools, cwd, &thread_request, on_progress, CONFIG_READ_WAIT, commit_hook.as_ref().map(|(hook, _)| hook))?;
     let Spawned { child, writer, reader, stderr_tail, .. } = spawned;
     let thread_id = response
         .pointer("/result/thread/id")
@@ -491,6 +507,7 @@ fn launch(
             service_tier: speed.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned),
             stopped: false,
             stderr_tail,
+            commit_rules: commit_hook.map(|(_, file)| file),
         },
         reader,
         startup_messages,
@@ -532,12 +549,30 @@ fn open_thread(
     thread_request: &Value,
     on_progress: Option<crate::adapters::StartupProgress<'_>>,
     wait: std::time::Duration,
+    commit_hook: Option<&crate::taste::commit_hook::CodexHook>,
 ) -> Result<Opened, BridgeError> {
     if tools.is_some_and(|tools| tools.connectors_off) {
         return open_connectors_off(spawn, cwd, thread_request, on_progress, wait);
     }
     let mut spawned = spawn(tools)?;
     let mut startup_messages = handshake(&mut spawned, on_progress)?;
+    // Before the thread: Codex reads hook trust when a thread starts, so trust
+    // written later waits for the next launch. Any failure leaves the chat
+    // without the hook, on a fresh process, never without a chat.
+    if let Some(hook) = commit_hook.filter(|_| !HOOKS_UNSUPPORTED.load(Ordering::Relaxed)) {
+        match trust_commit_hook(spawned, hook, cwd, wait) {
+            Ok((trusted, mut frames)) => {
+                spawned = trusted;
+                startup_messages.append(&mut frames);
+            }
+            Err(reason) => {
+                eprintln!("[bridge] Codex commit hook for team rules is off for this chat: {reason}");
+                HOOKS_UNSUPPORTED.store(true, Ordering::Relaxed);
+                spawned = spawn(tools)?;
+                startup_messages = handshake(&mut spawned, on_progress)?;
+            }
+        }
+    }
     let mut skills_dropped = false;
     if tools.is_some_and(ToolLaunch::has_codex_skills) {
         match checked_config(spawned, cwd, wait) {
@@ -563,6 +598,36 @@ fn open_thread(
 const STATUS_ID: i64 = 6;
 /// The longest wait for that list: servers that are off report at once.
 const STATUS_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The ids of the `hooks/list` and `config/value/write` requests of a launch
+/// with Bridge's commit hook.
+const HOOKS_LIST_ID: i64 = 7;
+const TRUST_WRITE_ID: i64 = 8;
+
+/// Set once a launch could not list or trust the hook (an older Codex), so
+/// later launches skip the step instead of starting Codex twice each time.
+static HOOKS_UNSUPPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Make Codex trust Bridge's commit hook: `hooks/list`, and when the hook is
+/// not trusted yet, one `config/value/write` of its hash into the person's
+/// Codex config. The only change Bridge makes there, said in
+/// `docs/team-rules.md`.
+fn trust_commit_hook(
+    spawned: Spawned,
+    hook: &crate::taste::commit_hook::CodexHook,
+    cwd: &str,
+    wait: std::time::Duration,
+) -> Result<(Spawned, Vec<Value>), String> {
+    let list = json!({"method": "hooks/list", "id": HOOKS_LIST_ID, "params": {"cwds": [cwd]}});
+    let (spawned, listed, mut frames) = request_within(spawned, &list, HOOKS_LIST_ID, wait)?;
+    let Some(params) = hook.trust_params(listed.get("result").unwrap_or(&Value::Null))? else {
+        return Ok((spawned, frames));
+    };
+    let write = json!({"method": "config/value/write", "id": TRUST_WRITE_ID, "params": params});
+    let (spawned, _, mut more) = request_within(spawned, &write, TRUST_WRITE_ID, wait)?;
+    frames.append(&mut more);
+    Ok((spawned, frames))
+}
 
 fn config_read_request(cwd: &str) -> Value {
     json!({"method": "config/read", "id": CONFIG_READ_ID, "params": {"cwd": cwd, "includeLayers": true}})
@@ -710,6 +775,7 @@ pub fn start_lookup(request: StartRequest<'_>, scope: &[String], wait: std::time
             service_tier: None,
             stopped: false,
             stderr_tail,
+            commit_rules: None,
         },
         reader,
         startup_messages,
@@ -815,11 +881,12 @@ fn app_server_command(
     outer_sandbox: Option<&crate::worker_sandbox::ReadOnlySandbox>,
     bridge_server: Option<&crate::mcp_apps::ServerLaunch>,
     tools: Option<&ToolLaunch>,
+    hook_overrides: &[String],
 ) -> Result<Command, BridgeError> {
     let mut command = crate::worker_sandbox::command(program, outer_sandbox)?;
     binary::hydrate_command_path(&mut command);
     let selection = tools.map(crate::tool_selection::codex_overrides).unwrap_or_default();
-    for value in chat_config_overrides(bridge_server).iter().chain(&selection) {
+    for value in chat_config_overrides(bridge_server).iter().chain(&selection).chain(hook_overrides) {
         command.args(["-c", value]);
     }
     command.args(["app-server", "--listen", "stdio://"]).current_dir(std::path::Path::new(cwd));
@@ -1070,6 +1137,9 @@ impl CodexRuntime {
         let _ = crate::adapters::terminate_process_group(self.child.id());
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(file) = &self.commit_rules {
+            file.remove();
+        }
     }
     pub fn start_turn(&self, text: &str, context: TurnContext<'_>) -> Result<(), BridgeError> {
         self.start_turn_with_images(text, context, &[])
@@ -1205,6 +1275,14 @@ impl AdapterRuntime for CodexRuntime {
         self.child.id()
     }
     /// Inventory or a read on this thread's MCP connection, with no model turn.
+    /// Written for Bridge's commit hook (`commit-check.mjs`), which Codex runs
+    /// in a process of its own. Nothing to do when the hook is off.
+    fn set_commit_rules(&self, rules: &[Value]) -> Result<(), BridgeError> {
+        match &self.commit_rules {
+            Some(file) => file.write(rules),
+            None => Ok(()),
+        }
+    }
     fn app_control(&self, id: &str, request: &Value) -> Result<(), BridgeError> {
         write_value(&self.writer, &crate::apps::codex::request_frame(id, &self.thread_id, &self.cwd, request)?)
     }
@@ -1669,7 +1747,7 @@ mod tests {
             turn_start_id: AtomicI64::new(TURN_START_REQUEST_ID_BASE),
             turn_steer_id: AtomicI64::new(TURN_STEER_REQUEST_ID_BASE),
             sandbox_policy: None, context_inventory: Mutex::new(vec![]),
-            stopped: false, stderr_tail: Default::default(), service_tier: None,
+            stopped: false, stderr_tail: Default::default(), service_tier: None, commit_rules: None,
         };
         assert!(runtime.supports_active_turn_steering());
         let images = [bridge_protocol::messages::TurnImage { media_type: "image/png".into(), base64_data: "cG5n".into() }];
@@ -2471,7 +2549,7 @@ mod tests {
     }
 
     fn fake_command(bridge_server: Option<&crate::mcp_apps::ServerLaunch>, tools: Option<&ToolLaunch>) -> Command {
-        app_server_command(std::path::Path::new(FAKE_CODEX), "/w", None, bridge_server, tools).unwrap()
+        app_server_command(std::path::Path::new(FAKE_CODEX), "/w", None, bridge_server, tools, &[]).unwrap()
     }
 
     /// The arguments of the real `codex app-server` command after the program
@@ -2486,6 +2564,19 @@ mod tests {
     /// The `-c` values ahead of the subcommand.
     fn config_values(args: &[String]) -> Vec<String> {
         args.chunks(2).take_while(|pair| pair[0] == "-c").map(|pair| pair[1].clone()).collect()
+    }
+
+    #[test]
+    fn the_commit_hook_overrides_follow_the_chats_own() {
+        let hook = vec!["features.hooks=true".to_owned(), "hooks.PreToolUse=[]".to_owned()];
+        let launch = bridge_launch();
+        let command = app_server_command(std::path::Path::new(FAKE_CODEX), "/w", None, Some(&launch), None, &hook).unwrap();
+        let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let start = if command.get_program() == FAKE_CODEX { 0 } else { args.iter().position(|arg| arg == FAKE_CODEX).unwrap() + 1 };
+        let values = config_values(&args[start..]);
+        assert_eq!(values[values.len() - 2..], hook[..], "the hook comes last, after Bridge's server");
+        assert!(values.iter().any(|value| value.starts_with("mcp_servers.bridge")));
+        assert!(!config_values(&launch_args(Some(&launch), None)).iter().any(|value| value.starts_with("hooks.")), "none without it");
     }
 
     fn codex_tools(servers_off: &[&str], codex_apps_off: bool, codex_skills_off: &[&str]) -> ToolLaunch {
@@ -2642,7 +2733,7 @@ done"#;
             Spawned::new(child, std::time::Instant::now())
         };
         let thread_request = json!({"method": "thread/start", "id": 2, "params": {"cwd": GATE_CWD}});
-        let opened = open_thread(spawn, tools, GATE_CWD, &thread_request, None, wait);
+        let opened = open_thread(spawn, tools, GATE_CWD, &thread_request, None, wait, None);
         let log = std::fs::read_to_string(&log).unwrap_or_default();
         let processes = spawned
             .into_inner()
@@ -2828,7 +2919,7 @@ done"#;
             turn_start_id: AtomicI64::new(TURN_START_REQUEST_ID_BASE),
             turn_steer_id: AtomicI64::new(TURN_STEER_REQUEST_ID_BASE),
             sandbox_policy: None, context_inventory: Mutex::new(vec![]),
-            stopped: false, stderr_tail: Default::default(), service_tier: None,
+            stopped: false, stderr_tail: Default::default(), service_tier: None, commit_rules: None,
         };
         let mut next = || {
             let mut line = String::new();
@@ -2877,7 +2968,7 @@ done"#;
         };
         let thread_request = json!({"method": "thread/start", "id": 2, "params": {"cwd": GATE_CWD}});
         let off = ToolLaunch::connectors_off("codex");
-        let opened = open_thread(spawn, Some(&off), GATE_CWD, &thread_request, None, wait);
+        let opened = open_thread(spawn, Some(&off), GATE_CWD, &thread_request, None, wait, None);
         let log = std::fs::read_to_string(&log).unwrap_or_default();
         let processes = spawned
             .into_inner()
