@@ -186,4 +186,27 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     expect(await queued(id)).not.toContain(key(same.hash));
   });
 
+  it("delete queues the image set after its row was read", async () => {
+    const owner = await fixture.person("og-delete");
+    const id = await artifactFor(owner);
+    expect((await send(owner, `/v1/artifacts/${id}`, "PATCH", { public_link_role: "viewer" })).status).toBe(200);
+    const late = "b".repeat(64);
+    // Land the image between the delete's read and its batch.
+    const db = env.DB as D1Database & { withSession?: (c: string) => D1Database };
+    const session = db.withSession ? db.withSession("first-primary") : db;
+    const batch = session.batch.bind(session);
+    let armed = true;
+    vi.spyOn(session, "batch").mockImplementation(async (statements) => {
+      if (armed) {
+        armed = false;
+        await env.DB.prepare("UPDATE artifacts SET og_image_hash = ?2 WHERE id = ?1").bind(id, late).run();
+      }
+      return batch(statements);
+    });
+    if (db.withSession) vi.spyOn(db, "withSession").mockReturnValue(session);
+    else vi.spyOn(db, "batch").mockImplementation(session.batch);
+    expect((await send(owner, `/v1/artifacts/${id}`, "DELETE")).status).toBe(200);
+    expect(armed).toBe(false);
+    expect(await queued(id)).toEqual([`artifacts/${id}/og/${late}.png`]);
+  });
 });

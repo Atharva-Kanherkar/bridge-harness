@@ -594,7 +594,9 @@ export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
   const db = primary(ctx.env);
   const at = iso(ctx.now);
   const auditId = newAuditId();
-  const [deleted] = await db.batch([
+  const [, deleted] = await db.batch([
+    // Read in SQL inside the batch: an image set after the row was loaded is queued too.
+    queueOgImage(db, artifactId, at),
     db
       .prepare(
         `UPDATE artifacts SET deleted_at = ?2, public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL, public_token_created_at = NULL,
@@ -619,15 +621,6 @@ export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
   await recheckLive(ctx.env, artifact.page_id, "artifact_deleted");
   const removed = await room(ctx.env, artifact.page_id).clearVersions(artifact.owner_id, artifactPrefix(artifactId));
   if (removed.length > 0) await db.batch(releaseStatements(db, artifact, removed, ctx.now));
-  if (artifact.og_image_hash) {
-    await db
-      .prepare(
-        `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
-         VALUES (?1, ?2, 'og', 0, ?3, ?3) ON CONFLICT (r2_key) DO NOTHING`,
-      )
-      .bind(`${artifactPrefix(artifactId)}og/${artifact.og_image_hash}.png`, artifact.owner_id, at)
-      .run();
-  }
   return json(200, { ok: true });
 }
 
