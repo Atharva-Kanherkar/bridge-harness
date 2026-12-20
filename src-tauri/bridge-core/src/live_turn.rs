@@ -12761,7 +12761,8 @@ pub fn run_history_snapshot_pass(
 pub const WORKTREE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 /// Reconcile the worktree inventory against git and the filesystem, then
-/// reclaim what can be proven expendable.
+/// reclaim what can be proven expendable, then sweep the leftovers of
+/// settled background runs (`storage_sweep`).
 ///
 /// Not on the boot path, for the reason `start_history_snapshot_maintenance`
 /// documents: this pass walks directories and spawns git, and boot has to reach
@@ -12771,22 +12772,26 @@ pub const WORKTREE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60)
 pub fn start_worktree_maintenance(core: Arc<BridgeCore>) {
     thread::spawn(move || {
         let retention = worktree_registry::WorktreeRetention::default();
+        let chats_dir = core.chats_dir();
         worktree_registry::run_maintenance_pass(&core.db, &core.worktrees, &retention);
+        crate::storage_sweep::run_pass(&core.db, &chats_dir);
         loop {
             thread::sleep(WORKTREE_MAINTENANCE_INTERVAL);
             worktree_registry::run_maintenance_pass(&core.db, &core.worktrees, &retention);
+            crate::storage_sweep::run_pass(&core.db, &chats_dir);
         }
     });
 }
 
-/// Drop telemetry spans past [`store::TELEMETRY_RETENTION`]. One batch per
-/// lock, so the frame handler (which only ever `try_lock`s this database and
-/// skips telemetry when busy) is never held off for long.
 /// Set once this process has tried to rebuild an old telemetry file, so a
 /// rebuild that fails (a full disk, say) is not retried every pass.
 static TELEMETRY_CONVERSION_TRIED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Drop telemetry spans past [`store::TELEMETRY_RETENTION`], then hand the
+/// freed pages back to the disk. One batch or vacuum step per lock, so the
+/// frame handler (which only ever `try_lock`s this database and skips
+/// telemetry when busy) is never held off for long.
 fn prune_telemetry_pass(core: &BridgeCore, convert: bool) {
     const BATCH: usize = 5_000;
     // 2,000 pages is 8 MB at the default page size: short enough that a frame

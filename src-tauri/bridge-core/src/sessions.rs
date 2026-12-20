@@ -320,12 +320,16 @@ impl ChatModelChange {
 impl BridgeCore {
     /// Scratch working directory for a chat that has no connected folder/repo.
     pub fn chat_scratch_dir(&self, session_id: &str) -> PathBuf {
+        self.chats_dir().join(session_id)
+    }
+
+    /// The folder every chat scratch directory lives in.
+    pub fn chats_dir(&self) -> PathBuf {
         self.database_path
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."))
             .join("chats")
-            .join(session_id)
     }
 
     /// Create a standalone direct chat (no workspace). Runs in a private

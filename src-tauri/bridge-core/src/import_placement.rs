@@ -614,7 +614,7 @@ fn remove_batch(db: &Connection, fast: bool) -> Result<usize, BridgeError> {
 }
 
 /// Every foreign key column that points at `parent`, whatever its action.
-fn references_to(db: &Connection, parent: &str) -> Result<Vec<(String, String)>, BridgeError> {
+pub(crate) fn references_to(db: &Connection, parent: &str) -> Result<Vec<(String, String)>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT m.name, f.\"from\" FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
          WHERE m.type='table' AND f.\"table\"=?1 ORDER BY m.name",

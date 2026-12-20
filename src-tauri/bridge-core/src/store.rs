@@ -2119,12 +2119,19 @@ fn backup_database(connection: &Connection, path: &Path) -> Result<PathBuf, Brid
     let suffix = Utc::now().format(MIGRATION_BACKUP_TIMESTAMP_FORMAT);
     let backup = path.with_file_name(format!("{file_name}.backup-{suffix}"));
     let pending = path.with_file_name(format!("{file_name}.backup-{suffix}.pending"));
-    if let Err(error) = connection.execute("VACUUM INTO ?1", params![pending.to_string_lossy()]) {
+    // `VACUUM INTO` journals its target; a copy cut short leaves that
+    // journal beside the partial file, so both go.
+    let journal = path.with_file_name(format!("{file_name}.backup-{suffix}.pending-journal"));
+    let discard = || {
         let _ = std::fs::remove_file(&pending);
+        let _ = std::fs::remove_file(&journal);
+    };
+    if let Err(error) = connection.execute("VACUUM INTO ?1", params![pending.to_string_lossy()]) {
+        discard();
         return Err(error.into());
     }
     if let Err(error) = std::fs::rename(&pending, &backup) {
-        let _ = std::fs::remove_file(&pending);
+        discard();
         return Err(error.into());
     }
     Ok(backup)
@@ -2185,7 +2192,12 @@ fn prune_migration_backups(
         let Some(suffix) = name.strip_prefix(&prefix) else {
             continue;
         };
-        if let Some(timestamp) = suffix.strip_suffix(".pending") {
+        // A backup the process was killed during leaves its staging copy and
+        // that copy's journal; both are debris once no backup is running.
+        let staging = suffix
+            .strip_suffix(".pending")
+            .or_else(|| suffix.strip_suffix(".pending-journal"));
+        if let Some(timestamp) = staging {
             if chrono::NaiveDateTime::parse_from_str(timestamp, MIGRATION_BACKUP_TIMESTAMP_FORMAT)
                 .is_ok()
             {
@@ -7783,6 +7795,50 @@ mod tests {
         assert_eq!(outcome.removed_files, 1);
         assert!(recoverable.exists(), "the structurally readable rollback survives");
         assert!(!truncated.exists(), "a header-only newer file cannot displace it");
+    }
+
+    #[test]
+    fn a_migration_backup_leaves_no_journal_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch("DELETE FROM schema_version WHERE version>=144;").unwrap();
+        drop(db);
+
+        drop(open(&path).unwrap());
+
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(backup_paths(dir.path()).len(), 1, "the upgrade took its backup: {names:?}");
+        assert!(
+            names.iter().all(|name| !name.ends_with("-journal") || name == "bridge.db-journal"),
+            "nothing of the backup's is left beside it: {names:?}"
+        );
+    }
+
+    #[test]
+    fn the_backup_prune_removes_stray_journals_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        drop(open(&path).unwrap());
+        let stray = dir.path().join("bridge.db.backup-20260101T000000000000000Z.pending-journal");
+        let malformed = dir.path().join("bridge.db.backup-not-a-timestamp.pending-journal");
+        let other_database = dir.path().join("other.db.backup-20260101T000000000000000Z.pending-journal");
+        let live_journal = dir.path().join("bridge.db-journal");
+        for file in [&stray, &malformed, &other_database, &live_journal] {
+            std::fs::write(file, [0_u8; 1024]).unwrap();
+        }
+
+        let outcome = prune_migration_backups(&path, None).unwrap();
+
+        assert_eq!(outcome.removed_files, 1);
+        assert!(!stray.exists(), "a journal a backup left behind is reclaimed");
+        assert!(malformed.exists(), "only exact Bridge backup names are reclaimed");
+        assert!(other_database.exists());
+        assert!(live_journal.exists(), "the live database's own journal is never touched");
     }
 
     #[test]
