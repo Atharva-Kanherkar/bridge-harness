@@ -30,6 +30,8 @@ import type { DeleteEverywhereHistoryResult, EverywhereHistoryScope, EverywhereO
 import { mockDeleteEverywhereHistory, mockEverywhereConnectors, mockEverywhereNativeStatus, mockEverywhereOverview, mockEverywhereSessions, mockEverywhereSettings, mockSaveEverywhereSettings } from "./everywhereMock";
 import { NATIVE_UNSUPPORTED, type EverywhereNativeStatus } from "./everywhere";
 import { mockAcknowledgeManagedNotice, mockAcknowledgeTelemetryNotice, mockDeleteCloudData, mockLeaveCloudOwner, mockDraftOrgPlaybook, mockListCloudOwners, mockListMyPlaybooks, mockListPlaybookDrafts, mockListSyncDevices, mockProposePlaybook, mockResolvePlaybookDraft, mockRevokeSyncDevice, mockSetSyncCollection, mockShareTasteRule, mockSyncStatus, onMockSyncChanged } from "./syncMock";
+import { mockExecuteSharedSkillChange, mockListSharedSkills, mockPreviewSharedSkillChange, mockPreviewSharedSkillPublish, mockPublishSharedSkill, mockRemoveSharedSkill } from "./sharedSkillsMock";
+import type { SharedSkill, SharedSkillList, SharedSkillPublishPreview } from "./protocol/generated/protocol";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, mockTelemetryStatus, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
 import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
@@ -3265,17 +3267,26 @@ export const bridgeApi = {
   skillSuggestions: (query: string, provider: SkillProvider): Promise<CapabilitySuggestion[]> => hasBackend() ? call("skills/skill_suggestions", { query, provider }) as Promise<CapabilitySuggestion[]> : Promise.resolve(mockSkills.community.filter(skill => skill.providerStates.some(state => state.provider === provider && state.installed) && `${skill.name} ${skill.description} ${skill.categories.join(" ")}`.toLowerCase().includes(query.toLowerCase())).map(skill => ({ id: skill.id, name: skill.name, command: skill.slug, relevance: `Matches “${query}”`, source: skill.source, providers: [provider], permissions: skill.permissions, risk: skill.risk, installed: true }))),
   previewSkillChange: async (skillId: string, action: SkillAction, targets: SkillProvider[]): Promise<SkillPreview> => {
     if (hasBackend()) return call("skills/preview_skill_change", { skillId, action, targets }) as Promise<SkillPreview>;
+    if (skillId.startsWith("shared:")) return mockPreviewSharedSkillChange(skillId, action, targets);
     const skill = mockSkills.community.find(item => item.id === skillId); if (!skill) throw new Error("Skill not found");
     const confirmationId = crypto.randomUUID(); mockSkillConsents.set(confirmationId, { skillId, action, targets });
     return { confirmationId, expiresAt: new Date(Date.now() + 300_000).toISOString(), action, skill: structuredClone(skill), targets, changes: targets.map(provider => `${action} ${skill.name} for ${provider}`), installer: mockSkills.installer };
   },
   executeSkillChange: async (confirmationId: string): Promise<SkillActionResult[]> => {
     if (hasBackend()) return call("skills/execute_skill_change", { confirmationId }) as Promise<SkillActionResult[]>;
+    const shared = mockExecuteSharedSkillChange(confirmationId); if (shared) return shared;
     const consent = mockSkillConsents.get(confirmationId); if (!consent) throw new Error("Confirmation is invalid or already used"); mockSkillConsents.delete(confirmationId);
     const skill = mockSkills.community.find(item => item.id === consent.skillId)!;
     for (const target of consent.targets) { const state = skill.providerStates.find(item => item.provider === target)!; state.installed = consent.action === "install"; state.managed = consent.action === "install"; state.installedRef = consent.action === "install" ? skill.pinnedRef : null; }
     return consent.targets.map(provider => ({ provider, action: consent.action, success: true, message: `${consent.action} completed`, error: null }));
   },
+  // Team and organization skills in Bridge Cloud. Installing one goes
+  // through previewSkillChange/executeSkillChange with its `shared:` id.
+  listSharedSkills: async (ownerId: string): Promise<SharedSkillList> => hasBackend() ? call("skills/list_shared_skills", { ownerId }) : mockListSharedSkills(ownerId),
+  previewSharedSkillPublish: async (skillId: string, ownerId: string): Promise<SharedSkillPublishPreview> =>
+    hasBackend() ? call("skills/preview_shared_skill_publish", { skillId, ownerId }) : mockPreviewSharedSkillPublish(mockSkills.personal.find(skill => skill.id === skillId), ownerId),
+  publishSharedSkill: async (confirmationId: string): Promise<SharedSkill> => hasBackend() ? call("skills/publish_shared_skill", { confirmationId }) : mockPublishSharedSkill(confirmationId),
+  removeSharedSkill: async (ownerId: string, recordId: string): Promise<SharedSkillList> => hasBackend() ? call("skills/remove_shared_skill", { ownerId, recordId }) : mockRemoveSharedSkill(ownerId, recordId),
   automationCatalog: (): Promise<AutomationCatalog> => hasBackend() ? call("automations/automation_catalog") as Promise<AutomationCatalog> : Promise.resolve(structuredClone(mockAutomations)),
   // Workflows: repeatable jobs on the user's own harness. Validation, approval
   // and widening are Rust's; the mock mirrors only what the screens rely on.
