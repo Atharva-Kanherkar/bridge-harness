@@ -171,24 +171,28 @@ export async function revokeIngestKeyHandler(ctx: Context): Promise<Response> {
   const orgId = access.org.id;
   const db = ctx.env.DB;
   const now = nowIso(ctx);
-  const updated = await db
-    .prepare("UPDATE ingest_keys SET revoked_at = ?3, revoked_by = ?4 WHERE id = ?1 AND org_id = ?2 AND revoked_at IS NULL")
-    .bind(keyId, orgId, now, ctx.caller.personId)
-    .run();
-  if (updated.meta.changes === 0) {
-    const held = await db.prepare("SELECT 1 AS one FROM ingest_keys WHERE id = ?1 AND org_id = ?2").bind(keyId, orgId).first();
-    if (held) throw new HttpError(409, "key_revoked");
-    throw notFound();
-  }
-  const key = await keyView(db, orgId, keyId);
-  await auditStatement(
-    db,
-    { action: "ingest_key.revoke", targetId: access.orgOwnerId, detail: { key_id: keyId, label: key?.label ?? null, identity: key?.identity ?? null } },
-    { personId: ctx.caller.personId, deviceId: ctx.deviceId },
-    now,
-    "1 = 1",
-  ).run();
-  return json(200, { key });
+  const held = await db
+    .prepare("SELECT label, identity, revoked_at FROM ingest_keys WHERE id = ?1 AND org_id = ?2")
+    .bind(keyId, orgId)
+    .first<{ label: string; identity: string | null; revoked_at: string | null }>();
+  if (!held) throw notFound();
+  if (held.revoked_at !== null) throw new HttpError(409, "key_revoked");
+  // The revoke and its audit row commit together, or neither does: a retry after a failure finds the key live.
+  const [updated] = await db.batch([
+    db
+      .prepare("UPDATE ingest_keys SET revoked_at = ?3, revoked_by = ?4 WHERE id = ?1 AND org_id = ?2 AND revoked_at IS NULL")
+      .bind(keyId, orgId, now, ctx.caller.personId),
+    auditStatement(
+      db,
+      { action: "ingest_key.revoke", targetId: access.orgOwnerId, detail: { key_id: keyId, label: held.label, identity: held.identity } },
+      { personId: ctx.caller.personId, deviceId: ctx.deviceId },
+      now,
+      "changes() = 1",
+    ),
+  ]);
+  // Another admin's revoke landed between the read and the batch.
+  if ((updated?.meta.changes ?? 0) === 0) throw new HttpError(409, "key_revoked");
+  return json(200, { key: await keyView(db, orgId, keyId) });
 }
 
 /** A live key and its organization, as a request with its token may use them. */

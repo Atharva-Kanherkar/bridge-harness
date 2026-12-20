@@ -3,6 +3,7 @@
 
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
 import { authenticateIngestKey, MAX_LIVE_KEYS } from "../src/ingest-keys";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
 import { orgFixture, type Org, type Person } from "./org-fixture";
@@ -155,6 +156,31 @@ describe("ingest keys", () => {
       { action: "ingest_key.revoke", actor_person_id: org.admin.sub, detail: { key_id: keyId, label: "Box", identity: null } },
     ]);
     expect(JSON.stringify(await auditRows(org.id))).not.toContain(token.split(".")[2] ?? "-");
+  });
+
+  it("revoke with their audit row or not at all, so a retry after a failure is recorded", async () => {
+    const org = await organization();
+    const made = await create(org.owner, org, { label: "Box", identity: "ci:box" });
+    const keyId = made.body.key?.id ?? "";
+    // D1 refuses the audit insert after the revoke's update would have run.
+    const failing = new Proxy(env.DB, {
+      get(held, prop) {
+        const value = Reflect.get(held, prop) as unknown;
+        if (prop === "prepare") return (query: string) => held.prepare(query.replace("INSERT INTO audit_events", "INSERT INTO no_such_table"));
+        return typeof value === "function" ? value.bind(held) : value;
+      },
+    });
+    const request = new Request<unknown, IncomingRequestCfProperties>(`https://cloud.test${keysPath(org)}/${keyId}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${org.admin.token}`, "x-bridge-device": org.admin.device },
+    });
+    expect((await worker.fetch(request, { ...env, DB: failing })).status).toBe(500);
+    const live = await env.DB.prepare("SELECT revoked_at FROM ingest_keys WHERE id = ?1").bind(keyId).first();
+    expect(live).toEqual({ revoked_at: null });
+    expect((await revoke(org.admin, org, keyId)).status).toBe(200);
+    expect((await auditRows(org.id)).filter((row) => row.action === "ingest_key.revoke")).toEqual([
+      { action: "ingest_key.revoke", actor_person_id: org.admin.sub, detail: { key_id: keyId, label: "Box", identity: "ci:box" } },
+    ]);
   });
 
   it("stop working when their organization is deleted", async () => {
