@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 143;
+const LATEST_SCHEMA_VERSION: i64 = 144;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1086,6 +1086,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
                 crate::apps::published::install_store(&transaction)?;
                 crate::apps::artifact_open::install_store(&transaction)?;
             }
+            // Worker launches used to queue an `integration` outbox row that
+            // nothing ever delivered. Drop the ones already written.
+            144 => migration_144_drop_unread_worker_spawned_outbox(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -1123,6 +1126,16 @@ fn migration_115_sessions_visibility_indexes(
              WHERE archived_at IS NULL
                AND coalesce(kind, 'direct') NOT IN ({MIGRATION_115_HIDDEN_KINDS_SQL});"
     ))?;
+    Ok(())
+}
+
+fn migration_144_drop_unread_worker_spawned_outbox(
+    transaction: &Transaction<'_>,
+) -> Result<(), BridgeError> {
+    transaction.execute(
+        "DELETE FROM durable_outbox WHERE destination='integration' AND event_type='worker.spawned'",
+        [],
+    )?;
     Ok(())
 }
 
@@ -7331,6 +7344,34 @@ mod tests {
             "a legacy fixture must land on the current schema"
         );
         assert_eq!(backup_paths(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn the_migration_drops_integration_rows_and_keeps_parent_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "DELETE FROM schema_version WHERE version>=144;
+             INSERT INTO durable_outbox(id,destination,event_type,payload,idempotency_key,status,next_attempt_at,created_at) VALUES
+                 ('spawned-1','integration','worker.spawned','{}','worker-spawn:a','pending','now','now'),
+                 ('spawned-2','integration','worker.spawned','{}','worker-spawn:b','delivered','now','now'),
+                 ('result-1','parent','worker.result','{}','worker-result:a','pending','now','now'),
+                 ('other-1','integration','something.else','{}','other:a','pending','now','now');",
+        )
+        .unwrap();
+        drop(db);
+
+        let db = open(&path).unwrap();
+        let mut ids = db
+            .prepare("SELECT id FROM durable_outbox ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        ids.sort();
+        assert_eq!(ids, vec!["other-1".to_owned(), "result-1".to_owned()]);
     }
 
     #[test]
