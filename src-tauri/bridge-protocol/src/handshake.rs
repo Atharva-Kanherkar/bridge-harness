@@ -579,10 +579,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.123 adds a public link's preview image** (artifacts A10):
 /// `artifacts/put_artifact_og_image`. Additive: a 1.122 client still pairs and
 /// never calls it; a 1.122 daemon refuses a 1.123 client.
+/// **1.124 pages a chat's history without its surroundings** (#1658):
+/// `sessions/get_session_history { sessionId, cursor?, maxEntries?, maxBytes? }`
+/// returns the head, a history revision, whole turns of the active branch and
+/// an opaque cursor for the page before them, with no Git and no workspace
+/// read. Additive: a 1.123 client still pairs and keeps using
+/// `sessions/get_session_forest`; a 1.123 daemon refuses a 1.124 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: OG_IMAGE_MINOR,
+    minor: SESSION_HISTORY_MINOR,
 };
+
+/// The minor that added `sessions/get_session_history`.
+pub const SESSION_HISTORY_MINOR: u32 = 124;
 
 /// The minor that added a public link's preview image.
 pub const OG_IMAGE_MINOR: u32 = 123;
@@ -2113,11 +2122,22 @@ mod tests {
     }
 
     #[test]
+    fn session_history_is_additive_over_1_123() {
+        let before = ProtocolVersion { major: 1, minor: OG_IMAGE_MINOR };
+        let history = ProtocolVersion { major: 1, minor: SESSION_HISTORY_MINOR };
+        assert_eq!(SESSION_HISTORY_MINOR, OG_IMAGE_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, history);
+        assert!(history.accepts(before), "a 1.123 client never calls sessions/get_session_history");
+        assert!(!before.accepts(history), "a 1.124 client calls sessions/get_session_history");
+        assert!(MethodName::parse("sessions/get_session_history").is_some());
+    }
+
+    #[test]
     fn og_image_is_additive_over_1_122() {
         let before = ProtocolVersion { major: 1, minor: SOURCE_CONTROL_MINOR };
         let og = ProtocolVersion { major: 1, minor: OG_IMAGE_MINOR };
         assert_eq!(OG_IMAGE_MINOR, SOURCE_CONTROL_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, og);
+        assert!(PROTOCOL_VERSION.accepts(og));
         assert!(og.accepts(before), "a 1.122 client never calls artifacts/put_artifact_og_image");
         assert!(!before.accepts(og), "a 1.123 client calls artifacts/put_artifact_og_image");
         assert!(MethodName::parse("artifacts/put_artifact_og_image").is_some());

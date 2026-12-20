@@ -661,6 +661,20 @@ impl BridgeCore {
         })
     }
 
+    /// One page of the chat's history, on a read connection, with no Git and
+    /// no workspace rows: what a chat paints from first. See
+    /// [`session_history_page`].
+    pub fn session_history(
+        &self,
+        session_id: &str,
+        cursor: Option<&str>,
+        max_entries: Option<u32>,
+        max_bytes: Option<u32>,
+    ) -> Result<SessionHistoryPage, BridgeError> {
+        let before = cursor.map(decode_history_cursor).transpose()?;
+        self.with_read(|db| session_history_page(db, session_id, before.as_deref(), max_entries, max_bytes))
+    }
+
     /// Resolve the orchestrator selection and workspace facts for a new
     /// session; validates isolation requirements when `isolated` is set.
     pub fn plan_workspace_session(
@@ -1989,6 +2003,78 @@ pub fn session_forest_digest(db: &Connection, session_id: &str) -> Result<String
         |row| row.get(0),
     )?;
     Ok(format!("{session}:{workspace}"))
+}
+
+/// What every history cursor starts with: a version, so a later daemon can
+/// change the encoding and still tell an old cursor apart.
+const HISTORY_CURSOR_PREFIX: &str = "h1.";
+
+/// The cursor for the page just older than `entry_id`. Clients treat it as
+/// opaque; it names the oldest entry of the page that returned it.
+pub fn encode_history_cursor(entry_id: &str) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    format!("{HISTORY_CURSOR_PREFIX}{}", URL_SAFE_NO_PAD.encode(entry_id))
+}
+
+/// The entry a history cursor names, or `invalid` for anything this daemon
+/// did not issue.
+pub fn decode_history_cursor(cursor: &str) -> Result<String, BridgeError> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    cursor
+        .strip_prefix(HISTORY_CURSOR_PREFIX)
+        .and_then(|encoded| URL_SAFE_NO_PAD.decode(encoded).ok())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| BridgeError::Invalid("history cursor is not one this daemon issued".into()))
+}
+
+/// One page of a chat's history: its head, its history revision and whole
+/// turns of one branch, read in one snapshot of the database.
+///
+/// Without `before_entry_id`, the newest turns of the active branch. With
+/// one, the turns just older than that entry on its own branch: an entry's
+/// parents never change, so a cursor stays good across a rewind and pages
+/// back through exactly the branch it was issued on.
+pub fn session_history_page(
+    db: &Connection,
+    session_id: &str,
+    before_entry_id: Option<&str>,
+    max_entries: Option<u32>,
+    max_bytes: Option<u32>,
+) -> Result<SessionHistoryPage, BridgeError> {
+    // One read transaction: the head, the revision and the entries describe
+    // the same moment even while a turn appends.
+    let read = db.unchecked_transaction()?;
+    let revision = store::session_history_revision(&read, session_id)?;
+    if let Some(entry_id) = before_entry_id {
+        if !store::session_entry_exists(&read, session_id, entry_id)? {
+            return Err(BridgeError::Invalid(
+                "history cursor names an entry this chat does not have".into(),
+            ));
+        }
+    }
+    let head = store::session_head(&read, session_id)?;
+    let page = store::session_history_page(
+        &read,
+        session_id,
+        before_entry_id,
+        max_entries.map_or(store::HISTORY_PAGE_DEFAULT_ENTRIES, |limit| limit as usize),
+        max_bytes.map_or(store::HISTORY_PAGE_DEFAULT_BYTES, |limit| limit as usize),
+    )?;
+    read.finish()?;
+    let older_cursor = page
+        .entries
+        .first()
+        .filter(|_| page.has_more)
+        .map(|oldest| encode_history_cursor(&oldest.id));
+    Ok(SessionHistoryPage {
+        session_id: session_id.to_owned(),
+        head,
+        revision,
+        entries: page.entries,
+        older_cursor,
+        trimmed_payloads: page.trimmed_payloads,
+    })
 }
 
 pub fn session_forest_snapshot(

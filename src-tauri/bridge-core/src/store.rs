@@ -4820,6 +4820,155 @@ pub fn session_entries_before(
     Ok(EarlierEntries { entries, has_more, trimmed_payloads })
 }
 
+/// Default, floor and ceiling for one `sessions/get_session_history` page.
+pub const HISTORY_PAGE_DEFAULT_ENTRIES: usize =
+    bridge_protocol::messages::DEFAULT_SESSION_HISTORY_ENTRIES as usize;
+pub const HISTORY_PAGE_MAX_ENTRIES: usize =
+    bridge_protocol::messages::MAX_SESSION_HISTORY_ENTRIES as usize;
+pub const HISTORY_PAGE_DEFAULT_BYTES: usize =
+    bridge_protocol::messages::DEFAULT_SESSION_HISTORY_BYTES as usize;
+pub const HISTORY_PAGE_MIN_BYTES: usize =
+    bridge_protocol::messages::MIN_SESSION_HISTORY_BYTES as usize;
+pub const HISTORY_PAGE_MAX_BYTES: usize =
+    bridge_protocol::messages::MAX_SESSION_HISTORY_BYTES as usize;
+
+/// One page of a chat's history: whole turns of one branch, oldest first.
+#[derive(Debug, Clone)]
+pub struct HistoryPage {
+    pub entries: Vec<SessionEntry>,
+    /// The oldest entry returned still has a parent: one more page exists.
+    pub has_more: bool,
+    pub trimmed_payloads: i64,
+}
+
+/// Whether a page may start at `entries[index]` without cutting a turn.
+///
+/// A turn opens with `turn.started` and the user's message right after it.
+/// Either is a clean seam: `turn.started` draws no row, so a page that starts
+/// at the message only leaves that marker to the older page.
+fn opens_turn(entries: &[SessionEntry], index: usize) -> bool {
+    match entries[index].kind.as_str() {
+        "turn.started" => true,
+        "user.message" => index == 0 || entries[index - 1].kind != "turn.started",
+        _ => false,
+    }
+}
+
+/// The newest whole turns of the active branch, or of the branch above
+/// `before_entry_id`, within `max_entries` rows and `max_bytes` of stored
+/// payload.
+///
+/// This is the first thing a chat paints from, so it reads entries and
+/// nothing else: no Git, no workspace rows, no worker state. Payloads arrive
+/// as stored. Only an entry that alone is larger than the byte budget has its
+/// strings shortened, down the same ladder the snapshot uses, so a page always
+/// carries at least the newest entry.
+///
+/// When the limits cut the walk inside a turn, the partial turn is left to the
+/// older page and this one starts at the next turn boundary: a page seam never
+/// splits a run of tool calls. A single turn larger than the limits is the one
+/// exception; then the page carries its newest part.
+pub fn session_history_page(
+    db: &Connection,
+    session_id: &str,
+    before_entry_id: Option<&str>,
+    max_entries: usize,
+    max_bytes: usize,
+) -> Result<HistoryPage, BridgeError> {
+    let max_entries = max_entries.clamp(1, HISTORY_PAGE_MAX_ENTRIES);
+    let max_bytes = max_bytes.clamp(HISTORY_PAGE_MIN_BYTES, HISTORY_PAGE_MAX_BYTES);
+    let walk = if before_entry_id.is_some() { BOUNDED_EARLIER_BRANCH_CTE } else { BOUNDED_ACTIVE_BRANCH_CTE };
+    let sql = format!(
+        "{walk}
+         SELECT entry.id,entry.session_id,entry.parent_entry_id,entry.sequence,entry.semantic_schema_version,entry.kind,entry.payload,entry.provider_event_id,entry.context_visibility,entry.token_estimate,entry.created_at
+         FROM active_branch branch
+         JOIN session_entries entry ON entry.id=branch.id
+         WHERE entry.session_id=?1
+         ORDER BY branch.sequence DESC LIMIT ?2"
+    );
+    let mut statement = db.prepare_cached(&sql)?;
+    let mut rows = match before_entry_id {
+        Some(entry_id) => statement.query(params![session_id, max_entries as i64, entry_id])?,
+        None => statement.query(params![session_id, max_entries as i64])?,
+    };
+    // Newest first, each with whether its payload had to be shortened.
+    let mut newest_first: Vec<(SessionEntry, bool)> = Vec::new();
+    let mut bytes = 0usize;
+    let mut cut = false;
+    while let Some(row) = rows.next()? {
+        let raw: String = row.get(6)?;
+        if !newest_first.is_empty() && bytes + raw.len() > max_bytes {
+            cut = true;
+            break;
+        }
+        let mut payload = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+        let mut size = raw.len();
+        let trimmed = size > max_bytes;
+        if trimmed {
+            for &cap in &SNAPSHOT_STRING_CAPS {
+                trim_snapshot_strings(&mut payload, cap);
+                size = payload.to_string().len();
+                if size <= max_bytes {
+                    break;
+                }
+            }
+        }
+        bytes += size;
+        let entry = SessionEntry {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            parent_entry_id: row.get(2)?,
+            sequence: row.get(3)?,
+            semantic_schema_version: row.get(4)?,
+            kind: row.get(5)?,
+            payload,
+            provider_event_id: row.get(7)?,
+            context_visibility: row.get(8)?,
+            token_estimate: row.get(9)?,
+            created_at: row.get(10)?,
+        };
+        newest_first.push((entry, trimmed));
+    }
+    drop(rows);
+    cut |= newest_first.len() == max_entries;
+    newest_first.reverse();
+    let (mut entries, mut trimmed): (Vec<SessionEntry>, Vec<bool>) = newest_first.into_iter().unzip();
+    let reaches_root = entries.first().is_none_or(|oldest| oldest.parent_entry_id.is_none());
+    if cut && !reaches_root && !opens_turn(&entries, 0) {
+        if let Some(start) = (1..entries.len()).find(|&index| opens_turn(&entries, index)) {
+            entries.drain(..start);
+            trimmed.drain(..start);
+        }
+    }
+    let has_more = entries.first().is_some_and(|oldest| oldest.parent_entry_id.is_some());
+    let trimmed_payloads = trimmed.iter().filter(|&&was| was).count() as i64;
+    Ok(HistoryPage { entries, has_more, trimmed_payloads })
+}
+
+/// Whether `entry_id` is an entry of `session_id`.
+pub fn session_entry_exists(db: &Connection, session_id: &str, entry_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1 AND id=?2)",
+        params![session_id, entry_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// A token that changes whenever a chat's entries or its head change, and on
+/// nothing else: Git, workers and usage leave it alone, so a client can tell
+/// "the history moved" apart from "the chat's surroundings moved". Errors for
+/// an unknown session, as the snapshot does.
+pub fn session_history_revision(db: &Connection, session_id: &str) -> Result<String, BridgeError> {
+    Ok(db.query_row(
+        "SELECT 'h1:'||COALESCE((SELECT MAX(sequence) FROM session_entries WHERE session_id=?1),0)
+            ||':'||COALESCE((SELECT active_entry_id FROM session_heads WHERE session_id=?1),'')
+            ||':'||COALESCE((SELECT updated_at FROM session_heads WHERE session_id=?1),'')
+         FROM sessions WHERE id=?1",
+        params![session_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The length of the active branch, given a bounded walk that returned
 /// `walked` of at most `limit` rows.
 ///
@@ -9494,6 +9643,173 @@ mod tests {
         assert!(serde_json::to_vec(&page.entries).unwrap().len() <= SNAPSHOT_PAYLOAD_BUDGET_BYTES);
         assert_eq!(page.entries[0].id, "e-0");
         assert!(!page.has_more);
+    }
+
+    /// One turn of a coding chat as the store holds it: the turn marker, the
+    /// prompt, `calls` tool calls that each start and finish, and the reply.
+    fn turn(db: &Connection, parent: Option<&str>, index: usize, calls: usize) -> Vec<SessionEntry> {
+        let mut parent = parent.map(str::to_owned);
+        let mut kinds = vec![("turn.started", format!("turn {index}")), ("user.message", format!("ask {index}"))];
+        for call in 0..calls {
+            kinds.push(("command.started", format!("run {index}.{call}")));
+            kinds.push(("command.completed", format!("ran {index}.{call}")));
+        }
+        kinds.push(("assistant.message", format!("reply {index}")));
+        kinds
+            .into_iter()
+            .map(|(kind, text)| {
+                let entry = append_session_entry(db, "s", parent.as_deref(), kind, &json!({"text": text}), None, "eligible", Some(1)).unwrap();
+                parent = Some(entry.id.clone());
+                entry
+            })
+            .collect()
+    }
+
+    fn turns(db: &Connection, count: usize, calls: usize) -> Vec<SessionEntry> {
+        let mut all: Vec<SessionEntry> = Vec::new();
+        for index in 0..count {
+            let parent = all.last().map(|entry| entry.id.clone());
+            all.extend(turn(db, parent.as_deref(), index, calls));
+        }
+        all
+    }
+
+    #[test]
+    fn a_history_page_holds_whole_turns_and_pages_back_to_the_root_exactly_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        // Ten turns of nine entries each: 90 entries.
+        let all = turns(&db, 10, 3);
+
+        let newest = session_history_page(&db, "s", None, 20, HISTORY_PAGE_MAX_BYTES).unwrap();
+        // Twenty newest would reach two entries into turn 7. Those two leave
+        // with the rest of their turn, so the page opens on turn 8.
+        assert_eq!(newest.entries.len(), 18);
+        assert_eq!(newest.entries[0].kind, "turn.started");
+        assert_eq!(newest.entries[0].payload["text"], "turn 8");
+        assert_eq!(newest.entries.last().unwrap().id, all.last().unwrap().id);
+        assert!(newest.has_more);
+
+        let mut held: Vec<i64> = newest.entries.iter().map(|entry| entry.sequence).collect();
+        let mut oldest = newest.entries[0].id.clone();
+        let mut pages = 1;
+        loop {
+            let page = session_history_page(&db, "s", Some(&oldest), 20, HISTORY_PAGE_MAX_BYTES).unwrap();
+            assert!(!page.entries.is_empty(), "a page with more before it is never empty");
+            assert_eq!(page.entries.last().unwrap().id, all.iter().find(|entry| entry.id == oldest).unwrap().parent_entry_id.clone().unwrap());
+            assert!(
+                page.entries[0].kind == "turn.started",
+                "every page opens a turn, got {}",
+                page.entries[0].kind,
+            );
+            let mut sequences: Vec<i64> = page.entries.iter().map(|entry| entry.sequence).collect();
+            sequences.append(&mut held);
+            held = sequences;
+            oldest = page.entries[0].id.clone();
+            pages += 1;
+            if !page.has_more {
+                break;
+            }
+        }
+        assert_eq!(held, (1..=90).collect::<Vec<_>>(), "every entry once, in order, no gap");
+        assert_eq!(pages, 5);
+    }
+
+    #[test]
+    fn a_turn_larger_than_the_page_still_shows_its_newest_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let all = turns(&db, 1, 40);
+
+        let page = session_history_page(&db, "s", None, 10, HISTORY_PAGE_MAX_BYTES).unwrap();
+        assert_eq!(page.entries.len(), 10, "no turn boundary inside: keep the newest part");
+        assert_eq!(page.entries.last().unwrap().id, all.last().unwrap().id);
+        assert!(page.has_more);
+    }
+
+    #[test]
+    fn a_history_page_stops_at_its_byte_budget_and_trims_only_an_entry_larger_than_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let medium = "m".repeat(40 * 1024);
+        let mut parent: Option<String> = None;
+        for _ in 0..4 {
+            let entry = append_session_entry(&db, "s", parent.as_deref(), "assistant.message", &json!({"text": medium}), None, "eligible", Some(1)).unwrap();
+            parent = Some(entry.id);
+        }
+        let page = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MIN_BYTES).unwrap();
+        assert_eq!(page.entries.len(), 1, "a second 40 KiB entry would pass the 64 KiB budget");
+        assert_eq!(page.trimmed_payloads, 0);
+        assert_eq!(page.entries[0].payload["text"].as_str().unwrap().len(), medium.len(), "an entry that fits arrives as stored");
+
+        let huge = "h".repeat(300 * 1024);
+        append_session_entry(&db, "s", parent.as_deref(), "assistant.message", &json!({"text": huge}), None, "eligible", Some(1)).unwrap();
+        let page = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MIN_BYTES).unwrap();
+        assert_eq!(page.entries.len(), 1, "the newest entry always arrives");
+        assert_eq!(page.trimmed_payloads, 1);
+        assert!(page.entries[0].payload.to_string().len() <= HISTORY_PAGE_MIN_BYTES);
+        assert!(page.entries[0].payload["text"].as_str().unwrap().contains("more bytes not shown"));
+
+        let roomy = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MAX_BYTES).unwrap();
+        assert_eq!(roomy.entries.len(), 5);
+        assert_eq!(roomy.trimmed_payloads, 0);
+    }
+
+    #[test]
+    fn history_pages_follow_their_own_branch_never_a_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let trunk = chain(&db, None, 3, "trunk");
+        let active = chain(&db, Some(&trunk[2].id), 3, "active");
+        let sibling = chain(&db, Some(&trunk[1].id), 5, "sibling");
+        db.execute("UPDATE session_heads SET active_entry_id=?1 WHERE session_id='s'", params![active[2].id]).unwrap();
+
+        let newest = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MAX_BYTES).unwrap();
+        assert_eq!(texts(&newest.entries), ["trunk 0", "trunk 1", "trunk 2", "active 0", "active 1", "active 2"]);
+        assert!(!newest.has_more);
+
+        // A cursor issued on the sibling before a rewind still pages the sibling.
+        let from_sibling = session_history_page(&db, "s", Some(&sibling[3].id), 100, HISTORY_PAGE_MAX_BYTES).unwrap();
+        assert_eq!(texts(&from_sibling.entries), ["trunk 0", "trunk 1", "sibling 0", "sibling 1", "sibling 2"]);
+        assert!(!from_sibling.has_more);
+    }
+
+    #[test]
+    fn a_history_page_clamps_its_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        chain(&db, None, 4, "entry");
+        let zero = session_history_page(&db, "s", None, 0, 0).unwrap();
+        assert_eq!(texts(&zero.entries), ["entry 3"], "zero asks for the smallest page, not none");
+        let huge = session_history_page(&db, "s", None, usize::MAX, usize::MAX).unwrap();
+        assert_eq!(huge.entries.len(), 4);
+        assert!(!huge.has_more);
+    }
+
+    #[test]
+    fn the_history_revision_moves_with_entries_and_the_head_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let empty = session_history_revision(&db, "s").unwrap();
+        let entries = chain(&db, None, 3, "entry");
+        let grown = session_history_revision(&db, "s").unwrap();
+        assert_ne!(empty, grown);
+        event(&db, "worker", "worker.heartbeat", "w", "a busy workspace").unwrap();
+        db.execute("UPDATE sessions SET status='ready' WHERE id='s'", []).unwrap();
+        assert_eq!(session_history_revision(&db, "s").unwrap(), grown, "workspace and status changes leave history alone");
+        db.execute(
+            "UPDATE session_heads SET active_entry_id=?1, updated_at='later' WHERE session_id='s'",
+            params![entries[1].id],
+        )
+        .unwrap();
+        assert_ne!(session_history_revision(&db, "s").unwrap(), grown, "a rewind moves it");
+        assert!(session_history_revision(&db, "no-such-session").is_err());
     }
 
     #[test]

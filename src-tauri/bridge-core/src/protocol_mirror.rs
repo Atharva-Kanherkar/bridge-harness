@@ -1407,6 +1407,31 @@ fn the_session_forest_snapshot_mirrors_core() {
         has_more: true,
         trimmed_payloads: 0,
     });
+    assert_mirrors::<wire::GetSessionHistoryResult>(&model::SessionHistoryPage {
+        session_id: "s-1".into(),
+        head: Some(model::SessionHead {
+            session_id: "s-1".into(),
+            active_entry_id: Some("e-1".into()),
+            native_provider_session_id: Some("prov-1".into()),
+            restoration_mode: model::RestorationMode::Native,
+            resume_eligibility: model::ResumeEligibility::CheckpointRestored,
+            latest_checkpoint_entry_id: Some("e-0".into()),
+            updated_at: "now".into(),
+        }),
+        revision: "h1:1:e-1:now".into(),
+        entries: vec![entry.clone()],
+        older_cursor: Some("h1.ZS0w".into()),
+        trimmed_payloads: 1,
+    });
+    // The newest page of a chat that fits on one page carries no cursor.
+    assert_mirrors::<wire::GetSessionHistoryResult>(&model::SessionHistoryPage {
+        session_id: "s-1".into(),
+        head: None,
+        revision: "h1:0::".into(),
+        entries: Vec::new(),
+        older_cursor: None,
+        trimmed_payloads: 0,
+    });
 }
 
 #[test]

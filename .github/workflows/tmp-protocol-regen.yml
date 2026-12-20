@@ -1,0 +1,28 @@
+name: tmp protocol regen
+
+on:
+  push:
+    branches: ["perf/chat-open-p0"]
+
+permissions:
+  contents: read
+
+jobs:
+  regen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Generate protocol artifacts
+        run: cargo run --manifest-path src-tauri/Cargo.toml -p bridge-protocol --bin generate-protocol-artifacts
+      - name: Show what changed
+        run: git status --short && git diff --stat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: protocol-artifacts
+          path: |
+            src/protocol/generated/protocol.ts
+            docs/protocol/schemas/
