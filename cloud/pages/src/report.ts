@@ -1,4 +1,5 @@
-import { newArtifactScopedId } from "../../src/artifact-ids";
+import { newArtifactScopedId, PUBLIC_TOKEN } from "../../src/artifact-ids";
+import { tokenHash } from "../../src/artifact-tokens";
 import { iso } from "../../src/bytes";
 import { newAuditId } from "../../src/directory";
 import { ipKey, RATE_LIMITS } from "../../src/rate-limit";
@@ -88,6 +89,11 @@ export async function reporterHash(key: string, ip: string, now: number): Promis
   return Array.from(new Uint8Array(mac), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** `RL_REPORT`'s key: the caller's IP key and the token's hash, or the IP key alone for a malformed token. */
+export async function reportLimitKey(request: Request, token: string): Promise<string> {
+  return PUBLIC_TOKEN.test(token) ? `${ipKey(request)}:tok:${(await tokenHash(token)).slice(0, 16)}` : ipKey(request);
+}
+
 /** POST `/p/<token>/report`. */
 export async function submitReport(request: Request, env: PagesEnv, url: URL, token: string, now = Date.now()): Promise<Response> {
   if (!sameOrigin(env, request, url)) return answer(403, { error: "cross_origin" });
@@ -102,14 +108,17 @@ export async function submitReport(request: Request, env: PagesEnv, url: URL, to
   if (!input) return answer(400, { error: "bad_request" });
   const key = env.REPORT_IP_SALT || env.VIEWER_TICKET_KEY;
   if (!env.TURNSTILE_SECRET_KEY || !key) return answer(503, { error: "reports_unavailable" });
+  // The limit runs before Turnstile and before the link is opened: every
+  // token, live or not, meets it the same way, so a 429 says nothing about
+  // the token, and siteverify is never called past it.
+  if (env.RL_REPORT && !(await env.RL_REPORT.limit({ key: await reportLimitKey(request, token) })).success) {
+    const seconds = RATE_LIMITS.RL_REPORT.period;
+    return answer(429, { error: "rate_limited", retry_after_s: seconds }, { "retry-after": String(seconds) });
+  }
   const ip = request.headers.get("cf-connecting-ip");
   if (!(await passesTurnstile(env.TURNSTILE_SECRET_KEY, input.turnstile, ip))) return answer(403, { error: "turnstile_failed" });
   const artifact = await openLink(env, token);
   if (!artifact) return accepted();
-  if (env.RL_REPORT && !(await env.RL_REPORT.limit({ key: `${ipKey(request)}:art:${artifact.id}` })).success) {
-    const seconds = RATE_LIMITS.RL_REPORT.period;
-    return answer(429, { error: "rate_limited", retry_after_s: seconds }, { "retry-after": String(seconds) });
-  }
   const hash = await reporterHash(key, ip ?? "none", now);
   const at = iso(now);
   const id = newArtifactScopedId("arep");

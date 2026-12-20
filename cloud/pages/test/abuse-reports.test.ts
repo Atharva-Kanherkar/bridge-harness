@@ -5,7 +5,7 @@
  */
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SITEVERIFY } from "../src/report";
+import { reportLimitKey, SITEVERIFY } from "../src/report";
 import { seedArtifact } from "./seed";
 
 const ORIGIN = "https://pages.test";
@@ -118,8 +118,22 @@ describe("submitting", () => {
     const response = await report(seeded.token, good);
     expect(response.status).toBe(429);
     expect(response.headers.get("retry-after")).toBe("60");
-    expect(spy).toHaveBeenCalledWith({ key: `ip:198.51.100.7:art:${seeded.artifactId}` });
+    const key = await reportLimitKey(new Request(ORIGIN, { headers: { "cf-connecting-ip": "198.51.100.7" } }), seeded.token);
+    expect(key).toMatch(/^ip:198\.51\.100\.7:tok:[0-9a-f]{16}$/);
+    expect(spy).toHaveBeenCalledWith({ key });
     expect(await reports(seeded.artifactId)).toHaveLength(0);
+  });
+
+  it("limits a dead token exactly like a live one, before siteverify is called", async () => {
+    const live = await seedArtifact();
+    const spy = vi.spyOn(env.RL_REPORT as RateLimit, "limit").mockResolvedValue({ success: false });
+    for (const token of [live.token, `pub_${"Z".repeat(43)}`, "not-a-token"]) {
+      const response = await report(token, good);
+      expect(response.status).toBe(429);
+      expect(await response.json()).toEqual({ error: "rate_limited", retry_after_s: 60 });
+    }
+    expect(spy).toHaveBeenCalledTimes(3);
+    expect(verified).toHaveLength(0);
   });
 });
 
