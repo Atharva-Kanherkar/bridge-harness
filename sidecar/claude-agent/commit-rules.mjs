@@ -1,6 +1,6 @@
 // Team rules checked at `git commit` and `gh pr create`, on every harness
 // Bridge can hook: Claude (this sidecar), Codex (`commit-check.mjs`, a Codex
-// `PreToolUse` hook) and OpenCode 1.x (`opencode-commit-plugin.mjs`).
+// `PreToolUse` hook) and OpenCode 1.x (`opencode-plugin/index.mjs`).
 //
 // Bridge hands a chat's shared rules that name files (`path_globs`) to the
 // harness before a turn (bridge-core `taste::rule_reminders`). When the agent

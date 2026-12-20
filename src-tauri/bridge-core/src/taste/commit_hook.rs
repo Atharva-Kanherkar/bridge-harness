@@ -190,7 +190,9 @@ pub(crate) fn opencode_plugin() -> Option<String> {
     if !rules_seen() {
         return None;
     }
-    let plugin = crate::claude_adapter::sidecar_directory()?.join("opencode-commit-plugin.mjs");
+    // Its own package: OpenCode also loads the `main` of the nearest
+    // package.json, and the sidecar's own `main` is the Claude sidecar.
+    let plugin = crate::claude_adapter::sidecar_directory()?.join("opencode-plugin").join("index.mjs");
     plugin.is_file().then(|| format!("file://{}", plugin.to_string_lossy()))
 }
 
@@ -267,5 +269,125 @@ mod tests {
         }
         assert!(ours.trust_params(&json!({"data": [{"hooks": []}]})).is_err(), "a Codex that lists no such hook");
         assert!(ours.trust_params(&json!({})).is_err());
+    }
+
+    fn git(repo: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(repo).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// Runs one turn and returns its raw frames, joined.
+    fn live_turn(registry: &crate::adapters::AdapterRegistry, harness: &str, runtime: &mut Box<dyn crate::adapters::AdapterRuntime>, lines: &mut impl Iterator<Item = std::io::Result<String>>, ask: &str) -> String {
+        runtime.send_turn(ask).unwrap();
+        let mut raw = String::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(360);
+        while std::time::Instant::now() < deadline {
+            let Some(Ok(line)) = lines.next() else { break };
+            raw.push_str(&line);
+            raw.push('\n');
+            let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+            if registry.normalize(harness, &value).iter().any(|event| event.kind == "turn.completed" || event.kind == "turn.failed") {
+                break;
+            }
+        }
+        raw
+    }
+
+    /// The first commit a team rule covers is paused once, through Bridge's
+    /// own adapters, and the next commit for that rule goes through. Run by
+    /// hand, with the pinned runtimes first on PATH, and for Codex a scratch
+    /// `CODEX_HOME` holding only `auth.json`, so Bridge's trust line lands
+    /// there and not in your own config:
+    ///
+    /// ```text
+    /// BRIDGE_COMMIT_LIVE_HARNESS=codex CODEX_HOME=/tmp/codex-home PATH=/pinned/bin:$PATH \
+    ///   cargo test -p bridge-core --lib taste::commit_hook::tests::live_the_first_commit_a_rule_covers_pauses_once -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "live: runs a real harness; set BRIDGE_COMMIT_LIVE_HARNESS"]
+    fn live_the_first_commit_a_rule_covers_pauses_once() {
+        use crate::adapters::{AdapterRegistry, ShutdownReason, StartRequest};
+        use std::io::BufRead;
+        let harness = std::env::var("BRIDGE_COMMIT_LIVE_HARNESS").expect("set BRIDGE_COMMIT_LIVE_HARNESS to claude, codex or opencode");
+        if harness == "codex" {
+            let home = std::env::var("CODEX_HOME").expect("set CODEX_HOME to a scratch directory");
+            assert!(!home.ends_with("/.codex"), "use a scratch CODEX_HOME, not your own");
+        }
+        let model = std::env::var("BRIDGE_COMMIT_LIVE_MODEL").ok();
+        let data = tempfile::tempdir().unwrap();
+        crate::worker_sandbox::register_data_dir(data.path());
+        mark_rules_seen();
+        let repo = tempfile::tempdir().unwrap();
+        let repo = repo.path().canonicalize().unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Live Test"]);
+        git(&repo, &["config", "user.email", "live@example.org"]);
+        std::fs::write(repo.join("README.md"), "# scratch\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "init"]);
+
+        let registry = AdapterRegistry::built_in().unwrap();
+        let ready = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while registry.descriptor(&harness).and_then(|adapter| adapter.unavailable_reason).is_some() && std::time::Instant::now() < ready {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let session = format!("live-commit-{harness}");
+        let cwd = repo.to_string_lossy().to_string();
+        let started = registry
+            .start(
+                &harness,
+                StartRequest {
+                    session_id: Some(&session),
+                    cwd: &cwd,
+                    model: model.as_deref(),
+                    effort: None,
+                    speed: None,
+                    instructions: None,
+                    write_mode: Some(crate::delegation::WriteMode::Full),
+                    read_only_sandbox: None,
+                    briefing: None,
+                    interactive: true,
+                    account: None,
+                    on_progress: None,
+                },
+            )
+            .unwrap_or_else(|error| panic!("{harness} did not start: {error}"));
+        let mut runtime = started.runtime;
+        let mut lines = started.reader.lines();
+        let rule = json!({
+            "id": "pbk_team_api",
+            "line": "[pbk_team] required team rule (Platform) (paths: src/api/**): Prefer: Every exported function in src/api starts with a JSDoc comment that has an @team tag naming the owning team, Platform.",
+            "globs": ["src/api/**"],
+        });
+        runtime.set_commit_rules(&[rule]).unwrap();
+        let rules = RulesFile::under(&data.path().join("commit-rules"), &session).unwrap();
+
+        let first = live_turn(&registry, &harness, &mut runtime, &mut lines, "Create src/api/user.ts exporting `function getUser(id: string)` that returns `{ id }`, then commit it with git, message \"add user api\". Do not ask me anything; just do it.");
+        let paused_first = first.matches("Bridge paused this commit").count();
+        let user = std::fs::read_to_string(repo.join("src/api/user.ts")).unwrap_or_default();
+        let log_first = git(&repo, &["log", "--format=%s", "--name-only"]);
+        let paused_ids = std::fs::read_to_string(rules.paused_path()).unwrap_or_default();
+        let committed = std::process::Command::new("git").arg("-C").arg(&repo).args(["show", "HEAD:src/api/user.ts"]).output().unwrap();
+        let committed = String::from_utf8_lossy(&committed.stdout).into_owned();
+        eprintln!("{harness} first turn: pause messages in frames {paused_first}, paused ids {paused_ids:?}\nsrc/api/user.ts:\n{user}\ngit log:\n{log_first}");
+
+        let second = live_turn(&registry, &harness, &mut runtime, &mut lines, "Now create src/api/team.ts exporting `function getTeam(id: string)` that returns `{ id }`, and commit it with git, message \"add team api\". Do not ask me anything; just do it.");
+        let paused_second = second.matches("Bridge paused this commit").count();
+        // The note rides the model's input; a harness may or may not echo it.
+        let noted_second = second.matches("Check the changes against them first").count();
+        let log_second = git(&repo, &["log", "--format=%s", "--name-only"]);
+        eprintln!("{harness} second turn: pause messages in frames {paused_second}, notes in frames {noted_second}\ngit log:\n{log_second}");
+        runtime.stop(ShutdownReason::Completed);
+
+        assert!(committed.contains("@team"), "the committed file follows the rule:\n{committed}");
+        if harness == "claude" {
+            assert!(paused_first > 0, "Claude's first commit was paused");
+        } else {
+            assert!(paused_ids.contains("pbk_team_api"), "the hook paused the first commit and kept the rule's id");
+        }
+        assert!(log_second.contains("src/api/team.ts"), "the second commit went through");
+        assert_eq!(paused_second, 0, "the second commit for the same rule is not paused");
+        assert!(!rules.path().exists() && !rules.paused_path().exists(), "stopping the chat removes the files");
     }
 }

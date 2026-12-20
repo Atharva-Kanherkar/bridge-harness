@@ -1896,7 +1896,7 @@ impl OpenCodeRuntime {
 }
 
 impl AdapterRuntime for OpenCodeRuntime {
-    /// Written for Bridge's commit plugin (`opencode-commit-plugin.mjs`),
+    /// Written for Bridge's commit plugin (`opencode-plugin/index.mjs`),
     /// which reads it on each shell command. Nothing to do without it.
     fn set_commit_rules(&self, rules: &[Value]) -> Result<(), BridgeError> {
         match &self.commit_rules {
@@ -4675,7 +4675,7 @@ mod model_variant_tests {
 
     #[test]
     fn a_chat_with_the_commit_plugin_keeps_the_rest_of_its_config() {
-        let plugin = "file:///Apps/Bridge.app/sidecar/opencode-commit-plugin.mjs";
+        let plugin = "file:///Apps/Bridge.app/sidecar/opencode-plugin/index.mjs";
         let added = |content: Option<&str>, existing: Option<&str>| -> Option<Value> {
             with_plugin(content.map(str::to_owned), existing, plugin).map(|text| serde_json::from_str(&text).unwrap())
         };

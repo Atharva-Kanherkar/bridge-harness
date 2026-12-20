@@ -126,7 +126,7 @@ packet-only), shared skills (PR 2 and 3).
   rules first appear keeps A3 only until it relaunches: trust written after a
   thread starts is not picked up (found live).
 - OpenCode 1.x: a chat's inline config gets `plugin:
-  ["file://<sidecar>/opencode-commit-plugin.mjs"]`. Its `tool.execute.before`
+  ["file://<sidecar>/opencode-plugin/index.mjs"]`. Its `tool.execute.before`
   throws the pause text for `bash`. OpenCode 2.x gets no plugin.
 - Docs: `docs/team-rules.md` says what Bridge adds to the Codex config, and
   why.

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { checkpointOf, createCommitRules, decide, globCovers, MAX_RULES, pathsInCommand, reminderFor, sanitizeRules } from "../commit-rules.mjs";
 import { codexHookOutput } from "../commit-check.mjs";
-import { BridgeTeamRules } from "../opencode-commit-plugin.mjs";
+import { BridgeTeamRules } from "../opencode-plugin/index.mjs";
 import { buildOptions } from "../options.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -304,4 +304,12 @@ test("the OpenCode plugin stops a covered commit once, then lets it run", async 
     rmSync(repo, { recursive: true, force: true });
     rmSync(file.dir, { recursive: true, force: true });
   }
+});
+
+test("the OpenCode plugin is its own package, so OpenCode never loads the Claude sidecar's main", () => {
+  const dir = new URL("../opencode-plugin/", import.meta.url);
+  const own = JSON.parse(readFileSync(new URL("package.json", dir), "utf8"));
+  assert.equal(own.main, "index.mjs");
+  assert.equal(own.type, "module");
+  assert.equal(own.dependencies, undefined, "nothing for OpenCode to install");
 });
