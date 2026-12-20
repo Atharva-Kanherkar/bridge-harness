@@ -64,7 +64,7 @@ PR, personal code rules (they stay packet-only), shared skills (PR 2 and 3).
 
 - `TEAM_HEADING` adds: "Before you commit or open a PR, check your changes
   against them."
-- The left-out line adds that `memory_search` finds the rules left out.
+- The left-out line is unchanged: `memory_search` does not search taste rules, so it cannot point there.
 
 ### Claude commit and PR hook (sidecar)
 
@@ -107,7 +107,7 @@ PR, personal code rules (they stay packet-only), shared skills (PR 2 and 3).
   without trusted context gets none.
 - Migration 144 creates the table and the delete trigger; the schema test
   passes.
-- The packet heading and the left-out line carry the new sentences.
+- The packet heading carries the new sentence.
 - Claude: the `commit_rules` frame is written once for an unchanged list and
   again when it changes.
 
