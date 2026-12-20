@@ -5,6 +5,7 @@ import { authRoute } from "./auth";
 import { apiRoute, inviteRoute, markerResponse, privateRoute } from "./private";
 import { publicRoute } from "./public";
 import { validTag, type PurgeResult } from "./purge-queue";
+import { HttpError } from "../../src/http";
 import { ipKey, RATE_LIMITS, type RateLimitName } from "../../src/rate-limit";
 
 export { PurgeQueue } from "./purge-queue";
@@ -58,8 +59,12 @@ export class PublicPages extends WorkerEntrypoint<PagesEnv> {
     try {
       response = await this.route(request, url, parts);
     } catch (error) {
-      console.log(JSON.stringify({ event: "error", route: routeName(parts), error: error instanceof Error ? error.name : typeof error }));
-      response = new Response("Something went wrong", { status: 500, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", "content-security-policy": DATA_CSP } });
+      if (error instanceof HttpError && error.code === "rate_limited") {
+        response = tooMany("RL_TOKEN_MINT");
+      } else {
+        console.log(JSON.stringify({ event: "error", route: routeName(parts), error: error instanceof Error ? error.name : typeof error }));
+        response = new Response("Something went wrong", { status: 500, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", "content-security-policy": DATA_CSP } });
+      }
     }
     logRequest({ method: request.method, route: routeName(parts), status: response.status, ms: Date.now() - started });
     return response;
@@ -73,7 +78,9 @@ export class PublicPages extends WorkerEntrypoint<PagesEnv> {
       return internal && request.method === "GET" ? markerResponse(this.env, parts.slice(1)) : notFound();
     }
     if (head === "auth") {
-      if (await over(this.env.RL_AUTH, request)) return tooMany("RL_AUTH");
+      // Only sign-in reaches WorkOS; signing out is never refused.
+      const signIn = parts[1] === "start" || parts[1] === "callback";
+      if (signIn && (await over(this.env.RL_AUTH, request))) return tooMany("RL_AUTH");
       return authRoute(request, this.env, url, parts[1]);
     }
     if (head === "api") return apiRoute(request, this.env, url, parts.slice(1));

@@ -46,6 +46,14 @@ describe("sign-in", () => {
     await expectLimited(await get("/auth/callback?code=x&state=y", "2001:db8:1:2::9"));
     expect(spy).toHaveBeenCalledWith({ key: "ip6:2001:db8:1:2" });
   });
+
+  it("never refuses signing out, and leaves unknown /auth paths unmetered", async () => {
+    const spy = vi.spyOn(env.RL_AUTH as RateLimit, "limit").mockResolvedValue({ success: false });
+    const out = await exports.default.fetch(new Request("https://pages.test/auth/logout", { method: "POST", headers: { origin: "https://pages.test", "sec-fetch-site": "same-origin" }, redirect: "manual" }));
+    expect(out.status).not.toBe(429);
+    expect((await get("/auth/nope")).status).not.toBe(429);
+    expect(spy).not.toHaveBeenCalled();
+  });
 });
 
 const ORIGIN = "https://pages.test";
@@ -70,5 +78,17 @@ describe("invites and access requests from the web", () => {
     const accepted = await exports.default.fetch(new Request(`${ORIGIN}/i/ainv_${"x".repeat(43)}`, { method: "POST", headers, redirect: "manual" }));
     expect(accepted.status).toBe(429);
     expect(spy.mock.calls.map(([options]) => options.key)).toEqual([`person:${person}`, `person:${person}`]);
+  });
+});
+
+describe("private gate", () => {
+  it("meters the primary recheck per person and answers 429", async () => {
+    const seeded = await seedArtifact({ org: true });
+    const person = await seedPerson();
+    const spy = vi.spyOn(env.RL_TOKEN_MINT as RateLimit, "limit").mockResolvedValue({ success: false });
+    const response = await exports.default.fetch(new Request(`${ORIGIN}/a/${seeded.artifactId}`, { headers: { cookie: await sessionFor(person) }, redirect: "manual" }));
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("60");
+    expect(spy).toHaveBeenCalledWith({ key: `person:${person}` });
   });
 });
