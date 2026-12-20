@@ -79,6 +79,8 @@ used for access.
 | `POST /v1/organizations/{org_id}/admin_portal` | `{intent}` (`sso`, `dsync` or `domain_verification`): a WorkOS Admin Portal link for an `org_owner` or `org_admin`, valid five minutes, never stored |
 | `POST /v1/webhooks/workos` | WorkOS events, signed with `WORKOS_WEBHOOK_SECRET`; no bearer token (see below) |
 | `POST /v1/telemetry:ingest` | `{schema: 1, events}`: a managed person's agent telemetry, from a registered device. See "Agent telemetry store" |
+| `GET`, `POST /v1/organizations/{org_id}/ingest-keys`, `DELETE .../ingest-keys/{key_id}` | List, create and revoke the organization's OpenTelemetry ingest keys. Org owner or org admin; anyone else 404. See "OpenTelemetry ingest" |
+| `POST /v1/otlp/v1/logs`, `POST /v1/otlp/v1/metrics` | OTLP over HTTP from Claude Code, Codex and the `agent-usage` GitHub Action, with an ingest key as the bearer token. See "OpenTelemetry ingest" |
 | `GET /v1/organizations/{org_id}/telemetry/{access,overview,people,people/{person_id},sessions,sessions/{session_id},sessions/{session_id}/events,teams,repositories,team-usage,team-usage/{team_id},repository-usage,repository-usage/{owner}/{name}}` | What the organization's telemetry adds up to, and one session's timeline, as far as the caller's role allows. See "Agent telemetry store" |
 | `GET /v1/organizations/{org_id}/telemetry/{sessions/{session_id}/text,search}` | One event's prompt or transcript text, and prompt search. Each answer is an audit row. See "Agent telemetry store" |
 | `POST /v1/organizations/{org_id}/telemetry/query` | `{query}`: one read-only SELECT over views scoped to the caller. See "Ask the organization's data" |
@@ -259,6 +261,7 @@ fails when code writes one that is not here):
 | `admin_portal.link` | An admin opened a WorkOS Admin Portal link |
 | `policy.update`, `policy.remove_records` | The organization's policy changed, or an admin removed records it forbids |
 | `policy.telemetry_changed` | The organization's agent telemetry keys, or one team's ceiling (`team_owner_id`), changed; before and after |
+| `ingest_key.create`, `ingest_key.revoke` | An admin created or revoked an OpenTelemetry ingest key: its label, identity and repository, never its secret |
 | `audit.export` | Someone exported the log |
 | `artifact.create`, `artifact.publish` | A page became an artifact, or a new version became current |
 | `artifact.version_restore`, `artifact.version_delete` | An older version was made current again, or a historical version was deleted |
@@ -364,6 +367,7 @@ text fields are printable and not blank.
 | `409 telemetry_off` | The caller's effective level is Off: the device stops sending |
 | `503 telemetry_content_unavailable` | A body over 2 KB survived the filter and `TELEMETRY_CONTENT_KEY` is not set. Nothing is stored; the device retries later |
 | `503 telemetry_busy` + `Retry-After` | The organization's store has more events waiting than it can take before the Mac's 30 s timeout (10,000). Nothing is stored; the device sends the same batch after `Retry-After` seconds (5 to 60) |
+| `503 telemetry_busy` + `Retry-After: 5` | Cloudflare turned the call to the store away because its queue was too long ("Durable Object is overloaded"). Same handling. OTLP ingest answers the same. Any other route, and any route when D1 is overloaded ("D1 DB is overloaded"), answers `503 busy` + `Retry-After: 5` instead of `500 internal` |
 
 **Store.** Tables `events`, `rollup_daily`, `rollup_team_daily`,
 `rollup_hourly`, `rollup_hourly_presence`, `rollup_tool_daily`,
@@ -550,6 +554,56 @@ openssl rand -base64 32 | npx wrangler secret put TELEMETRY_CONTENT_KEY --env st
 
 The secret is 32 random bytes in base64. Changing it makes every existing data
 key, and so every stored body, unreadable.
+
+### OpenTelemetry ingest
+
+Agent work that never ran through Bridge (a CI job, a machine without the
+app) reaches the same store over OTLP/HTTP. Claude Code and Codex export
+their own OpenTelemetry logs; the `actions/agent-usage` GitHub Action sends
+one `bridge.agent_run` record per CI run. The console's Ingest keys screen
+makes a key and shows the setup for both harnesses.
+
+**Keys** (`ingest_keys`, D1). A token is `bik1.<key id>.<secret>`; only the
+secret's SHA-256 is stored, compared in constant time, and the token is shown
+once. A Worker instance remembers key ids it found revoked or unknown, so an exporter still sending with a revoked key costs one D1 read per instance, not one per request. At most 50 live keys per organization (409 `too_many_keys`). A key may
+carry an `identity` (such as `ci:acme/web`): its events go to a service row
+`svc:<hash>`, one per identity in the organization (the first 24 hex of the
+SHA-256 of the organization id and the identity, so a key made to replace a
+revoked one keeps its history), at the organization's level, listed as a service in People,
+never managed and never in coverage or a team. Without one, each record's
+`user.email` is matched to exactly one person the organization manages, and
+their own effective level and teams apply. A record that matches nobody is
+not stored and counts as unmatched on the key and in Overview's coverage
+(org admins only). A key's `repo` is used when a record names none. A
+request's addresses are looked up together, 500 per D1 query, and its
+events go to the store 500 per call whoever they are about: a collector
+batch naming a thousand people makes a handful of each, well under the
+Worker's 1,000 D1 queries per request.
+
+**Endpoint.** `application/x-protobuf` or `application/json`, gzip or not;
+1 MB on the wire, 4 MB inflated, 2,000 records (413 past any). A bad key, a
+revoked key or a deleted organization is 401 `unauthorized`; capture Off is
+409 `telemetry_off`. Records map onto the event contract with
+`origin: "otlp"`, so they count in the outside-Bridge ledger as imports do:
+Claude Code `api_request`, `user_prompt`, `tool_result` and `tool_decision`,
+and Codex `response.completed`, `user_prompt`, `tool_result` and
+`tool_decision`. Cost is what the harness reported, else the list price from
+`usage_rates.json` (the Mac's formula), else unknown. Claude Code does not
+say whether a turn ran on a Claude plan or an API key, so a key carries
+`claude_billing` (`subscription`, `api_key`, or `unknown` by default; the
+console asks when making one), and Claude Code records take it as their
+`billing_mode`: plan cost fills API-equivalent, API-key cost fills Billed.
+Codex's comes from its `auth_mode`; the Action's run stays `unknown`, so it
+counts only in Overview's outside-Bridge ledger. Event ids are derived
+from the key and the record, so an exporter's retry stores each event once.
+Exporters send no session start, so each session a request names gets one
+`session.started` at its earliest event, as the Mac's importer sends; its id
+comes from the key, the subject and the session, so later requests add none.
+The bearer scheme is matched in any case.
+The answer is the OTLP export response; `partialSuccess` counts what was not
+stored and why (unknown event, no time, out of range, unmatched, expired,
+capture off). Metrics are decoded and none are stored: Bridge reads usage
+from logs.
 
 ### Seat ledger
 

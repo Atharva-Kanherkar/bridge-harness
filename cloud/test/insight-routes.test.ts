@@ -6,9 +6,10 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import type { OrgTelemetry } from "../src/org-telemetry";
+import { serviceId } from "../src/ingest-keys";
+import type { OrgTelemetry, TelemetryEvent } from "../src/org-telemetry";
 import { call, callJson } from "./helpers";
-import { as, context, insightWorld, list, patchPolicy, post, report, SLACK, storeOf, today, type InsightView } from "./insight-world";
+import { as, context, insightWorld, list, patchPolicy, post, report, SLACK, storeOf, today, turn, type InsightView } from "./insight-world";
 import { join, type Person } from "./org-fixture";
 
 const { world } = insightWorld();
@@ -109,6 +110,25 @@ describe("what a digest holds (C1, C2)", () => {
 });
 
 describe("posting a report (C6)", () => {
+  it("names a service row by its key's identity, as the People list does", async () => {
+    const { org } = await world();
+    const made = await callJson<{ key: { id: string } }>(`/v1/organizations/${org.id}/ingest-keys`, {
+      method: "POST",
+      ...as(org.owner),
+      body: { label: "Web CI", identity: "ci:acme/web" },
+    });
+    expect(made.status).toBe(201);
+    const service = await serviceId(org.id, "ci:acme/web");
+    const from = { orgId: org.id, personId: service, deviceId: `otlp:${made.body.key.id}`, teamIds: [], level: 2 as const };
+    const events = turn(9_000_000, "s_ci").map((event) => ({ ...event, event_id: crypto.randomUUID(), origin: "otlp" }) as TelemetryEvent);
+    expect(await storeOf(org.id).ingest(from, events)).toEqual({ accepted: 2, duplicates: 0 });
+    const got = await context(org, org.owner, "org");
+    const posted = await post(org, org.owner, got.body.context_id);
+    expect(posted.status, JSON.stringify(posted.body)).toBe(201);
+    const names = Object.values(posted.body.insight?.names ?? {});
+    expect(names).toContainEqual({ person_id: service, name: "ci:acme/web" });
+  });
+
   it("stores a checked report once, by the person who fetched the context, and audits it without its text", async () => {
     const { org, ada } = await world();
     const got = await context(org, org.owner, "org");

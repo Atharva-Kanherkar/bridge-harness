@@ -1,5 +1,5 @@
 import { telemetrySource } from "./directory";
-import { badRequest, HttpError, json } from "./http";
+import { badRequest, HttpError, json, OVERLOADED_RETRY_S, overloaded, telemetryBusy } from "./http";
 import {
   EVENT_KINDS,
   FAILURE_REASONS,
@@ -424,18 +424,24 @@ export async function ingestTelemetryHandler(ctx: Context): Promise<Response> {
 
   if (events.length === 0) return json(202, { accepted: 0, duplicates: 0, dropped_fields: dropped, expired });
   const store = ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(source.orgId));
-  const result = await store.ingest(
-    {
-      orgId: source.orgId,
-      personId: ctx.caller.personId,
-      deviceId: ctx.deviceId,
-      teamIds: source.teamIds,
-      level: effective.level,
-    },
-    events,
-  );
+  let result: Awaited<ReturnType<typeof store.ingest>>;
+  try {
+    result = await store.ingest(
+      {
+        orgId: source.orgId,
+        personId: ctx.caller.personId,
+        deviceId: ctx.deviceId,
+        teamIds: source.teamIds,
+        level: effective.level,
+      },
+      events,
+    );
+  } catch (error) {
+    if (overloaded(error)) throw telemetryBusy(OVERLOADED_RETRY_S);
+    throw error;
+  }
   if ("refused" in result) throw new Error("an organization's telemetry store refused its own organization");
   // Nothing was stored: the device sends the same batch again after the wait (#1541).
-  if ("busy" in result) throw new HttpError(503, "telemetry_busy", undefined, { "retry-after": String(result.retry_after_s) });
+  if ("busy" in result) throw telemetryBusy(result.retry_after_s);
   return json(202, { accepted: result.accepted, duplicates: result.duplicates, dropped_fields: dropped, expired });
 }
