@@ -187,20 +187,24 @@ pub fn session_update_event(update: &SessionUpdate) -> NormalizedEvent {
 #[derive(Debug, Default)]
 pub struct AcpThoughtRun {
     text: String,
-    /// The id every delta in this run carries: the agent's `messageId` when it
-    /// sent one, otherwise the one minted here.
+    /// The agent's wire `messageId` for this run, when it sent one. Kept apart
+    /// from [`Self::item_id`] so ACP's `messageId` boundaries and same-turn
+    /// resumption still follow the wire while Bridge's transcript identity is
+    /// unique across thoughts, prose, turns, and restarted agent processes.
+    provider_id: Option<String>,
+    /// The Bridge item id every delta and completion in this run carries.
+    /// Always minted per thought run so a provider that shares one `messageId`
+    /// between a thought and its prose reply, or restarts its `step-N` counter
+    /// after a process restart, can never collide in the transcript.
     item_id: Option<String>,
-    /// Whether `item_id` came from the agent. Only an agent-named run can be
-    /// resumed — a minted id belongs to the run that opened it and to nothing
-    /// else.
-    named: bool,
     truncated: bool,
-    /// The run this accumulator last closed, kept for the length of the turn.
-    /// An agent is free to break off mid-thought, call a tool, and carry on
-    /// under the same `messageId`; ACP says that is one message, so the second
-    /// completion has to carry the whole thought rather than replace the first
+    /// The run this accumulator last closed, kept for the length of the turn:
+    /// `(provider_id, item_id, accumulated_text)`. An agent is free to break off
+    /// mid-thought, call a tool, and carry on under the same `messageId`; ACP
+    /// says that is one message, so the second completion carries the whole
+    /// thought under the same minted `item_id` rather than replacing the first
     /// one's text with its tail.
-    resumable: Option<(String, String)>,
+    resumable: Option<(String, String, String)>,
 }
 
 /// Whether an event of this kind means the agent moved on from what it was
@@ -263,9 +267,7 @@ impl AcpThoughtRun {
         if self.item_id.is_none() {
             self.open(incoming.as_deref());
         }
-        if event.item_id.is_none() {
-            event.item_id.clone_from(&self.item_id);
-        }
+        event.item_id.clone_from(&self.item_id);
         if let Some(text) = event.text.as_deref() {
             self.push(text);
         }
@@ -275,15 +277,16 @@ impl AcpThoughtRun {
     /// The completion for whatever is open, and nothing when nothing is.
     pub fn close(&mut self) -> Option<NormalizedEvent> {
         let item_id = self.item_id.take()?;
+        let provider_id = self.provider_id.take();
         let text = std::mem::take(&mut self.text);
         let truncated = std::mem::replace(&mut self.truncated, false);
-        let named = std::mem::replace(&mut self.named, false);
         if text.trim().is_empty() {
             return None;
         }
-        // Only an agent-named run is worth keeping: a minted id can never be
-        // matched by a later chunk, so holding its text would only strand it.
-        self.resumable = named.then(|| (item_id.clone(), text.clone()));
+        // Only an agent-named run is worth keeping: an unnamed chunk has no
+        // wire id to match a later chunk against, so holding its text would
+        // only strand it.
+        self.resumable = provider_id.map(|id| (id, item_id.clone(), text.clone()));
         let mut event = NormalizedEvent::new("reasoning.completed");
         event.item_id = Some(item_id);
         event.status = Some("completed".into());
@@ -308,33 +311,29 @@ impl AcpThoughtRun {
     /// ends this run instead of being concatenated onto it. An unnamed chunk
     /// continues whatever is open, because the only id it could carry is the one
     /// minted here.
-    fn continues(&self, item_id: Option<&str>) -> bool {
-        match item_id {
+    fn continues(&self, provider_id: Option<&str>) -> bool {
+        match provider_id {
             None => true,
-            Some(incoming) => self.item_id.as_deref() == Some(incoming),
+            Some(incoming) => self.provider_id.as_deref() == Some(incoming),
         }
     }
 
-    fn open(&mut self, item_id: Option<&str>) {
-        if let Some(id) = item_id {
-            if let Some((resumed, text)) = self
+    fn open(&mut self, provider_id: Option<&str>) {
+        if let Some(id) = provider_id {
+            if let Some((resumed_provider, resumed_item, text)) = self
                 .resumable
                 .take()
-                .filter(|(resumed, _)| resumed.as_str() == id)
+                .filter(|(resumed, _, _)| resumed.as_str() == id)
             {
-                self.item_id = Some(resumed);
+                self.provider_id = Some(resumed_provider);
+                self.item_id = Some(resumed_item);
                 self.text = text;
-                self.named = true;
                 return;
             }
         }
         self.resumable = None;
-        self.named = item_id.is_some();
-        self.item_id = Some(
-            item_id
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("acp-thought-{}", Uuid::new_v4())),
-        );
+        self.provider_id = provider_id.map(str::to_owned);
+        self.item_id = Some(format!("acp-thought-{}", Uuid::new_v4()));
     }
 
     /// Append one chunk, stopping at the cap rather than growing past it. The
@@ -824,19 +823,28 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_named_thought_keeps_the_agents_id() {
+    fn an_agent_named_thought_gets_a_minted_bridge_id_shared_across_delta_and_completion() {
         let mut run = AcpThoughtRun::default();
         let published = drive(&mut run, &[named_thought("hm", "thought-1"), tool("call-1")]);
-        assert_eq!(published[0].item_id.as_deref(), Some("thought-1"));
-        assert_eq!(published[1].item_id.as_deref(), Some("thought-1"));
+        let minted = published[0]
+            .item_id
+            .clone()
+            .expect("a thought run always has an id");
+        assert!(minted.starts_with("acp-thought-"));
+        assert_ne!(
+            minted, "thought-1",
+            "provider wire messageId must not leak into Bridge item_id"
+        );
+        assert_eq!(published[1].item_id.as_deref(), Some(minted.as_str()));
     }
 
     #[test]
     fn a_thought_resumed_under_the_same_message_id_finishes_as_one_thought() {
         // ACP: chunks sharing a `messageId` are one message. An agent that
         // breaks off to call a tool and carries on is still on that message, so
-        // the second completion has to carry the whole thought — otherwise the
-        // durable card's text is replaced by its own tail.
+        // the second completion has to carry the whole thought under the same
+        // minted Bridge id — otherwise the durable card's text is replaced by
+        // its own tail.
         let mut run = AcpThoughtRun::default();
         let published = drive(
             &mut run,
@@ -853,7 +861,16 @@ mod tests {
             closed[1].text.as_deref(),
             Some("Start with the suite. That failed, so read the file.")
         );
-        assert_eq!(closed[1].item_id.as_deref(), Some("thought-1"));
+        assert!(
+            closed[0]
+                .item_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("acp-thought-"))
+        );
+        assert_eq!(
+            closed[1].item_id, closed[0].item_id,
+            "resuming the same provider messageId keeps the same minted Bridge id"
+        );
     }
 
     #[test]
@@ -869,8 +886,34 @@ mod tests {
             ["reasoning.delta", "reasoning.completed", "reasoning.delta"],
             "the id change ends the first thought where it actually ended"
         );
-        assert_eq!(published[1].item_id.as_deref(), Some("a"));
+        assert!(
+            published[1]
+                .item_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("acp-thought-"))
+        );
+        assert_eq!(published[1].item_id, published[0].item_id);
+        assert_ne!(
+            published[2].item_id, published[1].item_id,
+            "a different provider messageId mints a distinct Bridge id"
+        );
         assert_eq!(published[1].text.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn a_reused_message_id_in_a_later_turn_gets_a_fresh_thought_id() {
+        // Providers such as antigravity-acp restart per-process counters
+        // (`step-1`, `step-5`) after a crash or restart. Resetting between
+        // turns guarantees the new turn's thought gets a distinct Bridge id.
+        let mut run = AcpThoughtRun::default();
+        let first = drive(&mut run, &[named_thought("Turn 1", "step-5"), tool("call-1")]);
+        run.reset();
+        let second = drive(&mut run, &[named_thought("Turn 2", "step-5"), tool("call-2")]);
+        let first_id = completions(&first)[0].item_id.clone();
+        let second_id = completions(&second)[0].item_id.clone();
+        assert!(first_id.as_deref().is_some_and(|id| id.starts_with("acp-thought-")));
+        assert!(second_id.as_deref().is_some_and(|id| id.starts_with("acp-thought-")));
+        assert_ne!(first_id, second_id);
     }
 
     #[test]

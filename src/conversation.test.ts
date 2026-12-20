@@ -1211,3 +1211,148 @@ describe("answeredPending", () => {
     expect(answeredPending([{ text: "yes" }], assistant).size).toBe(0);
   });
 });
+
+describe("reused provider itemId collision resilience", () => {
+  it("keeps live reasoning and assistant prose separate when both share one provider itemId", () => {
+    const items = reduceConversation([
+      event(1, "user.message", { sequence: 1, role: "user", status: "completed", text: "analyze" }),
+      event(0, "reasoning.delta", { sequence: 0, itemId: "step-5", text: "Checking the tree." }),
+      event(2, "reasoning.completed", { sequence: 2, itemId: "step-5", text: "Checking the tree.", status: "completed" }),
+      event(0, "message.delta", { sequence: 0, itemId: "step-5", role: "assistant", status: "streaming", text: "Here is the answer." }),
+      event(3, "message.completed", { sequence: 3, itemId: "step-5", role: "assistant", status: "completed", text: "Here is the answer." }),
+    ]);
+    expect(items.filter(item => item.type === "reasoning").map(item => item.text)).toEqual(["Checking the tree."]);
+    expect(items.filter(item => item.type === "message" && item.role === "assistant").map(item => item.text)).toEqual(["Here is the answer."]);
+  });
+
+  it("does not let a durable thought swallow a live assistant message with the same itemId", () => {
+    const durable = projectSessionConversation([
+      entry("e1", null, "user.message", { text: "analyze", role: "user", status: "completed" }, 1),
+      entry("e2", "e1", "reasoning.completed", { itemId: "step-5", text: "Checking the tree.", status: "completed" }, 2),
+    ], "e2");
+    const live = reduceConversation([
+      event(1, "user.message", { sequence: 1, role: "user", status: "completed", text: "analyze" }),
+      event(2, "reasoning.completed", { sequence: 2, itemId: "step-5", text: "Checking the tree.", status: "completed" }),
+      event(0, "message.delta", { sequence: 0, itemId: "step-5", role: "assistant", status: "streaming", text: "Here is the answer." }),
+    ]);
+    const merged = mergeConversationProjections(durable, live);
+    expect(merged.filter(item => item.type === "reasoning").map(item => item.text)).toEqual(["Checking the tree."]);
+    expect(merged.filter(item => item.type === "message" && item.role === "assistant").map(item => item.text)).toEqual(["Here is the answer."]);
+  });
+
+  it("keeps later-turn live and durable thoughts/replies separate when a restarted process reuses step-5", () => {
+    const live = reduceConversation([
+      event(10, "user.message", { sequence: 10, role: "user", status: "completed", text: "turn 1" }),
+      event(11, "reasoning.completed", { sequence: 11, itemId: "step-5", text: "thought 1", status: "completed" }),
+      event(12, "message.completed", { sequence: 12, itemId: "step-5", role: "assistant", text: "reply 1", status: "completed" }),
+      event(20, "user.message", { sequence: 20, role: "user", status: "completed", text: "turn 2" }),
+      event(21, "reasoning.completed", { sequence: 21, itemId: "step-5", text: "thought 2", status: "completed" }),
+      event(0, "message.delta", { sequence: 0, itemId: "step-5", role: "assistant", status: "streaming", text: "reply 2" }),
+      event(22, "message.completed", { sequence: 22, itemId: "step-5", role: "assistant", text: "reply 2", status: "completed" }),
+    ]);
+    expect(live.filter(item => item.type === "reasoning").map(item => item.text)).toEqual(["thought 1", "thought 2"]);
+    expect(live.filter(item => item.type === "message" && item.role === "assistant").map(item => item.text)).toEqual(["reply 1", "reply 2"]);
+
+    const durable = projectSessionConversation([
+      entry("e10", null, "user.message", { text: "turn 1", role: "user", status: "completed" }, 10),
+      entry("e11", "e10", "reasoning.completed", { itemId: "step-5", text: "thought 1", status: "completed" }, 11),
+      entry("e12", "e11", "assistant.message", { itemId: "step-5", text: "reply 1", role: "assistant", status: "completed" }, 12),
+      entry("e20", "e12", "user.message", { text: "turn 2", role: "user", status: "completed" }, 20),
+      entry("e21", "e20", "reasoning.completed", { itemId: "step-5", text: "thought 2", status: "completed" }, 21),
+      entry("e22", "e21", "assistant.message", { itemId: "step-5", text: "reply 2", role: "assistant", status: "completed" }, 22),
+    ], "e22");
+    expect(durable.filter(item => item.type === "reasoning").map(item => item.text)).toEqual(["thought 1", "thought 2"]);
+    expect(durable.filter(item => item.type === "message" && item.role === "assistant").map(item => item.text)).toEqual(["reply 1", "reply 2"]);
+  });
+
+  it("does not drop a new turn's live reply or teleport its durable copy back to an earlier turn with the same itemId", () => {
+    const turn1Entries = [
+      entry("e720", null, "user.message", { itemId: "u720", text: "earlier question", role: "user", status: "completed" }, 720),
+      entry("e726", "e720", "assistant.message", { itemId: "step-5", text: "earlier reply", role: "assistant", status: "completed" }, 726),
+    ];
+    const turn2Start = entry("e2020", "e726", "user.message", { itemId: "u2020", text: "latest question", role: "user", status: "completed" }, 2020);
+    const turn2Tool = entry("e2025", "e2020", "tool.completed", { itemId: "call_1", title: "Read file", status: "completed" }, 2025);
+    const turn2Reply = entry("e2027", "e2025", "assistant.message", { itemId: "step-5", text: "latest 4438-char reply", role: "assistant", status: "completed" }, 2027);
+
+    // 1. Before turn 2's reply lands in the forest (even when turn 2's user message is still live-only):
+    const durableBeforeTurn2 = projectSessionConversation(turn1Entries, "e726");
+    const liveTurn2Streaming = reduceConversation([
+      event(2020, "user.message", { sequence: 2020, itemId: "u2020", role: "user", status: "completed", text: "latest question" }),
+      event(2025, "tool.completed", { sequence: 2025, itemId: "call_1", title: "Read file", status: "completed" }),
+      event(0, "message.delta", { sequence: 0, itemId: "step-5", role: "assistant", status: "streaming", text: "latest 4438-char reply" }),
+    ]);
+    const mergedLiveOnly = mergeConversationProjections(durableBeforeTurn2, liveTurn2Streaming);
+    expect(mergedLiveOnly.map(item => [item.type, item.text || item.title])).toEqual([
+      ["message", "earlier question"],
+      ["message", "earlier reply"],
+      ["message", "latest question"],
+      ["activity", "Read file"],
+      ["message", "latest 4438-char reply"],
+    ]);
+
+    // 2. Once turn 2's durable reply lands while live still holds turn 1's step-5 anchor:
+    const durableWithTurn2 = projectSessionConversation([...turn1Entries, turn2Start, turn2Tool, turn2Reply], "e2027");
+    const liveHoldingOldAnchor = reduceConversation([
+      event(720, "user.message", { sequence: 720, itemId: "u720", role: "user", status: "completed", text: "earlier question" }),
+      event(726, "message.completed", { sequence: 726, itemId: "step-5", role: "assistant", status: "completed", text: "earlier reply" }),
+    ]);
+    const mergedAfterCatchup = mergeConversationProjections(durableWithTurn2, liveHoldingOldAnchor);
+    expect(mergedAfterCatchup.map(item => [item.type, item.text || item.title])).toEqual([
+      ["message", "earlier question"],
+      ["message", "earlier reply"],
+      ["message", "latest question"],
+      ["activity", "Read file"],
+      ["message", "latest 4438-char reply"],
+    ]);
+    expect(mergedAfterCatchup.at(-1)?.sequence).toBe(2027);
+  });
+
+  it("pairs same-turn duplicate itemIds one-to-one without dropping an extra live message or mis-anchoring", () => {
+    const durable = projectSessionConversation([
+      entry("e1", null, "user.message", { itemId: "u1", text: "go", role: "user", status: "completed" }, 1),
+      entry("e2", "e1", "assistant.message", { itemId: "step-5", text: "first part", role: "assistant", status: "completed" }, 2),
+      entry("e3", "e2", "tool.completed", { itemId: "call_1", title: "Inspect", status: "completed" }, 3),
+      entry("e4", "e3", "assistant.message", { itemId: "step-5", text: "second part", role: "assistant", status: "completed" }, 4),
+    ], "e4");
+    const live = reduceConversation([
+      event(1, "user.message", { sequence: 1, itemId: "u1", role: "user", status: "completed", text: "go" }),
+      event(0, "message.delta", { sequence: 0, itemId: "step-5", role: "assistant", status: "streaming", text: "first part" }),
+    ]);
+    const merged = mergeConversationProjections(durable, live);
+    expect(merged.map(item => [item.type, item.text || item.title])).toEqual([
+      ["message", "go"],
+      ["message", "first part"],
+      ["activity", "Inspect"],
+      ["message", "second part"],
+    ]);
+    expect(merged.at(-1)?.sequence).toBe(4);
+  });
+
+  it("does not let an earlier turn's unnamed reply hide a later turn with the same text", () => {
+    const durable = projectSessionConversation([
+      entry("e1", null, "user.message", { text: "first", role: "user", status: "completed" }, 1),
+      entry("e2", "e1", "assistant.message", { text: "Done.", role: "assistant", status: "completed" }, 2),
+      entry("e3", "e2", "user.message", { text: "second", role: "user", status: "completed" }, 3),
+    ], "e3");
+    const live = reduceConversation([
+      event(3, "user.message", { sequence: 3, role: "user", status: "completed", text: "second" }),
+      event(0, "message.delta", { sequence: 0, itemId: null, role: "assistant", status: "streaming", text: "Done." }),
+    ]);
+    const merged = mergeConversationProjections(durable, live);
+    expect(merged.filter(item => item.type === "message" && item.role === "assistant").map(item => item.text)).toEqual(["Done.", "Done."]);
+  });
+
+  it("still deduplicates a tool or delegation updated across a turn boundary", () => {
+    const durable = projectSessionConversation([
+      entry("e1", null, "user.message", { text: "start worker", role: "user", status: "completed" }, 1),
+      entry("e2", "e1", "delegation.updated", { itemId: "worker-1", title: "Worker", text: "running", status: "running" }, 2),
+      entry("e3", "e2", "user.message", { text: "status?", role: "user", status: "completed" }, 3),
+    ], "e3");
+    const live = reduceConversation([
+      event(3, "user.message", { sequence: 3, role: "user", status: "completed", text: "status?" }),
+      event(4, "delegation.updated", { sequence: 4, itemId: "worker-1", title: "Worker", text: "running", status: "running" }),
+    ]);
+    const merged = mergeConversationProjections(durable, live);
+    expect(merged.filter(item => item.type === "delegation")).toHaveLength(1);
+  });
+});
