@@ -7,8 +7,9 @@
 // is in the Claude Code 2.1.352 binary.
 
 import { describe, expect, it } from "vitest";
-import { decodeLogs, type LogRecord } from "../src/otlp/decode";
+import { decodeLogs, type Attributes, type LogRecord, type OtlpValue } from "../src/otlp/decode";
 import { mapRecord, type Mapped, type Outcome } from "../src/otlp/map";
+import { eventIdFor } from "../src/otlp/route";
 import { listCost, lookupRate, turnCost } from "../src/otlp/pricing";
 import codexExec from "./fixtures/otlp/codex-exec-0.172.0.json";
 import { logsJson, type Json } from "./otlp-encode";
@@ -293,5 +294,55 @@ describe("list price", () => {
     expect(lookupRate("anthropic/claude-opus-5-5")).toEqual(lookupRate("claude-opus-5-5"));
     expect(lookupRate("opus")).toBeNull();
     expect(lookupRate("<synthetic>")).toBeNull();
+  });
+});
+
+/** A resource that counts how often something walks all of it. */
+class CountedResource extends Map<string, OtlpValue> {
+  walks = 0;
+  override [Symbol.iterator]() {
+    this.walks += 1;
+    return super[Symbol.iterator]();
+  }
+  override entries() {
+    this.walks += 1;
+    return super.entries();
+  }
+}
+
+describe("one resource shared by many records", () => {
+  const recordsUnder = (resource: Attributes, n: number): LogRecord[] =>
+    Array.from({ length: n }, (_, index) => ({
+      resource,
+      timeUnixNano: BigInt(Date.parse(AT)) * 1_000_000n + BigInt(index),
+      eventName: null,
+      body: undefined,
+      attributes: new Map<string, OtlpValue>([["event.name", "api_request"], ["model", "claude-haiku-4-5"], ["input_tokens", BigInt(index)]]),
+    }));
+
+  it("is read by lookup and written into ids once, not once a record", async () => {
+    const resource = new CountedResource(Array.from({ length: 5_000 }, (_, index) => [`resource.attribute.${index}`, `value ${index}`] as const));
+    resource.set("user.email", "dev@example.com");
+    const all = recordsUnder(resource, 2_000);
+    const outcomes = all.map((record) => mapRecord(record, context));
+    expect(outcomes.every((outcome) => "mapped" in outcome && outcome.mapped.email === "dev@example.com")).toBe(true);
+    expect(resource.walks).toBe(0);
+    const ids = await Promise.all(all.map((record) => eventIdFor("ik_test", record)));
+    expect(resource.walks).toBe(1);
+    expect(new Set(ids).size).toBe(2_000);
+  });
+
+  it("gives a record the same id whichever copy of an equal resource it arrives under", async () => {
+    const pairs = [["service.name", "claude-code"], ["host.arch", "arm64"]] as const;
+    const [one] = recordsUnder(new Map(pairs), 1);
+    const [two] = recordsUnder(new Map([...pairs].reverse()), 1);
+    expect(await eventIdFor("ik_test", one as LogRecord)).toBe(await eventIdFor("ik_test", two as LogRecord));
+    expect(await eventIdFor("ik_test", one as LogRecord)).not.toBe(await eventIdFor("ik_other", one as LogRecord));
+  });
+
+  it("lets a record's own attribute win over the resource's", () => {
+    const [record] = recordsUnder(new Map<string, OtlpValue>([["model", "claude-opus-5-5"], ["user.email", "dev@example.com"]]), 1);
+    const outcome = mapRecord(record as LogRecord, context);
+    expect("mapped" in outcome && outcome.mapped.event.model).toBe("claude-haiku-4-5");
   });
 });

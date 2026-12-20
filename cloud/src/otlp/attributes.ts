@@ -1,5 +1,10 @@
 import { INGEST_LIMITS } from "../telemetry-ingest";
-import type { Attributes, LogRecord, OtlpValue } from "./decode";
+import type { LogRecord, OtlpValue } from "./decode";
+
+/** What the readers need of a record's attributes: a lookup by name. */
+export interface AttributeReader {
+  get(key: string): OtlpValue | undefined;
+}
 
 /**
  * Reading OTLP attributes the way the mapping tables need them. Every reader
@@ -11,13 +16,17 @@ const BRIDGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const REPO_PART = /^[A-Za-z0-9._-]{1,100}$/;
 const DECIMAL = /^\d{1,20}(?:\.\d+)?$/;
 
-/** Resource and record attributes together; the record wins. */
-export function merged(record: LogRecord): Attributes {
-  return new Map([...record.resource, ...record.attributes]);
+/**
+ * Resource and record attributes together; the record wins. A lookup in
+ * each, not a copy: one resource is shared by up to 2,000 records, and
+ * copying a large one into every record costs a request its CPU budget.
+ */
+export function merged(record: LogRecord): AttributeReader {
+  return { get: (key) => (record.attributes.has(key) ? record.attributes.get(key) : record.resource.get(key)) };
 }
 
 /** The event's name: `event.name`, else the record's event name, else a string body. */
-export function eventName(record: LogRecord, attributes: Attributes): string | null {
+export function eventName(record: LogRecord, attributes: AttributeReader): string | null {
   const named = attributes.get("event.name");
   if (typeof named === "string" && named !== "") return named;
   if (record.eventName) return record.eventName;
@@ -32,19 +41,19 @@ function printable(value: string): boolean {
   return value.trim().length > 0;
 }
 
-export function rawString(attributes: Attributes, key: string): string | undefined {
+export function rawString(attributes: AttributeReader, key: string): string | undefined {
   const value = attributes.get(key);
   return typeof value === "string" ? value : undefined;
 }
 
 /** Printable text of at most `max` characters. */
-export function text(attributes: Attributes, key: string, max: number): string | undefined {
+export function text(attributes: AttributeReader, key: string, max: number): string | undefined {
   const value = rawString(attributes, key);
   return value !== undefined && value.length <= max && printable(value) ? value : undefined;
 }
 
 /** A contract id; anything else is left out. */
-export function bridgeId(attributes: Attributes, key: string): string | undefined {
+export function bridgeId(attributes: AttributeReader, key: string): string | undefined {
   const value = rawString(attributes, key);
   return value !== undefined && BRIDGE_ID.test(value) && value !== "." && value !== ".." ? value : undefined;
 }
@@ -57,20 +66,20 @@ function numeric(value: OtlpValue | undefined): number | undefined {
 }
 
 /** A whole count from 0 to the contract's maximum. */
-export function count(attributes: Attributes, key: string): number | undefined {
+export function count(attributes: AttributeReader, key: string): number | undefined {
   const value = numeric(attributes.get(key));
   return value !== undefined && Number.isSafeInteger(value) && value >= 0 && value <= INGEST_LIMITS.maxCount ? value : undefined;
 }
 
 /** Dollars as micro-USD, rounded. */
-export function microusd(attributes: Attributes, key: string): number | undefined {
+export function microusd(attributes: AttributeReader, key: string): number | undefined {
   const value = numeric(attributes.get(key));
   if (value === undefined || value < 0) return undefined;
   const micro = Math.round(value * 1_000_000);
   return micro <= INGEST_LIMITS.maxCount ? micro : undefined;
 }
 
-export function flag(attributes: Attributes, key: string): boolean | undefined {
+export function flag(attributes: AttributeReader, key: string): boolean | undefined {
   const value = attributes.get(key);
   if (typeof value === "boolean") return value;
   if (value === "true") return true;

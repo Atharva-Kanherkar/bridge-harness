@@ -99,6 +99,22 @@ function canonicalAttributes(attributes: Attributes): unknown {
   return [...attributes].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)).map(([key, value]) => [key, canonical(value)]);
 }
 
+/**
+ * Each resource's canonical form, written once: a resource is shared by
+ * every record under it, and up to 2,000 records sorting and writing out the
+ * same large resource again costs a request its CPU budget.
+ */
+const RESOURCE_FORMS = new WeakMap<Attributes, string>();
+
+function resourceForm(resource: Attributes): string {
+  let form = RESOURCE_FORMS.get(resource);
+  if (form === undefined) {
+    form = JSON.stringify(canonicalAttributes(resource));
+    RESOURCE_FORMS.set(resource, form);
+  }
+  return form;
+}
+
 /** A UUID from the key and the record, so an exporter's retry is stored once. */
 export function eventIdFor(keyId: string, record: LogRecord): Promise<string> {
   return uuidOf([
@@ -106,7 +122,8 @@ export function eventIdFor(keyId: string, record: LogRecord): Promise<string> {
     String(record.timeUnixNano),
     record.eventName,
     record.body === undefined ? null : canonical(record.body),
-    canonicalAttributes(new Map([...record.resource, ...record.attributes])),
+    resourceForm(record.resource),
+    canonicalAttributes(record.attributes),
   ]);
 }
 

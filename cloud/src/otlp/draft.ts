@@ -1,6 +1,6 @@
 import type { ClaudeBilling } from "../ingest-keys";
 import type { EventKind, TelemetryEvent } from "../org-telemetry";
-import type { Attributes } from "./decode";
+import type { AttributeReader } from "./attributes";
 
 /** A contract event before the route gives it an id. */
 export type Draft = Omit<TelemetryEvent, "event_id">;
@@ -16,7 +16,7 @@ export interface MapContext {
 /** What every mapped event starts from. */
 export interface Base {
   at: string;
-  attributes: Attributes;
+  attributes: AttributeReader;
   name: string;
   context: MapContext;
 }

@@ -1,6 +1,6 @@
 import { INGEST_LIMITS } from "../telemetry-ingest";
-import { count, eventName, merged, microusd, repositoryOf, rawString, text } from "./attributes";
-import type { Attributes, LogRecord } from "./decode";
+import { count, eventName, merged, microusd, repositoryOf, rawString, text, type AttributeReader } from "./attributes";
+import type { LogRecord } from "./decode";
 import { draft, type Base, type Draft, type MapContext } from "./draft";
 import { mapClaude } from "./map-claude";
 import { mapCodex } from "./map-codex";
@@ -24,7 +24,7 @@ export type Outcome = { mapped: Mapped } | { skipped: SkipReason };
 
 export const ACTION_EVENT = "bridge.agent_run";
 
-export function emailOf(attributes: Attributes): string | undefined {
+export function emailOf(attributes: AttributeReader): string | undefined {
   return text(attributes, "user.email", 254)?.toLowerCase();
 }
 
