@@ -104,6 +104,22 @@ describe("SkillMarketplace shared skills", () => {
     await click("Confirm once");
     expect(text()).toContain("Installed Release notes");
     expect(text()).toContain("Installed: Claude");
+    expect(button("Rollback Claude"), "a first install has no earlier version").toBeUndefined();
+  });
+
+  it("removes a shared skill from this Mac without the community skill's source fields", async () => {
+    signedIn();
+    await mount();
+    await scope("Team");
+    await click(/^Release notes/);
+    await click("Install for Claude");
+    await click("Confirm once");
+    await click("Remove Claude");
+    expect(text()).toContain("Bridge changes only the copy it installed on this Mac.");
+    expect(text()).toContain("Remove the copy Bridge installed for claude");
+    for (const community of ["Pinned ref", "Source", "Permissions", "via Bridge"]) expect(text()).not.toContain(community);
+    await click("Confirm once");
+    expect(text()).not.toContain("Installed: Claude");
   });
 
   it("says when nothing is shared, and when the organization turned sharing off", async () => {
