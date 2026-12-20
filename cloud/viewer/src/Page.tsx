@@ -114,7 +114,7 @@ function Database({ database, title }: { database: BundleDatabase | undefined; t
 function HtmlBlock({ blockId, html, blocks }: { blockId: string; html: string; blocks: Blocks }) {
   const dark = useDarkTheme();
   return (
-    <div data-comment-skip="">
+    <div data-comment-skip="" data-export-block={blockId}>
       <InteractiveBlock html={html} blockId={blockId} frame={blocks.frame} storage={blocks.storage(blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />
     </div>
   );
@@ -137,7 +137,7 @@ function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle
     );
   }
   return (
-    <div data-comment-skip="">
+    <div data-comment-skip="" data-export-block={blockId}>
       <AppBlockView
         info={app}
         view={app.viewHtml}
@@ -154,7 +154,7 @@ function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle
   );
 }
 
-function Pieces({ pieces, bundle, asset, blocks }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null }) {
+function Pieces({ pieces, bundle, asset, blocks, embedded }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null; embedded: boolean }) {
   return (
     <>
       {pieces.map((piece, index) => {
@@ -179,7 +179,7 @@ function Pieces({ pieces, bundle, asset, blocks }: { pieces: Piece[]; bundle: Bu
                   {piece.summary || "Toggle"}
                 </summary>
                 <div className="mt-2 flex flex-col gap-3 pl-5">
-                  <Pieces pieces={piece.pieces} bundle={bundle} asset={asset} blocks={blocks} />
+                  <Pieces pieces={piece.pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} />
                 </div>
               </details>
             );
@@ -187,14 +187,15 @@ function Pieces({ pieces, bundle, asset, blocks }: { pieces: Piece[]; bundle: Bu
             return <Database key={key} title={piece.title} database={bundle.databases.find((database) => database.blockId === piece.blockId)} />;
           case "page":
             return (
-              <a key={key} href={`/a/${piece.artifactId}`} className="inline-flex w-fit items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui hover:bg-accent">
+              // In another site's frame the page route refuses to be framed, so it opens in a new tab.
+              <a key={key} href={`/a/${piece.artifactId}`} {...(embedded ? { target: "_blank", rel: "noopener noreferrer" } : {})} className="inline-flex w-fit items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui hover:bg-accent">
                 <FileText size={14} aria-hidden="true" className="text-muted-foreground" />
                 {piece.title || "Untitled"}
               </a>
             );
           case "notice":
             return (
-              <div key={key} role="note" className="flex items-center gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-ui text-muted-foreground">
+              <div key={key} role="note" data-export-block={piece.blockId} className="flex items-center gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-ui text-muted-foreground">
                 <Code2 size={14} aria-hidden="true" />
                 {piece.block === "app" ? "This app runs in Bridge. Open the page in Bridge to use it." : "This HTML block shows in Bridge only."}
               </div>
@@ -209,7 +210,7 @@ function Pieces({ pieces, bundle, asset, blocks }: { pieces: Piece[]; bundle: Bu
   );
 }
 
-export function Page({ bundle, asset, blocks = null }: { bundle: Bundle; asset: (sha256: string) => string; blocks?: Blocks | null }) {
+export function Page({ bundle, asset, blocks = null, embedded = false }: { bundle: Bundle; asset: (sha256: string) => string; blocks?: Blocks | null; /** Framed by another site (A10). */ embedded?: boolean }) {
   const interactive = blocks !== null;
   const pieces = useMemo(() => splitPieces(bundle.markdown, interactive), [bundle.markdown, interactive]);
   useEffect(() => {
@@ -219,14 +220,14 @@ export function Page({ bundle, asset, blocks = null }: { bundle: Bundle; asset: 
     void loadMath();
   }, [bundle.features]);
   return (
-    <article className="flex flex-col gap-4 text-message">
+    <article className="flex flex-col gap-4 text-message print:[&>*]:break-inside-avoid">
       {/* The title is not in the page's words, so comment quotes leave it out. */}
       {bundle.title && (
         <h1 data-comment-skip="" className="text-title font-semibold">
           {bundle.title}
         </h1>
       )}
-      <Pieces pieces={pieces} bundle={bundle} asset={asset} blocks={blocks} />
+      <Pieces pieces={pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} />
     </article>
   );
 }

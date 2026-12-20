@@ -4,7 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentDefinition, Workspace } from "../types";
 import { ComposerContextStrip } from "./ComposerContextStrip";
-import { LookProvider } from "@/components/ui/look";
 
 const workspace = (overrides: Partial<Workspace> = {}): Workspace => ({
   id: "ws-1",
@@ -39,7 +38,7 @@ function mount(overrides: Partial<Parameters<typeof ComposerContextStrip>[0]> = 
   const onSelectBranch = vi.fn();
   act(() => {
     root.render(
-      <LookProvider look="chat"><ComposerContextStrip
+      <ComposerContextStrip
         workspaces={[workspace(), workspace({ id: "ws-2", title: "travel-assistance", branch: "main" })]}
         workspace={workspace()}
         worktree={false}
@@ -50,7 +49,7 @@ function mount(overrides: Partial<Parameters<typeof ComposerContextStrip>[0]> = 
         onSelectBranch={onSelectBranch}
         onToggleWorktree={onToggleWorktree}
         {...overrides}
-      /></LookProvider>,
+      />,
     );
   });
   return { onSelectWorkspace, onToggleWorktree, onRequestBranches, onSelectBranch };
@@ -83,11 +82,11 @@ describe("ComposerContextStrip", () => {
     expect(container.querySelector('[aria-label="Chat context"]')).toBeTruthy();
   });
 
-  it("uses the same type size on every context chip", () => {
+  it("uses the same compact standard control size and type on every context chip", () => {
     mount({ onSelectAgent: vi.fn() });
     const buttons = [...container.querySelector('[aria-label="Chat context"]')!.querySelectorAll("button")];
     expect(buttons).toHaveLength(4);
-    expect(buttons.every(button => button.dataset.slot === "button" && button.className.includes("sm:text-xs"))).toBe(true);
+    expect(buttons.every(button => button.dataset.slot === "button" && button.className.includes("text-meta") && button.className.includes("h-control-sm"))).toBe(true);
   });
 
   it("lists agents and reports the pick, or None to go back to the orchestrator", () => {

@@ -143,11 +143,14 @@ the primitive you were missing.
 ## Exceptions
 
 A raw element is right when no control look is involved: a hidden or file
-`<input>`, the composer's editing surface, an editor or terminal host. Say why
-on the line:
+`<input>`, or an editor or terminal host. (The chat composer uses
+`ComposerFrame` and `ComposerField` from `src/components/ui/composer.tsx`.)
+Say why on the line:
 
 ```tsx
 {/* oxlint-disable-next-line bridge/no-raw-controls -- CodeMirror owns this textarea */}
 ```
 
-A disable comment without a reason does not pass review.
+A disable comment without a reason does not pass review. The design system
+test tracks UI lint exceptions by rule and file. Remove the matching entry
+when you retire an exception. Bring new needs to the shared kit first.

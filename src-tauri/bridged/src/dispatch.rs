@@ -430,6 +430,14 @@ pub fn dispatch(
             let p: wire::WorkspaceChangesParams = decode(method, params)?;
             reply(api::workspace_changes(core, &p.workspace_id))
         }
+        MethodName::WorkspaceSourceControl => {
+            let p: wire::WorkspaceSourceControlParams = decode(method, params)?;
+            reply(api::workspace_source_control(core, &p.workspace_id))
+        }
+        MethodName::WorkspaceFileDiff => {
+            let p: wire::WorkspaceFileDiffParams = decode(method, params)?;
+            reply(api::workspace_file_diff(core, &p.workspace_id, &p.path, p.previous_path.as_deref(), p.area))
+        }
         MethodName::SessionChanges => {
             let p: wire::SessionChangesParams = decode(method, params)?;
             reply(api::session_changes(core, &p.session_id, p.include_patches.unwrap_or(false)))
@@ -1018,6 +1026,10 @@ pub fn dispatch(
             let p: wire::ReadPageParams = decode(method, params)?;
             reply(api::read_page(core, &p))
         }
+        MethodName::ExportPage => {
+            let p: wire::ExportPageParams = decode(method, params)?;
+            reply(api::export_page(core, &p))
+        }
         MethodName::CaptureNote => {
             let p: wire::CaptureNoteParams = decode(method, params)?;
             reply(api::capture_note(core, &p))
@@ -1125,6 +1137,10 @@ pub fn dispatch(
         MethodName::ResetArtifactLink => {
             let p: wire::ResetArtifactLinkParams = decode(method, params)?;
             reply_artifact(api::reset_artifact_link(core, &p))
+        }
+        MethodName::PutArtifactOgImage => {
+            let p: wire::PutArtifactOgImageParams = decode(method, params)?;
+            reply_artifact(api::put_artifact_og_image(core, &p))
         }
         MethodName::RevokeArtifactInvite => {
             let p: wire::RevokeArtifactInviteParams = decode(method, params)?;

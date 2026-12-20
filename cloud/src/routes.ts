@@ -21,6 +21,7 @@ import {
   patchArtifactHandler,
   putGrantHandler,
   requestAccessHandler,
+  putOgImageHandler,
   resetLinkHandler,
   revokeInviteHandler,
   shareHandler,
@@ -110,6 +111,8 @@ import {
   seatCostHandler,
   seatRoiHandler,
 } from "./seats";
+import { createIngestKeyHandler, listIngestKeysHandler, revokeIngestKeyHandler } from "./ingest-keys";
+import { otlpLogsHandler, otlpMetricsHandler } from "./otlp/route";
 import { archiveBudgetHandler, createBudgetHandler, listBudgetsHandler, myBudgetHandler, updateBudgetHandler } from "./budget-routes";
 import { findingSettingsHandler, listFindingsHandler, updateFindingHandler, updateFindingSettingsHandler } from "./finding-routes";
 import {
@@ -999,6 +1002,27 @@ export const ROUTES: (Route | PublicRoute)[] = [
     handle: myBudgetHandler,
   },
   {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/ingest-keys$/,
+    name: "/v1/organizations/:org_id/ingest-keys",
+    device: "registered",
+    handle: listIngestKeysHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/ingest-keys$/,
+    name: "/v1/organizations/:org_id/ingest-keys",
+    device: "registered",
+    handle: createIngestKeyHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/organizations\/([^/]+)\/ingest-keys\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/ingest-keys/:key_id",
+    device: "registered",
+    handle: revokeIngestKeyHandler,
+  },
+  {
     method: "POST",
     pattern: /^\/v1\/telemetry:ingest$/,
     name: "/v1/telemetry:ingest",
@@ -1358,6 +1382,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "PUT",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/og\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id/og/:sha256",
+    device: "registered",
+    handle: putOgImageHandler,
+  },
+  {
+    method: "PUT",
     pattern: /^\/v1\/artifacts\/([^/]+)\/grants\/([^/]+)\/([^/]+)$/,
     name: "/v1/artifacts/:artifact_id/grants/:kind/:principal",
     device: "registered",
@@ -1464,6 +1495,9 @@ export const ROUTES: (Route | PublicRoute)[] = [
     handle: putPhoneTokens,
   },
   { method: "DELETE", pattern: /^\/v1\/companion$/, name: "/v1/companion", public: true, handle: deletePhone },
+  // OpenTelemetry from CI and machines without Bridge: an ingest key, not a WorkOS token (Team Dashboard 18).
+  { method: "POST", pattern: /^\/v1\/otlp\/v1\/logs$/, name: "/v1/otlp/v1/logs", public: true, handle: otlpLogsHandler },
+  { method: "POST", pattern: /^\/v1\/otlp\/v1\/metrics$/, name: "/v1/otlp/v1/metrics", public: true, handle: otlpMetricsHandler },
   {
     method: "POST",
     pattern: /^\/v1\/webhooks\/workos$/,

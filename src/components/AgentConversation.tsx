@@ -35,6 +35,7 @@ import { ShellRunCard } from "./ShellRunCard";
 import { openExternalUrl } from "../externalLinks";
 import { harnessLabel, modelLabel } from "../utils";
 import { cn } from "@/lib/utils";
+import { useStickToBottom } from "./useStickToBottom";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { Skeleton, SkeletonRegion, SkeletonDot } from "@/components/ui/skeleton";
@@ -43,7 +44,7 @@ import { Tip } from "@/components/ui/tooltip";
 import { MOTION_DURATION, useMotionStagger, useMotionTransition } from "../motion";
 import { bridgeApi } from "../api";
 import { SelectionActions } from "./SelectionActions";
-import { computeNarration, type NarrationView } from "../startupNarration";
+import { computeTurnLiveState, type TurnLiveView } from "../startupNarration";
 import { useAutoExpandEditActivity, useShowThinking, useToolCallsInChat } from "../transcriptSettings";
 import { drawnItems, failedCall, hasWorkSince, lastAnswer } from "../transcript/toolCallsInChat";
 import { HarnessMark } from "./harnessMarks";
@@ -154,7 +155,6 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, instant = false
       id={id}
       data-entry-id={entryId}
       className={className}
-      layout={instant ? false : "position"}
       initial={instant ? false : { opacity: 0, y: alert ? 12 : 6 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -4 }}
@@ -450,8 +450,8 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
             ? <Button
                 variant="text" size="inline"
                 onClick={() => links!.open(fileRef.path, fileRef.line)}
-                aria-label={`Open ${fileRef.path} in the Code pane`}
-                tooltip={`Open ${fileRef.path} in the Code pane`}
+                aria-label={`Open ${fileRef.path} in Files`}
+                tooltip={`Open ${fileRef.path} in Files`}
                 className="hidden min-h-8 min-w-0 flex-1 justify-start sm:flex"
               ><span className="min-w-0 truncate">{directory}</span></Button>
             : <Tip label={path}><span data-tool-path className="hidden min-w-0 flex-1 truncate text-muted-foreground sm:block">{directory}</span></Tip>)}
@@ -505,7 +505,13 @@ const SELF_OPENING_STEPS = 3;
 /// A settled run that failed opens on its failures: the reader clicking
 /// "needs the agent" wants the broken step, not the ninety-nine that were
 /// fine. "Show all" reveals the whole timeline from there.
-const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpandEditActivity }: { items: ConversationItem[]; turnActive: boolean; autoExpandEditActivity: boolean }) {
+function currentCallTitle(call: ReturnType<typeof toolCallDisplay>): string {
+  return call.passive ? `Watching${call.target ? ` ${call.target}` : ""}` : call.intent ?? `${call.doing}${call.target ? ` ${call.target}` : ""}`;
+}
+
+const NOW_CARD_DELAY_MS = 350;
+
+const ActivityGroup = memo(function ActivityGroup({ items, turnActive, openRun = false, autoExpandEditActivity }: { items: ConversationItem[]; turnActive: boolean; openRun?: boolean; autoExpandEditActivity: boolean }) {
   const runtimeActive = useContext(RuntimeActive);
   const tools = useMemo(() => items.filter(isToolItem), [items]);
   // Live is a claim about the *work*, not about the transcript. A thought left
@@ -513,6 +519,9 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
   // spinning forever, and neither must a tool call whose completion never
   // arrived: the turn is the outer bound of both.
   const live = tools.some(item => isToolLive(toolCallDisplay(item), turnActive, runtimeActive));
+  // Keep an open trailing run in Working mode across mid-turn thinking gaps so
+  // it does not flip to "Worked for 1s" and back between tool bursts.
+  const active = live || openRun;
   const watching = live && tools.filter(item => isToolLive(toolCallDisplay(item), turnActive, runtimeActive)).every(item => toolCallDisplay(item).passive);
   // A failed call is the agent's work, not the reader's. The marker names who
   // has to act instead of raising a human-attention alarm over a failure the
@@ -540,7 +549,7 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
   const expanded = toggled ?? (autoExpandEditActivity && glance);
   const failedItems = useMemo(() => items.filter(item => isToolItem(item) && failedCall(item)), [items]);
   // A live run is never failure-only: the reader opened it to watch the work.
-  const focusFailures = failuresOnly && expanded && !live && needsAgent;
+  const focusFailures = failuresOnly && expanded && !active && needsAgent;
   const onToggle = () => {
     if (expanded) {
       setToggled(false);
@@ -548,7 +557,7 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
       return;
     }
     setToggled(true);
-    setFailuresOnly(!live && needsAgent);
+    setFailuresOnly(!active && needsAgent);
   };
   // Rows revealed together arrive one after another at the same 40ms cadence the
   // CSS entrance used, so an expanding group unfolds instead of appearing whole.
@@ -563,6 +572,18 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
   const currentItem = [...tools].reverse().find(item => isToolLive(toolCallDisplay(item), turnActive, runtimeActive));
   const current = currentItem ? toolCallDisplay(currentItem) : undefined;
   const progress = current?.progress ?? [...tools].reverse().map(toolCallDisplay).find(call => call.progress)?.progress;
+  // Delay NowCard expansion for silent sub-second tool calls (like 250ms file
+  // reads) so they do not flash an 80px card in and out; calls that already
+  // have output, progress, or a plan show immediately.
+  const currentKey = currentItem?.key;
+  const immediateNowCard = !!current && (Boolean(current.output?.trim()) || Boolean(current.progress) || latestPlan(items).length > 0);
+  const [delayedNowKey, setDelayedNowKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (!currentKey || immediateNowCard) return;
+    const id = window.setTimeout(() => setDelayedNowKey(currentKey), NOW_CARD_DELAY_MS);
+    return () => window.clearTimeout(id);
+  }, [currentKey, immediateNowCard]);
+  const showNowCard = !!currentItem && !!current && !current.check && !expanded && (immediateNowCard || delayedNowKey === currentKey);
   // Wall-clock the run occupied, not the sum of call durations: overlapping
   // tool calls would otherwise be counted twice. Each item contributes the
   // window [start, start+duration]; the trailer reports the union's span, which
@@ -576,9 +597,13 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
     .filter(span => Number.isFinite(span.start));
   const workedMs = spans.length ? Math.max(...spans.map(s => s.end)) - Math.min(...spans.map(s => s.start)) : 0;
   const summary = summarize(items, live);
+  // While NowCard waits out the 350ms burst delay for a silent tool call,
+  // show the active call's title beside the summary on the single header line
+  // (zero extra height, immediate visibility of what is running).
+  const inlineCallTitle = current && !current.check && !expanded && !showNowCard ? currentCallTitle(current) : undefined;
   // One faint line, Codex-style: how long the run took, then what it did. With
   // no timestamps the summary is the headline rather than a wrong duration.
-  const headline = live ? watching ? "Watching" : "Working" : workedMs > 0 ? `Worked for ${formatThoughtDuration(workedMs)}` : summary;
+  const headline = active ? watching ? "Watching" : "Working" : workedMs > 0 ? `Worked for ${formatThoughtDuration(workedMs)}` : summary;
   return (
     <div data-activity-group className="min-w-0">
       <Tip label={summary}><RowButton
@@ -588,11 +613,12 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
         aria-expanded={expanded}
         onClick={onToggle}
       >
-        {live && (watching ? <Circle size={7} className="shrink-0"/> : <PulseDot size={7}/>)}
-        {!live && needsAgent && <AlertTriangle size={12} className="shrink-0 text-destructive" aria-hidden="true"/>}
+        {active && (watching ? <Circle size={7} className="shrink-0"/> : <PulseDot size={7}/>)}
+        {!active && needsAgent && <AlertTriangle size={12} className="shrink-0 text-destructive" aria-hidden="true"/>}
         <span className="shrink-0">{headline}</span>
-        {!live && needsAgent && <span className="shrink-0 text-destructive">· needs the agent</span>}
-        {headline !== summary && <span className="min-w-0 truncate text-meta text-faint">{summary}</span>}
+        {!active && needsAgent && <span className="shrink-0 text-destructive">· needs the agent</span>}
+        {headline !== summary && <span className="shrink-0 text-meta text-faint">{summary}</span>}
+        {inlineCallTitle && inlineCallTitle !== summary && <span className="min-w-0 truncate text-meta text-faint">· {inlineCallTitle}</span>}
         <span className="sr-only">{stepCount} step{stepCount === 1 ? "" : "s"}</span>
         <ChevronDown size={13} className={cn("shrink-0 text-faint transition-transform", expanded && "rotate-180")} aria-hidden="true"/>
       </RowButton></Tip>
@@ -601,7 +627,7 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
       {checks.length > 0 && !expanded && <div data-check-list className="grid min-w-0 gap-px">
         {checks.map(item => <ActionRow key={item.key} item={item} turnActive={turnActive}/>)}
       </div>}
-      {currentItem && current && !current.check && !expanded && <NowCard item={currentItem} items={items}/>}
+      {showNowCard && <NowCard item={currentItem} items={items}/>}
       {!expanded && progress && <p role="status" className="truncate px-1.5 pb-1 text-meta text-muted-foreground">{progress}</p>}
       <Disclosure open={expanded}>
         <motion.div
@@ -631,7 +657,7 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
   // The reducer rebuilds every item on every fold, so reference equality would
   // never hold and a live turn would re-render all hundred rows on every 50ms
   // flush. The signature says which rows a frame actually touched.
-}, (previous, next) => previous.turnActive === next.turnActive && previous.autoExpandEditActivity === next.autoExpandEditActivity && sameItems(previous.items, next.items));
+}, (previous, next) => previous.turnActive === next.turnActive && previous.openRun === next.openRun && previous.autoExpandEditActivity === next.autoExpandEditActivity && sameItems(previous.items, next.items));
 
 type NowStep = { step: string; state: "done" | "active" | "pending" };
 
@@ -691,7 +717,7 @@ const SHOWN_PLAN_STEPS = 6;
 /// it has been running, the newest output, and the plan around it.
 function NowCard({ item, items }: { item: ConversationItem; items: ConversationItem[] }) {
   const call = toolCallDisplay(item);
-  const title = call.passive ? `Watching${call.target ? ` ${call.target}` : ""}` : call.intent ?? `${call.doing}${call.target ? ` ${call.target}` : ""}`;
+  const title = currentCallTitle(call);
   const command = call.command && !title.includes(call.command) ? call.command : undefined;
   const tail = useMemo(() => outputTail(call.output), [call.output]);
   const plan = useMemo(() => latestPlan(items), [items]);
@@ -741,28 +767,30 @@ const ROW_VARIANTS = {
    session id and drives its own elapsed clock, so it needs nothing from
    `App.tsx` beyond the props this component already takes. */
 
-/// Ties the pure narration computation in `startupNarration.ts` to the live
+/// Ties the pure turn-live state machine in `startupNarration.ts` to the live
 /// `session-startup` subscription and a tick clock. Resets whenever the
 /// session id changes, so switching chats never carries over a stale phase.
-function useStartupNarration({ sessionId, switchingToLabel, compactingSince, hasPendingWork, streaming, hiddenWork, now }: {
+function useTurnLiveState({ sessionId, switchingToLabel, compactingSince, hasPendingWork, stopping, waitingForUser, streamingThought, runningTool, streamingReply, hiddenWork, now }: {
   sessionId?: string;
   switchingToLabel: string | null;
   compactingSince: number | null;
   hasPendingWork: boolean;
-  streaming: boolean;
+  stopping: boolean;
+  waitingForUser: boolean;
+  streamingThought: boolean;
+  runningTool: boolean;
+  streamingReply: boolean;
   hiddenWork: boolean;
   /** The transcript's live clock, ticking while there is work to time. */
   now: number;
-}): NarrationView {
+}): TurnLiveView {
   const reducedMotion = useReducedMotion() ?? false;
   const [phase, setPhase] = useState<SessionStartupPhase | null>(null);
   const [startedAt, setStartedAt] = useState<number | null>(null);
-  const [streamStartedAt, setStreamStartedAt] = useState<number | null>(null);
 
   useResetOnChange([sessionId], () => {
     setPhase(null);
     setStartedAt(null);
-    setStreamStartedAt(null);
   });
 
   useEffect(() => {
@@ -784,7 +812,6 @@ function useStartupNarration({ sessionId, switchingToLabel, compactingSince, has
   useResetOnChange([timing], () => {
     if (timing) return;
     setStartedAt(null);
-    setStreamStartedAt(null);
     setPhase(null);
   });
   // Stamping when work began reads the wall clock, which render must not.
@@ -793,20 +820,18 @@ function useStartupNarration({ sessionId, switchingToLabel, compactingSince, has
     if (timing) setStartedAt(value => value ?? Date.now());
   }, [timing]);
 
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- records the moment the first token arrived; the clock is read after commit
-    if (streaming) setStreamStartedAt(value => value ?? Date.now());
-  }, [streaming]);
-
-  return computeNarration({
+  return computeTurnLiveState({
     hasPendingWork,
-    streaming,
-    hiddenWork,
+    stopping,
     switchingToLabel,
     compactingSince,
+    waitingForUser,
+    streamingThought,
+    runningTool,
+    streamingReply,
+    hiddenWork,
     latestPhase: phase,
     startedAt,
-    streamStartedAt,
     now,
     reducedMotion,
   });
@@ -836,35 +861,69 @@ const RuntimeActive = createContext(true);
 /// The cold-start wait, a reply whose first token has not landed, and a
 /// streaming thought all draw this, so one statement has one look. No model
 /// name: the mark already says who.
-function ThinkingRow({ harness, label = "Thinking", elapsedMs, collapsed, children }: {
+function ThinkingRow({ harness, label = "Thinking", elapsedMs, collapsed, inline, preview, previewClassName, children }: {
   harness?: string | null;
   label?: string;
   elapsedMs?: number;
   /** Mark only: the handoff to streaming keeps it mounted so it does not restart. */
   collapsed?: boolean;
+  /** Render inline inside `<summary>` so a collapsible thought shares one row. */
+  inline?: boolean;
+  /** Latest single-line preview shown beside the label. */
+  preview?: string;
+  previewClassName?: string;
   children?: ReactNode;
 }) {
   const reducedMotion = useReducedMotion() ?? false;
   const context = useContext(TranscriptHarness);
   const mark = harness ?? context;
+  const labelNode = !collapsed && (
+    <span className="flex min-w-0 flex-1 items-baseline gap-2">
+      <span data-pulse={reducedMotion ? undefined : ""} className={cn(preview ? "shrink-0" : "truncate", !reducedMotion && "thinking-word")}>{label}</span>
+      {elapsedMs !== undefined && <span className="shrink-0 text-meta tabular-nums text-faint">{formatThoughtDuration(elapsedMs)}</span>}
+      {preview && <span className={cn("min-w-0 flex-1 truncate text-meta font-normal text-faint", previewClassName)}>{preview}</span>}
+    </span>
+  );
+  if (inline) {
+    return (
+      <span data-thinking-row className="flex min-w-0 flex-1 items-center gap-2.5 text-ui text-muted-foreground">
+        <HarnessMark harness={mark} live={!reducedMotion}/>
+        {labelNode}
+      </span>
+    );
+  }
   return (
     <div data-thinking-row className="min-w-0">
       <div className="flex min-h-8 min-w-0 items-center gap-2.5 text-ui text-muted-foreground">
         <HarnessMark harness={mark} live={!reducedMotion}/>
-        {!collapsed && <span className="flex min-w-0 items-baseline gap-2.5">
-          <span data-pulse={reducedMotion ? undefined : ""} className={cn("truncate", !reducedMotion && "thinking-word")}>{label}</span>
-          {elapsedMs !== undefined && <span className="shrink-0 text-meta tabular-nums text-faint">{formatThoughtDuration(elapsedMs)}</span>}
-        </span>}
+        {labelNode}
       </div>
       {children}
     </div>
   );
 }
 
-/// The status leads, with elapsed time kept as secondary metadata.
-function StartupStatusRow({ view, harness }: { view: NarrationView; harness?: string | null }) {
+/// The single persistent tail indicator for an active turn. Mounted once for
+/// the turn's duration and updated in place across phases so the live mark
+/// never duplicates, disappears in gaps, or triggers mount/unmount jitter.
+function TurnStatusRow({ view, harness }: { view: TurnLiveView; harness?: string | null }) {
   if (!view.mounted) return null;
-  return <ThinkingRow harness={harness} label={view.label} collapsed={view.collapsed} elapsedMs={view.showElapsed ? view.elapsedSeconds * 1000 : undefined}/>;
+  const stopping = view.phase === "stopping";
+  return (
+    <div
+      data-turn-status={view.phase}
+      role={stopping ? "status" : undefined}
+      aria-label={stopping ? "Stopping" : undefined}
+      className="flex min-h-8 justify-start"
+    >
+      <ThinkingRow
+        harness={harness}
+        label={view.label}
+        collapsed={view.quiet}
+        elapsedMs={view.showElapsed ? view.elapsedSeconds * 1000 : undefined}
+      />
+    </div>
+  );
 }
 
 function StallNotice({ onStop }: { onStop?: () => void }) {
@@ -1005,13 +1064,11 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     onOpenAgents,
     onStopWorkers: readOnly || !onStopWorker ? undefined : ids => Promise.all(ids.map(id => onStopWorker(id))).then(() => undefined),
   }), [fanOuts, workerSessions, workerRuntimes, readOnly, onOpenAgents, onStopWorker, latestResult]);
-  // A thought the reader has hidden leaves no row at all once it settles:
-  // drawing the empty wrapper would leave its 20px gap behind in the turn.
-  // Streaming thoughts stay, because their pulsing row is the "still going"
-  // statement the preference keeps.
+  // When the reader hides thinking, reasoning rows leave no wrapper or gap at
+  // all: the persistent TurnStatusRow owns the live "Thinking" indicator.
   const shownItems = useStableRows(showThinking
     ? renderedItems
-    : renderedItems.filter(entry => entry.kind !== "item" || entry.item.type !== "reasoning" || isStreamingText(entry.item.status)));
+    : renderedItems.filter(entry => entry.kind !== "item" || entry.item.type !== "reasoning"));
   // Selecting a chat swaps `session` a commit before its forest snapshot
   // follows, so this is also the guard `ScrollFollow` places against: it keys
   // its remembered offset by the same id, and the row window resets with it.
@@ -1071,15 +1128,17 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   }), [session?.harness, session?.kind, events, readOnly, preview]);
   const runtimeActive = !readOnly && !["stopped", "failed", "completed", "cancelled"].includes(session?.status ?? "");
   // Background processes and abandoned calls from earlier turns must not
-  // suppress the model's own status while a new request is starting.
-  const streaming = turnActive && visibleItems.some(item => item.turn === latestTurn
-    && (item.status === "streaming" || item.status === "inProgress"));
-  // The same question asked of the rows on screen, for the status row under
-  // them. Hidden work streams where nobody sees it, and an open question on
-  // screen is already the reason the turn is waiting.
+  // drive the current turn's live status.
+  const latestTurnItems = useMemo(
+    () => turnActive ? visibleItems.filter(item => item.turn === latestTurn) : [],
+    [turnActive, visibleItems, latestTurn],
+  );
+  const waitingForUser = latestTurnItems.some(item => (item.type === "approval" || item.type === "permission" || item.type === "question") && item.status === "pending");
+  const streamingThought = latestTurnItems.some(item => item.type === "reasoning" && isStreamingText(item.status));
+  const runningTool = latestTurnItems.some(item => isToolItem(item) && isToolLive(toolCallDisplay(item), turnActive, runtimeActive));
+  const streamingReply = latestTurnItems.some(item => item.type === "message" && item.role === "assistant" && isStreamingText(item.status) && item.text.trim().length > 0);
+  const streaming = streamingThought || runningTool || streamingReply;
   const hidesWork = toolCallsInChat !== "showAll";
-  const streamingOnScreen = !hidesWork ? streaming : turnActive && drawn.some(item => item.turn === latestTurn
-    && (isStreamingText(item.status) || item.status === "pending" || item.status === "planning"));
   // What closes each settled turn: its changes card and its caption, keyed by
   // the row they follow. The running turn has neither until it settles.
   // Unchanged ends keep the object the last render held, so a live flush
@@ -1101,6 +1160,14 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   const heldRows = useRef(new Map<string, RowView>());
   const heldBlocks = useRef(new Map<string, TranscriptBlock<RowView>>());
   const heldPlacement = useRef(new Map<string, string>());
+  // Optimistic sends already shown on screen for this session and the durable
+  // user rows that replaced them: handing off without an exit ghost or second
+  // entrance keeps the prompt pinned cleanly above the composer.
+  const optimisticHandoff = useRef<{ session: string; shownTexts: Map<string, number>; instantKeys: Set<string> }>({
+    session: "",
+    shownTexts: new Map(),
+    instantKeys: new Set(),
+  });
   const presenceKey = session?.id ?? "preview";
   // The session whose rows have been on screen: a block mounting on the
   // transcript's first draw keeps its rows still.
@@ -1194,16 +1261,20 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // Hooks run unconditionally, ahead of the early returns below: the row
   // itself only renders past them, but its state still has to track every
   // render this component makes.
-  const hasPendingWork = !!working || pendingMessages.length > 0;
-  // The only reason to keep re-rendering while idle: the elapsed counter, the
-  // collapse-after-first-token timer and the stall check all read the clock.
+  const hasPendingWork = !!working || pendingMessages.length > 0 || streamingThought;
+  // The only reason to keep re-rendering while idle: the elapsed counter and
+  // the stall check read the clock.
   const liveNow = useNow(hasPendingWork || !!modelSwitch?.label || compaction?.since != null ? 250 : null);
-  const startupNarration = useStartupNarration({
+  const turnLive = useTurnLiveState({
     sessionId: session?.id,
     switchingToLabel: modelSwitch?.label ?? null,
     compactingSince: compaction?.since ?? null,
     hasPendingWork,
-    streaming: streamingOnScreen,
+    stopping: !!stopping,
+    waitingForUser,
+    streamingThought,
+    runningTool,
+    streamingReply,
     hiddenWork: hidesWork && turnActive && hasWorkSince(visibleItems, settledAnswer),
     now: liveNow,
   });
@@ -1252,7 +1323,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   const tailLength = visibleItems.length ? visibleItems[visibleItems.length - 1].text.length : 0;
   // Hydration is a layout change above the reader: when they are pinned to the
   // bottom it must re-place them there, and when they scrolled up it must not.
-  const scrollSignature = `${visibleItems.length}:${tailLength}:${optimistic.length}:${working ? 1 : 0}:${shownItems.length - windowStart}:${activitySignature}`;
+  const scrollSignature = `${visibleItems.length}:${tailLength}:${optimistic.length}:${working ? 1 : 0}:${turnLive.mounted ? turnLive.phase : "idle"}:${shownItems.length - windowStart}:${activitySignature}`;
   const populated = transcriptIsForThisSession && (visibleItems.length > 0 || optimisticBubbles.length > 0);
   // The reply whose action bar stays visible: the last settled assistant message.
   let latestReplyKey: string | undefined;
@@ -1271,16 +1342,50 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // move keeps last render's array, so a live frame redraws only the block
   // that holds the turn it touched.
   /* oxlint-disable react/refs -- identity caches, read and written in render on purpose */
+  if (optimisticHandoff.current.session !== transcriptKey) {
+    optimisticHandoff.current = { session: transcriptKey, shownTexts: new Map(), instantKeys: new Set() };
+  }
+  const handoff = optimisticHandoff.current;
+  // The trailing open activity run in an active turn stays in Working mode
+  // across mid-turn thinking gaps until prose, an error, a user gate, or
+  // turn completion closes it.
+  let openActivityKey: string | undefined;
+  if (working && !stopping && !waitingForUser) {
+    for (let index = shownItems.length - 1; index >= 0; index -= 1) {
+      const entry = shownItems[index];
+      const entryTurn = entry.kind === "group" ? entry.items.at(-1)?.turn : entry.kind === "item" ? entry.item.turn : undefined;
+      if (entryTurn !== latestTurn) break;
+      if (entry.kind === "group") { openActivityKey = entry.key; break; }
+      if (entry.kind === "item") {
+        if (entry.item.type === "reasoning" || entry.item.type === "plan") continue;
+        if (isToolItem(entry.item) && !isHtmlRenderItem(entry.item) && !isPersonalAppItem(entry.item) && !isOutgoingItem(entry.item) && !agentSharingApprovalId(entry.item) && !isShellRunItem(entry.item)) {
+          openActivityKey = entry.key;
+        }
+        break;
+      }
+      break;
+    }
+  }
   const rows = keepStable(heldRows, shownItems.slice(windowStart).map((entry, index): RowView => {
     const item = entry.kind === "item" ? entry.item : undefined;
     const retry = retryFor(entry);
+    if (item?.type === "message" && item.role === "user" && !heldRows.current.has(entry.key) && !handoff.instantKeys.has(entry.key)) {
+      const trimmed = item.text.trim();
+      const remaining = handoff.shownTexts.get(trimmed) ?? 0;
+      if (remaining > 0) {
+        if (remaining === 1) handoff.shownTexts.delete(trimmed);
+        else handoff.shownTexts.set(trimmed, remaining - 1);
+        handoff.instantKeys.add(entry.key);
+      }
+    }
     return {
       entry,
-      instant: windowStart + index < instantBefore,
+      instant: windowStart + index < instantBefore || handoff.instantKeys.has(entry.key),
       highlighted: !!highlightEntryId && item?.entryId === highlightEntryId,
       delivery: item ? delivery.get(item.key) : undefined,
       latest: item?.key === latestReplyKey,
       turnActive: turnActive && (entry.kind === "group" ? entry.items.some(row => row.turn === latestTurn) : item?.turn === latestTurn),
+      openRun: entry.key === openActivityKey,
       rewindable: !!item && !!leafEntryIds?.includes(item.entryId ?? ""),
       // Only an error row reads it, and it moves with every usage frame.
       errorContext: item?.type === "error" ? errorContext : undefined,
@@ -1288,11 +1393,15 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       turnEnd: turnEnds.get(entry.key),
     };
   }), rowViewKey, sameRowView);
+  for (const [text, count] of seenPending) {
+    const trimmed = text.trim();
+    handoff.shownTexts.set(trimmed, Math.max(handoff.shownTexts.get(trimmed) ?? 0, count));
+  }
   const cut = transcriptBlocks(rows, rowViewKey, heldPlacement.current);
   heldPlacement.current = cut.placed;
   const blocks = keepStableBlocks(heldBlocks, cut.blocks);
   /* oxlint-enable react/refs */
-  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
+  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} live={turnActive} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
     // a tile is narrow at any viewport width, so compact padding cannot key off `sm:`.
     density === "compact" ? "overflow-x-hidden px-3 pb-6 pt-3" : "px-4 py-5 pb-16 sm:px-8 sm:py-6", besideOverview && OVERVIEW_INSET)}>
     <div data-conversation-content className="mx-auto flex w-full min-w-0 max-w-conversation flex-col gap-5">
@@ -1335,11 +1444,10 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       {/* oxlint-disable-next-line react/refs -- `blocks` and `entrance` come from identity caches kept in refs on purpose */}
       {blocks.map(block => <TranscriptBlockRows key={`${presenceKey}:${block.key}`} rows={block.rows} common={rowCommonProps} entrance={entrance}/>)}
       <MarkDrawn mark={markDrawn}/>
-      {/* The rows that come and go after the last turn: a send still on its
-          way, the working and stopping rows, a stall. Removals here get
-          their exit. */}
-      <AnimatePresence initial={false} key={presenceKey}>
-        {optimisticBubbles.map(bubble => <TranscriptRow key={bubble.key}>
+      {/* Optimistic sends live outside AnimatePresence so the moment the durable
+          user row arrives they hand off in one commit with no fading ghost below
+          the prompt pushing the transcript upward. */}
+      {optimisticBubbles.map(bubble => <TranscriptRow key={`${presenceKey}:${bubble.key}`}>
         {bubble.delivery && <DeliveryLabel note={bubble.delivery}/>}
         <div className={BUBBLE}>
           {bubble.text ? <UserText text={bubble.text} onRevealEntry={onRevealEntry}/> : null}
@@ -1347,11 +1455,11 @@ export const AgentConversation = memo(function AgentConversation({ session, even
             {bubble.attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Image you attached, still sending ${index + 1}`} className="max-h-40 rounded-panel"/>)}
           </div>}
         </div>
-        </TranscriptRow>)}
-        {startupNarration.mounted && <TranscriptRow key="working"><div className="flex justify-start"><StartupStatusRow view={startupNarration} harness={modelSwitch?.harness ?? compaction?.harness ?? session?.harness}/></div></TranscriptRow>}
-        {stopping && <TranscriptRow key="stopping"><SkeletonRegion label="Stopping" className="py-1"><Skeleton className="h-3 w-28" /></SkeletonRegion></TranscriptRow>}
+      </TranscriptRow>)}
+      <AnimatePresence initial={false} key={presenceKey}>
         {stalled && <TranscriptRow key="stalled"><StallNotice onStop={onInterrupt}/></TranscriptRow>}
       </AnimatePresence>
+      <TurnStatusRow view={turnLive} harness={modelSwitch?.harness ?? compaction?.harness ?? session?.harness}/>
       {cutOff && <InterruptedMarker
         onContinue={readOnly || preview ? undefined : onContinue}
         review={cutOffReview}
@@ -1485,7 +1593,7 @@ function scrollInstantly(el: HTMLElement, top: number): number {
   return target;
 }
 
-function ScrollFollow({ sessionKey, populated, signature, windowStart, total, headKey, compensate, onNearTop, className, children }: { sessionKey: string; populated: boolean; signature: string; windowStart: number; total: number; /** The first row's key, mounted or not: when it changes while rows only grew, history arrived above. */ headKey?: string; compensate: boolean; /** The reader is within a few screens of the top: fetch what is above. */ onNearTop?: () => void; className?: string; children: React.ReactNode }) {
+function ScrollFollow({ sessionKey, populated, signature, live = false, windowStart, total, headKey, compensate, onNearTop, className, children }: { sessionKey: string; populated: boolean; signature: string; /** True while a turn is actively running so ResizeObserver keeps re-pinning past SETTLE_MS. */ live?: boolean; windowStart: number; total: number; /** The first row's key, mounted or not: when it changes while rows only grew, history arrived above. */ headKey?: string; compensate: boolean; /** The reader is within a few screens of the top: fetch what is above. */ onNearTop?: () => void; className?: string; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const pinned = useRef(true);
   // The chat this instance's state describes, and whether that chat has had its
@@ -1598,26 +1706,29 @@ function ScrollFollow({ sessionKey, populated, signature, windowStart, total, he
   });
 
   // The opening placement's second chance, and live follow after it: while the
-  // reader is at the bottom, every new item and every streamed character keeps
-  // them there.
-  useEffect(() => {
+  // reader is at the bottom, every new item and every streamed character pins
+  // before the browser paints so new lines do not flash un-scrolled for a frame.
+  useIsomorphicLayoutEffect(() => {
     const el = ref.current;
     if (!el || trackedFor.current !== sessionKey) return;
     if (!landed.current) { if (populated) land(el); return; }
     if (pinned.current) place(el, el.scrollHeight, true);
   }, [land, place, sessionKey, populated, signature]);
 
+  const liveRef = useRef(live);
+  useEffect(() => { liveRef.current = live; }, [live]);
   // Rows can grow after they commit: an image decodes, a code block is
-  // highlighted. Re-pin while the reader is still at the bottom so the landing
-  // holds instead of drifting up by the height that arrived late. Bounded to
-  // the settle window on purpose, so growth the reader caused themselves, like
+  // highlighted, or a live tool card expands after a multi-second thinking
+  // gap. Re-pin while the reader is still at the bottom so the landing holds
+  // instead of drifting up by the height that arrived late. When idle, bounded
+  // to the settle window so growth the reader caused themselves, like
   // expanding a group, is left exactly where they put it.
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (trackedFor.current !== sessionKey || !pinned.current) return;
-      if (Date.now() > settleUntil.current) return;
+      if (!liveRef.current && Date.now() > settleUntil.current) return;
       place(el, el.scrollHeight, true);
     });
     observer.observe(el.firstElementChild ?? el);
@@ -1842,9 +1953,9 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
   // ink a step under `foreground` so prose reads as text rather than chrome.
   return <div className="group relative w-full min-w-0 text-body text-body">
     {subagentSource(item) && <div className="mb-1"><SubagentChip item={item}/></div>}
-    {/* A reply whose first token has not landed is the same statement a
-        streaming thought makes, so it draws the same row. */}
-    {isStreamingText(item.status) && !item.text.trim() ? <ThinkingRow harness={item.harness}/> : <StreamedProse text={item.text} streaming={item.status === "streaming"} />}
+    {/* An empty streaming reply is covered by the persistent TurnStatusRow
+        below, so it does not draw a second ThinkingRow. */}
+    {isStreamingText(item.status) && !item.text.trim() ? null : <StreamedProse text={item.text} streaming={item.status === "streaming"} />}
     {turnEnd?.changes && <TurnChangesCard changes={turnEnd.changes} onReview={onReviewChanges} className="mt-4"/>}
     {/* A reply that closes its turn carries the turn's caption, always shown,
         with the actions in flow before it: shown on the latest reply, and on
@@ -1902,7 +2013,7 @@ function CopyReplyButton({ text }: { text: string }) {
   </ReplyAction>;
 }
 
-const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, readOnly, turnActive, autoExpandEditActivity, onResolve, onAnswerQuestion, onApproveAutoPlan, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onRefreshBase, onRetryWorker, onOpenAgent, onRetryCompaction, onRemember, onReply, onRevealEntry, onForkSession, onRewind, rewindable, errorContext, retryPrompt, onRetryTurn, onEditTurn, turnEnd, onReviewChanges }: { item: ConversationItem; sessionId?: string; delivery?: DeliveryNote; latest?: boolean; readOnly?: boolean; turnActive: boolean; autoExpandEditActivity: boolean; onResolve: ResolvePermission; onAnswerQuestion: ResolveQuestion; onApproveAutoPlan?: (planId: string) => Promise<void> | void; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; onOpenAgent?: (childSessionId: string) => void; onRetryCompaction?: () => Promise<void>; onRemember?: (text: string) => void; onReply?: (item: ConversationItem) => void; onRevealEntry?: (entryId: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewind?: (sessionId: string, entryId: string) => void; rewindable?: boolean; errorContext?: ErrorContext; retryPrompt?: ConversationItem; onRetryTurn?: RetryTurn; onEditTurn?: (prompt: ConversationItem) => void; /** What closes the turn when this row is its last; a reply draws it, `TranscriptEntry` draws it after anything else. */ turnEnd?: TurnEnd; onReviewChanges?: () => void }) {
+const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, readOnly, turnActive, openRun, autoExpandEditActivity, onResolve, onAnswerQuestion, onApproveAutoPlan, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onRefreshBase, onRetryWorker, onOpenAgent, onRetryCompaction, onRemember, onReply, onRevealEntry, onForkSession, onRewind, rewindable, errorContext, retryPrompt, onRetryTurn, onEditTurn, turnEnd, onReviewChanges }: { item: ConversationItem; sessionId?: string; delivery?: DeliveryNote; latest?: boolean; readOnly?: boolean; turnActive: boolean; openRun?: boolean; autoExpandEditActivity: boolean; onResolve: ResolvePermission; onAnswerQuestion: ResolveQuestion; onApproveAutoPlan?: (planId: string) => Promise<void> | void; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; onOpenAgent?: (childSessionId: string) => void; onRetryCompaction?: () => Promise<void>; onRemember?: (text: string) => void; onReply?: (item: ConversationItem) => void; onRevealEntry?: (entryId: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewind?: (sessionId: string, entryId: string) => void; rewindable?: boolean; errorContext?: ErrorContext; retryPrompt?: ConversationItem; onRetryTurn?: RetryTurn; onEditTurn?: (prompt: ConversationItem) => void; /** What closes the turn when this row is its last; a reply draws it, `TranscriptEntry` draws it after anything else. */ turnEnd?: TurnEnd; onReviewChanges?: () => void }) {
   if (readOnly) { onResolve = () => undefined; onAnswerQuestion = () => undefined; }
   if (item.type === "message") return <MessageRow item={item} sessionId={sessionId} delivery={delivery} latest={latest} onRemember={onRemember} onReply={onReply} onRevealEntry={onRevealEntry} onForkSession={onForkSession} onRewind={onRewind} rewindable={rewindable} turnEnd={turnEnd} onReviewChanges={onReviewChanges}/>;
   if (item.data.staleBase === true) return <StaleBaseCard item={item} onRefresh={onRefreshBase}/>;
@@ -1933,7 +2044,7 @@ const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, rea
   const sharingApproval = agentSharingApprovalId(item);
   if (sharingApproval) return <AgentSharingCard approvalId={sharingApproval} sessionId={sessionId} readOnly={readOnly}/>;
   if (isShellRunItem(item)) return <ShellRunCard item={item} onStop={sessionId && !readOnly ? stopShellRun(sessionId) : undefined}/>;
-  return <ActivityGroup items={[item]} turnActive={turnActive} autoExpandEditActivity={autoExpandEditActivity}/>;
+  return <ActivityGroup items={[item]} turnActive={turnActive} openRun={openRun} autoExpandEditActivity={autoExpandEditActivity}/>;
 });
 
 /** What one row draws beyond the props every row shares (`RowCommon`). */
@@ -1944,13 +2055,14 @@ type RowView = {
   delivery?: DeliveryNote;
   latest: boolean;
   turnActive: boolean;
+  openRun: boolean;
   rewindable: boolean;
   errorContext?: ErrorContext;
   retryPrompt?: ConversationItem;
   turnEnd?: TurnEnd;
 };
-type RowCommon = Omit<React.ComponentProps<typeof ItemView>, "item" | "delivery" | "latest" | "turnActive" | "rewindable" | "errorContext" | "retryPrompt" | "turnEnd">;
-const ROW_VIEW_FIELDS = ["entry", "instant", "highlighted", "delivery", "latest", "turnActive", "rewindable", "errorContext", "retryPrompt", "turnEnd"] as const;
+type RowCommon = Omit<React.ComponentProps<typeof ItemView>, "item" | "delivery" | "latest" | "turnActive" | "openRun" | "rewindable" | "errorContext" | "retryPrompt" | "turnEnd">;
+const ROW_VIEW_FIELDS = ["entry", "instant", "highlighted", "delivery", "latest", "turnActive", "openRun", "rewindable", "errorContext", "retryPrompt", "turnEnd"] as const;
 const sameRowView = (left: RowView, right: RowView) => ROW_VIEW_FIELDS.every(field => left[field] === right[field]);
 const rowViewKey = (row: RowView) => row.entry.key;
 
@@ -2014,7 +2126,7 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
   // (changes card and turn line) keeps its place instead of vanishing with it.
   if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant}>{trailingEnd}</TranscriptRow> : null;
   if (entry.kind === "group") return <TranscriptRow instant={instant}>
-    <ActivityGroup items={entry.items} turnActive={itemProps.turnActive} autoExpandEditActivity={itemProps.autoExpandEditActivity}/>
+    <ActivityGroup items={entry.items} turnActive={itemProps.turnActive} openRun={itemProps.openRun} autoExpandEditActivity={itemProps.autoExpandEditActivity}/>
     {trailingEnd}
   </TranscriptRow>;
   if (entry.kind === "raw-group") return <TranscriptRow instant={instant}><RawEventGroup items={entry.items}/></TranscriptRow>;
@@ -2305,12 +2417,16 @@ function RawEventGroup({ items }: { items: ConversationItem[] }) {
 /// The transcript's one thinking presentation, in its two states.
 ///
 /// Driven by `item.status` and nothing else: never by which agent produced the
-/// turn, never by a wire kind. Streaming is the `ThinkingRow` with the thought
-/// beneath it in faint ink; completed collapses to one borderless line and
-/// stays collapsed until the reader opens it. When the reader has turned
-/// thinking off (Appearance), streaming keeps the pulsing row and drops the
-/// text, and completed draws nothing at all: the preference hides a transcript,
-/// it does not change what a thought is.
+/// turn, never by a wire kind. Both states share one collapsible `<details>`
+/// shell that starts collapsed to a single borderless line with the latest
+/// non-empty line as a preview: `ThinkingRow` while streaming, `Thought for …`
+/// once completed. Expanding keeps the title bar fixed above a capped-height
+/// scrollable body that follows the tail while streaming until the reader
+/// scrolls up, and re-pins when they return to the bottom. Expanded state is
+/// kept per item so settling never collapses a thought the reader opened. When
+/// the reader has turned thinking off (Appearance), streaming keeps the pulsing
+/// row and drops the text, and completed draws nothing at all: the preference
+/// hides a transcript, it does not change what a thought is.
 ///
 /// `docs/transcript-behavior-contract.md` is the statement of this; every other
 /// row that means "still going" either draws `ThinkingRow` or is `PulseDot`,
@@ -2318,42 +2434,65 @@ function RawEventGroup({ items }: { items: ConversationItem[] }) {
 const Reasoning = memo(function Reasoning({ item }: { item: ConversationItem }) {
   const showThinking = useContext(ShowThinking);
   const streaming = isStreamingText(item.status);
-  if (!showThinking) {
-    return streaming
-      ? <div data-thinking="streaming" className="my-1 min-w-0"><ThinkingRow harness={item.harness}/></div>
-      : null;
-  }
+  const [open, setOpen] = useState(false);
   const text = item.text || stringList(item.data.summary);
+  const { containerRef, contentRef } = useStickToBottom({
+    enabled: showThinking && streaming && open,
+    contentKey: text,
+  });
+  if (!showThinking) return null;
   const durationMs = typeof item.data.durationMs === "number" ? item.data.durationMs : undefined;
-  const lastLine = text.split("\n").map(line => line.trim()).filter(Boolean).at(-1);
-  const label = durationMs !== undefined ? `Thought for ${formatThoughtDuration(durationMs)}` : "Thought for a moment";
-  if (streaming) {
-    const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
-    return (
-      <div data-thinking="streaming" className="my-1 min-w-0">
-        <ThinkingRow harness={item.harness}>
-          {subagentSource(item) && <div className="mb-1 pl-6"><SubagentChip item={item}/></div>}
-          {lines.length > 0 && <div className="space-y-0.5 pl-6">
-            {lines.map((line, index) => <p key={index} className="whitespace-pre-wrap break-words text-meta leading-relaxed text-faint">{line}</p>)}
-          </div>}
-        </ThinkingRow>
-      </div>
-    );
-  }
+  const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
+  const lastLine = lines.at(-1);
+  const hasText = lines.length > 0;
+  const label = streaming ? "Thinking" : durationMs !== undefined ? `Thought for ${formatThoughtDuration(durationMs)}` : "Thought for a moment";
   return (
-    <details data-thinking="completed" className="group my-1 min-w-0 [&_summary::-webkit-details-marker]:hidden">
-      <summary className="flex min-h-8 cursor-pointer items-center gap-2.5 text-meta text-muted-foreground transition-colors hover:text-foreground">
+    <details
+      open={open}
+      onToggle={event => {
+        const next = event.currentTarget.open;
+        if (next !== open) setOpen(next);
+      }}
+      data-thinking={streaming ? "streaming" : "completed"}
+      className="group my-1 min-w-0 [&_summary::-webkit-details-marker]:hidden"
+    >
+      <summary
+        onClick={event => {
+          event.preventDefault();
+          if (hasText || open) setOpen(previous => !previous);
+        }}
+        className={cn(
+          "flex min-h-8 items-center gap-2.5 text-meta text-muted-foreground transition-colors",
+          hasText || open ? "cursor-pointer hover:text-foreground" : "cursor-default",
+        )}
+      >
         <Brain size={13} className="shrink-0 text-muted-foreground" aria-hidden="true"/>
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-medium">{label}</span>
-          {lastLine && <span className="ml-2 font-normal text-muted-foreground">{lastLine}</span>}
+        <span className="flex min-w-0 flex-1 items-baseline gap-2">
+          <span className="shrink-0 font-medium">{label}</span>
+          {lastLine && <span className="min-w-0 flex-1 truncate font-normal text-muted-foreground group-open:hidden">{lastLine}</span>}
         </span>
         <SubagentChip item={item}/>
-        <ChevronRight size={12} className="ml-auto shrink-0 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true"/>
+        {(hasText || open) && (
+          <ChevronRight size={12} className="ml-auto shrink-0 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true"/>
+        )}
       </summary>
-      <div className="pb-2 pl-6 text-muted-foreground">
-        <Markdown text={text}/>
-      </div>
+      {hasText && (
+        <div
+          ref={containerRef}
+          data-thinking-body
+          className={cn(
+            "max-h-48 overflow-y-auto overscroll-contain pb-2 pl-6 pr-1 data-[scrolled-from-top]:mask-t-from-85%",
+            streaming ? "text-faint" : "text-muted-foreground",
+          )}
+        >
+          <div ref={contentRef} className={streaming ? "space-y-1" : undefined}>
+            {streaming
+              ? lines.map((line, index) => <p key={index} className="whitespace-pre-wrap break-words text-meta leading-relaxed">{line}</p>)
+              : <Markdown text={text}/>
+            }
+          </div>
+        </div>
+      )}
     </details>
   );
 }, (previous, next) => sameItem(previous.item, next.item));

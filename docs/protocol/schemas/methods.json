@@ -457,6 +457,20 @@
       "resultSchema": "workspace-changes-result.json"
     },
     {
+      "command": "workspace_source_control",
+      "domain": "workspaces",
+      "method": "workspaces/workspace_source_control",
+      "paramsSchema": "workspace-source-control-params.json",
+      "resultSchema": "workspace-source-control-result.json"
+    },
+    {
+      "command": "workspace_file_diff",
+      "domain": "workspaces",
+      "method": "workspaces/workspace_file_diff",
+      "paramsSchema": "workspace-file-diff-params.json",
+      "resultSchema": "workspace-file-diff-result.json"
+    },
+    {
       "command": "session_changes",
       "domain": "workspaces",
       "method": "workspaces/session_changes",
@@ -2004,6 +2018,13 @@
       "resultSchema": "note-page.json"
     },
     {
+      "command": "export_page",
+      "domain": "notes",
+      "method": "notes/export_page",
+      "paramsSchema": "export-page-params.json",
+      "resultSchema": "note-page-export.json"
+    },
+    {
       "command": "capture_note",
       "domain": "notes",
       "method": "notes/capture_note",
@@ -2267,6 +2288,13 @@
       "domain": "artifacts",
       "method": "artifacts/reset_artifact_link",
       "paramsSchema": "reset-artifact-link-params.json",
+      "resultSchema": "artifact.json"
+    },
+    {
+      "command": "put_artifact_og_image",
+      "domain": "artifacts",
+      "method": "artifacts/put_artifact_og_image",
+      "paramsSchema": "put-artifact-og-image-params.json",
       "resultSchema": "artifact.json"
     },
     {
@@ -3840,7 +3868,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 120
+    "minor": 123
   },
   "reserved": {
     "cancel": "$/cancel",

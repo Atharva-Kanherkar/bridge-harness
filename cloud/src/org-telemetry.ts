@@ -313,6 +313,12 @@ export interface IngestBusy {
  * The Worker addresses each store by its organization id, so this is a bug,
  * never a person's doing; it stores and reads nothing.
  */
+/** What `ingestMany` stored, batch by batch, and the busy answer that stopped it, if one did. */
+export interface IngestManyResult {
+  accepted: number[];
+  busy: IngestBusy | null;
+}
+
 export interface OtherOrganization {
   refused: "another_organization";
 }
@@ -1364,6 +1370,9 @@ function rollupUpsert(table: string, keys: readonly string[], extra: readonly st
  * Summed per turn into `rollup_daily.cost_microusd`, so turns priced
  * differently add up; summing each column first would drop one kind.
  */
+/** Agents run outside Bridge: read from a transcript on the Mac (#1540), or sent over OpenTelemetry (Team Dashboard 18). */
+const isOutside = (event: TelemetryEvent) => event.origin === "import" || event.origin === "otlp";
+
 const turnCost = (event: TelemetryEvent): number | null =>
   event.kind === "turn.usage" ? (event.cost?.reported_microusd ?? event.cost?.estimated_microusd ?? null) : null;
 
@@ -1887,7 +1896,7 @@ export class OrgTelemetry extends DurableObject<Env> {
            SELECT substr(at, 1, 10) AS day, person_id, COALESCE(harness, '') AS harness, COALESCE(model, '') AS model,
              COALESCE(repo, '') AS repo, COALESCE(billing_mode, '') AS billing_mode, COUNT(*) AS turns,
              SUM(COALESCE(json_extract(cost, '$.reported_microusd'), json_extract(cost, '$.estimated_microusd'))) AS cost
-           FROM events WHERE kind = 'turn.usage' AND origin = 'import' GROUP BY 1, 2, 3, 4, 5, 6
+           FROM events WHERE kind = 'turn.usage' AND origin IN ('import', 'otlp') GROUP BY 1, 2, 3, 4, 5, 6
          ) AS outside
          WHERE rollup_daily.day = outside.day AND rollup_daily.person_id = outside.person_id
            AND rollup_daily.harness = outside.harness AND rollup_daily.model = outside.model
@@ -1896,7 +1905,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       sql.exec(
         `UPDATE sessions SET outside = 1 WHERE EXISTS (
            SELECT 1 FROM events WHERE events.person_id = sessions.person_id AND events.session_id = sessions.session_id
-             AND events.origin = 'import')`,
+             AND events.origin IN ('import', 'otlp'))`,
       );
       kv.put(OUTSIDE_FILLED, 1);
     });
@@ -2234,45 +2243,74 @@ export class OrgTelemetry extends DurableObject<Env> {
    * than the queue can take in time, the batch is turned away untouched.
    */
   async ingest(source: IngestSource, events: TelemetryEvent[]): Promise<IngestResult | IngestBusy | OtherOrganization> {
-    if (!this.claim(source.orgId)) return otherOrganization;
+    const result = await this.store([{ source, events }]);
+    if (!Array.isArray(result)) return result;
+    const accepted = result[0] ?? 0;
+    return { accepted, duplicates: events.length - accepted };
+  }
+
+  /**
+   * `ingest` for several people's batches in one call, so a request that
+   * names many people costs the store one call per chunk, not one per
+   * person. The call is one batch to the queue: it waits for room for all
+   * its events, takes one turn and one transaction, and is turned away whole
+   * when busy, with nothing stored.
+   */
+  async ingestMany(batches: { source: IngestSource; events: TelemetryEvent[] }[]): Promise<IngestManyResult | OtherOrganization> {
+    const result = await this.store(batches);
+    if ("refused" in result) return result;
+    if ("busy" in result) return { accepted: [], busy: result };
+    return { accepted: result, busy: null };
+  }
+
+  /** What `ingest` and `ingestMany` share: the events each batch stored, in order. */
+  private async store(batches: { source: IngestSource; events: TelemetryEvent[] }[]): Promise<number[] | IngestBusy | OtherOrganization> {
+    for (const { source } of batches) if (!this.claim(source.orgId)) return otherOrganization;
+    const orgId = batches[0]?.source.orgId;
+    if (orgId === undefined) return [];
+    const events = batches.flatMap((batch) => batch.events);
     if (this.waitingEvents > 0 && this.waitingEvents + events.length > INGEST_QUEUE.maxWaitingEvents) {
       return { busy: true, retry_after_s: retryAfterSeconds(this.waitingEvents) };
     }
     this.waitingEvents += events.length;
     const owned: string[] = [];
     try {
-      const staged = await this.stageBodies(source.orgId, events, owned);
+      const staged = await this.stageBodies(orgId, events, owned);
       return await this.serial(async () => {
-        const from = { ...source, teamIds: [...new Set(source.teamIds)].toSorted() };
         const seen = new Set<string>();
-        const fresh = events.filter((event) => {
-          if (seen.has(event.event_id)) return false;
-          seen.add(event.event_id);
-          return !this.stored(event.event_id);
-        });
+        const work = batches.map(({ source, events: mine }) => ({
+          from: { ...source, teamIds: [...new Set(source.teamIds)].toSorted() },
+          fresh: mine.filter((event) => {
+            if (seen.has(event.event_id)) return false;
+            seen.add(event.event_id);
+            return !this.stored(event.event_id);
+          }),
+        }));
         const keyChanged = staged.sealedWith !== null && this.sealingKeyNow() !== staged.sealedWith;
         const refs = new Map(keyChanged ? [] : staged.refs);
-        const unwritten = fresh.flatMap((event) =>
-          isLong(event) && !refs.has(event.event_id) ? [{ event, text: event.text as string }] : [],
+        const unwritten = work.flatMap(({ fresh }) =>
+          fresh.flatMap((event) => (isLong(event) && !refs.has(event.event_id) ? [{ event, text: event.text as string }] : [])),
         );
         if (unwritten.length > 0) {
-          const dataKey = await this.contentKey(source.orgId);
-          await this.putBodies(source.orgId, dataKey, unwritten, refs);
+          const dataKey = await this.contentKey(orgId);
+          await this.putBodies(orgId, dataKey, unwritten, refs);
         }
-        let accepted = 0;
+        const accepted = work.map(() => 0);
         this.ctx.storage.transactionSync(() => {
-          for (const event of fresh) {
-            if (this.insert(from, event, refs.get(event.event_id) ?? null)) {
-              accepted += 1;
-              this.rollUp(from, event);
+          work.forEach(({ from, fresh }, index) => {
+            for (const event of fresh) {
+              if (this.insert(from, event, refs.get(event.event_id) ?? null)) {
+                accepted[index] = (accepted[index] ?? 0) + 1;
+                this.rollUp(from, event);
+              }
             }
-          }
+          });
         });
-        if (accepted > 0) {
+        if (accepted.some((stored) => stored > 0)) {
           await this.ensureRetention(Date.now());
           await this.ensureFindings(Date.now());
         }
-        return { accepted, duplicates: events.length - accepted };
+        return accepted;
       });
     } finally {
       this.waitingEvents -= events.length;
@@ -2409,7 +2447,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       const dims = [event.harness ?? "", event.model ?? "", event.repo ?? "", event.billing_mode ?? ""];
       const day = event.at.slice(0, 10);
       // A turn from an agent run outside Bridge also counts in the outside ledger (#1540).
-      const outside = event.kind === "turn.usage" && event.origin === "import";
+      const outside = event.kind === "turn.usage" && isOutside(event);
       sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values, turnCost(event), outside ? 1 : 0, outside ? turnCost(event) : null);
       sql.exec(ACCOUNT_DAILY_UPSERT, day, source.personId, harness, accountId, accountEmail, accountLabel, ...values);
       for (const teamId of source.teamIds) {
@@ -2505,7 +2543,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         event.kind === "tool.completed" && event.tool?.success === false ? 1 : 0,
         event.kind === "approval.decided" && event.approval?.decision === "deny" ? 1 : 0,
         event.text !== undefined && event.text.length > 0 ? 1 : 0,
-        event.origin === "import" ? 1 : 0,
+        isOutside(event) ? 1 : 0,
       );
     }
     // The level filter removes `text` where prompts are not allowed.

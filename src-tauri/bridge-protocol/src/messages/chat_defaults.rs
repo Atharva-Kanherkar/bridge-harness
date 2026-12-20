@@ -239,7 +239,11 @@ pub enum PrewarmOutcome {
 pub enum PrewarmSkipReason {
     /// `BRIDGE_PREWARM=off`.
     Disabled,
+    /// A harness Bridge cannot start ahead of the first message.
     NotClaude,
+    /// An agent Bridge starts ahead only when the person chose it
+    /// (`warmStart`), and they have not.
+    NotOptedIn,
     Worktree,
     Agent,
     HarnessDisabled,

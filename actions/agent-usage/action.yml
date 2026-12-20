@@ -1,0 +1,19 @@
+name: Bridge agent usage
+description: Send one CI agent run's model, tokens and cost to Bridge's team dashboard over OpenTelemetry.
+inputs:
+  execution-file:
+    description: The agent's execution file, such as the execution_file output of anthropics/claude-code-action.
+    required: true
+  endpoint:
+    description: Your Bridge Cloud address, such as https://api.bridge.example. The OpenTelemetry logs path is added for you.
+    required: true
+  ingest-key:
+    description: An ingest key from the console's Ingest keys screen. Pass it from a secret.
+    required: true
+  harness:
+    description: The agent that ran, claude or codex. For codex, the execution file is the output of codex exec --json.
+    required: false
+    default: claude
+runs:
+  using: node24
+  main: index.mjs

@@ -21,7 +21,8 @@ concurrency:
 jobs:
   frontend:
     name: Frontend
-    runs-on: ubuntu-latest
+    # Playwright 1.59 ships a Chromium headless shell for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -44,6 +45,12 @@ jobs:
       - name: Lint ratchet (oxlint, design system and correctness)
         run: bun run lint
 
+      - name: Design gallery (coverage, geometry, themes and interactions)
+        timeout-minutes: 10
+        run: |
+          bunx playwright install --with-deps chromium --only-shell
+          bun run test:design
+
       - name: Web tests (vitest)
         run: bunx vitest run
 
@@ -59,6 +66,9 @@ jobs:
 
       - name: Release scripts and crash report tests
         run: npm run test:release
+
+      - name: GitHub Action tests
+        run: npm run test:actions
 
       - name: Release version consistency
         run: node scripts/release-version.mjs
@@ -178,6 +188,10 @@ jobs:
           bun-version: 1.3.13
       - run: bun install --frozen-lockfile
 
+      # The real-helper test would otherwise pick up Tauri's executable stub.
+      - name: Build the voice helper for macOS tests
+        run: bun run prepare:voice-helper
+
       # tauri::generate_context! reads frontendDist ("../dist") at compile
       # time; only tests run here, so an empty directory is enough.
       - name: Stub frontend dist for tauri codegen
@@ -281,12 +295,15 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          # The cloud tests read the org insight and playbook fixtures they share with bridge-core.
+          # The cloud tests read the org insight and playbook fixtures they share with bridge-core,
+          # and OpenTelemetry ingest prices turns from bridge-core's rate table.
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            cloud
-            shared/interactive
-            testing/fixtures/org-insights
-            testing/fixtures/org-playbooks
+            /cloud/
+            /shared/interactive/
+            /testing/fixtures/org-insights/
+            /testing/fixtures/org-playbooks/
+            /src-tauri/bridge-core/src/usage_rates.json
 
       - id: diff
         env:
@@ -303,7 +320,7 @@ jobs:
             # A new branch: everything since it left main.
             base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
           fi
-          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud shared/interactive testing/fixtures/org-insights testing/fixtures/org-playbooks)" ]; then
+          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud shared/interactive testing/fixtures/org-insights testing/fixtures/org-playbooks src-tauri/bridge-core/src/usage_rates.json)" ]; then
             echo "cloud=true" >> "$GITHUB_OUTPUT"
           else
             echo "cloud=false" >> "$GITHUB_OUTPUT"
@@ -320,11 +337,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            cloud
-            shared/interactive
-            testing/fixtures/org-insights
-            testing/fixtures/org-playbooks
+            /cloud/
+            /shared/interactive/
+            /testing/fixtures/org-insights/
+            /testing/fixtures/org-playbooks/
+            /src-tauri/bridge-core/src/usage_rates.json
 
       - uses: actions/setup-node@v4
         with:

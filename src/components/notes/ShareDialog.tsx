@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { PrimaryButton } from "./NotesUi";
+import { refreshLinkCard } from "../../linkCard";
 
 export const ROLE_OPTIONS: { value: ArtifactGrantRole; label: string }[] = [
   { value: "viewer", label: "Can view" },
@@ -48,6 +49,16 @@ export function shareLink(artifact: Artifact): { url: string; isPublic: boolean 
   return artifact.publicLinkRole && publicUrl && !artifact.publicLinkSuspended
     ? { url: publicUrl, isPublic: true }
     : { url: artifact.links.webUrl, isPublic: false };
+}
+
+const ATTRIBUTE: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+
+/** The iframe snippet for another site, or null while the public link is off or paused. */
+export function embedCode(artifact: Artifact): string | null {
+  const url = artifact.links.embedUrl;
+  if (!url || !artifact.publicLinkRole || artifact.publicLinkSuspended) return null;
+  const attr = (value: string) => value.replace(/[&<>"']/g, char => ATTRIBUTE[char] ?? char);
+  return `<iframe src="${attr(url)}" title="${attr(artifact.title || "Bridge page")}" width="100%" height="600" style="border:0" referrerpolicy="no-referrer" loading="lazy"></iframe>`;
 }
 
 interface ShareDialogProps {
@@ -110,6 +121,8 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
       const next = await work();
       if (!aliveRef.current) return;
       setArtifact(next);
+      // The public link's card image; nothing waits on it.
+      void refreshLinkCard(next);
       const made = next.pendingInvites.filter(open => open.inviteUrl);
       if (made.length > 0) setInviteLinks(links => ({ ...links, ...Object.fromEntries(made.map(open => [open.id, open.inviteUrl ?? ""])) }));
       onChanged(next);
@@ -145,6 +158,7 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
 
   const people = artifact.grants.filter(grant => grant.principalKind !== "organization");
   const link = shareLink(artifact);
+  const embed = embedCode(artifact);
 
   // Removing access is always allowed, including during a takedown.
   // One change: every grant, invite and the public link go, or nothing does.
@@ -262,6 +276,10 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
             {link.isPublic && <Button variant="ghost" loading={busy === "reset"} disabled={!!busy || blocked || !!refused("public_link")} onClick={() => void run("reset", () => bridgeApi.resetArtifactLink(artifact.id), "Couldn't reset the link.", "New link made. The old one no longer works.")}>Reset</Button>}
           </div>
           {!link.isPublic && <p className="m-0 -mt-1 text-meta text-muted-foreground">Only people with access can open this link. They sign in first.</p>}
+          {embed && <div className="flex items-center justify-between gap-3 text-ui text-foreground">
+            <span>Embed on a website<span className="block text-meta text-muted-foreground">Stops working when you reset or turn off the link.</span></span>
+            <Button variant="ghost" onClick={() => copy(embed, "embed code")}>Copy embed code</Button>
+          </div>}
           <label className="flex items-center justify-between gap-3 text-ui text-foreground">
             <span>Always share the latest version<span className="block text-meta text-muted-foreground">Off, people see the version you choose in Publish.</span></span>
             <Switch

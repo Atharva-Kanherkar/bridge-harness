@@ -18,7 +18,7 @@ describe("public links", () => {
     expect(h["x-content-type-options"]).toBe("nosniff");
     expect(h["content-security-policy"]).toContain("script-src 'self'");
     expect(h["content-security-policy"]).toContain("frame-ancestors 'none'");
-    expect(h.etag).toMatch(new RegExp(`^"p-${seeded.version}-[0-9a-f]{12}"$`));
+    expect(h.etag).toMatch(new RegExp(`^"p-${seeded.version}-[0-9a-f]{12}-og0"$`));
     expect(response.headers.has("set-cookie")).toBe(false);
     const html = await response.text();
     expect(html).toContain("<title>Launch plan</title>");
@@ -147,7 +147,7 @@ describe("public links", () => {
     const svg = await get(`/p/${seeded.token}/assets/${listed}`);
     expect(svg.status).toBe(200);
     expect(svg.headers.get("content-type")).toBe("image/svg+xml");
-    expect(svg.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(svg.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox; frame-ancestors 'none'");
     expect(svg.headers.get("x-content-type-options")).toBe("nosniff");
     expect(svg.headers.get("cross-origin-resource-policy")).toBe("same-origin");
     expect((await get(`/p/${seeded.token}/assets/${unlisted}`)).status).toBe(404);

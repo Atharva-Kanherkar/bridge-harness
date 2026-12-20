@@ -21,7 +21,7 @@ import { BODY_BYTES as STORAGE_BODY_BYTES, deleteStorage, readStorage, writeStor
 import { readJson } from "../../src/validate";
 import { readSession, sameOrigin, signInPath } from "./auth";
 import type { PagesEnv } from "./env";
-import { renderShell, viewerTemplate } from "./html";
+import { genericCard, renderShell, viewerTemplate } from "./html";
 import { ASSET_CSP, DATA_CSP, INVITE_CSP, PRIVATE_CACHE, SECURITY_HEADERS, sandboxOrigin, viewerCsp } from "./http";
 import { assetOf, versionImages } from "./public";
 import { TICKET_COOKIE, TICKET_TTL_S, clearCookie, readCookie, setCookie, sign, verify, type ArtifactTicket, type WebSession } from "./tickets";
@@ -282,7 +282,7 @@ async function page(env: PagesEnv, request: Request, url: URL, status: number, t
   const template = await viewerTemplate(env, url.origin);
   const headers = privateHeaders({ "content-type": "text/html; charset=utf-8", "content-security-policy": csp });
   cookies(headers);
-  return new Response(request.method === "HEAD" ? null : renderShell(template.html, { title, boot }), { status, headers });
+  return new Response(request.method === "HEAD" ? null : renderShell(template.html, { title, card: genericCard(env.PAGES_ORIGIN ?? url.origin), boot }), { status, headers });
 }
 
 function dataNotFound(cookies: (headers: Headers) => void = () => {}): Response {

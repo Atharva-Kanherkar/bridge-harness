@@ -55,7 +55,7 @@ import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent,
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
 import type { AgentArtifactChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
-import { mockCopySharedPage, mockDecideAgentArtifactChange, mockGetAgentArtifactChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
+import { mockCopySharedPage, mockDecideAgentArtifactChange, mockGetAgentArtifactChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockPutArtifactOgImage, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -65,9 +65,9 @@ import type { MeterRegistry, InsightsParams, UsageInsightsResult } from "./types
 import type { RecordPresenceParams, ScreenTimeParams, UsageRecordPresenceResult, UsageScreenTimeResult } from "./types";
 import type { MemoryActivityEntry, MemoryInsightsResult, MemoryRecallStats } from "./types";
 import type { DiskDeleteResult, DiskEntry, DiskListing, DiskOverview, EmptyTrashResult } from "./types";
-import type { Note, NoteAsset, NoteAssetData, NoteAssetPart, NoteEditResult, NoteHistory, NotePage, NotePageChangedPayload, NotePassProgressPayload, NotesList, NotesSettings, NoteVersionPage } from "./types";
+import type { Note, NoteAsset, NoteAssetData, NoteAssetPart, NoteEditResult, NoteHistory, NotePage, NotePageExport, NotePageChangedPayload, NotePassProgressPayload, NotesList, NotesSettings, NoteVersionPage } from "./types";
 import type { CreateDatabaseParams, CreatePageParams, DatabaseQueryResult, DeleteViewParams, EditPageParams, ListNotesParams, NoteDatabase, NoteDatabaseView, NoteJobQueued, QueryDatabaseParams, SaveNotesSettingsParams, SaveViewParams, UpdateNoteParams, UpdateSchemaParams } from "./protocol/generated/protocol";
-import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
+import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockExportPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
 import { deriveRecallStats, type PacketInjection } from "./memoryStats";
 import { mockAddTrailMember, mockCarryTrailBrief, mockCreateTrail, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
 import type { AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
@@ -123,6 +123,10 @@ import type {
   DispatchAgentShortcutResult,
   SubmitInputResult,
   WorkspaceChangesResult,
+  WorkspaceSourceControlResult,
+  WorkspaceFileDiffResult,
+  SourceControlArea,
+  SourceControlEntry,
   SessionChangesResult,
   WorkBoard,
   WorkBriefReceipt,
@@ -1435,6 +1439,29 @@ const mockDiskEntry = (parent: string, name: string, sizeBytes: number, kind = "
 });
 const STANDARD = "A standard macOS folder. Delete what is inside it instead.";
 let mockDiskTree: Record<string, DiskEntry[]> = {
+  "/": [
+    mockDiskEntry("", "Users", 221 * GB, "directory", STANDARD),
+    mockDiskEntry("", "Applications", 96 * GB, "directory", STANDARD),
+    mockDiskEntry("", "System", 55 * GB, "directory", STANDARD),
+    mockDiskEntry("", "Library", 32 * GB, "directory", STANDARD),
+    mockDiskEntry("", "private", 19 * GB, "directory", STANDARD),
+  ],
+  "/Users": [
+    mockDiskEntry("/Users", "demo", 164.2 * GB, "directory", STANDARD),
+    mockDiskEntry("/Users", "Shared", 56.8 * GB, "directory", STANDARD),
+  ],
+  "/Applications": [
+    mockDiskEntry("/Applications", "Xcode.app", 38 * GB, "package"),
+    mockDiskEntry("/Applications", "Final Cut Pro.app", 25 * GB, "package"),
+    mockDiskEntry("/Applications", "Logic Pro.app", 21 * GB, "package"),
+    mockDiskEntry("/Applications", "GarageBand.app", 12 * GB, "package"),
+  ],
+  [`${MOCK_HOME}/Library`]: [
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Developer", 37.7 * GB),
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Containers", 31 * GB, "directory", STANDARD),
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Caches", 12.8 * GB, "directory", STANDARD),
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Application Support", 2.5 * GB, "directory", STANDARD),
+  ],
   [MOCK_HOME]: [
     mockDiskEntry(MOCK_HOME, "Library", 84 * GB, "directory", STANDARD),
     mockDiskEntry(MOCK_HOME, "code", 41 * GB),
@@ -2713,7 +2740,8 @@ export const bridgeApi = {
   getAppPreferences: async (): Promise<AppPreferences> => hasBackend() ? call("config/get_app_preferences") : { ...mockAppPreferences, values: { ...mockAppPreferences.values } },
   saveAppPreferences: async (values: AppPreferenceValues): Promise<AppPreferences> => {
     if (hasBackend()) return call("config/save_app_preferences", { values });
-    const merged = { ...mockAppPreferences.values, ...values };
+    // Warm-start choices merge by agent, as the core merges them.
+    const merged = { ...mockAppPreferences.values, ...values, ...(values.warmStart ? { warmStart: { ...mockAppPreferences.values.warmStart, ...values.warmStart } } : {}) };
     if (JSON.stringify(merged) !== JSON.stringify(mockAppPreferences.values)) {
       mockAppPreferences = { revision: mockAppPreferences.revision + 1, values: merged };
       appPreferenceListeners.forEach(listener => listener());
@@ -4260,6 +4288,11 @@ export const bridgeApi = {
     if (hasBackend()) return call("notes/read_page", { id });
     return mockReadPage(id);
   },
+  /** The page as a publish would build it, for export as files (A10); nothing is uploaded. */
+  exportNotePage: async (id: string): Promise<NotePageExport> => {
+    if (hasBackend()) return call("notes/export_page", { id });
+    return mockExportPage(id);
+  },
   captureNote: async (body: string): Promise<Note> => {
     if (hasBackend()) return call("notes/capture_note", { body });
     return mockCaptureNote(body);
@@ -4386,6 +4419,11 @@ export const bridgeApi = {
   resetArtifactLink: async (artifactId: string): Promise<Artifact> => {
     if (hasBackend()) return call("artifacts/reset_artifact_link", { artifactId });
     return mockResetArtifactLink(artifactId);
+  },
+  /** The public link's preview image, a base64 PNG (A10). Best effort: see `refreshLinkCard`. */
+  putArtifactOgImage: async (artifactId: string, png: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/put_artifact_og_image", { artifactId, png });
+    return mockPutArtifactOgImage(artifactId, png);
   },
   revokeArtifactInvite: async (artifactId: string, inviteId: string): Promise<Artifact> => {
     if (hasBackend()) return call("artifacts/revoke_artifact_invite", { artifactId, inviteId });
@@ -5755,6 +5793,16 @@ export const bridgeApi = {
     if (hasBackend()) return call("workspaces/archive_workspace", { workspaceId });
     mockState.sessions = mockState.sessions.filter(session => session.workspaceId !== workspaceId); mockState.workspaces = mockState.workspaces.filter(workspace => workspace.id !== workspaceId); emitState(); return snapshot();
   },
+  /** The checkout's branch, its changes by area (staged, unstaged,
+   *  untracked, committed on the branch), the compare with the default
+   *  branch, and its ignored paths. Cheap: no patches. */
+  workspaceSourceControl: (workspaceId: string): Promise<WorkspaceSourceControlResult> =>
+    hasBackend() ? call("workspaces/workspace_source_control", { workspaceId }) : Promise.resolve(mockWorkspaceSourceControl(workspaceId)),
+  /** One file's diff in one area, for the Changes row that was opened. */
+  workspaceFileDiff: async (workspaceId: string, path: string, area: SourceControlArea, previousPath?: string | null): Promise<WorkspaceFileDiffResult> =>
+    hasBackend()
+      ? call("workspaces/workspace_file_diff", { workspaceId, path, area, ...(previousPath ? { previousPath } : {}) })
+      : mockWorkspaceFileDiff(path, area),
   workspaceChanges: (workspaceId: string): Promise<WorkspaceChangesResult> =>
     hasBackend() ? call("workspaces/workspace_changes", { workspaceId }) : Promise.resolve(mockWorkspaceChanges(workspaceId)),
   /** What one chat's own turns changed. Without `includePatches` only the
@@ -6502,6 +6550,55 @@ function mockSessionChanges(sessionId: string, includePatches: boolean): Session
     deletions: files.reduce((sum, file) => sum + file.deletions, 0),
     changes: { ...folder, baseCommit: null, files, totalFiles: files.length },
   };
+}
+
+function mockEntry(path: string, area: SourceControlArea, status: SourceControlEntry["status"], additions: number | null, deletions: number | null, previousPath: string | null = null): SourceControlEntry {
+  return { path, previousPath, area, status, additions, deletions, binary: false };
+}
+
+function mockWorkspaceSourceControl(workspaceId?: string): WorkspaceSourceControlResult {
+  const workspace = mockState.workspaces.find(item => item.id === workspaceId);
+  const branch = workspace?.branch || "feat/files-panel";
+  const clean = workspace?.dirtyFiles === 0;
+  return {
+    repositoryState: "normal",
+    branch,
+    head: mockChatHead,
+    upstream: `origin/${branch}`,
+    entries: clean ? [] : [
+      mockEntry("src-tauri/bridge-core/src/policy.rs", "staged", "modified", 18, 4),
+      mockEntry("src-tauri/bridge-core/src/policy.rs", "unstaged", "modified", 2, 0),
+      mockEntry("src/App.tsx", "unstaged", "modified", 12, 3),
+      mockEntry("src/theme.ts", "unstaged", "deleted", 0, 9),
+      mockEntry("scripts/prepare-daemon.sh", "untracked", "untracked", 31, 0),
+    ],
+    entriesTruncated: false,
+    compare: {
+      baseRef: "origin/main",
+      mergeBase: "a1b2c3d4",
+      ahead: 3,
+      behind: 1,
+      entries: [
+        mockEntry("README.md", "committed", "modified", 6, 2),
+        mockEntry("src/components/Markdown.tsx", "committed", "added", 120, 0),
+        mockEntry("src/main.tsx", "committed", "modified", 4, 1),
+      ],
+      entriesTruncated: false,
+    },
+    compareUnavailable: null,
+    ignored: [".env.local", "dist/", "node_modules/"],
+    ignoredTruncated: false,
+  };
+}
+
+async function mockWorkspaceFileDiff(path: string, area: SourceControlArea): Promise<WorkspaceFileDiffResult> {
+  const known = area === "committed" ? undefined : mockWorkspaceChanges().files.find(file => file.path === path);
+  if (known) return { patch: known.patch, truncated: known.patchTruncated, binary: known.binary };
+  const lines = (mockFiles.get(path) ?? `// ${path}\n`).split("\n").filter(Boolean).slice(0, 6);
+  const body = area === "untracked" || (area === "committed" && path.endsWith("Markdown.tsx"))
+    ? lines.map(line => `+${line}`).join("\n")
+    : [`-${lines[0] ?? ""}`, `+${lines[0] ?? ""} // ${area}`, ...lines.slice(1).map(line => ` ${line}`)].join("\n");
+  return { patch: `@@ -1,${lines.length} +1,${lines.length} @@\n${body}\n`, truncated: false, binary: false };
 }
 
 function mockWorkspaceChanges(workspaceId?: string): WorkspaceChangesResult {

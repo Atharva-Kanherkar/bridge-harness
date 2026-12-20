@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import type { ArrangeProjectsParams, ProjectLayout } from "../protocol/generated/protocol";
 import type { Project, Session, Workspace } from "../types";
-import { BridgeSidebar, type BridgeSidebarProps } from "./BridgeSidebar";
+import { BridgeSidebar, type BridgeSidebarProps, type SidebarSelection } from "./BridgeSidebar";
 import { CHAT_VIEW_KEY } from "./sidebarChats";
 import { PROJECT_TREE_DRAG } from "./SidebarProjectTree";
 
@@ -63,7 +63,6 @@ function props(overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps 
     workspaces,
     projects,
     projectLayout: LAYOUT,
-    settingsActive: false,
     accountName: "ada",
     onOpenNewChat: noop,
     onOpenProjects: noop,
@@ -216,12 +215,15 @@ describe("the project tree", () => {
     expect(item("group:work").getAttribute("aria-expanded")).toBe("false");
     expect(item("group:apps")).toBeNull();
     // A folded row holding the open chat is filled so the chat can be found.
-    mount({ onSetProjectCollapsed, activeSessionId: "c-login", projectLayout: { ...LAYOUT, groups: LAYOUT.groups.map(group => group.id === "work" ? { ...group, collapsed: true } : group) } });
+    mount({ onSetProjectCollapsed, selection: { kind: "session", sessionId: "c-login" }, projectLayout: { ...LAYOUT, groups: LAYOUT.groups.map(group => group.id === "work" ? { ...group, collapsed: true } : group) } });
     expect(rowOf("group:work").className).toContain("bg-accent font-medium");
+    expect(rowOf("group:work").dataset.active).toBe("ancestor");
+    expect(item("group:work").getAttribute("aria-current")).toBeNull();
     // Unfolded, the chat row is the one highlight: no pill behind its folders.
-    mount({ activeSessionId: "c-login" });
+    mount({ selection: { kind: "session", sessionId: "c-login" } });
     expect(rowOf("group:work").className).not.toContain("bg-accent font-medium");
     expect(rowOf("project:web-app").className).not.toContain("bg-accent font-medium");
+    expect(item("chat:c-login").getAttribute("aria-current")).toBe("page");
   });
 
   it("folds on its own when the host cannot keep folds", () => {
@@ -503,5 +505,120 @@ describe("searching the tree", () => {
     expect(item("chat:c-api")).toBeNull();
     search("web-app");
     expect(item("chat:c-login")).not.toBeNull();
+  });
+});
+
+describe("workspace draft and single-highlight selection", () => {
+  it("highlights an empty worktree row (folded === null) as selected for a workspace draft", () => {
+    mount({ selection: { kind: "workspace-draft", workspaceId: "spike" } });
+    expect(rowOf("workspace:spike").className).toContain("bg-selection");
+    expect(rowOf("workspace:spike").dataset.active).toBe("selected");
+    expect(item("workspace:spike").getAttribute("aria-current")).toBe("page");
+    expect(item("workspace:spike").textContent).toBe("Spike");
+    // Unfolded ancestors stay resting: only the targeted worktree is highlighted.
+    expect(rowOf("project:web-app").dataset.active).toBeUndefined();
+    expect(rowOf("group:apps").dataset.active).toBeUndefined();
+    expect(rowOf("group:work").dataset.active).toBeUndefined();
+  });
+
+  it("highlights an unfolded worktree with existing chats as selected without highlighting its chats", () => {
+    mount({ selection: { kind: "workspace-draft", workspaceId: "web-feature" } });
+    expect(rowOf("workspace:web-feature").className).toContain("bg-selection");
+    expect(rowOf("workspace:web-feature").dataset.active).toBe("selected");
+    expect(item("workspace:web-feature").getAttribute("aria-current")).toBe("page");
+    expect(item("chat:c-login").getAttribute("aria-current")).toBeNull();
+  });
+
+  it("highlights a folded worktree row as selected for its own workspace draft", () => {
+    mount({ selection: { kind: "workspace-draft", workspaceId: "web-feature" } });
+    click(item("workspace:web-feature"));
+    expect(item("workspace:web-feature").getAttribute("aria-expanded")).toBe("false");
+    expect(rowOf("workspace:web-feature").className).toContain("bg-selection");
+    expect(rowOf("workspace:web-feature").dataset.active).toBe("selected");
+    expect(item("workspace:web-feature").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("marks a collapsed repository as ancestor for a draft on its main checkout, then hands selection down on expand", () => {
+    const collapsedWebApp: ProjectLayout = {
+      ...LAYOUT,
+      places: LAYOUT.places.map(place =>
+        place.item.kind === "project" && place.item.id === "web-app" ? { ...place, collapsed: true } : place,
+      ),
+    };
+    const onSetProjectCollapsed = vi.fn();
+    mount({
+      onSetProjectCollapsed,
+      projectLayout: collapsedWebApp,
+      selection: { kind: "workspace-draft", workspaceId: "web-main" },
+    });
+    expect(rowOf("project:web-app").className).toContain("bg-accent font-medium");
+    expect(rowOf("project:web-app").dataset.active).toBe("ancestor");
+    expect(item("project:web-app").getAttribute("aria-current")).toBeNull();
+    expect(item("workspace:web-main")).toBeNull();
+
+    // Expanding moves the single highlight down onto the main checkout row.
+    mount({
+      onSetProjectCollapsed,
+      projectLayout: LAYOUT,
+      selection: { kind: "workspace-draft", workspaceId: "web-main" },
+    });
+    expect(rowOf("project:web-app").dataset.active).toBeUndefined();
+    expect(rowOf("workspace:web-main").className).toContain("bg-selection");
+    expect(rowOf("workspace:web-main").dataset.active).toBe("selected");
+    expect(item("workspace:web-main").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("clears all tree highlights for incognito drafts and settings", () => {
+    mount({ onOpenIncognitoChat: noop, selection: { kind: "incognito-draft" } });
+    expect(container.querySelector('button[aria-label="New incognito chat"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector("[data-tree-row][data-active]")).toBeNull();
+    expect(container.querySelector('[role="tree"] [aria-current="page"]')).toBeNull();
+
+    mount({ selection: { kind: "settings" } });
+    expect(container.querySelector('button[aria-label="Open settings for ada"]')?.getAttribute("aria-current")).toBe("page");
+    expect(container.querySelector("[data-tree-row][data-active]")).toBeNull();
+    expect(container.querySelector('[role="tree"] [aria-current="page"]')).toBeNull();
+  });
+
+  it("moves the single highlight across open chat -> click '+' worktree draft -> submitted new chat", () => {
+    let submitDraft!: () => void;
+    function Harness() {
+      const [liveChats, setLiveChats] = useState(chats);
+      const [selection, setSelection] = useState<SidebarSelection>({ kind: "session", sessionId: "c-login" });
+      submitDraft = () => {
+        if (selection.kind !== "workspace-draft") return;
+        const created = chat("c-new", "Fresh spike", selection.workspaceId, 0);
+        setLiveChats(current => [created, ...current]);
+        setSelection({ kind: "session", sessionId: created.id });
+      };
+      return (
+        <BridgeSidebar
+          {...props({
+            chats: liveChats,
+            selection,
+            onNewChatInProject: workspaceId => setSelection({ kind: "workspace-draft", workspaceId }),
+            onOpenSession: sessionId => setSelection({ kind: "session", sessionId }),
+          })}
+        />
+      );
+    }
+
+    act(() => { root.render(<Harness />); });
+    expect(item("chat:c-login").getAttribute("aria-current")).toBe("page");
+    expect(rowOf("workspace:spike").dataset.active).toBeUndefined();
+
+    // Clicking '+' on an empty worktree transfers focus from the old chat to the worktree row.
+    click(container.querySelector('button[aria-label="New chat in Spike"]')!);
+    expect(item("chat:c-login").getAttribute("aria-current")).toBeNull();
+    expect(item("workspace:spike").getAttribute("aria-current")).toBe("page");
+    expect(rowOf("workspace:spike").className).toContain("bg-selection");
+    expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
+
+    // Submitting the first message hands focus from the worktree row to the new chat row.
+    act(() => { submitDraft(); });
+    expect(item("workspace:spike").getAttribute("aria-current")).toBeNull();
+    expect(rowOf("workspace:spike").dataset.active).toBeUndefined();
+    expect(item("chat:c-new").getAttribute("aria-current")).toBe("page");
+    expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
   });
 });

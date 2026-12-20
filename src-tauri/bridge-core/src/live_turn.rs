@@ -2396,6 +2396,7 @@ pub(crate) fn prewarm_chat_launch(
             started: warm.started,
             fingerprint,
             scratch: created_scratch.then(|| scratch_dir.clone()),
+            keep_early_frames: warm.keep_early_frames,
         }))
     })();
     if created_scratch && !matches!(launched, Ok(Some(_))) {

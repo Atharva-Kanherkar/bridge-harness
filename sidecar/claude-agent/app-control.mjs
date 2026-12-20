@@ -8,7 +8,10 @@ const object = (value) => value !== null && typeof value === "object" && !Array.
 // connectorReadPolicy in options.mjs). It defaults to refusing.
 // `serverAllowed(serverName)` narrows which servers this launch serves at all,
 // for inventory and reads alike. A chat serves any; an app runtime one.
-export function createAppControl({ enabled, status, request, writeFrame, mayRead = () => false, serverAllowed = () => true }) {
+// `callInProcess(serverName, tool, args)` answers a read on a server the
+// sidecar serves in-process (see mcp-proxy.mjs), which Claude Code's
+// `mcp_call` refuses; it returns null for every other server.
+export function createAppControl({ enabled, status, request, writeFrame, mayRead = () => false, serverAllowed = () => true, callInProcess = () => null }) {
   let active = 0;
   return async (frame) => {
     const id = typeof frame?.id === "string" && frame.id.length <= 100 ? frame.id : null;
@@ -58,7 +61,8 @@ export function createAppControl({ enabled, status, request, writeFrame, mayRead
       const tool = tools.find(tool => tool.name === input.tool);
       if (!tool || !isReadToolName(input.tool) || tool.readOnly === false || tool.destructive === true) return reply(false, "this tool is not a safe preview read");
       if (!object(input.arguments) || bytes(input.arguments) > 64 * 1024) return reply(false, "preview arguments must be an object within 64 KiB");
-      const response = await request({
+      const direct = callInProcess(server.name, input.tool, input.arguments);
+      const response = direct ? { response: await direct } : await request({
         subtype: "mcp_call",
         tool: `mcp__${wireServerName(server.name)}__${input.tool}`,
         arguments: input.arguments,

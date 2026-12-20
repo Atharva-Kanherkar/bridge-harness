@@ -74,8 +74,12 @@ export function isStandingApproval(item: ConversationItem): boolean {
 
 /** Stable across re-renders, across the live-to-durable merge, and across the
  *  moment the run finishes: the identity of the call that opened it. */
-function groupKey(first: ConversationItem): string {
-  return `group:${first.identity ?? first.key}`;
+function groupKey(first: ConversationItem, used: Set<string>): string {
+  let key = `group:${first.identity ?? first.key}`;
+  if (used.has(key)) key = `group:key:${first.key}`;
+  for (let copy = 2; used.has(key); copy += 1) key = `group:key:${first.key}:${copy}`;
+  used.add(key);
+  return key;
 }
 
 /** Keyed by identity, which live and durable twins share, so the forest swap never remounts a row. */
@@ -172,7 +176,7 @@ export function groupItems(items: ConversationItem[]): Rendered[] {
     held = [];
   };
   const closeGroup = () => {
-    if (group) out.push({ kind: "group", key: groupKey(group[0]), items: group });
+    if (group) out.push({ kind: "group", key: groupKey(group[0], usedKeys), items: group });
     group = null;
     // After the group, never before it: these arrived once its last call had.
     flushHeld();

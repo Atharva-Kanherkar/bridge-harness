@@ -3,7 +3,7 @@
 
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   contentObjectKey,
   EVENT_KINDS,
@@ -1612,6 +1612,41 @@ describe("a burst of batches (#1541)", () => {
         small: { accepted: 1, duplicates: 0 },
         first: { accepted: 2, duplicates: 0 },
         stored: [eventId(1), eventId(2), eventId(5)],
+      });
+    } finally {
+      INGEST_QUEUE.maxWaitingEvents = before;
+    }
+  });
+
+  it("counts every event in an ingestMany call against the queue, and stores the call in one transaction", async () => {
+    const orgId = newOrg();
+    const before = INGEST_QUEUE.maxWaitingEvents;
+    INGEST_QUEUE.maxWaitingEvents = 4;
+    try {
+      const outcome = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry, state) => {
+        const r2 = gatedBucket();
+        Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: r2.bucket });
+        const waiting = instance.ingest(source(orgId), [long(1)]);
+        await r2.waitForPut();
+        // 1 waiting: three people's batches of 2 are each small enough, together not.
+        const many = [source(orgId, "user_a"), source(orgId, "user_b"), source(orgId, "user_c")].map((from, index) => ({
+          source: from,
+          events: [turn(10 + index * 2), turn(11 + index * 2)],
+        }));
+        const turnedAway = await instance.ingestMany(many);
+        r2.open();
+        await waiting;
+        Reflect.set(instance, "env", env);
+        const afterBusy = state.storage.sql.exec("SELECT COUNT(*) AS n FROM events").one().n;
+        const transactions = vi.spyOn(state.storage, "transactionSync");
+        const stored = await instance.ingestMany(many);
+        return { turnedAway, afterBusy, stored, transactions: transactions.mock.calls.length };
+      });
+      expect(outcome).toEqual({
+        turnedAway: { accepted: [], busy: { busy: true, retry_after_s: 5 } },
+        afterBusy: 1,
+        stored: { accepted: [2, 2, 2], busy: null },
+        transactions: 1,
       });
     } finally {
       INGEST_QUEUE.maxWaitingEvents = before;

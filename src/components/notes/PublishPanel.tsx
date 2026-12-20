@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { MenuDivider, Pill, Popover, PrimaryButton } from "./NotesUi";
 import { audienceSentence, ShareDialog, shareLink } from "./ShareDialog";
 import { versionLabel as authorLabel } from "../../notesHistory";
+import { refreshLinkCard } from "../../linkCard";
 
 /** "Published just now", "Published 5m ago", "Published Oct 3". */
 export function publishedLabel(iso: string | null | undefined, now?: Date): string {
@@ -69,6 +70,9 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
     const found = await bridgeApi.pageArtifact(pageId);
     if (!aliveRef.current) return;
     setArtifact(found);
+    // Another publish (auto, an editor, an agent) may have changed the title
+    // or summary the link card shows; the card dedupes by both.
+    if (found) void refreshLinkCard(found);
     if (withVersions && found) {
       const listed = await bridgeApi.listArtifactVersions(found.id);
       if (!aliveRef.current) return;
@@ -110,6 +114,8 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
     if (!isCurrent()) return;
     setName("");
     setArtifact(result.artifact);
+    // Even "unchanged": a background publish may have moved the title first.
+    void refreshLinkCard(result.artifact);
     setNotice(result.outcome === "unchanged" ? "Nothing changed since the last version." : result.outcome === "skipped_stale" ? "A newer version was already published." : "Published.");
     const listed = await bridgeApi.listArtifactVersions(result.artifact.id);
     if (isCurrent()) setVersions(listed.versions);
@@ -120,6 +126,7 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
     const restored = await bridgeApi.restoreArtifactVersion(artifact.id, hash);
     if (!isCurrent()) return;
     setArtifact(restored);
+    void refreshLinkCard(restored);
     const listed = await bridgeApi.listArtifactVersions(artifact.id);
     if (!isCurrent()) return;
     setVersions(listed.versions);

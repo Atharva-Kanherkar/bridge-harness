@@ -42,8 +42,6 @@ const DATE_VIEW = JSON.stringify({ status: "all", agent: "all", groupBy: "date",
 const props = (overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps => ({
   chats: [session("chat-1", { title: "Policy engine budget" })],
   workspaces: [workspace],
-  activeSessionId: undefined,
-  settingsActive: false,
   accountName: "cestercian",
   onOpenNewChat: noop,
   onOpenProjects: noop,
@@ -388,7 +386,7 @@ describe("BridgeSidebar theming", () => {
   it("leaves an open repository unfilled so only the open chat is highlighted", () => {
     localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "all", agent: "all", groupBy: "project", sortBy: "recency" }));
     const html = render({
-      activeSessionId: "chat-1",
+      selection: { kind: "session", sessionId: "chat-1" },
       chats: [session("chat-1", { workspaceId: "workspace-1" })],
     });
     const repository = groupHeader(html, "harness");
@@ -400,7 +398,7 @@ describe("BridgeSidebar theming", () => {
   it("lets repository groups scroll out instead of pinning the active repository", () => {
     localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "all", agent: "all", groupBy: "project", sortBy: "recency" }));
     const html = render({
-      activeSessionId: "chat-1",
+      selection: { kind: "session", sessionId: "chat-1" },
       chats: [session("chat-1", { workspaceId: "workspace-1" })],
     });
     const repository = groupHeader(html, "harness");
@@ -588,7 +586,7 @@ describe("BridgeSidebar without the projects tree", () => {
 
   it("draws pinned apps under Apps, in pin order, and marks the one on screen current", () => {
     const rows = (html: string) => [...html.matchAll(/<button[^>]*aria-label="([^"]+)"[^>]*>/g)].map(match => match[1]);
-    const html = render({ pinnedApps: [{ app: builtinEntry(appById("usage")) }, { app: builtinEntry(appById("notes")) }], activeApp: "notes" });
+    const html = render({ pinnedApps: [{ app: builtinEntry(appById("usage")) }, { app: builtinEntry(appById("notes")) }], selection: { kind: "app", app: "notes" } });
     const labels = rows(html);
     expect(labels.indexOf("Usage")).toBe(labels.indexOf("Apps") + 1);
     expect(labels.indexOf("Notes")).toBe(labels.indexOf("Apps") + 2);
@@ -674,7 +672,7 @@ describe("BridgeSidebar search", () => {
 describe("BridgeSidebar harness marks", () => {
   it("mutes the mark at rest and tints only the active row", () => {
     const chats = [session("quiet", { title: "Quiet row", harness: "claude" }), session("loud", { title: "Loud row", harness: "claude" })];
-    const html = render({ chats, activeSessionId: "loud" });
+    const html = render({ chats, selection: { kind: "session", sessionId: "loud" } });
     // Scope to the whole row wrapper, not to the first button in it: a row
     // carries several buttons (copy id, archive) and the harness mark renders
     // after them.
@@ -724,8 +722,8 @@ describe("BridgeSidebar action rows", () => {
   it("marks a pinned app and account settings current", () => {
     const store = (html: string) => html.split("<button").find(chunk => chunk.includes('aria-label="Store"')) ?? "";
     const account = (html: string) => html.split("<button").find(chunk => chunk.includes('aria-label="Open settings for cestercian"')) ?? "";
-    expect(store(render({ pinnedApps: [{ app: builtinEntry(appById("store")) }], activeApp: "store" }))).toContain('aria-current="page"');
-    expect(account(render({ settingsActive: true }))).toContain('aria-current="page"');
+    expect(store(render({ pinnedApps: [{ app: builtinEntry(appById("store")) }], selection: { kind: "app", app: "store" } }))).toContain('aria-current="page"');
+    expect(account(render({ selection: { kind: "settings" } }))).toContain('aria-current="page"');
     expect(store(render({ pinnedApps: [{ app: builtinEntry(appById("store")) }] }))).not.toContain("aria-current");
   });
 });
@@ -776,7 +774,7 @@ describe("fork breadcrumbs in the session rail", () => {
 
   it("keeps the status and timestamp a fork row would otherwise lose", () => {
     const chats = [session("parent-1", { label: "Kyoto" }), forkOf("fork-1", "parent-1", "Alternate path")];
-    const html = render({ chats, activeSessionId: "fork-1" });
+    const html = render({ chats, selection: { kind: "session", sessionId: "fork-1" } });
     const row = html.split("group/row").find(chunk => chunk.includes("Alternate path")) ?? "";
     expect(row).toContain("forked from Kyoto");
     // The status dot and the relative time still render on the fork's row.

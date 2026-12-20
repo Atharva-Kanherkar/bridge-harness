@@ -741,6 +741,7 @@ function compactionEvent(
       title: "Compaction requested",
       text: compactionReasonLabel(stringValue(payload.reason)),
       status,
+      ...(payload.background === true ? { background: true } : {}),
     };
   }
   if (kind === "compaction.failed") {

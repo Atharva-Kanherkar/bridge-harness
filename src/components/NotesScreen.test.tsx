@@ -1220,6 +1220,24 @@ describe("tasks and Start", () => {
     expect(rowTitles().some(title => title.includes("onbaording"))).toBe(false);
     expect(host.querySelector("textarea[aria-label='Your words']")).toBeNull();
   });
+
+  it("exports a page from its menu, saving what was typed first", async () => {
+    const exported = vi.spyOn(bridgeApi, "exportNotePage");
+    const clicked: string[] = [];
+    URL.createObjectURL = vi.fn(() => "blob:test");
+    URL.revokeObjectURL = vi.fn();
+    const anchor = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { clicked.push(this.download); });
+    await render();
+    await openNote(ONBOARDING);
+    const labels = (await openMenuItem(host, "More", "Export as Markdown")) ? menuItems().map(item => item.textContent?.trim()) : [];
+    expect(labels).toEqual(expect.arrayContaining(["Export as Markdown", "Export as HTML", "Print or save as PDF"]));
+    await act(async () => { menuItems().find(item => item.textContent?.trim() === "Export as Markdown")!.click(); });
+    await settle(60);
+    expect(exported).toHaveBeenCalledWith(mockIdOf(ONBOARDING));
+    expect(clicked).toHaveLength(1);
+    expect(clicked[0]).toMatch(/\.md$/);
+    anchor.mockRestore();
+  });
 });
 
 describe("projects stay optional", () => {

@@ -78,14 +78,14 @@ describe("ChatOverviewView", () => {
     expect(onReview).toHaveBeenCalledTimes(1);
   });
 
-  it("opens the Code pane from Where, and hides both actions without a handler", () => {
+  it("opens Files from Where, and hides both actions without a handler", () => {
     const onOpenCode = vi.fn();
     act(() => root.render(<ChatOverviewView model={full} onOpenCode={onOpenCode} />));
-    act(() => button("Open in the Code pane")!.click());
+    act(() => button("Open in Files")!.click());
     expect(onOpenCode).toHaveBeenCalledTimes(1);
     expect(button("Review 4 files")).toBeNull();
     act(() => root.render(<ChatOverviewView model={full} />));
-    expect(button("Open in the Code pane")).toBeNull();
+    expect(button("Open in Files")).toBeNull();
   });
 
   it("offers no Review on a clean tree", () => {
@@ -146,7 +146,7 @@ describe("ChatOverview", () => {
     expect(host.querySelector("[data-overview-row=where]")!.textContent).toContain("Bridge");
     act(() => button("Review 4 files")!.click());
     expect(onOpenPane).toHaveBeenCalledWith("changes");
-    act(() => button("Open in the Code pane")!.click());
+    act(() => button("Open in Files")!.click());
     expect(onOpenPane).toHaveBeenCalledWith("code");
   });
 
