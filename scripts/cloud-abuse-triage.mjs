@@ -10,22 +10,61 @@
 // The secret is read from the environment only, never from an argument, so it
 // stays out of shell history.
 
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
 const usage = `usage: cloud-abuse-triage.mjs list [--status open|dismissed|actioned]
        cloud-abuse-triage.mjs dismiss <report_id>
        cloud-abuse-triage.mjs takedown <report_id> --reason "<why>"
-env:   BRIDGE_CLOUD_URL, ABUSE_REVIEWER_SECRET`;
+env:   BRIDGE_CLOUD_URL (https, or http on localhost), ABUSE_REVIEWER_SECRET`;
 
+const FLAGS = { list: ["status"], dismiss: [], takedown: ["reason"] };
+const STATUSES = ["open", "dismissed", "actioned"];
+
+/**
+ * Strict: a flag's value may not be another flag, and an unknown flag, a
+ * missing value, `--name=value` or a stray argument all answer null, which
+ * prints the usage. A takedown is never sent on a misread command line.
+ */
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
-  const flag = (name) => {
-    const at = rest.indexOf(`--${name}`);
-    return at >= 0 ? rest[at + 1] : undefined;
-  };
-  const positional = rest.filter((value, i) => !value.startsWith("--") && !rest[i - 1]?.startsWith("--"));
-  if (command === "list") return { command, status: flag("status") ?? "open" };
-  if (command === "dismiss" && positional[0]) return { command, id: positional[0] };
-  if (command === "takedown" && positional[0] && flag("reason")) return { command, id: positional[0], reason: flag("reason") };
-  return null;
+  if (!Object.hasOwn(FLAGS, command ?? "")) return null;
+  const allowed = FLAGS[command];
+  const flags = {};
+  const positional = [];
+  for (let at = 0; at < rest.length; at += 1) {
+    const arg = rest[at];
+    if (!arg.startsWith("--")) {
+      positional.push(arg);
+      continue;
+    }
+    const name = arg.slice(2);
+    const value = rest[at + 1];
+    if (!allowed.includes(name) || Object.hasOwn(flags, name) || value === undefined || value.startsWith("--")) return null;
+    flags[name] = value;
+    at += 1;
+  }
+  if (command === "list") {
+    const status = flags.status ?? "open";
+    return positional.length === 0 && STATUSES.includes(status) ? { command, status } : null;
+  }
+  if (positional.length !== 1) return null;
+  if (command === "dismiss") return { command, id: positional[0] };
+  const reason = flags.reason?.trim();
+  return reason ? { command, id: positional[0], reason } : null;
+}
+
+/** The cloud's origin; plain `http://` only for this machine, so the secret never crosses a network in the clear. */
+export function cloudBase(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return null;
+  return url.origin;
 }
 
 /**
@@ -62,7 +101,7 @@ async function call(base, secret, method, path, body) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const base = (process.env.BRIDGE_CLOUD_URL ?? "").replace(/\/$/, "");
+  const base = cloudBase(process.env.BRIDGE_CLOUD_URL ?? "");
   const secret = process.env.ABUSE_REVIEWER_SECRET ?? "";
   if (!args || !base || !secret) {
     console.error(usage);
@@ -79,7 +118,9 @@ async function main() {
   console.log(args.command === "dismiss" ? `Dismissed ${args.id}.` : result.taken_down ? `Took the page down; its open reports are actioned.` : `The page was already down; its open reports are actioned.`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Resolved the way Node resolves the entry module, so a path with spaces or a symlink still runs.
+const invoked = process.argv[1] ? pathToFileURL(realpathSync(process.argv[1])).href : "";
+if (import.meta.url === invoked) {
   main().catch((error) => {
     console.error(error.message);
     process.exit(1);
