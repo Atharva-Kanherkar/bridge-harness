@@ -1,8 +1,9 @@
 import type { SessionEntry, SessionForestSnapshot, SessionHistoryPage } from "./types";
 
 /** The page a chat paints first: a few screens of whole turns, small enough
- * to arrive in one short read even when tool output is heavy. */
-export const FIRST_HISTORY_PAGE = { maxEntries: 300, maxBytes: 2 * 1024 * 1024 } as const;
+ * to arrive, parse and project in one short step even when tool output is
+ * heavy. The rest pages in as the reader scrolls up. */
+export const FIRST_HISTORY_PAGE = { maxEntries: 160, maxBytes: 1024 * 1024 } as const;
 /** A page the reader pulls by scrolling up, or a refresh walks back through. */
 export const OLDER_HISTORY_PAGE = { maxEntries: 400, maxBytes: 4 * 1024 * 1024 } as const;
 /** How many older pages a refresh reads to reach what it already holds before

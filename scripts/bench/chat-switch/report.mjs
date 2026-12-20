@@ -74,6 +74,12 @@ for (const key of ["heap", "heap+writer"]) {
     }
   }
 }
+lines.push("", "| View state after a switch away and back | Side | newest group still open |", "|---|---|---|");
+for (const side of ["base", "head"]) {
+  for (const [index, run] of runs[side].entries()) {
+    if (run.viewState) lines.push(`| pass ${index + 1} | ${side} | ${run.viewState.expandedAfterReturn ?? "n/a"} |`);
+  }
+}
 const failures = [...runs.base, ...runs.head].flatMap(run => (run.failures ?? []).map(failure => `${run.label}: ${String(failure).split("\n")[0]}`));
 if (failures.length) lines.push("", "Failures:", ...failures.map(failure => `- ${failure}`));
 console.log(lines.join("\n"));

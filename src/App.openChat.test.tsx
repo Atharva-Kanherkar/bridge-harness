@@ -156,7 +156,7 @@ it("scrolls a long chat back through its history, a page at a time by cursor, to
   // jsdom has no layout, so the reader always measures at the top: each page
   // is asked for once the rows before it are mounted, until the root.
   expect(historyCalls.filter(([id, cursor]) => id === "Alpha" && cursor)).toEqual([
-    ["Alpha", "c-1701"], ["Alpha", "c-1301"], ["Alpha", "c-901"], ["Alpha", "c-501"], ["Alpha", "c-101"],
+    ["Alpha", "c-1841"], ["Alpha", "c-1441"], ["Alpha", "c-1041"], ["Alpha", "c-641"], ["Alpha", "c-241"],
   ]);
   expect(bridgeApi.earlierEntries).not.toHaveBeenCalled();
   expect(first()).not.toBeNull();

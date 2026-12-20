@@ -360,8 +360,23 @@ async function main() {
     const stopWriter = startWriter(dataDir, fixture.sessions.busy);
     try { await runScenarios("+writer"); } finally { stopWriter(); }
     console.log(`${label}: write-load scenarios done`);
-    const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
-    writeFileSync(join(artifacts, "final.png"), Buffer.from(shot.data, "base64"));
+    // The view a reader left: open the newest activity group in `long`,
+    // switch away and back, and record whether it is still open. Screenshots
+    // in both themes are the before and after for the pull request.
+    const lastGroup = "[...document.querySelectorAll('[data-activity-group] > button')].at(-1)";
+    await open("long");
+    results.viewState = { openedBefore: await cdp.evaluate(`(() => { const toggle = ${lastGroup}; if (!toggle) return null; if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click(); return true; })()`) };
+    await new Promise(done => setTimeout(done, 500));
+    await open("medium-01");
+    await open("long");
+    await new Promise(done => setTimeout(done, 500));
+    results.viewState.expandedAfterReturn = await cdp.evaluate(`(() => { const toggle = ${lastGroup}; return toggle ? toggle.getAttribute('aria-expanded') : null; })()`);
+    for (const scheme of ["light", "dark"]) {
+      await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+      await new Promise(done => setTimeout(done, 400));
+      const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+      writeFileSync(join(artifacts, `return-${scheme}.png`), Buffer.from(shot.data, "base64"));
+    }
   } catch (error) {
     failures.push(String(error?.stack ?? error));
     try {

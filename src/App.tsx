@@ -43,7 +43,7 @@ import { parseInsightLink } from "./insightLinks";
 import { appendAgentEventBatch } from "./agentEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
-import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
+import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
@@ -732,6 +732,17 @@ function AppContent() {
   const forestCacheRef = useRef(new ForestCache());
   // Where each chat's history pages back from, as the daemon handed it out.
   const historyCursorsRef = useRef(new HistoryCursors());
+  // A cold chat's first history read, started at the moment it is selected:
+  // the selection commit of an app this size takes tens of milliseconds, and
+  // the read runs beside it rather than after it. The open path takes it once.
+  const earlyHistoryRef = useRef<{ sessionId: string; read: Promise<{ page?: SessionHistoryPage; error?: unknown }> } | null>(null);
+  const startHistoryRead = useCallback((sessionId: string) => {
+    if (sessionId === selectedSessionIdRef.current || forestCacheRef.current.has(sessionId) || earlyHistoryRef.current?.sessionId === sessionId) return;
+    earlyHistoryRef.current = {
+      sessionId,
+      read: bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE).then(page => ({ page }), error => ({ error })),
+    };
+  }, []);
   // Pointing at a chat in the sidebar reads its newest turns into the cache,
   // so the click that usually follows paints from memory. One read per chat
   // at a time; never over anything already cached, and never for the open
@@ -1080,11 +1091,12 @@ function AppContent() {
 
   const applyPlace = useCallback((place: AppPlace) => {
     skipNavRecord.current = true;
+    if (place.sessionId) startHistoryRead(place.sessionId);
     setView(place.view);
     if (place.view === "personal-app") setPersonalAppId(place.appId ?? null);
     setSelectedSessionId(place.sessionId ?? undefined);
     setParadigm(place.paradigm);
-  }, []);
+  }, [startHistoryRead]);
 
   const goBack = useCallback(() => {
     if (navPlaces.index <= 0) return;
@@ -2322,8 +2334,10 @@ function AppContent() {
     let shown: SessionForestSnapshot | undefined = cached?.value;
     let latestDetails: SessionForestSnapshot | undefined;
     const cursors = historyCursorsRef.current;
-    const readHistory = async () => {
-      const page = await bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE);
+    const readHistory = async (early?: Promise<{ page?: SessionHistoryPage; error?: unknown }>) => {
+      const started = early ? await early : undefined;
+      if (started?.error !== undefined) throw started.error;
+      const page = started?.page ?? await bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE);
       cursors.remember(sessionId, page);
       let entries = page.entries;
       let cursor = page.olderCursor ?? undefined;
@@ -2378,7 +2392,9 @@ function AppContent() {
     // trusted under the digest only when the details, read after it, saw the
     // very history drawn; otherwise the next poll reads both again.
     const openFresh = async () => {
-      const history = readHistory().then(value => {
+      const early = earlyHistoryRef.current?.sessionId === sessionId ? earlyHistoryRef.current.read : undefined;
+      earlyHistoryRef.current = null;
+      const history = readHistory(early).then(value => {
         if (active) showHistory(value);
         return value;
       }, () => undefined);
@@ -2515,6 +2531,7 @@ function AppContent() {
   // worker from Agent Fleet) must reveal its conversation and approval card,
   // not whatever tab — Changes/Terminal — happened to be open before.
   function openSession(id: string) {
+    startHistoryRead(id);
     void bridgeApi.markAttentionSeen(id).catch(() => undefined);
     setView("workspace");
     setParadigm("single");
