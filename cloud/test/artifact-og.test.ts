@@ -209,4 +209,47 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     expect(armed).toBe(false);
     expect(await queued(id)).toEqual([`artifacts/${id}/og/${late}.png`]);
   });
+
+  it("a publish with a new title or summary retires the image; the same title keeps it", async () => {
+    const owner = await fixture.person("og-retitle");
+    const id = await artifactFor(owner);
+    const version = async (markdown: string, title: string, seq: number) => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ databases: [], features: [], images: [], markdown, schema: 1, title }));
+      const hash = await sha256Hex(bytes);
+      const response = await exports.default.fetch(
+        new Request(`https://cloud.test/v1/artifacts/${id}/versions/${hash}`, {
+          method: "PUT",
+          headers: {
+            authorization: `Bearer ${owner.token}`,
+            "x-bridge-device": owner.device,
+            "content-type": "application/json",
+            "x-bridge-room-seq": String(seq),
+            "x-bridge-title": encodeURIComponent(title),
+            "x-bridge-summary": encodeURIComponent("hello"),
+          },
+          body: bytes,
+        }),
+      );
+      expect(response.status).toBeLessThan(300);
+      return hash;
+    };
+    let current: string | null = null;
+    const publish = async (hash: string) => {
+      const set = await send(owner, `/v1/artifacts/${id}/current`, "POST", { hash, mode: "manual", expected_current_version: current });
+      expect(set.status).toBe(200);
+      current = hash;
+    };
+    await publish(await version("# Plan\n\nhello", "Plan", 1));
+    expect((await send(owner, `/v1/artifacts/${id}`, "PATCH", { public_link_role: "viewer" })).status).toBe(200);
+    const card = await putOg(owner, id, png(30));
+    expect(card.status).toBe(200);
+
+    await publish(await version("# Plan\n\nhello again", "Plan", 2));
+    expect(await ogHash(id)).toBe(card.hash);
+    expect(await queued(id)).toEqual([]);
+
+    await publish(await version("# Renamed\n\nhello", "Renamed", 3));
+    expect(await ogHash(id)).toBeNull();
+    expect(await queued(id)).toEqual([`artifacts/${id}/og/${card.hash}.png`]);
+  });
 });

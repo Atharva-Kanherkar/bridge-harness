@@ -114,6 +114,8 @@ export async function loadGoverned(db: D1Database, artifactId: string): Promise<
 const artifactPrefix = (artifactId: string) => `artifacts/${artifactId}/`;
 const versionKey = (artifactId: string, hash: string) => `${artifactPrefix(artifactId)}versions/${hash}.json`;
 
+/** In a publish's UPDATE (title ?4, summary ?5): drop the image when either changes. */
+const RETIRE_OG_SQL = "og_image_hash = CASE WHEN published_title IS ?4 AND published_summary IS ?5 THEN og_image_hash ELSE NULL END";
 const OG_KEY_SQL = "'artifacts/' || id || '/og/' || og_image_hash || '.png'";
 
 /**
@@ -919,7 +921,7 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
     const since = iso(ctx.now - VERSION_LIMITS.autoPublishIntervalMs);
     statement = db
       .prepare(
-        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, published_title = ?4,
+        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, ${RETIRE_OG_SQL}, published_title = ?4,
            published_summary = ?5, last_published_at = ?6, updated_at = ?6
          WHERE id = ?1 AND deleted_at IS NULL AND takedown_at IS NULL AND grant_epoch = ?8
            AND share_latest = 1 AND pinned_version IS NULL AND current_version_room_seq < ?3
@@ -929,14 +931,17 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
   } else {
     statement = db
       .prepare(
-        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, published_title = ?4,
+        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, ${RETIRE_OG_SQL}, published_title = ?4,
            published_summary = ?5, last_published_at = ?6, updated_at = ?6, pinned_version = ?8
          WHERE id = ?1 AND deleted_at IS NULL AND takedown_at IS NULL AND grant_epoch = ?9 AND current_version IS ?7`,
       )
       .bind(artifactId, target, version.room_seq, title, summary, at, expected, mode === "pin" ? target : null, artifact.grant_epoch);
   }
   const action: AuditAction = restore ? "artifact.version_restore" : "artifact.publish";
-  const [result] = await db.batch([
+  // A new title or summary retires the preview image drawn from the old ones:
+  // the link shows the default card until the owner's Bridge draws the new one.
+  const [, result] = await db.batch([
+    queueOgImage(db, artifactId, at, { ifRetitled: { title, summary } }),
     statement,
     db
       .prepare(
@@ -953,6 +958,7 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
         JSON.stringify({ before: artifact.current_version, after: target, mode }),
         at,
       ),
+    unqueueLiveOgImage(db, artifactId),
   ]);
   if ((result?.meta.changes ?? 0) === 0) {
     if (mode === "auto") {
