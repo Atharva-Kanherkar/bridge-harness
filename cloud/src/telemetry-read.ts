@@ -237,6 +237,16 @@ export async function peopleNames(db: D1Database, ids: string[]) {
   return names;
 }
 
+/**
+ * `peopleNames` with the organization's service rows named too: a key's
+ * identity, as the People list shows it, where a person would show a name.
+ */
+export async function namedRows(db: D1Database, orgId: string, ids: string[]) {
+  const names = await peopleNames(db, ids);
+  for (const [id, name] of await serviceNames(db, orgId, ids)) names.set(id, { name, email: null });
+  return names;
+}
+
 export async function teamNames(db: D1Database, orgId: string, ids: string[]) {
   const names = new Map<string, string>();
   for (let start = 0; start < ids.length; start += 50) {
@@ -390,8 +400,7 @@ async function namesFor(db: D1Database, orgId: string, board: Board, more: strin
   for (const cell of board.heatmap.cells) {
     for (const list of Object.values(cell.top ?? {})) for (const row of list) personIds.add(row.person_id);
   }
-  const people = await peopleNames(db, [...personIds].toSorted());
-  for (const [id, name] of await serviceNames(db, orgId, [...personIds])) people.set(id, { name, email: null });
+  const people = await namedRows(db, orgId, [...personIds].toSorted());
   const teams = await teamNames(db, orgId, [...teamIds].toSorted());
   return { people: Object.fromEntries(people), teams: Object.fromEntries(teams) };
 }
