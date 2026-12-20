@@ -151,19 +151,19 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
       if (run) await run();
       return stored;
     });
-    const key = (hash: string) => `artifacts/${id}/og/${hash}.png`;
+    const ogKey = (hash: string) => `artifacts/${id}/og/${hash}.png`;
 
     // A second upload commits while the first is between R2 and D1: both
     // read the same row, and the loser is still queued.
-    let raced: Awaited<ReturnType<typeof putOg>> | null = null;
+    const raced: { status: number; hash: string }[] = [];
     during = async () => {
-      raced = await putOg(owner, id, png(22));
+      raced.push(await putOg(owner, id, png(22)));
     };
     const winner = await putOg(owner, id, png(21));
     expect(winner.status).toBe(200);
-    expect(raced!.status).toBe(200);
+    expect(raced.map((put) => put.status)).toEqual([200]);
     expect(await ogHash(id)).toBe(winner.hash);
-    expect((await queued(id)).toSorted()).toEqual([key(base.hash), key(raced!.hash)].toSorted());
+    expect((await queued(id)).toSorted()).toEqual([ogKey(base.hash), ogKey(raced[0]?.hash ?? "")].toSorted());
 
     // A commit that fails (the link was reset meanwhile) queues the bytes it wrote.
     during = async () => {
@@ -172,8 +172,8 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     const failed = await putOg(owner, id, png(23));
     expect(failed.status).toBe(409);
     expect(await ogHash(id)).toBe(winner.hash);
-    expect(await queued(id)).toContain(key(failed.hash));
-    expect(await queued(id)).not.toContain(key(winner.hash));
+    expect(await queued(id)).toContain(ogKey(failed.hash));
+    expect(await queued(id)).not.toContain(ogKey(winner.hash));
 
     // A failed upload of the image that became live meanwhile leaves it unqueued.
     during = async () => {
@@ -183,7 +183,7 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     const same = await putOg(owner, id, png(24));
     expect(same.status).toBe(409);
     expect(await ogHash(id)).toBe(same.hash);
-    expect(await queued(id)).not.toContain(key(same.hash));
+    expect(await queued(id)).not.toContain(ogKey(same.hash));
   });
 
   it("delete queues the image set after its row was read", async () => {
