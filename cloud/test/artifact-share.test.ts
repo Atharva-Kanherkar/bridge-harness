@@ -61,7 +61,7 @@ interface ArtifactBody {
   pending_invites: Invite[];
   access_requests: AccessRequest[];
   public_link_role: string | null;
-  links: { public_url: string | null };
+  links: { public_url: string | null; embed_url: string | null };
   grant_epoch: number;
   allow_viewer_history: boolean;
   viewer_role: string;
@@ -248,6 +248,7 @@ describe("public link", () => {
     const first = on.body.artifact.links.public_url ?? "";
     const token = first.split("/p/")[1] ?? "";
     expect(token).toMatch(/^pub_/);
+    expect(on.body.artifact.links.embed_url).toBe(`${first}/embed`);
     // Turning the link on widens: the epoch stays.
     expect(await epoch(artifact.id)).toBe(start);
     const row = await env.DB.prepare("SELECT public_token_hash, public_token_ciphertext, public_token_created_at FROM artifacts WHERE id = ?")
@@ -263,15 +264,19 @@ describe("public link", () => {
     const invited = await send(owner, `/v1/artifacts/${artifact.id}/invites`, "POST", { email: "friend@example.com", role: "viewer" });
     const friendToken = invited.body.artifact.pending_invites[0]?.invite_url?.split("/i/")[1] ?? "";
     expect((await send(friend, "/v1/artifact-invites/accept", "POST", { token: friendToken })).status).toBe(200);
-    expect((await view(friend, artifact.id)).body.artifact.links.public_url).toBeNull();
+    const friendView = (await view(friend, artifact.id)).body.artifact.links;
+    expect(friendView.public_url).toBeNull();
+    expect(friendView.embed_url).toBeNull();
 
     const reset = await send(owner, `/v1/artifacts/${artifact.id}/link:reset`, "POST");
     expect(reset.status).toBe(200);
     expect(reset.body.artifact.links.public_url).not.toBe(first);
+    expect(reset.body.artifact.links.embed_url).toBe(`${reset.body.artifact.links.public_url}/embed`);
     expect(await epoch(artifact.id)).toBe(start + 1);
 
     const off = await send(owner, `/v1/artifacts/${artifact.id}`, "PATCH", { public_link_role: null });
     expect(off.body.artifact.links.public_url).toBeNull();
+    expect(off.body.artifact.links.embed_url).toBeNull();
     expect(off.body.artifact.public_link_role).toBeNull();
     expect(await epoch(artifact.id)).toBe(start + 2);
     expect((await send(owner, `/v1/artifacts/${artifact.id}/link:reset`, "POST")).body.error).toBe("public_link_off");

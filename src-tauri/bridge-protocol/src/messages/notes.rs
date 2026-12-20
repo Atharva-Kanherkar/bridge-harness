@@ -457,6 +457,34 @@ pub struct ReadPageParams {
     pub id: String,
 }
 
+/// Export a page as files (A10): built as a publish would build it, never
+/// uploaded. The formats (Markdown, HTML, PDF) are made from this by the app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportPageParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotePageExport {
+    pub title: String,
+    /// The page as a publish would show it: each embedded database as a
+    /// Markdown table, a link to a page without an artifact as plain text.
+    pub markdown: String,
+    pub images: Vec<NoteExportImage>,
+}
+
+/// One image the exported Markdown names as `assets/<shortHash>.<ext>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteExportImage {
+    pub short_hash: String,
+    pub mime: String,
+    /// Base64 bytes.
+    pub data: String,
+}
+
 /// Save Your words exactly as typed. No model is called.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

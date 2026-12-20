@@ -12462,6 +12462,11 @@ pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreference
 }
 pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPreferencesParams) -> Result<wire::AppPreferences, BridgeError> {
     let (record, changed) = crate::app_preferences::save(&core.db.lock().unwrap(), &params.values)?;
+    // An agent turned off stops its warm process now, not at its idle
+    // timeout: the person said no to what that process leaves behind.
+    for (harness, _) in params.values.warm_start.iter().flatten().filter(|(_, on)| !**on) {
+        core.chat_prewarm.stop_harness(core, harness);
+    }
     if changed {
         core.events.publish(CoreEvent::AppPreferencesChanged);
         crate::cloud_sync::notify_local_change(core);
@@ -12570,6 +12575,27 @@ pub fn list_notes(core: &Arc<BridgeCore>, params: &wire::ListNotesParams) -> Res
 
 pub fn read_page(core: &Arc<BridgeCore>, params: &wire::ReadPageParams) -> Result<wire::NotePage, BridgeError> {
     core.notes.read(&params.id)
+}
+
+/// A page as files (A10). A link stays a link only to a page that has an
+/// artifact under any owner; nothing is sent to the cloud.
+pub fn export_page(core: &Arc<BridgeCore>, params: &wire::ExportPageParams) -> Result<wire::NotePageExport, BridgeError> {
+    let notes = &core.notes;
+    let published_link = |page_id: &str| {
+        notes
+            .with_db(|db| {
+                Ok(db
+                    .query_row(
+                        "SELECT artifact_id FROM page_sync WHERE page_id=?1 AND artifact_id IS NOT NULL ORDER BY owner_id LIMIT 1",
+                        rusqlite::params![page_id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?)
+            })
+            .ok()
+            .flatten()
+    };
+    crate::notes::publish::export(notes, &params.id, &published_link)
 }
 
 pub fn capture_note(core: &Arc<BridgeCore>, params: &wire::CaptureNoteParams) -> Result<wire::Note, BridgeError> {

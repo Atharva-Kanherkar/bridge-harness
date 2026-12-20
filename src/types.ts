@@ -51,6 +51,7 @@ export type {
   NoteHistory,
   NoteJob,
   NotePage,
+  NotePageExport,
   NoteDatabase,
   NoteDatabaseView,
   NoteProperty,

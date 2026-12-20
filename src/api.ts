@@ -65,9 +65,9 @@ import type { MeterRegistry, InsightsParams, UsageInsightsResult } from "./types
 import type { RecordPresenceParams, ScreenTimeParams, UsageRecordPresenceResult, UsageScreenTimeResult } from "./types";
 import type { MemoryActivityEntry, MemoryInsightsResult, MemoryRecallStats } from "./types";
 import type { DiskDeleteResult, DiskEntry, DiskListing, DiskOverview, EmptyTrashResult } from "./types";
-import type { Note, NoteAsset, NoteAssetData, NoteAssetPart, NoteEditResult, NoteHistory, NotePage, NotePageChangedPayload, NotePassProgressPayload, NotesList, NotesSettings, NoteVersionPage } from "./types";
+import type { Note, NoteAsset, NoteAssetData, NoteAssetPart, NoteEditResult, NoteHistory, NotePage, NotePageExport, NotePageChangedPayload, NotePassProgressPayload, NotesList, NotesSettings, NoteVersionPage } from "./types";
 import type { CreateDatabaseParams, CreatePageParams, DatabaseQueryResult, DeleteViewParams, EditPageParams, ListNotesParams, NoteDatabase, NoteDatabaseView, NoteJobQueued, QueryDatabaseParams, SaveNotesSettingsParams, SaveViewParams, UpdateNoteParams, UpdateSchemaParams } from "./protocol/generated/protocol";
-import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
+import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockExportPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
 import { deriveRecallStats, type PacketInjection } from "./memoryStats";
 import { mockAddTrailMember, mockCarryTrailBrief, mockCreateTrail, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
 import type { AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
@@ -1435,6 +1435,29 @@ const mockDiskEntry = (parent: string, name: string, sizeBytes: number, kind = "
 });
 const STANDARD = "A standard macOS folder. Delete what is inside it instead.";
 let mockDiskTree: Record<string, DiskEntry[]> = {
+  "/": [
+    mockDiskEntry("", "Users", 221 * GB, "directory", STANDARD),
+    mockDiskEntry("", "Applications", 96 * GB, "directory", STANDARD),
+    mockDiskEntry("", "System", 55 * GB, "directory", STANDARD),
+    mockDiskEntry("", "Library", 32 * GB, "directory", STANDARD),
+    mockDiskEntry("", "private", 19 * GB, "directory", STANDARD),
+  ],
+  "/Users": [
+    mockDiskEntry("/Users", "demo", 164.2 * GB, "directory", STANDARD),
+    mockDiskEntry("/Users", "Shared", 56.8 * GB, "directory", STANDARD),
+  ],
+  "/Applications": [
+    mockDiskEntry("/Applications", "Xcode.app", 38 * GB, "package"),
+    mockDiskEntry("/Applications", "Final Cut Pro.app", 25 * GB, "package"),
+    mockDiskEntry("/Applications", "Logic Pro.app", 21 * GB, "package"),
+    mockDiskEntry("/Applications", "GarageBand.app", 12 * GB, "package"),
+  ],
+  [`${MOCK_HOME}/Library`]: [
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Developer", 37.7 * GB),
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Containers", 31 * GB, "directory", STANDARD),
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Caches", 12.8 * GB, "directory", STANDARD),
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Application Support", 2.5 * GB, "directory", STANDARD),
+  ],
   [MOCK_HOME]: [
     mockDiskEntry(MOCK_HOME, "Library", 84 * GB, "directory", STANDARD),
     mockDiskEntry(MOCK_HOME, "code", 41 * GB),
@@ -2713,7 +2736,8 @@ export const bridgeApi = {
   getAppPreferences: async (): Promise<AppPreferences> => hasBackend() ? call("config/get_app_preferences") : { ...mockAppPreferences, values: { ...mockAppPreferences.values } },
   saveAppPreferences: async (values: AppPreferenceValues): Promise<AppPreferences> => {
     if (hasBackend()) return call("config/save_app_preferences", { values });
-    const merged = { ...mockAppPreferences.values, ...values };
+    // Warm-start choices merge by agent, as the core merges them.
+    const merged = { ...mockAppPreferences.values, ...values, ...(values.warmStart ? { warmStart: { ...mockAppPreferences.values.warmStart, ...values.warmStart } } : {}) };
     if (JSON.stringify(merged) !== JSON.stringify(mockAppPreferences.values)) {
       mockAppPreferences = { revision: mockAppPreferences.revision + 1, values: merged };
       appPreferenceListeners.forEach(listener => listener());
@@ -4259,6 +4283,11 @@ export const bridgeApi = {
   readNotePage: async (id: string): Promise<NotePage> => {
     if (hasBackend()) return call("notes/read_page", { id });
     return mockReadPage(id);
+  },
+  /** The page as a publish would build it, for export as files (A10); nothing is uploaded. */
+  exportNotePage: async (id: string): Promise<NotePageExport> => {
+    if (hasBackend()) return call("notes/export_page", { id });
+    return mockExportPage(id);
   },
   captureNote: async (body: string): Promise<Note> => {
     if (hasBackend()) return call("notes/capture_note", { body });

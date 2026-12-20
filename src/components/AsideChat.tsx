@@ -363,53 +363,53 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
           {lifecycle?.error && !composerError && <p className="mb-2 px-1 text-caption text-destructive">{friendlyError(lifecycle.error, "The side chat couldn't start.")} You can retry below.</p>}
           <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
           {composerError && <p className="mb-2 px-1 text-caption text-destructive">{composerError}</p>}
-          <div className="relative">
-            {mentionOpen && <FileMentionMenu id="aside-file-mention-listbox" optionIdPrefix="aside-file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={SIDE_CHAT_MENTION_TRIGGERS} listRef={mentionListRef} className="absolute inset-x-0 bottom-full mb-2 max-h-[min(320px,45vh)]" onActiveIndexChange={setMentionIndex} onPick={applyMention} />}
-            {slashOpen && <div id="aside-slash-listbox" role="listbox" className="u-glass-popover absolute inset-x-0 bottom-full z-20 mb-2 flex max-h-[min(320px,45vh)] flex-col overflow-hidden rounded-float">
-              <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-caption text-muted-foreground font-medium">
-                <span>Commands & skills</span>
-                <span className="normal-case tracking-normal text-muted-foreground">{slashMatches.length}</span>
-              </div>
-              <div ref={slashListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-                {slashMatches.map((command, index) => <RowButton size="bare" shape="flush" id={`aside-slash-option-${index}`} key={`${command.harness}:${command.kind}:${command.name}`} role="option" aria-selected={index === slashIndex} data-slash-index={index} onMouseEnter={() => setSlashIndex(index)} onMouseDown={e => { e.preventDefault(); applySlash(command); }}><span className="flex w-full min-w-0 items-center gap-2 px-3 py-2">
-                  <span className="whitespace-nowrap font-mono text-meta text-foreground">/{command.name}</span>
-                  <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-caption text-muted-foreground">{command.description}</span>
-                  <span className="shrink-0 rounded border border-border px-1 py-px text-caption text-muted-foreground font-medium">{slashOwnershipBadge(command.harness)}</span>
-                </span></RowButton>)}
-              </div>
-            </div>}
-            <ComposerPill
-              layout="dock"
-              className="mx-0 max-w-none px-0 pb-0 pt-0 sm:px-0 sm:pb-0"
-              value={draft}
-              onChange={value => { setDraft(value); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); }}
-              onSelectionChange={(start, end) => setSelection([start, end])}
-              onSubmit={() => void send()}
-              onKeyDown={onComposerKeyDown}
-              onPaste={handlePaste}
-              onAttachFiles={attachFiles}
-              attachments={attachments}
-              onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
-              autocomplete={mentionOpen ? {
-                controls: "aside-file-mention-listbox",
-                activeDescendant: `aside-file-mention-option-${mentionIndex}`,
-              } : slashOpen ? {
-                controls: "aside-slash-listbox",
-                activeDescendant: `aside-slash-option-${slashIndex}`,
-              } : undefined}
-              suggestion={draftSuggestion?.suggestion}
-              onAcceptSuggestion={() => {
-                if (!draftSuggestion?.suggestion) return;
-                setDraft(current => `${current}${draftSuggestion.suggestion}`);
-                completion.clear();
-              }}
-              placeholder={placeholder ?? `Ask ${harnessLabel(session.harness)}… / skills & commands · @ files`}
-              working={working}
-              activeAction={activeAction}
-              activeActionNote={activeTurnInput === "steer" && !adapters.find(adapter => adapter.id === session.harness)?.capabilities.includes("steering") ? "Steer interrupts the current turn and continues with your guidance." : undefined}
-              inputRef={inputRef}
-            />
-          </div>
+          <ComposerPill
+            layout="dock"
+            flush
+            popover={
+              mentionOpen ? <FileMentionMenu id="aside-file-mention-listbox" optionIdPrefix="aside-file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={SIDE_CHAT_MENTION_TRIGGERS} listRef={mentionListRef} className="max-h-[min(320px,45vh)]" onActiveIndexChange={setMentionIndex} onPick={applyMention} />
+              : slashOpen ? <div id="aside-slash-listbox" role="listbox" className="u-glass-popover flex max-h-[min(320px,45vh)] flex-col overflow-hidden rounded-float">
+                <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-caption text-muted-foreground font-medium">
+                  <span>Commands & skills</span>
+                  <span className="normal-case tracking-normal text-muted-foreground">{slashMatches.length}</span>
+                </div>
+                <div ref={slashListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                  {slashMatches.map((command, index) => <RowButton size="bare" shape="flush" id={`aside-slash-option-${index}`} key={`${command.harness}:${command.kind}:${command.name}`} role="option" aria-selected={index === slashIndex} data-slash-index={index} onMouseEnter={() => setSlashIndex(index)} onMouseDown={e => { e.preventDefault(); applySlash(command); }}><span className="flex w-full min-w-0 items-center gap-2 px-3 py-2">
+                    <span className="whitespace-nowrap font-mono text-meta text-foreground">/{command.name}</span>
+                    <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-caption text-muted-foreground">{command.description}</span>
+                    <span className="shrink-0 rounded border border-border px-1 py-px text-caption text-muted-foreground font-medium">{slashOwnershipBadge(command.harness)}</span>
+                  </span></RowButton>)}
+                </div>
+              </div> : undefined
+            }
+            value={draft}
+            onChange={value => { setDraft(value); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); }}
+            onSelectionChange={(start, end) => setSelection([start, end])}
+            onSubmit={() => void send()}
+            onKeyDown={onComposerKeyDown}
+            onPaste={handlePaste}
+            onAttachFiles={attachFiles}
+            attachments={attachments}
+            onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
+            autocomplete={mentionOpen ? {
+              controls: "aside-file-mention-listbox",
+              activeDescendant: `aside-file-mention-option-${mentionIndex}`,
+            } : slashOpen ? {
+              controls: "aside-slash-listbox",
+              activeDescendant: `aside-slash-option-${slashIndex}`,
+            } : undefined}
+            suggestion={draftSuggestion?.suggestion}
+            onAcceptSuggestion={() => {
+              if (!draftSuggestion?.suggestion) return;
+              setDraft(current => `${current}${draftSuggestion.suggestion}`);
+              completion.clear();
+            }}
+            placeholder={placeholder ?? `Ask ${harnessLabel(session.harness)}…`}
+            working={working}
+            activeAction={activeAction}
+            activeActionNote={activeTurnInput === "steer" && !adapters.find(adapter => adapter.id === session.harness)?.capabilities.includes("steering") ? "Steer interrupts the current turn and continues with your guidance." : undefined}
+            inputRef={inputRef}
+          />
         </footer>
   </>;
 

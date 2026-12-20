@@ -211,7 +211,7 @@ export function PageComments({
     <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-10">
       <div className="flex min-w-0 flex-1 flex-col gap-3">
         {comments && (
-          <div className="flex justify-end">
+          <div className="flex justify-end print:hidden">
             <Button
               variant="ghost"
               size="compact"
@@ -230,7 +230,7 @@ export function PageComments({
           {children}
           {selection && (
             <div
-              className="absolute z-40 -translate-x-1/2 -translate-y-full pb-2"
+              className="absolute z-40 -translate-x-1/2 -translate-y-full pb-2 print:hidden"
               style={{ top: selection.top, left: selection.left }}
               data-comment-skip=""
             >

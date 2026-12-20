@@ -300,7 +300,7 @@ pub(crate) mod fake {
             let (provider, mut started) = self.spawn("warm", boot);
             started.startup_messages = vec![Self::ready(&provider, &request)];
             let fingerprint = fingerprint(&request, tools, &self.stamp.lock().unwrap());
-            Ok(Some(WarmStart { started, fingerprint }))
+            Ok(Some(WarmStart { started, fingerprint, keep_early_frames: false }))
         }
         fn chat_fingerprint(
             &self,
@@ -834,7 +834,7 @@ fn prewarm_params_loose(world: &World, draft: &Draft) -> bridge_protocol::messag
 fn the_pump_never_splits_a_line_at_adoption() {
     for _ in 0..50 {
         let (sender, feed) = Feed::new();
-        let pump = Pump::start(Box::new(std::io::BufReader::new(feed)), || {});
+        let pump = Pump::start(Box::new(std::io::BufReader::new(feed)), false, || {});
         let shared = pump.shared.clone();
         sender.send(b"{\"type\":\"system\",".to_vec()).unwrap();
         let mut reader = pump.forward();
@@ -859,6 +859,36 @@ fn the_pump_never_splits_a_line_at_adoption() {
     }
 }
 
+/// E4 (`testing/perf-acp-opt-in-prewarm.md`): a pump that keeps early
+/// frames hands every line said before adoption to the chat, whole and in
+/// order, then what follows; it drops nothing.
+#[test]
+fn a_keeping_pump_hands_early_lines_to_the_chat_in_order() {
+    let (sender, feed) = Feed::new();
+    let pump = Pump::start(Box::new(std::io::BufReader::new(feed)), true, || {});
+    let shared = pump.shared.clone();
+    sender.send(b"{\"kind\":\"commands.updated\"}\n".to_vec()).unwrap();
+    sender.send(b"{\"kind\":\"config.updated\",".to_vec()).unwrap();
+    sender.send(b"\"n\":2}\n".to_vec()).unwrap();
+    eventually("the early lines are read before adoption", || shared.kept.load(Ordering::SeqCst) == 2);
+    let mut reader = pump.forward();
+    sender.send(b"{\"kind\":\"turn.started\"}\n".to_vec()).unwrap();
+    drop(sender);
+    let mut lines = Vec::new();
+    loop {
+        let mut line = String::new();
+        if std::io::BufRead::read_line(&mut reader, &mut line).unwrap() == 0 {
+            break;
+        }
+        lines.push(line);
+    }
+    assert_eq!(
+        lines,
+        ["{\"kind\":\"commands.updated\"}\n", "{\"kind\":\"config.updated\",\"n\":2}\n", "{\"kind\":\"turn.started\"}\n"]
+    );
+    assert_eq!(shared.dropped.load(Ordering::SeqCst), 0);
+}
+
 /// P3
 #[test]
 fn the_pump_drains_a_noisy_boot() {
@@ -866,7 +896,7 @@ fn the_pump_drains_a_noisy_boot() {
     let (theirs, ours) = std::os::unix::net::UnixStream::pair().unwrap();
     let exited = Arc::new(AtomicBool::new(false));
     let on_exit = exited.clone();
-    let pump = Pump::start(Box::new(std::io::BufReader::new(ours)), move || on_exit.store(true, Ordering::SeqCst));
+    let pump = Pump::start(Box::new(std::io::BufReader::new(ours)), false, move || on_exit.store(true, Ordering::SeqCst));
     let line = format!("{}\n", json!({"type": "system", "subtype": "noise", "pad": "x".repeat(1000)}));
     let lines = (1 << 20) / line.len() + 1;
     let (done, finished) = std::sync::mpsc::channel();

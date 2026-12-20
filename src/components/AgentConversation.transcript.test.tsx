@@ -751,10 +751,6 @@ describe("three layers", () => {
     // has to be keyed as the row already on screen, or the card the reader was
     // watching mid-thought plays its exit while the settled one enters and both
     // are drawn at once, which is the same double this branch set out to remove.
-    //
-    // The DOM node itself cannot survive the swap, and is not meant to: the
-    // streaming state is a card and the settled state a collapsed `details`, one
-    // component with two shapes. What must not happen is both at once.
     const opened = "Confirmed: while a turn is live, messages get misc";
     const whole = "Confirmed: while a turn is live, messages get miscategorized as tools.";
     const live = [
@@ -778,6 +774,140 @@ describe("three layers", () => {
     expect(cards).toHaveLength(1);
     expect(cards[0].getAttribute("data-thinking")).toBe("completed");
     expect(cards[0].textContent).toContain(whole);
+  });
+
+  it("collapses live streaming thinking by default with the latest line preview and preserves open state when it settles", () => {
+    const initial = [
+      event(1, "reasoning.started", {
+        itemId: "r-live",
+        status: "streaming",
+        text: "First paragraph of reasoning\nSecond paragraph of reasoning",
+      }),
+    ];
+    act(() => {
+      root.render(<AgentConversation session={session} events={initial} onResolve={() => {}} />);
+    });
+
+    const details = host.querySelector<HTMLDetailsElement>('[data-thinking="streaming"]')!;
+    expect(details).not.toBeNull();
+    expect(details.tagName).toBe("DETAILS");
+    expect(details.open).toBe(false);
+    expect(details.querySelector("[data-thinking-row]")).not.toBeNull();
+
+    const summary = details.querySelector("summary")!;
+    expect(summary.textContent).toContain("Thinking");
+    expect(summary.textContent).toContain("Second paragraph of reasoning");
+    expect(summary.textContent).not.toContain("First paragraph of reasoning");
+
+    const body = details.querySelector<HTMLElement>("[data-thinking-body]")!;
+    expect(body).not.toBeNull();
+    expect(body.className).toContain("max-h-48");
+    expect(body.className).toContain("overflow-y-auto");
+    expect(body.contains(summary)).toBe(false);
+
+    // Expanding while streaming opens the body and keeps it open through new deltas and completion.
+    act(() => { summary.click(); });
+    expect(details.open).toBe(true);
+
+    const updated = [
+      event(1, "reasoning.started", {
+        itemId: "r-live",
+        status: "streaming",
+        text: "First paragraph of reasoning\nSecond paragraph of reasoning\nThird paragraph of reasoning",
+      }),
+    ];
+    act(() => {
+      root.render(<AgentConversation session={session} events={updated} onResolve={() => {}} />);
+    });
+    expect(host.querySelector<HTMLDetailsElement>('[data-thinking="streaming"]')?.open).toBe(true);
+    expect(host.querySelector("[data-thinking-body]")?.textContent).toContain("Third paragraph of reasoning");
+
+    const settled = [
+      event(1, "reasoning.completed", {
+        itemId: "r-live",
+        status: "completed",
+        text: "First paragraph of reasoning\nSecond paragraph of reasoning\nThird paragraph of reasoning",
+        data: { durationMs: 4200 },
+      }),
+    ];
+    act(() => {
+      root.render(<AgentConversation session={session} events={settled} onResolve={() => {}} />);
+    });
+    const completed = host.querySelector<HTMLDetailsElement>('[data-thinking="completed"]')!;
+    expect(completed).toBe(details);
+    expect(completed.open).toBe(true);
+    expect(completed.querySelector("summary")?.textContent).toContain("Thought for 4s");
+  });
+
+  it("keeps a collapsed streaming thought collapsed when it settles", () => {
+    const live = [
+      event(1, "reasoning.started", { itemId: "r-closed", status: "streaming", text: "Checking build graph" }),
+    ];
+    act(() => {
+      root.render(<AgentConversation session={session} events={live} onResolve={() => {}} />);
+    });
+    const streaming = host.querySelector<HTMLDetailsElement>('[data-thinking="streaming"]')!;
+    expect(streaming.open).toBe(false);
+
+    const settled = [
+      event(1, "reasoning.completed", { itemId: "r-closed", status: "completed", text: "Checking build graph", data: { durationMs: 2100 } }),
+    ];
+    act(() => {
+      root.render(<AgentConversation session={session} events={settled} onResolve={() => {}} />);
+    });
+    const completed = host.querySelector<HTMLDetailsElement>('[data-thinking="completed"]')!;
+    expect(completed).toBe(streaming);
+    expect(completed.open).toBe(false);
+    expect(completed.querySelector("summary")?.textContent).toContain("Thought for 2s");
+  });
+
+  it("auto-scrolls an expanded streaming thought, pauses on user scroll up, and resumes at the bottom", () => {
+    const first = [
+      event(1, "reasoning.started", { itemId: "r-scroll", status: "streaming", text: "Step 1\nStep 2" }),
+    ];
+    act(() => {
+      root.render(<AgentConversation session={session} events={first} onResolve={() => {}} />);
+    });
+    const details = host.querySelector<HTMLDetailsElement>('[data-thinking="streaming"]')!;
+    const body = details.querySelector<HTMLDivElement>("[data-thinking-body]")!;
+    Object.defineProperty(body, "clientHeight", { configurable: true, value: 192 });
+    Object.defineProperty(body, "scrollHeight", { configurable: true, value: 360 });
+
+    // Opening jumps to the bottom (360 - 192 = 168).
+    act(() => { details.querySelector("summary")?.click(); });
+    expect(details.open).toBe(true);
+    expect(body.scrollTop).toBe(168);
+
+    // Streaming more text follows the tail (460 - 192 = 268).
+    Object.defineProperty(body, "scrollHeight", { configurable: true, value: 460 });
+    act(() => {
+      root.render(<AgentConversation session={session} events={[
+        event(1, "reasoning.started", { itemId: "r-scroll", status: "streaming", text: "Step 1\nStep 2\nStep 3" }),
+      ]} onResolve={() => {}} />);
+    });
+    expect(body.scrollTop).toBe(268);
+
+    // Scrolling up unpins and holds position on subsequent chunks.
+    body.scrollTop = 60;
+    act(() => { body.dispatchEvent(new Event("scroll")); });
+    Object.defineProperty(body, "scrollHeight", { configurable: true, value: 560 });
+    act(() => {
+      root.render(<AgentConversation session={session} events={[
+        event(1, "reasoning.started", { itemId: "r-scroll", status: "streaming", text: "Step 1\nStep 2\nStep 3\nStep 4" }),
+      ]} onResolve={() => {}} />);
+    });
+    expect(body.scrollTop).toBe(60);
+
+    // Scrolling back to the bottom re-pins and follows new chunks (640 - 192 = 448).
+    body.scrollTop = 368;
+    act(() => { body.dispatchEvent(new Event("scroll")); });
+    Object.defineProperty(body, "scrollHeight", { configurable: true, value: 640 });
+    act(() => {
+      root.render(<AgentConversation session={session} events={[
+        event(1, "reasoning.started", { itemId: "r-scroll", status: "streaming", text: "Step 1\nStep 2\nStep 3\nStep 4\nStep 5" }),
+      ]} onResolve={() => {}} />);
+    });
+    expect(body.scrollTop).toBe(448);
   });
 });
 

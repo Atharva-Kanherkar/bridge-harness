@@ -2,12 +2,11 @@ import type { Look } from "./components/ui/look";
 import type { AppView } from "./navigationHistory";
 
 /**
- * Which look the window's controls wear. Chat keeps its own while a chat or
- * the New chat screen is up; every other screen is on the standard
- * (docs/design/design-system.md). To move chat onto the standard, return "app".
+ * Which look the window's controls wear. Every screen — chat and New chat
+ * included — uses the standard `"app"` look (docs/design/design-system.md).
  */
-export function windowLook({ view, paradigm }: { view: AppView; paradigm: "single" | "grid" }): Look {
-  return view === "workspace" && paradigm !== "grid" ? "chat" : "app";
+export function windowLook(_input: { view: AppView; paradigm: "single" | "grid" }): Look {
+  return "app";
 }
 
 /**
@@ -23,20 +22,15 @@ export const SCREEN_VIEWS: ReadonlySet<AppView> = new Set<AppView>([
 /**
  * Whether the main canvas wears the pre-soft-graphite look.
  *
- * The New chat screen was left out of that pass on purpose, so the canvas
- * hosting it carries `data-look="classic"` and `index.css` puts every retuned
- * token back inside it. Mission Control puts the same scope on its stage, not
- * on its toolbar and lists.
+ * New chat and Mission Control now use the unified `"app"` look alongside
+ * active chats and every other screen, so no main canvas pins `"classic"`.
  */
-export function pinsClassicLook({ view, paradigm, hasSession, settingsView, personalAppId }: {
+export function pinsClassicLook(_input: {
   view: AppView;
   paradigm: "single" | "grid";
   hasSession: boolean;
   settingsView: boolean;
   personalAppId: string | null;
 }): boolean {
-  if (settingsView || SCREEN_VIEWS.has(view) || view === "mission-control" || paradigm === "grid") return false;
-  if (view === "personal-app" && personalAppId) return false;
-  // The welcome screen the chain falls through to when no chat is selected.
-  return !hasSession;
+  return false;
 }

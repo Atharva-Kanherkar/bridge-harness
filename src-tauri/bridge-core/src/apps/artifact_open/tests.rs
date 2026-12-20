@@ -191,8 +191,8 @@ impl Connections for LocksFirst<'_> {
 fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (sent, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        // The receiver may have given up waiting; nothing is left to tell.
-        drop(sent.send(work()));
+        // The receiver may have timed out and gone; nothing to do then.
+        sent.send(work()).ok();
     });
     received.recv_timeout(std::time::Duration::from_secs(10)).ok()
 }

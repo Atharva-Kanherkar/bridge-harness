@@ -506,6 +506,7 @@ typed_methods![
     (ReadOutgoingAttachment, ReadOutgoingAttachmentParams, ReadOutgoingAttachmentResult),
     (ListNotes, ListNotesParams, NotesList),
     (ReadPage, ReadPageParams, NotePage),
+    (ExportPage, ExportPageParams, NotePageExport),
     (CaptureNote, CaptureNoteParams, Note),
     (CreatePage, CreatePageParams, Note),
     (EditPage, EditPageParams, NoteEditResult),

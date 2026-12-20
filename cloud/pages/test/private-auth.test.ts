@@ -86,7 +86,7 @@ describe("signed out", () => {
       expect(html).toContain("<title>Bridge Page</title>");
       expect(html).not.toContain("Secret launch");
       expect(html).not.toContain("Q3 numbers");
-      expect(html).not.toContain('name="description"');
+      expect(html).toContain('<meta name="description" content="Sign in to view this shared page in Bridge.">');
       expect(bootOf(html)).toEqual({ mode: "signed_out", signIn: `/auth/start?next=${encodeURIComponent(path)}` });
     }
   });
@@ -392,7 +392,7 @@ describe("private pages", () => {
     expect(response.headers.get("cache-control")).toBe("private, no-store, no-transform");
     const bundle = await get(`/a/${seeded.artifactId}/bundle/${seeded.version}.json`, as);
     expect(bundle.headers.get("cache-control")).toBe(response.headers.get("cache-control"));
-    expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox; frame-ancestors 'none'");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect((await get(`/a/${seeded.artifactId}/assets/${unlisted}`, as)).status).toBe(404);
   });

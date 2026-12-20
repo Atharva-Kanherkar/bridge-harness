@@ -1018,6 +1018,10 @@ pub fn dispatch(
             let p: wire::ReadPageParams = decode(method, params)?;
             reply(api::read_page(core, &p))
         }
+        MethodName::ExportPage => {
+            let p: wire::ExportPageParams = decode(method, params)?;
+            reply(api::export_page(core, &p))
+        }
         MethodName::CaptureNote => {
             let p: wire::CaptureNoteParams = decode(method, params)?;
             reply(api::capture_note(core, &p))

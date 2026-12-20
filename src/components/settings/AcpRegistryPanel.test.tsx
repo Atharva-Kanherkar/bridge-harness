@@ -220,6 +220,37 @@ describe("AcpRegistryPanel", () => {
     }],
   });
 
+  // testing/perf-acp-opt-in-prewarm.md E8.
+  it("gives an added agent a Start while you type switch that saves the same choice as the dialog", async () => {
+    vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue(antigravity({ signedIn: true }) as never);
+    let warmStart: Record<string, boolean> = {};
+    vi.spyOn(bridgeApi, "getAppPreferences").mockImplementation(async () => ({ revision: 0, values: { warmStart: { ...warmStart } } }));
+    const save = vi.spyOn(bridgeApi, "saveAppPreferences").mockImplementation(async values => {
+      warmStart = { ...warmStart, ...values.warmStart };
+      return { revision: 1, values: { warmStart: { ...warmStart } } };
+    });
+    const view = await mount();
+    await act(async () => { await Promise.resolve(); });
+    const row = view.row("antigravity-acp");
+    expect(row?.textContent).toContain("Start while you type");
+    expect(row?.textContent).toContain("leaves an empty conversation");
+    const toggle = () => row?.querySelector<HTMLElement>('[aria-label="Start Google Antigravity while you type"]') ?? null;
+    expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+    await view.click(toggle());
+    expect(save).toHaveBeenCalledWith({ warmStart: { "antigravity-acp": true } });
+    expect(toggle()?.getAttribute("aria-checked")).toBe("true");
+    await view.click(toggle());
+    expect(save).toHaveBeenLastCalledWith({ warmStart: { "antigravity-acp": false } });
+    expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+    await view.unmount();
+  });
+
+  it("offers no warm start for an agent that is not added", async () => {
+    const view = await mount();
+    expect(view.row("goose")?.textContent).not.toContain("Start while you type");
+    await view.unmount();
+  });
+
   it("tucks the sign-in methods away once signed in, behind Change sign-in", async () => {
     vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue(antigravity({ signedIn: true }) as never);
     const view = await mount();

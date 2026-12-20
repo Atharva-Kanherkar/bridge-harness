@@ -26,7 +26,7 @@ describe("HTML block ids (shared with notes/publish.rs)", () => {
 
   it("is the web-only notice, or Markdown, when the surface does not run blocks", () => {
     const markdown = "```html id=calc\n<b></b>\n```\n";
-    expect(splitBundlePieces(markdown, { notices: true })).toEqual([{ kind: "notice", block: "html" }]);
+    expect(splitBundlePieces(markdown, { notices: true })).toEqual([{ kind: "notice", block: "html", blockId: "calc" }]);
     expect(splitBundlePieces(markdown, { notices: false })).toEqual([{ kind: "markdown", text: "```html id=calc\n<b></b>\n```\n" }]);
   });
 
@@ -49,6 +49,6 @@ describe("app blocks", () => {
     const pieces = splitBundlePieces(markdown, { interactive: true });
     expect(pieces[0]).toEqual({ kind: "app", blockId: "board", appId: "triage", snapshot: true });
     expect(pieces[1]?.kind === "markdown" && pieces[1].text.trim()).toBe("```app\nnot json\n```");
-    expect(splitBundlePieces('```app\n{"app":"triage"}\n```\n', { notices: true })).toEqual([{ kind: "notice", block: "app" }]);
+    expect(splitBundlePieces('```app\n{"app":"triage"}\n```\n', { notices: true })).toEqual([{ kind: "notice", block: "app", blockId: "app-1" }]);
   });
 });

@@ -429,7 +429,7 @@ function ReadingBody({ pieces, reading, blocks }: { pieces: BundlePiece[]; readi
   </>;
 }
 
-function SharedDrawing({ body }: { body: string }) {
+export function SharedDrawing({ body }: { body: string }) {
   const scene = useMemo(() => parseScene(body), [body]);
   const dark = useDarkTheme();
   if (!scene) return <Markdown text={`\`\`\`\n${body}\n\`\`\``} />;

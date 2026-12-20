@@ -58,8 +58,6 @@ const props = (overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps 
     frame(2, "retry", "tool.started", { itemId: "run", status: "inProgress", data: { type: "commandExecution", command: "cargo test" } }),
   ],
   workspaces,
-  activeSessionId: undefined,
-  settingsActive: false,
   accountName: "cestercian",
   onOpenNewChat: noop,
   onOpenProjects: noop,
@@ -182,7 +180,7 @@ describe("sidebar Active group", () => {
 
   it("opens the chat on click and marks the open one", () => {
     const onOpenSession = vi.fn();
-    mount({ onOpenSession, activeSessionId: "retry" });
+    mount({ onOpenSession, selection: { kind: "session", sessionId: "retry" } });
     expect(row("retry").dataset.active).toBe("true");
     expect(rowFrame("retry").className).toContain("bg-selection");
     expect(row("deck").dataset.active).toBeUndefined();
@@ -227,7 +225,7 @@ describe("sidebar Active group", () => {
   it("opens Mission Control from the heading and stands in for its pin while something runs", () => {
     const onOpenApp = vi.fn();
     const pinnedApps = [{ app: builtinEntry(appById("mission-control")) }];
-    mount({ onOpenApp, pinnedApps, activeApp: "mission-control" });
+    mount({ onOpenApp, pinnedApps, selection: { kind: "app", app: "mission-control" } });
     const open = group()!.querySelector<HTMLButtonElement>("[data-open-mission-control]")!;
     expect(open.getAttribute("aria-current")).toBe("page");
     act(() => { open.dispatchEvent(new MouseEvent("click", { bubbles: true })); });

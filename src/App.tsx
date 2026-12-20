@@ -19,8 +19,10 @@ import type { ImportContinuation, ImportJob, ResolveReferenceResult, WorkflowDra
 import { workflowNotification } from "./components/workflows/notify";
 import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
-import { Activity, Bot, Braces, Check, Clock3, Code2, FileCode2, FileDiff, FolderGit2, History, Inbox, ListChecks, Monitor, Plus, Smartphone, SquarePen, X } from "lucide-react";
-import { BUILT_IN_HARNESSES } from "./acpRegistry";
+import { Activity, Bot, Braces, Bug, Check, Clock3, Code2, FileCode2, FileDiff, FolderGit2, History, Inbox, ListChecks, Monitor, Plus, Smartphone, SquarePen, X } from "lucide-react";
+import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
+import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
+import { WarmStartDialog } from "./components/WarmStartDialog";
 import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
@@ -45,6 +47,7 @@ import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
 import { BridgeSidebar } from "./components/BridgeSidebar";
+import { deriveSidebarSelection } from "./components/sidebarSelection";
 import { HealthWarnings } from "./components/HealthWarnings";
 import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
 import { ComposerContextStrip } from "./components/ComposerContextStrip";
@@ -160,6 +163,11 @@ import { ProviderSignInDialog } from "./components/ProviderSignInDialog";
 import { ChatUsageDot } from "./components/UsageDot";
 import { ContextRing } from "./components/ContextRing";
 import { ContextLensDialog } from "./components/ContextLensDialog";
+import { DevCaptureOverlay } from "./components/DevCaptureOverlay";
+import { DevCaptureInbox } from "./components/DevCaptureInbox";
+import { getRecentDevErrors } from "./devCapture/errorBuffer";
+import { useDevCapture } from "./devCapture/useDevCapture";
+import { formatShortcut } from "./lib/platform";
 import { harnessLabel, modelLabel, slashCommandsForHarness, slashOwnershipBadge } from "./utils";
 import { accountChoices, type AccountChoice } from "./providerAccounts";
 import { useComposerSuggestion } from "./useComposerSuggestion";
@@ -1833,13 +1841,16 @@ function AppContent() {
     ? newChatDraft.workspaceId
     : resolveNewChatWorkspaceId({ activeWorkspaceId: welcomeWorkspaceId, lastWorkspaceId: readLastWorkspaceId(), workspaces: state.workspaces });
   const draftSettings = useResolvedChatDraft(resolvedWelcomeWorkspaceId, newChatDraft?.overrides ?? {}, adaptersReady && !session && view === "workspace");
-  // Boot the Claude harness while the first message is typed. The draft's own
-  // overrides decide eligibility before the host answers, so a switch to
-  // another harness, Auto mode, a worktree or an agent cancels at once.
+  // Boot the Claude harness, or an ACP agent the person chose to warm, while
+  // the first message is typed. The draft's own overrides decide eligibility
+  // before the host answers, so a switch to another harness, Auto mode, a
+  // worktree or an agent cancels at once.
+  const warmStart = useWarmStart();
   const prewarmOverrides = newChatDraft?.overrides ?? {};
   const prewarmTarget = prewarmOverrides.target ?? draftSettings.settings?.target;
-  const prewarmRequest: ChatPrewarmRequest | null | undefined = !draftSettings.settings ? undefined
-    : (prewarmOverrides.model?.harness ?? draftSettings.settings.model.harness) !== "claude"
+  const prewarmHarness = prewarmOverrides.model?.harness ?? draftSettings.settings?.model.harness;
+  const prewarmRequest: ChatPrewarmRequest | null | undefined = !draftSettings.settings || !prewarmHarness ? undefined
+    : !mayWarmStart(prewarmHarness, warmStart.choices)
       || prewarmTarget?.kind === "agent"
       || (prewarmOverrides.createWorktree ?? draftSettings.settings.createWorktree)
       || newChatDraft?.autoMode || newChatDraft?.incognito || newChatDraft?.carryFromSessionId || newChatDraft?.trailCarry ? null
@@ -1850,7 +1861,14 @@ function AppContent() {
       ...(newChatDraft?.toolSelection ? { toolSelection: newChatDraft.toolSelection } : {}),
       ...(draftSpeed ? { speed: draftSpeed } : {}),
     };
-  const chatPrewarm = useChatPrewarm(adaptersReady && !selectedSessionId && view === "workspace" && paradigm === "single", prewarmRequest);
+  const draftOpen = adaptersReady && !selectedSessionId && view === "workspace" && paradigm === "single";
+  const chatPrewarm = useChatPrewarm(draftOpen, prewarmRequest);
+  // The first new chat on an ACP agent asks once whether to warm it. Closing
+  // the dialog saves nothing and keeps it closed until the app restarts.
+  const [warmStartDismissed, setWarmStartDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const askWarmStart = draftOpen && asksBeforeWarmStart(prewarmHarness) && warmStart.choices !== undefined
+    && warmStart.choices[prewarmHarness] === undefined && !warmStartDismissed.has(prewarmHarness) ? prewarmHarness : undefined;
+  const askWarmStartName = askWarmStart ? adapters.find(adapter => adapter.id === askWarmStart)?.label ?? registryAgentName(askWarmStart) ?? askWarmStart : "";
   // Every settled resolution is what the next new chat should start on, and it
   // carries the catalog label the pill can show before discovery lands.
   const resolvedDraftHarness = draftSettings.settings?.model.harness as Harness | undefined;
@@ -4361,6 +4379,95 @@ function AppContent() {
     openApp: key => appNavigationRef.current.openApp(key),
     startAppChat: (request, connection) => appNavigationRef.current.startAppChat(request, connection),
   }), [appNavigationRef]);
+  const devCaptureWorkspaces = useMemo(() => {
+    const projectNames = new Map(state.projects.map(project => [project.id, project.name]));
+    return state.workspaces.map(item => ({
+      id: item.id,
+      name: item.title,
+      path: item.path ?? "",
+      branch: item.branch ?? null,
+      projectName: item.projectId ? projectNames.get(item.projectId) ?? null : null,
+    }));
+  }, [state.projects, state.workspaces]);
+  const devCaptureSessions = useMemo(() => {
+    const workspaceNames = new Map(state.workspaces.map(item => [item.id, item.title]));
+    return visibleSessions.map(item => ({
+      id: item.id,
+      title: chatName(item),
+      status: item.status,
+      isRunning: !!item.activeTurnId || item.status === "working" || item.status === "starting" || item.status === "resuming",
+      isWaiting: item.status === "waiting",
+      workspaceId: item.workspaceId ?? null,
+      workspaceName: item.workspaceId ? workspaceNames.get(item.workspaceId) ?? null : null,
+      harness: harnessLabel(item.harness),
+      startedAt: item.startedAt ?? null,
+    }));
+  }, [state.workspaces, visibleSessions]);
+  const devCapture = useDevCapture({
+    workspaces: devCaptureWorkspaces,
+    activeWorkspaceId: workspace?.id ?? resolvedWelcomeWorkspaceId ?? null,
+    activeSessionId: session?.id ?? null,
+    snapshotAppState: () => {
+      const currentApp: AppKey | null = view === "personal-app" && personalAppId ? personalKey(personalAppId) : appForView(view, paradigm);
+      const selectionSummary = view === "settings"
+        ? "settings"
+        : currentApp
+          ? `app:${currentApp}`
+          : view === "workspace" && paradigm === "single"
+            ? session?.id
+              ? `session:${session.id}`
+              : !session && newChatDraft?.incognito
+                ? "incognito-draft"
+                : resolvedWelcomeWorkspaceId
+                  ? `workspace-draft:${resolvedWelcomeWorkspaceId}`
+                  : "none"
+            : "none";
+      const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
+      return {
+        view,
+        paradigm,
+        selectionSummary,
+        theme: dark ? "dark" : "light",
+        workspaceName: workspace?.title ?? null,
+        workspaceId: workspace?.id ?? resolvedWelcomeWorkspaceId ?? null,
+        sessionId: session?.id ?? null,
+        harness: session?.harness ?? null,
+        model: session?.model ?? null,
+        windowWidth: typeof window !== "undefined" ? window.innerWidth : 0,
+        windowHeight: typeof window !== "undefined" ? window.innerHeight : 0,
+        recentErrors: getRecentDevErrors(),
+      };
+    },
+    onCreateDiscussionChat: async (targetWorkspaceId, prompt, captureAttachments) => {
+      setView("workspace");
+      setParadigm("single");
+      return submitNewChatDraft(
+        { workspaceId: targetWorkspaceId, overrides: { createWorktree: false } },
+        prompt,
+        false,
+        captureAttachments,
+        false,
+      );
+    },
+    onAttachToSession: (targetSessionId, prompt, captureAttachments) => {
+      if (targetSessionId === selectedSessionIdRef.current) {
+        setView("workspace");
+        setParadigm("single");
+        setAttachments(current => [...current, ...captureAttachments]);
+        setComposer(current => current.trim() ? `${current.trimEnd()}\n\n${prompt}` : prompt);
+      } else {
+        const existing = drafts.peek(targetSessionId);
+        drafts.put(targetSessionId, {
+          ...existing,
+          text: existing.text.trim() ? `${existing.text.trimEnd()}\n\n${prompt}` : prompt,
+          attachments: [...existing.attachments, ...captureAttachments],
+        });
+        openSession(targetSessionId);
+      }
+      window.requestAnimationFrame(() => composerRef.current?.focus());
+    },
+    onError: setError,
+  });
   if (!health || !modelSetup || !stateLoaded) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
     : <WindowLook look="chat">{startupBanner}<AppShellSkeleton /></WindowLook>;
@@ -4515,6 +4622,34 @@ function AppContent() {
     onDismiss: () => setSearchReturn(undefined),
   } : undefined;
 
+  const sidebarSelection = deriveSidebarSelection({
+    view,
+    paradigm,
+    activeApp,
+    sessionId: session?.id,
+    incognitoDraft: !session && !!newChatDraft?.incognito,
+    draftWorkspaceId: resolvedWelcomeWorkspaceId,
+  });
+
+  const captureShortcut = formatShortcut({ meta: true, shift: true }, "B");
+  const railTrailing = (
+    <div className="flex items-center gap-0.5">
+      {devCapture.enabled && (
+        <Button
+          variant="ghost"
+          size={devCapture.openCount > 0 ? "compact" : "icon-compact"}
+          tooltip={`Dev capture inbox (${captureShortcut} to capture)`}
+          aria-label={devCapture.openCount > 0 ? `Dev capture inbox (${devCapture.openCount} open)` : "Dev capture inbox"}
+          onClick={() => devCapture.setInboxOpen(true)}
+        >
+          <Bug size={14} aria-hidden="true" />
+          {devCapture.openCount > 0 && <span className="tabular-nums">{devCapture.openCount}</span>}
+        </Button>
+      )}
+      {usageDot}
+    </div>
+  );
+
   const sidebar = (
     <BridgeSidebar
       mobileOpen={navOpen}
@@ -4539,13 +4674,11 @@ function AppContent() {
       onCreateProjectGroup={createSidebarProjectGroup}
       onRenameProjectGroup={renameSidebarProjectGroup}
       onDeleteProjectGroup={deleteSidebarProjectGroup}
-      activeSessionId={session?.id}
-      settingsActive={view === "settings"}
+      selection={sidebarSelection}
       accountName={localAccountName(health.database, workspace?.path)}
       newChatBusy={busy}
       onOpenNewChat={() => void startChatInCurrentRepo()}
       onOpenIncognitoChat={openIncognitoChat}
-      incognitoDraftOpen={!session && !!newChatDraft?.incognito}
       onNewChatInProject={workspaceId => void startChatInWorkspace(workspaceId)}
       onArchiveProject={workspaceId => void archiveProject(workspaceId)}
       onArchiveRepository={projectId => void archiveRepository(projectId)}
@@ -4554,10 +4687,9 @@ function AppContent() {
       appsBadge={appsBadge(appBadges)}
       pinnedApps={pinEntries.map(app => ({ app, badge: isAppId(app.key) ? badgeText(appBadges[app.key]) : undefined }))}
       appChrome={!(view === "workspace" && paradigm !== "grid")}
-      activeApp={activeApp}
       onOpenApp={openApp}
       onUnpinApp={id => void setPinned(id, false).then(result => { if (!result.ok) setError(result.message); })}
-      railTrailing={usageDot}
+      railTrailing={railTrailing}
       onOpenSettings={() => { setSettingsSection("general"); setView("settings"); }}
       onOpenSession={openSession}
       onPrefetchSession={prefetchSession}
@@ -4971,55 +5103,54 @@ function AppContent() {
                 </div> : isWorkerView ? <div className="mx-auto max-w-conversation px-4 sm:px-6">
                   <div className="u-glass-soft flex items-center gap-2.5 rounded-card px-4 py-2.5 text-meta text-muted-foreground"><Bot size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>This is a background worker. It takes its objective from its orchestrator. Steer it here to amend that objective.</span></div>
                   <SteerComposer sessionId={session.id} steerable={!!workerSteerable} onSteer={steerWorker} className="pt-2" trailing={contextRing}/>
-                </div> : <div className="relative mx-auto max-w-conversation-frame">
-                  {agentShortcutOpen && <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
-                    <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
-                      <span>Dispatch a specialist</span>
-                      <span className="normal-case tracking-normal text-muted-foreground/50">{agentShortcutMatches.length}</span>
-                    </div>
-                    <div ref={agentShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
-                      {agentShortcutMatches.map((candidate, index) => {
-                        const agent = candidate.agent;
-                        const model = agent.model ?? (agent.harness === "bridge" ? "automatic model" : "default model");
-                        const access = agent.role === "implementation" ? "isolated write" : "read only";
-                        return <RowButton id={`agent-shortcut-option-${index}`} role="option" aria-selected={index === agentShortcutIndex} key={agent.id ?? `${agent.name}:${agent.role}`} size="lg" shape="flush" data-agent-shortcut-index={index} onMouseEnter={() => setAgentShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyAgentShortcut(candidate); }} className="items-start">
-                          <Bot size={13} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                          <span className="min-w-0 flex-1">
-                            <span className="flex items-baseline gap-2"><b className="font-mono text-meta font-medium text-foreground">#{candidate.token}</b><span className="truncate text-caption text-muted-foreground">{agent.name}</span></span>
-                            <small className="mt-0.5 block truncate text-micro leading-4 text-muted-foreground">{agent.role} · {agent.harness} / {model} · {access} · {agent.effort} effort</small>
-                          </span>
-                        </RowButton>;
-                      })}
-                    </div>
-                  </div>}
-                  {mentionOpen && <FileMentionMenu id="file-mention-listbox" optionIdPrefix="file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={COMPOSER_MENTION_TRIGGERS} listRef={mentionListRef} className="absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 max-h-[min(420px,55vh)]" onActiveIndexChange={setMentionIndex} onPick={applyFileMention} />}
-                  {slashOpen && <div id="slash-listbox" role="listbox" aria-label="Commands and skills" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
-                    <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
-                      <span>Commands & skills</span>
-                      <span className="normal-case tracking-normal text-muted-foreground/50">{slashMatches.length}</span>
-                    </div>
-                    <div ref={slashListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
-                      {slashMatches.map((command, index) => <RowButton id={`slash-option-${index}`} role="option" aria-selected={index === slashIndex} key={`${command.harness}:${command.kind}:${command.name}`} size="lg" shape="flush" data-slash-index={index} onMouseEnter={() => setSlashIndex(index)} onMouseDown={e => { e.preventDefault(); void applySlash(command); }}>
-                        <span className="font-mono text-meta text-foreground whitespace-nowrap">/{command.name}</span>
-                        <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">{command.description}</span>
-                        <Tip label={command.harness === "bridge" ? "Runs locally in Bridge" : "Provider-owned command"}><span className="shrink-0 text-micro text-muted-foreground border border-border rounded-sm px-1 py-px font-medium">{slashOwnershipBadge(command.harness)}</span></Tip>
-                      </RowButton>)}
-                    </div>
-                  </div>}
-                  {harnessShortcutOpen && <div className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
-                    <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
-                      <span>Talk to a harness directly</span>
-                      <span className="normal-case tracking-normal text-muted-foreground/50">{harnessShortcutMatches.length}</span>
-                    </div>
-                    <div ref={harnessShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
-                      {harnessShortcutMatches.map((adapter, index) => <RowButton key={adapter.id} size="lg" shape="flush" active={index === harnessShortcutIndex} data-harness-shortcut-index={index} onMouseEnter={() => setHarnessShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyHarnessShortcut(adapter); }}>
-                        <span className="font-mono text-meta text-foreground whitespace-nowrap">${adapter.id}</span>
-                        <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">Starts a new {adapter.label} chat with what follows</span>
-                      </RowButton>)}
-                    </div>
-                  </div>}
-                  <ComposerPill
+                </div> : <ComposerPill
                     layout="dock"
+                    popover={
+                      agentShortcutOpen ? <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                        <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
+                          <span>Dispatch a specialist</span>
+                          <span className="normal-case tracking-normal text-muted-foreground/50">{agentShortcutMatches.length}</span>
+                        </div>
+                        <div ref={agentShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
+                          {agentShortcutMatches.map((candidate, index) => {
+                            const agent = candidate.agent;
+                            const model = agent.model ?? (agent.harness === "bridge" ? "automatic model" : "default model");
+                            const access = agent.role === "implementation" ? "isolated write" : "read only";
+                            return <RowButton id={`agent-shortcut-option-${index}`} role="option" aria-selected={index === agentShortcutIndex} key={agent.id ?? `${agent.name}:${agent.role}`} size="lg" shape="flush" data-agent-shortcut-index={index} onMouseEnter={() => setAgentShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyAgentShortcut(candidate); }} className="items-start">
+                              <Bot size={13} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                              <span className="min-w-0 flex-1">
+                                <span className="flex items-baseline gap-2"><b className="font-mono text-meta font-medium text-foreground">#{candidate.token}</b><span className="truncate text-caption text-muted-foreground">{agent.name}</span></span>
+                                <small className="mt-0.5 block truncate text-micro leading-4 text-muted-foreground">{agent.role} · {agent.harness} / {model} · {access} · {agent.effort} effort</small>
+                              </span>
+                            </RowButton>;
+                          })}
+                        </div>
+                      </div> : mentionOpen ? <FileMentionMenu id="file-mention-listbox" optionIdPrefix="file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={COMPOSER_MENTION_TRIGGERS} listRef={mentionListRef} className="max-h-[min(420px,55vh)]" onActiveIndexChange={setMentionIndex} onPick={applyFileMention} />
+                      : slashOpen ? <div id="slash-listbox" role="listbox" aria-label="Commands and skills" className="u-glass-popover rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                        <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
+                          <span>Commands & skills</span>
+                          <span className="normal-case tracking-normal text-muted-foreground/50">{slashMatches.length}</span>
+                        </div>
+                        <div ref={slashListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
+                          {slashMatches.map((command, index) => <RowButton id={`slash-option-${index}`} role="option" aria-selected={index === slashIndex} key={`${command.harness}:${command.kind}:${command.name}`} size="lg" shape="flush" data-slash-index={index} onMouseEnter={() => setSlashIndex(index)} onMouseDown={e => { e.preventDefault(); void applySlash(command); }}>
+                            <span className="font-mono text-meta text-foreground whitespace-nowrap">/{command.name}</span>
+                            <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">{command.description}</span>
+                            <Tip label={command.harness === "bridge" ? "Runs locally in Bridge" : "Provider-owned command"}><span className="shrink-0 text-micro text-muted-foreground border border-border rounded-sm px-1 py-px font-medium">{slashOwnershipBadge(command.harness)}</span></Tip>
+                          </RowButton>)}
+                        </div>
+                      </div> : harnessShortcutOpen ? <div className="u-glass-popover rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                        <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
+                          <span>Talk to a harness directly</span>
+                          <span className="normal-case tracking-normal text-muted-foreground/50">{harnessShortcutMatches.length}</span>
+                        </div>
+                        <div ref={harnessShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
+                          {harnessShortcutMatches.map((adapter, index) => <RowButton key={adapter.id} size="lg" shape="flush" active={index === harnessShortcutIndex} data-harness-shortcut-index={index} onMouseEnter={() => setHarnessShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyHarnessShortcut(adapter); }}>
+                            <span className="font-mono text-meta text-foreground whitespace-nowrap">${adapter.id}</span>
+                            <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">Starts a new {adapter.label} chat with what follows</span>
+                          </RowButton>)}
+                        </div>
+                      </div> : undefined
+                    }
                     value={composer}
                     onChange={value => { setComposer(value); setHarnessShortcutFailure(undefined); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); setAgentShortcutDismissed(false); setAgentShortcutIndex(0); setHarnessShortcutDismissed(false); setHarnessShortcutIndex(0); refreshReferences(value); }}
                     onSelectionChange={(start, end) => setComposerSelection(current => current?.[0] === start && current[1] === end ? current : [start, end])}
@@ -5098,10 +5229,11 @@ function AppContent() {
                       onToggleWorktree={() => { if (!workspace) return; void retargetWorkspace(workspace.id, !worktreeOn); }}
                       trailing={<ComposerKeyHints state={shellFolder && shellCommand(composer) !== null ? "shell" : turnActive ? activeAction : "idle"} />}
                     />}
-                  />
-                  <div className="mx-4 sm:mx-6"><ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} /></div>
-                  {harnessShortcutFailure && <p role="alert" className="mx-4 mt-2 text-caption text-destructive sm:mx-6">{harnessShortcutFailure}</p>}
-                </div>}
+                    status={(completion.error || harnessShortcutFailure) ? <>
+                      <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
+                      {harnessShortcutFailure && <p role="alert" className="mt-1 text-caption text-destructive">{harnessShortcutFailure}</p>}
+                    </> : undefined}
+                  />}
               </div>
             </>
           </div>
@@ -5390,6 +5522,12 @@ function AppContent() {
       onDone={refreshTrails}
       onClose={() => setAddToTrail(null)}
     />}
+    {askWarmStart && <WarmStartDialog
+      key={askWarmStart}
+      name={askWarmStartName}
+      onChoose={on => warmStart.choose(askWarmStart, on)}
+      onDismiss={() => setWarmStartDismissed(dismissed => new Set(dismissed).add(askWarmStart))}
+    />}
     <NewProjectDialog
       open={newProjectOpen}
       busy={busy}
@@ -5430,6 +5568,37 @@ function AppContent() {
       numberedChats={launcherNumberedChats}
     /></LookProvider>
     {session && <ContextLensDialog open={contextLensFor === session.id} sessionId={session.id} refreshKey={session.contextPercent} onClose={() => setContextLensFor(null)} onCompact={async id => { await bridgeApi.submitInput(id, "/compact"); }} />}
+    {devCapture.enabled && devCapture.activeCapture && (
+      <DevCaptureOverlay
+        snapshotDataUri={devCapture.activeCapture.snapshotDataUri}
+        appState={devCapture.activeCapture.appState}
+        onCancel={devCapture.cancelCapture}
+        onComplete={devCapture.completeCapture}
+      />
+    )}
+    {devCapture.enabled && (
+      <DevCaptureInbox
+        open={devCapture.inboxOpen}
+        onOpenChange={devCapture.setInboxOpen}
+        records={devCapture.records}
+        workspaces={devCaptureWorkspaces}
+        targetWorkspaceId={devCapture.targetWorkspaceId}
+        onSelectTargetWorkspace={devCapture.selectTargetWorkspace}
+        sessions={devCaptureSessions}
+        activeSessionId={session?.id ?? null}
+        bridgeRepoPath={devCapture.bridgeRepoPath}
+        onStartCapture={() => void devCapture.startCapture()}
+        onDiscussNewChat={devCapture.discussInNewChat}
+        onAttachToSession={devCapture.attachToSession}
+        onLinkSession={devCapture.linkSession}
+        onUnlinkSession={devCapture.unlinkSession}
+        onOpenSession={openSession}
+        onUpdateStatus={devCapture.updateStatus}
+        onUpdateNote={devCapture.updateNote}
+        onDelete={devCapture.removeCapture}
+        onFileGithubIssue={devCapture.fileGithubIssue}
+      />
+    )}
   </div></WindowLook></AppNavigationContext.Provider>;
 }
 
@@ -5735,11 +5904,11 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       // before the first message, the same picker the session composer uses.
       modelControl={<ChatModelControl adapters={adapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} accessControl={modelAccessControl} />}
       accessControl={accessControl}
-      // `pl-1` starts the strip's icons on the project list's column below;
+      // ComposerFrame insets the footer to align with the inner column;
       // the mode toggle stays flush with the composer's right edge.
       // An incognito chat runs outside any project, so there is no project,
       // branch, worktree or agent to pick.
-      footer={workspaces.length > 0 && !incognito ? <div className="flex min-w-0 items-center gap-2 pl-1">
+      footer={workspaces.length > 0 && !incognito ? <div className="flex min-w-0 items-center gap-2">
         <div className="min-w-0 flex-1"><ComposerContextStrip
         workspaces={workspaces}
         workspace={workspace}

@@ -574,8 +574,11 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// 1.119 daemon refuses a 1.120 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: APP_BLOCKS_MINOR,
+    minor: EXPORT_PAGE_MINOR,
 };
+
+/// The minor that added exporting a Notes page as files.
+pub const EXPORT_PAGE_MINOR: u32 = 121;
 
 /// The minor that added personal-app blocks in pages.
 pub const APP_BLOCKS_MINOR: u32 = 120;
@@ -2085,11 +2088,22 @@ mod tests {
     }
 
     #[test]
+    fn export_page_is_additive_over_1_120() {
+        let before = ProtocolVersion { major: 1, minor: APP_BLOCKS_MINOR };
+        let export = ProtocolVersion { major: 1, minor: EXPORT_PAGE_MINOR };
+        assert_eq!(EXPORT_PAGE_MINOR, APP_BLOCKS_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, export);
+        assert!(export.accepts(before), "a 1.120 client never calls notes/export_page");
+        assert!(!before.accepts(export), "a 1.121 client calls notes/export_page");
+        assert!(MethodName::parse("notes/export_page").is_some());
+    }
+
+    #[test]
     fn app_blocks_are_additive_over_1_119() {
         let before = ProtocolVersion { major: 1, minor: DEVICES_MINOR };
         let apps = ProtocolVersion { major: 1, minor: APP_BLOCKS_MINOR };
         assert_eq!(APP_BLOCKS_MINOR, DEVICES_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, apps);
+        assert!(PROTOCOL_VERSION.accepts(apps));
         assert!(apps.accepts(before), "a 1.119 client never calls the app block methods");
         assert!(!before.accepts(apps), "a 1.120 client calls artifacts/get_artifact_app_connection");
         for method in [
