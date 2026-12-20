@@ -234,6 +234,23 @@ describe("reduceTranscript", () => {
     expect(items.map(item => item.type)).toEqual(["message", "activity", "message"]);
   });
 
+  it("preserves itemId and identity on message.delta so completion does not re-key the row", () => {
+    const streaming = reduce([
+      live(0, "message.delta", { sequence: 0, itemId: "acp-message-42", role: "assistant", text: "Hello " }),
+      live(0, "message.delta", { sequence: 0, itemId: "acp-message-42", role: "assistant", text: "world" }),
+    ]);
+    const settled = reduce([
+      live(0, "message.delta", { sequence: 0, itemId: "acp-message-42", role: "assistant", text: "Hello " }),
+      live(0, "message.delta", { sequence: 0, itemId: "acp-message-42", role: "assistant", text: "world" }),
+      live(99, "message.completed", { sequence: 99, itemId: "acp-message-42", role: "assistant", text: "Hello world" }),
+    ]);
+    expect(streaming).toHaveLength(1);
+    expect(streaming[0].itemId).toBe("acp-message-42");
+    expect(streaming[0].identity).toBe("acp-message-42");
+    expect(settled).toHaveLength(1);
+    expect(settled[0].identity).toBe(streaming[0].identity);
+  });
+
   it("surfaces an unknown event as a raw row, never as activity", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const items = reduce([live(1, "telepathy.received", { data: { thought: "hi" } })]);
