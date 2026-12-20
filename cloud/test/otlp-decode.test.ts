@@ -19,6 +19,10 @@ import { gzip, logsJson, logsProtobuf, metricsProtobuf, type Json } from "./otlp
 
 const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const attribute = (key: string, value: unknown) => ({ key, value });
+/** A request with one record whose one attribute `key` has this AnyValue. */
+const oneAttribute = (key: string, value: unknown) => ({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes: [attribute(key, value)] }] }] }] });
+const withInt = (intValue: unknown) => oneAttribute("n", { intValue });
+const spelled = (bytesValue: string) => oneAttribute("b", { bytesValue });
 
 function failure(run: () => unknown): string {
   try {
@@ -192,7 +196,6 @@ describe("JSON", () => {
   });
 
   it("answers 400 for an integer wider than 64 bits, as a JSON number or a string", () => {
-    const withInt = (intValue: unknown) => ({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes: [attribute("n", { intValue })] }] }] }] });
     for (const wide of [1e308, 2 ** 64, -(2 ** 63) * 2, "18446744073709551616", "-9223372036854775809"]) {
       expect(failure(() => decodeLogs(json(withInt(wide)), "json")), String(wide)).toBe("400 bad_request");
     }
@@ -211,7 +214,6 @@ describe("JSON", () => {
     expect(fromJson?.attributes.get("trace")).toEqual(raw);
     expect(fromProtobuf?.attributes.get("trace")).toEqual(raw);
     expect(await eventIdFor("ik_test", fromJson as LogRecord)).toBe(await eventIdFor("ik_test", fromProtobuf as LogRecord));
-    const spelled = (bytesValue: string) => ({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes: [attribute("b", { bytesValue })] }] }] }] });
     // URL-safe and unpadded spellings are the same bytes; text that is not base64 is refused.
     expect(decodeLogs(json(spelled("APv_EIA")), "json")[0]?.attributes.get("b")).toEqual(raw);
     for (const bad of ["not base64!", "A"]) expect(failure(() => decodeLogs(json(spelled(bad)), "json")), bad).toBe("400 bad_request");

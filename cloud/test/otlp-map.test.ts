@@ -310,15 +310,17 @@ class CountedResource extends Map<string, OtlpValue> {
   }
 }
 
+/** `n` Claude Code turns under one shared resource. */
+const recordsUnder = (resource: Attributes, n: number): LogRecord[] =>
+  Array.from({ length: n }, (_, index) => ({
+    resource,
+    timeUnixNano: BigInt(Date.parse(AT)) * 1_000_000n + BigInt(index),
+    eventName: null,
+    body: undefined,
+    attributes: new Map<string, OtlpValue>([["event.name", "api_request"], ["model", "claude-haiku-4-5"], ["input_tokens", BigInt(index)]]),
+  }));
+
 describe("one resource shared by many records", () => {
-  const recordsUnder = (resource: Attributes, n: number): LogRecord[] =>
-    Array.from({ length: n }, (_, index) => ({
-      resource,
-      timeUnixNano: BigInt(Date.parse(AT)) * 1_000_000n + BigInt(index),
-      eventName: null,
-      body: undefined,
-      attributes: new Map<string, OtlpValue>([["event.name", "api_request"], ["model", "claude-haiku-4-5"], ["input_tokens", BigInt(index)]]),
-    }));
 
   it("is read by lookup and written into ids once, not once a record", async () => {
     const resource = new CountedResource(Array.from({ length: 5_000 }, (_, index) => [`resource.attribute.${index}`, `value ${index}`] as const));
@@ -335,7 +337,7 @@ describe("one resource shared by many records", () => {
   it("gives a record the same id whichever copy of an equal resource it arrives under", async () => {
     const pairs = [["service.name", "claude-code"], ["host.arch", "arm64"]] as const;
     const [one] = recordsUnder(new Map(pairs), 1);
-    const [two] = recordsUnder(new Map([...pairs].reverse()), 1);
+    const [two] = recordsUnder(new Map(pairs.toReversed()), 1);
     expect(await eventIdFor("ik_test", one as LogRecord)).toBe(await eventIdFor("ik_test", two as LogRecord));
     expect(await eventIdFor("ik_test", one as LogRecord)).not.toBe(await eventIdFor("ik_other", one as LogRecord));
   });

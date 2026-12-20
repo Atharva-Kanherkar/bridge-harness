@@ -109,6 +109,20 @@ function codexNow(): Json {
   return copy;
 }
 
+/** One Claude Code turn in session `s-1`, `minutes` ago. */
+const sessionTurn = (tokens: bigint, minutes: number) =>
+  claude([{ name: "api_request", attributes: { "session.id": "s-1", model: "claude-haiku-4-5", input_tokens: tokens } }], {}, minutes);
+
+const inRepo = (owner: string, name: string) => ({ "vcs.owner.name": owner, "vcs.repository.name": name });
+
+/** A prompt, a tool call, an approval and a turn, all with `where`'s attributes. */
+const everyKind = (where: Json, tag: string) => [
+  { name: "user_prompt", attributes: { ...where, "prompt.id": `${tag}-p`, prompt: `${tag} prompt` } },
+  { name: "tool_result", attributes: { ...where, tool_name: "Bash", success: "false", call: tag } },
+  { name: "tool_decision", attributes: { ...where, tool_name: "Bash", decision: "accept", call: tag } },
+  { name: "api_request", attributes: { ...where, model: "claude-haiku-4-5", input_tokens: 10n, call: tag } },
+];
+
 const API_REQUEST = { name: "api_request", attributes: { "user.email": "dev@example.com", model: "claude-haiku-4-5", input_tokens: 100n, output_tokens: 50n, cost_usd_micros: 900n } };
 
 describe("POST /v1/otlp/v1/logs", () => {
@@ -507,10 +521,8 @@ describe("POST /v1/otlp/v1/logs", () => {
     await setLevel(org, 2);
     const first = await newKey(org, { label: "Web CI", identity: "ci:acme/web" });
     const second = await newKey(org, { label: "Web CI 2", identity: "ci:acme/web" });
-    const turn = (tokens: bigint, minutes: number) =>
-      claude([{ name: "api_request", attributes: { "session.id": "s-1", model: "claude-haiku-4-5", input_tokens: tokens } }], {}, minutes);
-    expect((await sendJson(first.token, turn(5n, 6))).status).toBe(200);
-    expect((await sendJson(second.token, turn(6n, 3))).status).toBe(200);
+    expect((await sendJson(first.token, sessionTurn(5n, 6))).status).toBe(200);
+    expect((await sendJson(second.token, sessionTurn(6n, 3))).status).toBe(200);
     expect(await rows(org.id, "SELECT COUNT(*) AS n FROM events WHERE kind = 'session.started'")).toEqual([{ n: 1 }]);
     expect(await rows(org.id, "SELECT TOTAL(sessions) AS sessions, TOTAL(turns) AS turns FROM rollup_daily")).toEqual([{ sessions: 1, turns: 2 }]);
   });
@@ -592,14 +604,7 @@ describe("POST /v1/otlp/v1/logs", () => {
     });
     expect(scoped.status).toBe(200);
     const ci = await newKey(org, { label: "CI", identity: "ci:scope" });
-    const repo = (owner: string, name: string) => ({ "vcs.owner.name": owner, "vcs.repository.name": name });
-    const each = (where: Json, tag: string) => [
-      { name: "user_prompt", attributes: { ...where, "prompt.id": `${tag}-p`, prompt: `${tag} prompt` } },
-      { name: "tool_result", attributes: { ...where, tool_name: "Bash", success: "false", call: tag } },
-      { name: "tool_decision", attributes: { ...where, tool_name: "Bash", decision: "accept", call: tag } },
-      { name: "api_request", attributes: { ...where, model: "claude-haiku-4-5", input_tokens: 10n, call: tag } },
-    ];
-    const request = claude([...each(repo("acme", "api"), "in"), ...each(repo("personal", "secret"), "out")]);
+    const request = claude([...everyKind(inRepo("acme", "api"), "in"), ...everyKind(inRepo("personal", "secret"), "out")]);
     expect((await sendJson(ci.token, request)).status).toBe(200);
     const stored = await rows(org.id, "SELECT kind, repo, text_inline, tool, approval, tokens FROM events WHERE kind != 'session.started' ORDER BY repo, kind");
     const view = stored.map((row) => [row.repo, row.kind, row.text_inline !== null, row.tool !== null, row.approval !== null, row.tokens !== null]);
