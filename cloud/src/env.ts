@@ -45,6 +45,8 @@ export interface Env {
   RL_PUBLISH?: RateLimit;
   RL_INVITE?: RateLimit;
   RL_TOKEN_MINT?: RateLimit;
+  /** Operator triage of personal artifact reports (A12). Unset, `/v1/ops/*` answers 404. */
+  ABUSE_REVIEWER_SECRET?: string;
   /**
    * Base64 of at least 32 random bytes (`wrangler secret put PAGE_TOKEN_KEY`):
    * signs page tokens for cloud sandbox agents (A6). Unset, minting answers

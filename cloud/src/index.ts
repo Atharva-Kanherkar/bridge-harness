@@ -29,6 +29,7 @@ function match(method: string, pathname: string): Match {
     const found = route.pattern.exec(pathname);
     if (!found) continue;
     if (route.method === method) return { route, params: found.slice(1) };
+    if ("hidden" in route && route.hidden) continue;
     allow.push(route.method);
   }
   return allow.length > 0 ? { allow } : null;
