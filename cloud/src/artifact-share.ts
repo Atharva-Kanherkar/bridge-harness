@@ -82,7 +82,8 @@ export const SHARE_LIMITS = {
 } as const;
 
 /** A SQL expression that fails, aborting the batch it runs in (integer overflow). */
-const ABORT = "abs(-9223372036854775808)";
+/** In a batch guard: raises an integer overflow, which rolls the whole batch back. */
+export const ABORT = "abs(-9223372036854775808)";
 const rankSql = (expression: string) => `(CASE ${expression} WHEN 'viewer' THEN 1 WHEN 'commenter' THEN 2 ELSE 3 END)`;
 
 function grantRoleOf(value: unknown, field: string): GrantRole {

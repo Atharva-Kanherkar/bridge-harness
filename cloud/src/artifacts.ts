@@ -507,6 +507,10 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   }
   const owner = await ownerAccess(db, ctx.caller.personId, page.owner_id);
   if (!atLeast(inheritedRole(owner), "editor")) throw notFound();
+  // A takedown outlives the artifact: deleting it and making a new one on the
+  // same page would otherwise mint a fresh link past the operator.
+  const takenDown = await db.prepare("SELECT 1 AS down FROM artifacts WHERE page_id = ? AND takedown_at IS NOT NULL LIMIT 1").bind(pageId).first();
+  if (takenDown) throw new HttpError(403, "takedown_active");
   const policy = await artifactPolicy(db, await governingOrg(db, page.owner_id, page.org_id));
   requireArtifactsOn(policy);
   requireAgentAllowed(ctx, policy);

@@ -204,7 +204,11 @@ async function recheck(env: PagesEnv, session: WebSession, artifactId: string): 
   const loaded = await loadGoverned(db, artifactId);
   if (!loaded) return { ok: false, reason: "no_access", canRequest: false };
   const { artifact, governingOrg, policy } = loaded;
-  const role = highest(inheritedRole(await ownerAccess(db, session.personId, artifact.owner_id)), await grantRole(db, artifactId, session.personId));
+  // Grants on a taken-down page are counted here only to tell a grantee it was taken down, just below.
+  const role = highest(
+    inheritedRole(await ownerAccess(db, session.personId, artifact.owner_id)),
+    await grantRole(db, artifactId, session.personId, { includeTakenDown: true }),
+  );
   if (role === null || !atLeast(role, "viewer")) {
     const member =
       governingOrg !== null &&

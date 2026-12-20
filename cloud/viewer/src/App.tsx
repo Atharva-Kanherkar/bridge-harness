@@ -12,6 +12,7 @@ import { isBundle, sharedSnapshotOf, type Bundle } from "./bundle";
 import { exportAsHtml, exportAsMarkdown, exportAsPdf } from "./exportPage";
 import { Page } from "./Page";
 import { PageComments } from "./PageComments";
+import { Report } from "./Report";
 
 const REFUSALS: Record<Refusal | "missing", { title: string; detail: string }> = {
   no_access: { title: "You don't have access to this page", detail: "It may have been removed, or it was not shared with you." },
@@ -295,7 +296,14 @@ function Reader({ boot: opened }: { boot: Reading }) {
           </a>
         </footer>
       ) : (
-        <footer className="mt-auto border-t border-border pt-4 text-meta text-muted-foreground print:hidden">Shared from Bridge</footer>
+        <footer className="mt-auto flex items-center justify-between border-t border-border pt-4 text-meta text-muted-foreground print:hidden">
+          <span>Shared from Bridge</span>
+          {boot.mode === "public" && (
+            <a className="underline-offset-2 hover:text-foreground hover:underline" href={`${/^\/p\/[^/]+/.exec(window.location.pathname)?.[0] ?? ""}/report`}>
+              Report
+            </a>
+          )}
+        </footer>
       )}
     </div>
   );
@@ -323,6 +331,7 @@ export function App({ boot }: { boot: Boot | null }) {
       </Notice>
     );
   }
+  if (boot.mode === "report") return <Report title={boot.title} siteKey={boot.siteKey} />;
   if (boot.mode === "public" || boot.mode === "private") return <Reader boot={boot} />;
   return <Notice {...REFUSALS[boot.mode]}>{boot.canRequest && boot.artifactId && <RequestAccess artifactId={boot.artifactId} />}</Notice>;
 }

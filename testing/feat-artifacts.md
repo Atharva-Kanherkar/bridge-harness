@@ -2210,6 +2210,157 @@ Staging (throwaway users and orgs on the preview Workers):
    `Refusal::from_body` falls back to `retry_after_s`. Test (Rust): a 429
    body with `retry_after_s: 60` and no header reads as one minute.
 
+### A12 part 3 plan (locked before code)
+
+- **Report page.** A public page's footer gets a "Report" link to
+  `/p/<token>/report`. That page is the viewer in a new boot mode `report`
+  with its own CSP: the viewer's, plus `https://challenges.cloudflare.com`
+  for script and frame (the Turnstile widget). The reading page's CSP does
+  not change. The report page is `no-store` and answers the uniform 404 when
+  the link does not open.
+- **`POST /p/<token>/report`** with JSON `{ reason, detail, turnstile }`:
+  1. same origin, or 403;
+  2. reason in `phishing, malware, harassment, copyright, pii, other`, detail
+     at most 1,000 characters, or 400;
+  3. no `TURNSTILE_SECRET_KEY`: 503 `reports_unavailable`;
+  4. Turnstile siteverify fails: 403 `turnstile_failed`;
+  5. the link does not open: 202, the same answer as success;
+  6. `RL_REPORT` (5 a minute, keyed by IP and artifact): 429;
+  7. `reporter_ip_hash` = HMAC-SHA256(`REPORT_IP_SALT`, else
+     `VIEWER_TICKET_KEY`, `"<YYYY-MM-DD>:<ip>"`). The raw IP is never stored;
+  8. one batch inserts the report only when no report from the same hash on
+     the same artifact exists in the last 24 h, plus an `artifact.report`
+     audit row (no person, `actor_kind: "anonymous"`); 202.
+- **Takedown helper** `cloud/src/takedown.ts` (A11 reuses it): sets
+  `takedown_at`, `takedown_reason`, bumps `grant_epoch`, writes an
+  `artifact.takedown` audit row, purges the cache tags and rechecks live
+  sockets. Publishing already refuses a taken-down artifact.
+- **Operator routes** on bridge-cloud, for personal artifacts only
+  (`org_id IS NULL`): `GET /v1/ops/artifact-reports?status=open` and
+  `POST /v1/ops/artifact-reports/:id/resolve { action: "dismiss" |
+  "takedown", reason }`. They need `Authorization: Bearer
+  <ABUSE_REVIEWER_SECRET>`, compared in constant time. They answer 404 when the
+  secret is unset or wrong. A takedown marks every open report on that
+  artifact `actioned`.
+- **`scripts/cloud-abuse-triage.mjs`**: `list`, `dismiss <id>`,
+  `takedown <id> --reason "..."`, against `BRIDGE_CLOUD_URL` with
+  `ABUSE_REVIEWER_SECRET` from the environment.
+- Org reports wait for A11's console (#1467); this part stores them with
+  their `org_id`.
+
+### A12 part 3 test plan (locked before code)
+
+bridge-pages (`cloud/pages/test/abuse-reports.test.ts`, siteverify stubbed):
+- A good report answers 202, stores one row with a 64-hex hash, and no
+  column holds the IP; the audit row has no person and no IP.
+- The same IP again within 24 h: 202, still one row. Another IP: two rows.
+- An unknown token, an unpublished artifact and a taken-down one: 202 and no
+  row.
+- Turnstile failure: 403, no row. No secret: 503. Cross-origin: 403. Bad
+  reason or 1,001-character detail: 400.
+- `GET /p/<token>/report`: 200 `no-store`, the report CSP, boot mode
+  `report` with the site key; the reading page's CSP has no Turnstile host.
+- RL_REPORT refusing: 429.
+
+bridge-cloud (`cloud/test/abuse-ops.test.ts`):
+- No secret configured: 404. Wrong secret: 404.
+- List shows open personal reports only, never org ones.
+- Dismiss sets `dismissed`; takedown sets `takedown_at`, actions every open
+  report on the artifact, bumps `grant_epoch`, writes the audit row, and the
+  owner can no longer publish (403 `takedown_active`).
+- Resolving an org report through ops: 404.
+
+Viewer: the public footer links to `report`; report mode renders the form,
+sends `{ reason, detail, turnstile }`, and shows the thanks state on 202.
+
+Staging: Cloudflare's always-pass and always-fail Turnstile test keys. A
+real report, a dedupe, a failed check, the triage script listing and taking
+the page down, and the public link answering 404 afterwards.
+
+### A12 part 3 review amendments (PR #1628 review, locked before the fixes)
+
+1. **A takedown ends shared access, and a page keeps it.** Grants stop
+   counting on a taken-down artifact, so live sockets of grantees close
+   `4403` on the takedown's recheck and new ones are refused; the owner's
+   own access to their notes stays. Creating an artifact on a page whose
+   artifact (live or deleted) was taken down answers 403 `takedown_active`.
+   The takedown reads and writes the primary and logs the governing org.
+   Tests: a grantee's socket closes `4403` and cannot reconnect, the owner's
+   stays; delete then create on the same page is refused; the purge sees the
+   artifact's tags.
+2. **The ops list follows the governing org and pages.** A report counts as
+   personal only when `coalesce(owner org, artifact org)` is null, on a live
+   artifact, read on the primary. Unknown query keys answer 400. The list
+   takes `before=<created_at>|<id>` and `artifact=<id>` and answers
+   `next_before` when more exist. Tests: a report whose owner joined an org
+   drops out; 201 reports page in two; `artifact=` filters.
+3. **Resolving checks the report and the org.** The report must be open (else
+   409 `report_resolved`), its artifact live and personal now (else 404), and
+   the open-report update is scoped to `org_id IS NULL`. A reason that is not
+   a string, over 500 characters, or holds control characters answers 400. The
+   reviewer secret is trimmed before its length check. Tests: each refusal.
+4. **The ops routes stay hidden on a wrong method.** A wrong method on an ops
+   path answers the plain 404, not 405 with `Allow`. Test: both routes.
+5. **`RL_REPORT` runs first.** Before Turnstile and before the link opens,
+   keyed by IP and a hash of the token, so every token, live or not, meets
+   the same limit and siteverify is never called past it. Test: an unknown
+   token gets the same 429, and siteverify is not called.
+6. **The body is read capped.** `readJson` with 8 KiB, whatever the headers
+   say. Test: a chunked body over the cap answers 413.
+7. **The reporter hash uses the rate-limit IP key** (an IPv6 /64), a trimmed
+   key and a `report-ip:v1:` prefix. Test: two addresses in one /64 dedupe.
+8. **Siteverify times out, binds action and hostname, and an outage is 503.**
+   The widget and siteverify both use action `report`; the answer's hostname
+   must be the pages host (Cloudflare's test hostname is allowed only with
+   the test secret). Network errors and 5xx answer 503
+   `turnstile_unavailable`. Tests: wrong action, wrong hostname, 500, throw.
+9. **The report page is `no-store, no-transform`, and hands out the site key
+   only when reports can be taken** (the secret and a hash key are set).
+   Test: no secret means no site key.
+10. **The widget recovers and cleans up.** Error and timeout callbacks show a
+    retry, the script loads once, the widget is removed on unmount. Test.
+11. **One submit at a time, and refusals read the error code.** A second
+    submit while one is in flight sends nothing; only `turnstile_failed`
+    reads as the bot check; the button shows loading and errors are alerts.
+    Test.
+12. **No control characters reach the operator's terminal.** The pages
+    Worker strips them from `detail` on the way in, and the triage script
+    strips them from every field it prints. Test: an escape sequence is gone
+    on both sides.
+13. **The triage script parses strictly.** A flag's value may not be another
+    flag, unknown flags, missing values, `--a=b` and extra arguments print the
+    usage; it runs from a path with spaces; it refuses plain `http://` except
+    for localhost. Tests: each case.
+
+### A12 part 3 second review amendments (PR #1628 follow-up review, locked before the fixes)
+
+1. **Cloudflare's test keys work.** A test secret is `[123]x` then 31 zeros
+   then `AA`; with one, siteverify's `example.com` hostname and missing or
+   empty `action` pass. A body that is not a JSON object, a 429 and a 5xx all
+   answer 503 `turnstile_unavailable`. Tests: Cloudflare's own test answer
+   passes with the test secret; `null` and 429 answer 503.
+2. **Report settings are trimmed once.** The site key, the secret and the
+   hash key (`REPORT_IP_SALT`, else `VIEWER_TICKET_KEY`) are trimmed before
+   any check or use; a blank salt falls through to the ticket key. Tests: a
+   newline-only salt still files a report; a site key with a trailing newline
+   reaches the boot clean.
+3. **A takedown through ops is atomic with its report.** One batch: a guard
+   that the report is still open and personal and its artifact live and
+   personal, then the takedown, then the report update. When the guard fails
+   the answer is 409 `report_resolved` if the report is no longer open, else
+   404. Tests: a dismissed-then-takedown race and a delete race leave nothing
+   changed; a second takedown of an actioned report is 409.
+4. **The triage list pages.** `list` takes `--artifact <id>` and `--before
+   <cursor>` and prints the next cursor when there are more. Test: parsing,
+   and the next-page line.
+5. **The triage script guards its input.** The secret is trimmed; a report id
+   must look like `arep_` plus 24 characters; Bidi controls are dropped from
+   printed text; a missing script path does not throw at import. Tests.
+6. **The widget's lifecycle holds.** An error during `render()` stays shown;
+   a sent report removes the widget and accepts no second submit; a script
+   that loads without Turnstile is removed; callbacks after unmount do
+   nothing; a throwing `reset` is caught. Tests.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a

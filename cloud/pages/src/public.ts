@@ -5,6 +5,7 @@ import { linkCounts } from "../../src/page-access";
 import { publicPolicy } from "../../src/policy";
 import type { PagesEnv } from "./env";
 import { cardText, fallbackImage, ogImage, renderShell, viewerTemplate } from "./html";
+import { reportPage } from "./report";
 import { ASSET_CSP, DATA_CSP, EMBED_CSP, PUBLIC_CACHE, SECURITY_HEADERS, publicNotFound, sandboxOrigin, viewerCsp } from "./http";
 
 /**
@@ -33,7 +34,7 @@ function primary(env: PagesEnv): D1Database {
   return (db.withSession ? db.withSession("first-primary") : db) as D1Database;
 }
 
-async function openLink(env: PagesEnv, token: string): Promise<PublicArtifact | null> {
+export async function openLink(env: PagesEnv, token: string): Promise<PublicArtifact | null> {
   if (!PUBLIC_TOKEN.test(token)) return null;
   const hash = await tokenHash(token);
   const row = await primary(env)
@@ -75,6 +76,7 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
   }
   const [token, kind, file, extra] = parts;
   if (extra !== undefined || token === undefined) return publicNotFound();
+  if (kind === "report" && file === undefined) return reportPage(request, env, url, token);
   const artifact = await openLink(env, token);
   if (!artifact || artifact.current_version === null) return publicNotFound();
   const version = artifact.current_version;
