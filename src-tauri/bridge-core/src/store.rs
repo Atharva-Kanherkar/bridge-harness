@@ -9748,10 +9748,14 @@ mod tests {
         let huge = "h".repeat(300 * 1024);
         append_session_entry(&db, "s", parent.as_deref(), "assistant.message", &json!({"text": huge}), None, "eligible", Some(1)).unwrap();
         let page = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MIN_BYTES).unwrap();
-        assert_eq!(page.entries.len(), 1, "the newest entry always arrives");
+        // The newest entry always arrives, shortened to fit; whatever room
+        // that leaves may still hold an older entry whole.
+        let newest = page.entries.last().unwrap();
+        assert!(newest.payload["text"].as_str().unwrap().contains("more bytes not shown"));
         assert_eq!(page.trimmed_payloads, 1);
-        assert!(page.entries[0].payload.to_string().len() <= HISTORY_PAGE_MIN_BYTES);
-        assert!(page.entries[0].payload["text"].as_str().unwrap().contains("more bytes not shown"));
+        let total: usize = page.entries.iter().map(|entry| entry.payload.to_string().len()).sum();
+        assert!(total <= HISTORY_PAGE_MIN_BYTES, "{total} bytes in a {HISTORY_PAGE_MIN_BYTES}-byte page");
+        assert!(page.entries.len() <= 2);
 
         let roomy = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MAX_BYTES).unwrap();
         assert_eq!(roomy.entries.len(), 5);
