@@ -22,6 +22,7 @@ import type { Context } from "./routes";
 import { enqueuePurge, openPublicToken } from "./artifact-tokens";
 import { publicPolicy, type PublicPolicy } from "./policy";
 import { queryInt, readBody, readJson, strictObject, strictQuery } from "./validate";
+import { rateLimit } from "./rate-limit";
 import { currentUsage, ensureUsageRow, QuotaExceededError, releaseOwnerBytes, reserveOwnerBytes, resolveOwnerQuota } from "./quotas";
 
 /**
@@ -690,6 +691,9 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   const hash = ctx.params[1] ?? "";
   if (!HASH.test(hash)) throw notFound();
   const access = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "editor");
+  // Counted only for someone who may publish here, so a stranger who knows
+  // the id cannot use up the artifact's publish budget.
+  await rateLimit(ctx.env.RL_PUBLISH, "RL_PUBLISH", `art:${artifactId}`);
   const { artifact } = access;
   if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
   requireArtifactsOn(access.policy);

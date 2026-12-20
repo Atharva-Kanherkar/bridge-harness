@@ -4,6 +4,7 @@ import type { Env } from "./env";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { atLeast, enforceNotesPolicy, pageAccess, primary } from "./page-access";
 import { parsePageId } from "./pages";
+import { rateLimit } from "./rate-limit";
 import { currentUsage, ensureUsageRow, type OwnerQuota, QuotaExceededError, resolveOwnerQuota } from "./quotas";
 import type { Context } from "./routes";
 import { readJson, strictObject } from "./validate";
@@ -138,6 +139,9 @@ export async function presignAssetHandler(ctx: Context): Promise<Response> {
     .bind(ownerId, input.sha256)
     .first<{ status: string; size_bytes: number; mime: string }>();
   if (existing?.status === "committed") return json(200, { status: "exists" });
+  // Counted only for an upload that will really be presigned, so
+  // republishing a page of known images never runs into it.
+  await rateLimit(ctx.env.RL_PRESIGN, "RL_PRESIGN", `owner:${ownerId}`);
   const client = presigner(ctx.env);
   if (!client) throw new HttpError(503, "assets_unavailable");
   // One statement checks and writes: at most `maxPendingUploads` live pending

@@ -212,6 +212,8 @@ export interface Route {
   device: "any" | "registered";
   /** A page token (A6) may call it, for its own page, instead of a WorkOS token. */
   pageToken?: true;
+  /** An edge rate limit, keyed by the signed-in person or the artifact in the path (A12). */
+  limit?: { name: "RL_INVITE" | "RL_TOKEN_MINT"; key: "person" };
   handle: (ctx: Context) => Promise<Response>;
 }
 
@@ -1301,6 +1303,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/tokens$/,
     name: "/v1/pages/:page_id/tokens",
     device: "registered",
+    limit: { name: "RL_TOKEN_MINT", key: "person" },
     handle: mintPageTokenHandler,
   },
   {
@@ -1406,6 +1409,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/artifacts\/([^/]+)\/invites$/,
     name: "/v1/artifacts/:artifact_id/invites",
     device: "registered",
+    limit: { name: "RL_INVITE", key: "person" },
     handle: createInviteHandler,
   },
   {
@@ -1420,6 +1424,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/artifact-invites\/accept$/,
     name: "/v1/artifact-invites/accept",
     device: "registered",
+    limit: { name: "RL_INVITE", key: "person" },
     handle: acceptInviteHandler,
   },
   {
@@ -1427,6 +1432,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/artifacts\/([^/]+)\/access-requests$/,
     name: "/v1/artifacts/:artifact_id/access-requests",
     device: "registered",
+    limit: { name: "RL_INVITE", key: "person" },
     handle: requestAccessHandler,
   },
   {

@@ -9,6 +9,7 @@ import { ROUTES, type Context, type PublicRoute, type Route } from "./routes";
 import { wakeTelemetryStores } from "./telemetry-cron";
 import { parseDeviceHeader } from "./validate";
 import { workosApiBase } from "./workos-base";
+import { rateLimit } from "./rate-limit";
 
 export { CompanionHub } from "./companion-hub";
 export { OrgTelemetry } from "./org-telemetry";
@@ -33,6 +34,14 @@ function match(method: string, pathname: string): Match {
   return allow.length > 0 ? { allow } : null;
 }
 
+/** The route's edge rate limit, after the caller is known (A12). */
+async function limitRoute(route: Route, ctx: Context): Promise<void> {
+  if (!route.limit) return;
+  // Route-table limits key only on the caller; a limit on a resource the
+  // caller names runs in its handler, after access is checked.
+  await rateLimit(ctx.env[route.limit.name], route.limit.name, `person:${ctx.caller.personId}`);
+}
+
 /**
  * Every request: route, then the token (401 before any read or write), then
  * the device header, then the handler. A phone route checks its own pairing
@@ -54,6 +63,7 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
     await requirePageTokenLive(env, token, params[0] ?? "", scopeFor(route.name));
     const caller = { personId: token.minted_by, sessionId: `ptok:${token.jti}`, clientId: "page_tok" };
     const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId: token.jti, device: null, now, pageToken: token };
+    await limitRoute(route, ctx);
     return route.handle(ctx);
   }
   const caller = await verifyCaller(
@@ -78,6 +88,7 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
   if (device) await touchDevice(env.DB, device, caller.sessionId, now);
 
   const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId, device, now };
+  await limitRoute(route, ctx);
   return route.handle(ctx);
 }
 
