@@ -6587,6 +6587,8 @@ function mockWorkspaceSourceControl(workspaceId?: string): WorkspaceSourceContro
 }
 
 async function mockWorkspaceFileDiff(path: string, area: SourceControlArea): Promise<WorkspaceFileDiffResult> {
+  const known = area === "committed" ? undefined : mockWorkspaceChanges().files.find(file => file.path === path);
+  if (known) return { patch: known.patch, truncated: known.patchTruncated, binary: known.binary };
   const lines = (mockFiles.get(path) ?? `// ${path}\n`).split("\n").filter(Boolean).slice(0, 6);
   const body = area === "untracked" || (area === "committed" && path.endsWith("Markdown.tsx"))
     ? lines.map(line => `+${line}`).join("\n")

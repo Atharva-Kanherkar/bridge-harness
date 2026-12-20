@@ -186,7 +186,7 @@ const EntryRow = memo(function EntryRow({ entry, workspaceId, expanded, tick, on
 function SectionHeader({ label, count, hint, collapsed, onToggle }: { label: string; count: number; hint?: string; collapsed: boolean; onToggle: () => void }) {
   return <RowButton size="bare" tone="muted" shape="flush" onClick={onToggle} aria-expanded={!collapsed} className="mt-2">
     <span className="flex min-h-7 w-full min-w-0 items-center gap-1.5 px-3 py-0.5">
-    <span className="flex min-w-0 items-center gap-1.5 text-caption font-semibold uppercase tracking-wide">
+    <span className="flex min-w-0 items-center gap-1.5 text-caption font-semibold">
       <span className="truncate">{label}</span>
       <span className="font-medium tabular-nums">{count}</span>
       <ChevronDown size={12} className={cn("shrink-0 transition-transform", collapsed && "-rotate-90")} aria-hidden="true" />
