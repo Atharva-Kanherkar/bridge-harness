@@ -192,8 +192,7 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     expect((await send(owner, `/v1/artifacts/${id}`, "PATCH", { public_link_role: "viewer" })).status).toBe(200);
     const late = "b".repeat(64);
     // Land the image between the delete's read and its batch.
-    const db = env.DB as D1Database & { withSession?: (c: string) => D1Database };
-    const session = db.withSession ? db.withSession("first-primary") : db;
+    const session = env.DB.withSession("first-primary");
     const batch = session.batch.bind(session);
     let armed = true;
     vi.spyOn(session, "batch").mockImplementation(async (statements) => {
@@ -203,8 +202,7 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
       }
       return batch(statements);
     });
-    if (db.withSession) vi.spyOn(db, "withSession").mockReturnValue(session);
-    else vi.spyOn(db, "batch").mockImplementation(session.batch);
+    vi.spyOn(env.DB, "withSession").mockReturnValue(session);
     expect((await send(owner, `/v1/artifacts/${id}`, "DELETE")).status).toBe(200);
     expect(armed).toBe(false);
     expect(await queued(id)).toEqual([`artifacts/${id}/og/${late}.png`]);
