@@ -200,7 +200,7 @@ describe("the report page", () => {
     const seeded = await seedArtifact({ title: "Launch plan" });
     const response = await exports.default.fetch(new Request(`${ORIGIN}/p/${seeded.token}/report`));
     expect(response.status).toBe(200);
-    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("cache-control")).toBe("no-store, no-transform");
     const csp = response.headers.get("content-security-policy") ?? "";
     expect(csp).toContain("script-src 'self' https://challenges.cloudflare.com");
     expect(csp).toContain("frame-src https://challenges.cloudflare.com");
@@ -210,6 +210,13 @@ describe("the report page", () => {
     expect(boot).toEqual({ mode: "report", title: "Launch plan", siteKey: "site-key-1" });
     const reading = await exports.default.fetch(new Request(`${ORIGIN}/p/${seeded.token}`));
     expect(reading.headers.get("content-security-policy")).not.toContain("challenges.cloudflare.com");
+  });
+
+  it("hands out no site key while the secret is unset", async () => {
+    const seeded = await seedArtifact();
+    (env as { TURNSTILE_SECRET_KEY?: string }).TURNSTILE_SECRET_KEY = undefined;
+    const html = await (await exports.default.fetch(new Request(`${ORIGIN}/p/${seeded.token}/report`))).text();
+    expect(JSON.parse(html.match(/id="bridge-boot">(.*?)<\/script>/)?.[1] ?? "null")).toMatchObject({ mode: "report", siteKey: null });
   });
 
   it("answers the uniform 404 when the link does not open", async () => {

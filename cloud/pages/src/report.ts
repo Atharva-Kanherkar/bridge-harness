@@ -40,6 +40,15 @@ function answer(status: number, body: Record<string, unknown>, extra: Record<str
 
 const accepted = () => answer(202, { ok: true });
 
+/**
+ * Whether a report can be taken: the site key, the secret and a hash key are
+ * all set. Short of that the form says reporting is unavailable up front,
+ * rather than failing every submit with a 503.
+ */
+function reportsOpen(env: PagesEnv): env is PagesEnv & { TURNSTILE_SITE_KEY: string } {
+  return Boolean(env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY && (env.REPORT_IP_SALT || env.VIEWER_TICKET_KEY));
+}
+
 /** GET `/p/<token>/report`: the report form, never cached. */
 export async function reportPage(request: Request, env: PagesEnv, url: URL, token: string): Promise<Response> {
   const artifact = await openLink(env, token);
@@ -48,10 +57,11 @@ export async function reportPage(request: Request, env: PagesEnv, url: URL, toke
   const html = renderShell(template.html, {
     title: `Report ${artifact.published_title || "Untitled"}`,
     card: genericCard(env.PAGES_ORIGIN ?? url.origin),
-    boot: { mode: "report", title: artifact.published_title, siteKey: env.TURNSTILE_SITE_KEY || null },
+    boot: { mode: "report", title: artifact.published_title, siteKey: reportsOpen(env) ? env.TURNSTILE_SITE_KEY : null },
   });
+  // `no-transform`, like every page here: an edge rewrite would only be blocked by the CSP.
   return new Response(request.method === "HEAD" ? null : html, {
-    headers: { ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": REPORT_CSP },
+    headers: { ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8", "cache-control": "no-store, no-transform", "content-security-policy": REPORT_CSP },
   });
 }
 
