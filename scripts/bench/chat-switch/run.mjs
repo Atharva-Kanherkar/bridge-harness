@@ -146,6 +146,12 @@ window.__bench = {
   row(name) {
     return [...document.querySelectorAll('button[data-tip]')].find(button => (button.dataset.tip || '').startsWith('Bench ' + name + ' \\u2014'));
   },
+  /** Unfold the sidebar's "Show N more" rows. */
+  more() {
+    const button = [...document.querySelectorAll('button')].find(item => /^Show \d+ more$/.test((item.textContent || '').trim()));
+    if (button) button.click();
+    return !!button;
+  },
   click(name) {
     const button = this.row(name);
     if (button) button.click();
@@ -309,6 +315,13 @@ async function main() {
 
     const markerFor = name => `[[bench:${name}:last]]`;
     const open = async (name) => {
+      // A row folded under "Show N more" (the sidebar reorders as chats get
+      // activity) is unfolded first, outside the timed window.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (await cdp.evaluate(`!!window.__bench.row(${JSON.stringify(name)})`)) break;
+        await cdp.evaluate("window.__bench.more()");
+        await new Promise(done => setTimeout(done, 300));
+      }
       const before = wsBytes;
       const sample = await cdp.evaluate(`window.__bench.open(${JSON.stringify(name)}, ${JSON.stringify(markerFor(name))}, ${TIMEOUT_MS}, ${SETTLE_MS})`, { timeout: TIMEOUT_MS + SETTLE_MS + 5000 });
       if (sample?.error) throw new Error(sample.error);

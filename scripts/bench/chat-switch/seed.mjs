@@ -176,8 +176,11 @@ async function main() {
   if (missing.length) throw new Error(`sessions needs columns the seeder does not fill: ${missing.map(column => column.name).join(", ")}`);
   const known = sessionColumns.map(column => column.name).filter(name => name in sessionValues("long", 0));
   const insertSession = db.prepare(`INSERT INTO sessions (${known.join(",")}) VALUES (${known.map(() => "?").join(",")})`);
-  names.forEach((name, index) => {
-    const values = sessionValues(name, index);
+  // Oldest first. The sidebar folds a project's oldest chats under "Show
+  // more"; `busy` is the one the runner never clicks.
+  const age = ["busy", "new", ...names.filter(name => name.startsWith("medium-")), "long"];
+  names.forEach(name => {
+    const values = sessionValues(name, age.indexOf(name));
     insertSession.run(...known.map(column => values[column]));
   });
   const columns = db.prepare("PRAGMA table_info(session_entries)").all().map(row => row.name);
