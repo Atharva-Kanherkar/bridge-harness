@@ -247,6 +247,7 @@ describe("console shell", () => {
       "Sign-in and directory",
       "Policy",
       "Rules",
+      "Skills",
       "Audit log",
       "Settings",
     ]);
