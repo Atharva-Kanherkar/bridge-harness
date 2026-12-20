@@ -5,16 +5,16 @@ import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cloudBase, formatReport, parseArgs, printable } from "../cloud-abuse-triage.mjs";
+import { cloudBase, formatReport, listPath, moreLine, parseArgs, printable, reviewerSecret } from "../cloud-abuse-triage.mjs";
 
 test("parses the three commands and refuses anything else", () => {
-  assert.deepEqual(parseArgs(["list"]), { command: "list", status: "open" });
-  assert.deepEqual(parseArgs(["list", "--status", "actioned"]), { command: "list", status: "actioned" });
-  assert.deepEqual(parseArgs(["dismiss", "arep_x"]), { command: "dismiss", id: "arep_x" });
-  assert.deepEqual(parseArgs(["takedown", "arep_x", "--reason", "phish"]), { command: "takedown", id: "arep_x", reason: "phish" });
-  assert.equal(parseArgs(["takedown", "arep_x"]), null);
+  assert.deepEqual(parseArgs(["list"]), { command: "list", status: "open", artifact: null, before: null });
+  assert.deepEqual(parseArgs(["list", "--status", "actioned"]), { command: "list", status: "actioned", artifact: null, before: null });
+  assert.deepEqual(parseArgs(["dismiss", "arep_xxxxxxxxxxxxxxxxxxxxxxxx"]), { command: "dismiss", id: "arep_xxxxxxxxxxxxxxxxxxxxxxxx" });
+  assert.deepEqual(parseArgs(["takedown", "arep_xxxxxxxxxxxxxxxxxxxxxxxx", "--reason", "phish"]), { command: "takedown", id: "arep_xxxxxxxxxxxxxxxxxxxxxxxx", reason: "phish" });
+  assert.equal(parseArgs(["takedown", "arep_xxxxxxxxxxxxxxxxxxxxxxxx"]), null);
   assert.equal(parseArgs(["dismiss"]), null);
-  assert.equal(parseArgs(["delete", "arep_x"]), null);
+  assert.equal(parseArgs(["delete", "arep_xxxxxxxxxxxxxxxxxxxxxxxx"]), null);
 });
 
 test("prints no control characters from a report", () => {
@@ -34,16 +34,16 @@ test("prints no control characters from a report", () => {
 });
 
 test("refuses a flag as a value, unknown flags, missing values, --a=b and stray arguments", () => {
-  assert.equal(parseArgs(["takedown", "arep_x", "--reason", "--dry-run"]), null);
-  assert.equal(parseArgs(["takedown", "arep_x", "--reason", "  "]), null);
+  assert.equal(parseArgs(["takedown", "arep_xxxxxxxxxxxxxxxxxxxxxxxx", "--reason", "--dry-run"]), null);
+  assert.equal(parseArgs(["takedown", "arep_xxxxxxxxxxxxxxxxxxxxxxxx", "--reason", "  "]), null);
   assert.equal(parseArgs(["list", "--statuz", "open"]), null);
   assert.equal(parseArgs(["list", "--status"]), null);
   assert.equal(parseArgs(["list", "--status", "bogus"]), null);
   assert.equal(parseArgs(["list", "--status=open"]), null);
   assert.equal(parseArgs(["list", "extra"]), null);
-  assert.equal(parseArgs(["dismiss", "arep_1", "arep_2"]), null);
-  assert.equal(parseArgs(["dismiss", "arep_1", "--reason", "x"]), null);
-  assert.equal(parseArgs(["takedown", "arep_x", "--reason", "a", "--reason", "b"]), null);
+  assert.equal(parseArgs(["dismiss", "arep_111111111111111111111111", "arep_222222222222222222222222"]), null);
+  assert.equal(parseArgs(["dismiss", "arep_111111111111111111111111", "--reason", "x"]), null);
+  assert.equal(parseArgs(["takedown", "arep_xxxxxxxxxxxxxxxxxxxxxxxx", "--reason", "a", "--reason", "b"]), null);
   assert.equal(parseArgs(["toString"]), null);
 });
 
@@ -66,4 +66,35 @@ test("runs from a path with spaces", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("lists one artifact and pages with --before, and says how to reach the rest", () => {
+  const art = `art_${"A".repeat(24)}`;
+  const cursor = "2026-01-01T00:00:00.000Z|arep_" + "0".repeat(24);
+  const args = parseArgs(["list", "--artifact", art, "--before", cursor]);
+  assert.deepEqual(args, { command: "list", status: "open", artifact: art, before: cursor });
+  assert.equal(listPath(args), `/v1/ops/artifact-reports?status=open&artifact=${art}&before=${encodeURIComponent(cursor)}`);
+  assert.equal(parseArgs(["list", "--artifact", "nope"]), null);
+  assert.equal(moreLine(cursor), `More reports: rerun with --before '${cursor}'`);
+});
+
+test("takes only a report id as the positional, and drops Bidi controls", () => {
+  assert.equal(parseArgs(["dismiss", "-h"]), null);
+  assert.equal(parseArgs(["takedown", "-h", "--reason", "x"]), null);
+  assert.equal(parseArgs(["dismiss", "arep_short"]), null);
+  assert.equal(printable("Plan\u202e)nwod nekat(\u202c\u2066x\u2069\u200f"), "Plan)nwod nekat(x");
+});
+
+test("imports without throwing when the script path is not on disk", () => {
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(new URL("../cloud-abuse-triage.mjs", import.meta.url).href)}); console.log("ok")`, "/no/such/path"], {
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.trim(), "ok");
+});
+
+test("trims the secret, so a trailing newline never reaches the header", () => {
+  assert.equal(reviewerSecret({ ABUSE_REVIEWER_SECRET: "a-secret\n" }), "a-secret");
+  assert.equal(reviewerSecret({}), "");
+  assert.doesNotThrow(() => new Headers({ authorization: `Bearer ${reviewerSecret({ ABUSE_REVIEWER_SECRET: "a-secret\n" })}` }));
 });
