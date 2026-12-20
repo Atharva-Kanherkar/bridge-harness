@@ -204,6 +204,8 @@ impl Refusal {
             let resource = body.get("resource")?.as_str().filter(|resource| stable(resource, 32))?.to_owned();
             Some(QuotaNumbers { resource, limit: body.get("limit")?.as_u64()?, used: body.get("used")?.as_u64()? })
         });
+        // A proxy may drop or rewrite `Retry-After`; the body's `retry_after_s` says the same.
+        let retry_after = retry_after.or_else(|| body.as_ref()?.get("retry_after_s")?.as_u64().map(Duration::from_secs));
         Self { status, code, retry_after, quota }
     }
 }

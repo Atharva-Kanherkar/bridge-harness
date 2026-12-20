@@ -933,6 +933,10 @@ mod tests {
         let burst = Refusal { retry_after: Some(std::time::Duration::from_secs(60)), ..Refusal::new(429, "rate_limited") };
         assert!(refused(&burst, 0).to_string().contains("Wait a minute"));
         assert!(refused(&Refusal::new(429, "rate_limited"), 0).to_string().contains("last hour"));
+        // No Retry-After header (a proxy dropped it): the body's retry_after_s still marks a short window.
+        let bodied = Refusal::from_body(429, None, Some(json!({"error": "rate_limited", "retry_after_s": 60})));
+        assert_eq!(bodied.retry_after, Some(std::time::Duration::from_secs(60)));
+        assert!(refused(&bodied, 0).to_string().contains("Wait a minute"));
     }
 
     #[test]
