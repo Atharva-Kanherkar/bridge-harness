@@ -128,8 +128,8 @@ const EMAILS_AT_ONCE = 500;
  * The managed members of the key's organization the emails name, by email,
  * in a few D1 queries however many people a request names: a Worker may
  * make 1,000 at most. The address WorkOS verified wins over the profile
- * hint; two people with the same address are nobody's, and so is anyone no
- * longer a member.
+ * hint; anyone no longer a member is nobody's, and two members with the same
+ * address are nobody's either.
  */
 export async function subjectsByEmail(db: D1Database, key: IngestKey, emails: Iterable<string>): Promise<Map<string, Subject>> {
   const unique = [...new Set(emails)];
@@ -144,13 +144,17 @@ export async function subjectsByEmail(db: D1Database, key: IngestKey, emails: It
       .all<{ id: string; address: string }>();
     for (const row of results) holders.set(row.address, [...(holders.get(row.address) ?? []), row.id]);
   }
-  const sole = new Map<string, string>();
-  for (const [address, ids] of holders) if (ids.length === 1) sole.set(address, ids[0] as string);
-  const sources = await telemetrySources(db, [...sole.values()]);
+  // Members first, then the one: a leaver whose row still names the organization takes no one's address.
+  const sources = await telemetrySources(db, [...holders.values()].flat());
   const subjects = new Map<string, Subject>();
-  for (const [address, personId] of sole) {
-    const source = sources.get(personId);
-    if (!source || source.orgId !== key.orgId) continue;
+  for (const [address, ids] of holders) {
+    const members = ids.flatMap((personId) => {
+      const source = sources.get(personId);
+      return source?.orgId === key.orgId ? [{ personId, source }] : [];
+    });
+    const only = members[0];
+    if (members.length !== 1 || only === undefined) continue;
+    const { personId, source } = only;
     const effective = effectiveTelemetry(source.policy, source.teamIds, true);
     subjects.set(address, { personId, teamIds: source.teamIds, level: effective.level, repositories: effective.repositories });
   }

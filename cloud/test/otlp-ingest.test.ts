@@ -474,6 +474,33 @@ describe("POST /v1/otlp/v1/logs", () => {
     expect(kinds.map((row) => row.kind)).toEqual(["turn.usage", "prompt", "turn.usage", "approval.decided", "tool.completed", "tool.completed", "turn.usage"]);
     expect(kinds.every((row) => row.harness === "codex" && row.billing_mode === "subscription" && row.repo === "acme/api")).toBe(true);
   });
+
+  it("finds the one member with an address a leaver's row still holds", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    await manage(org.member, org.id);
+    await setEmail(org.member, "dev@example.com");
+    // Left the organization, and kept a row that names it and the same address.
+    const leaver = await person("leaver");
+    await manage(leaver, org.id);
+    await setEmail(leaver, "dev@example.com");
+    const box = await newKey(org, { label: "Linux box" });
+    const response = await sendJson(box.token, claude([API_REQUEST]));
+    expect(await response.json()).toEqual({});
+    expect(await rows(org.id, "SELECT DISTINCT person_id FROM events")).toEqual([{ person_id: org.member.sub }]);
+  });
+
+  it("matches nobody when two members share an address", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    await manage(org.member, org.id);
+    await manage(org.admin, org.id);
+    await setEmail(org.member, "dev@example.com");
+    await setEmail(org.admin, "dev@example.com");
+    const box = await newKey(org, { label: "Linux box" });
+    const response = await sendJson(box.token, claude([API_REQUEST]));
+    expect(await response.json()).toEqual({ partialSuccess: { rejectedLogRecords: 1, errorMessage: "not stored: 1 unmatched" } });
+  });
 });
 
 describe("the rollups", () => {
