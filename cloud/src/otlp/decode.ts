@@ -475,7 +475,8 @@ function decodeLogsJson(bytes: Uint8Array): LogRecord[] {
   const records: LogRecord[] = [];
   for (const resourceLogs of list(body.resourceLogs)) {
     if (!isObject(resourceLogs)) throw malformed();
-    const resourceRaw = resourceLogs.resource;
+    // Proto3 JSON: a field set to null is a field not sent, here and below.
+    const resourceRaw = resourceLogs.resource ?? undefined;
     if (resourceRaw !== undefined && !isObject(resourceRaw)) throw malformed();
     const resource = jsonAttributes(resourceRaw?.attributes, 1);
     for (const scope of list(resourceLogs.scopeLogs)) {
@@ -484,7 +485,7 @@ function decodeLogsJson(bytes: Uint8Array): LogRecord[] {
         if (!isObject(record)) throw malformed();
         if (records.length >= OTLP_LIMITS.maxRecords) throw tooMany();
         const time = jsonNanos(record.timeUnixNano) ?? jsonNanos(record.observedTimeUnixNano);
-        const eventName = record.eventName;
+        const eventName = record.eventName ?? undefined;
         if (eventName !== undefined && typeof eventName !== "string") throw malformed();
         records.push({
           resource,
@@ -512,7 +513,7 @@ function decodeMetricsJson(bytes: Uint8Array): MetricsSummary {
         if (!isObject(metric)) throw malformed();
         for (const kind of METRIC_KINDS) {
           const data = metric[kind];
-          if (data === undefined) continue;
+          if (data === undefined || data === null) continue;
           if (!isObject(data)) throw malformed();
           dataPoints += list(data.dataPoints).length;
         }

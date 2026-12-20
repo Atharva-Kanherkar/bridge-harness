@@ -217,6 +217,20 @@ describe("JSON", () => {
     for (const bad of ["not base64!", "A"]) expect(failure(() => decodeLogs(json(spelled(bad)), "json")), bad).toBe("400 bad_request");
   });
 
+  it("reads a null resource, event name or metric kind as one not sent", () => {
+    const logs = {
+      resourceLogs: [
+        { resource: null, scopeLogs: [{ scope: null, logRecords: [{ timeUnixNano: "1766052000000000000", eventName: null, body: null, attributes: null }] }] },
+      ],
+    };
+    expect(decodeLogs(json(logs), "json")).toEqual([{ resource: new Map(), timeUnixNano: 1_766_052_000_000_000_000n, eventName: null, body: undefined, attributes: new Map() }]);
+    const metrics = { resourceMetrics: [{ resource: null, scopeMetrics: [{ metrics: [{ name: "m", gauge: null, sum: { dataPoints: [{}, {}] }, histogram: null }] }] }] };
+    expect(decodeMetrics(json(metrics), "json")).toEqual({ dataPoints: 2 });
+    // A field of the wrong type is still refused.
+    const named = { resourceLogs: [{ scopeLogs: [{ logRecords: [{ eventName: 7 }] }] }] };
+    expect(failure(() => decodeLogs(json(named), "json"))).toBe("400 bad_request");
+  });
+
   it("takes the observed time when the record has none", () => {
     const request = { resourceLogs: [{ scopeLogs: [{ logRecords: [{ observedTimeUnixNano: "1766052000000000000" }] }] }] };
     expect(decodeLogs(json(request), "json")[0]?.timeUnixNano).toBe(1_766_052_000_000_000_000n);
