@@ -176,8 +176,12 @@ pub fn open_telemetry(path: &Path) -> Result<Connection, BridgeError> {
         std::fs::create_dir_all(parent)?;
     }
     let connection = Connection::open(path)?;
+    // `auto_vacuum` only takes on a file with no tables yet, so it comes
+    // first. A file made before this keeps mode 0 until the maintenance
+    // thread rebuilds it (`convert_telemetry_to_incremental_vacuum`).
     connection.execute_batch(
-        "PRAGMA journal_mode=WAL;
+        "PRAGMA auto_vacuum=INCREMENTAL;
+         PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
          PRAGMA busy_timeout=50;
          CREATE TABLE IF NOT EXISTS telemetry_spans (
@@ -272,6 +276,49 @@ pub fn prune_telemetry(db: &Connection, cutoff: &str, batch: usize) -> Result<us
         Some(rowid) => Ok(db.execute("DELETE FROM telemetry_spans WHERE rowid<=?1", params![rowid])?),
         None => Ok(0),
     }
+}
+
+/// Rebuild a telemetry file that was created with `auto_vacuum = NONE` so
+/// that pruned pages can be handed back. Without it the file never shrinks:
+/// deleted spans only join the free list. Returns whether a rebuild ran.
+///
+/// `VACUUM` copies every live page, so this belongs on a background thread,
+/// never on the boot path. The WAL it fills is truncated afterwards.
+pub fn convert_telemetry_to_incremental_vacuum(db: &Connection) -> Result<bool, BridgeError> {
+    let mode: i64 = db.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))?;
+    if mode == 2 {
+        return Ok(false);
+    }
+    db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
+    checkpoint_truncate(db)?;
+    Ok(true)
+}
+
+/// Hand back at most `pages` free pages of an incremental-vacuum telemetry
+/// file. Returns how many pages it freed and how many free pages are left.
+/// Frees nothing on a file still in `auto_vacuum = NONE`.
+pub fn telemetry_incremental_vacuum(
+    db: &Connection,
+    pages: u32,
+) -> Result<(i64, i64), BridgeError> {
+    let before: i64 = db.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+    {
+        // Each step of this pragma frees one page; walk it to the end.
+        let mut statement = db.prepare(&format!("PRAGMA incremental_vacuum({pages})"))?;
+        let mut rows = statement.query([])?;
+        while rows.next()?.is_some() {}
+    }
+    let after: i64 = db.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+    Ok((before - after, after))
+}
+
+/// Fold the WAL back into the file and cut it to zero bytes, so space freed
+/// by a vacuum leaves the disk instead of moving into the WAL.
+pub fn checkpoint_truncate(db: &Connection) -> Result<(), BridgeError> {
+    let mut statement = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    let mut rows = statement.query([])?;
+    while rows.next()?.is_some() {}
+    Ok(())
 }
 
 pub fn export_history_snapshot(
@@ -5696,6 +5743,98 @@ mod tests {
         assert_eq!(prune_telemetry(&telemetry, cutoff, 10).unwrap(), 3, "stops at the first span still kept");
         assert_eq!(remaining(&telemetry), ["new"]);
         assert_eq!(prune_telemetry(&telemetry, cutoff, 10).unwrap(), 0);
+    }
+
+    fn telemetry_spans_for_test(count: usize, at: &str) -> Vec<TelemetrySpan> {
+        (0..count)
+            .map(|index| TelemetrySpan {
+                span_id: format!("span-{at}-{index}"),
+                trace_id: "trace".into(),
+                name: "frame".into(),
+                attributes: "x".repeat(2_000),
+                started_at: at.into(),
+                ended_at: at.into(),
+            })
+            .collect()
+    }
+
+    fn pragma_i64(db: &Connection, name: &str) -> i64 {
+        db.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_new_telemetry_database_is_incremental_vacuum() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = open_telemetry(&dir.path().join("telemetry.db")).unwrap();
+        assert_eq!(pragma_i64(&telemetry, "auto_vacuum"), 2);
+        drop(telemetry);
+        let reopened = open_telemetry(&dir.path().join("telemetry.db")).unwrap();
+        assert_eq!(pragma_i64(&reopened, "auto_vacuum"), 2, "the mode is stored in the file");
+    }
+
+    #[test]
+    fn an_old_telemetry_database_is_converted_and_keeps_its_spans() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("telemetry.db");
+        {
+            // The file as Bridge used to make it: no auto_vacuum pragma.
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE telemetry_spans (span_id TEXT PRIMARY KEY,trace_id TEXT NOT NULL,parent_span_id TEXT,name TEXT NOT NULL,attributes TEXT NOT NULL,started_at TEXT NOT NULL,ended_at TEXT);",
+            )
+            .unwrap();
+            assert_eq!(pragma_i64(&old, "auto_vacuum"), 0);
+        }
+        let telemetry = open_telemetry(&path).unwrap();
+        assert_eq!(pragma_i64(&telemetry, "auto_vacuum"), 0, "opening alone never rebuilds the file");
+        append_telemetry_batch(&telemetry, &telemetry_spans_for_test(400, "2026-01-01T00:00:00+00:00")).unwrap();
+        append_telemetry_batch(&telemetry, &telemetry_spans_for_test(50, "2026-11-01T00:00:00+00:00")).unwrap();
+        prune_telemetry(&telemetry, "2026-06-01T00:00:00+00:00", 1_000).unwrap();
+        let (freed, remaining) = telemetry_incremental_vacuum(&telemetry, 100).unwrap();
+        assert_eq!(freed, 0, "a mode 0 file cannot hand pages back");
+        assert!(remaining > 0);
+
+        assert!(convert_telemetry_to_incremental_vacuum(&telemetry).unwrap());
+        assert_eq!(pragma_i64(&telemetry, "auto_vacuum"), 2);
+        assert_eq!(pragma_i64(&telemetry, "freelist_count"), 0, "the rebuild drops the free pages");
+        let kept: i64 = telemetry.query_row("SELECT COUNT(*) FROM telemetry_spans", [], |row| row.get(0)).unwrap();
+        assert_eq!(kept, 50, "every span survives the rebuild");
+        assert!(!convert_telemetry_to_incremental_vacuum(&telemetry).unwrap(), "the rebuild runs once");
+    }
+
+    #[test]
+    fn pruning_gives_the_space_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("telemetry.db");
+        let telemetry = open_telemetry(&path).unwrap();
+        append_telemetry_batch(&telemetry, &telemetry_spans_for_test(3_000, "2026-01-01T00:00:00+00:00")).unwrap();
+        append_telemetry_batch(&telemetry, &telemetry_spans_for_test(10, "2026-11-01T00:00:00+00:00")).unwrap();
+        checkpoint_truncate(&telemetry).unwrap();
+        let full_pages = pragma_i64(&telemetry, "page_count");
+        let full_bytes = std::fs::metadata(&path).unwrap().len();
+
+        assert_eq!(prune_telemetry(&telemetry, "2026-06-01T00:00:00+00:00", 5_000).unwrap(), 3_000);
+        let free = pragma_i64(&telemetry, "freelist_count");
+        assert!(free > 1_000, "the delete leaves the pages on the free list: {free}");
+        let mut steps = 0;
+        loop {
+            let (freed, remaining) = telemetry_incremental_vacuum(&telemetry, 100).unwrap();
+            assert!(freed <= 100, "one step frees at most its page budget");
+            steps += 1;
+            if remaining == 0 {
+                break;
+            }
+            assert!(freed > 0);
+        }
+        assert!(steps > 1, "the free list is handed back in steps");
+        checkpoint_truncate(&telemetry).unwrap();
+        let pages = pragma_i64(&telemetry, "page_count");
+        let bytes = std::fs::metadata(&path).unwrap().len();
+        assert!(pages * 10 < full_pages, "{pages} pages left of {full_pages}");
+        assert!(bytes * 10 < full_bytes, "{bytes} bytes left of {full_bytes}");
+        let kept: i64 = telemetry.query_row("SELECT COUNT(*) FROM telemetry_spans", [], |row| row.get(0)).unwrap();
+        assert_eq!(kept, 10);
     }
 
     #[test]
