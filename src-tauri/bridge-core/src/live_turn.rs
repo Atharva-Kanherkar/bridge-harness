@@ -3878,7 +3878,7 @@ fn handle_agent_value_timed(
                     .unwrap_or(false)
         };
         if recorded {
-            core.events.publish(CoreEvent::StateChanged);
+            core.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Sessions));
         }
         return;
     }
