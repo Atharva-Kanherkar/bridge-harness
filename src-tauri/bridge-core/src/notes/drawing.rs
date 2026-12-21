@@ -48,6 +48,12 @@ pub struct Fence {
 /// rules: up to three spaces of indent, backticks or tildes, and a closing run
 /// of the same character at least as long. An unclosed fence runs to the end.
 pub fn find(markdown: &str) -> Vec<Fence> {
+    find_fences(markdown, FENCE)
+}
+
+/// Every fence whose info string's first word is `lang` (any case), in page
+/// order, by the same rules as [`find`].
+pub fn find_fences(markdown: &str, lang: &str) -> Vec<Fence> {
     let mut fences = Vec::new();
     let mut offset = 0;
     let mut open: Option<(char, usize, usize, bool)> = None; // marker, length, start, is drawing
@@ -67,8 +73,8 @@ pub fn find(markdown: &str) -> Vec<Fence> {
                     offset += line.len();
                     continue;
                 }
-                let lang = info.split_whitespace().next().unwrap_or("");
-                open = Some((marker, run, offset, lang.eq_ignore_ascii_case(FENCE)));
+                let word = info.split_whitespace().next().unwrap_or("");
+                open = Some((marker, run, offset, word.eq_ignore_ascii_case(lang)));
                 body_start = offset + line.len();
             }
             Some((m, length, start, drawing)) if indent <= 3 && marker == Some(m) && run >= length && trimmed[run..].trim().is_empty() => {

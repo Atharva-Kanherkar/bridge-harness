@@ -160,6 +160,17 @@ pub fn page_head(theme_rule: &str) -> String {
     )
 }
 
+/// The policy an HTML block in a note runs under (A15): inline code, the six
+/// library hosts and Google Fonts, no other network. The same text as
+/// `HTML_POLICY` in `shared/interactive/frame.ts`; a test holds them equal.
+pub const BLOCK_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ https://cdn.tailwindcss.com https://code.jquery.com https://unpkg.com https://cdn.plot.ly; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com; img-src data: blob:; media-src data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+/// A note's HTML block as the preview loads it: [`page_document`] under
+/// [`BLOCK_CSP`] instead of the chat's policy.
+pub fn block_document(html: &str, appearance: Appearance) -> String {
+    page_document(html, appearance).replacen(PAGE_CSP.trim(), BLOCK_CSP, 1)
+}
+
 /// The page as a browser loads it: a leading doctype, then the head, then the
 /// model's markup.
 pub fn page_document(html: &str, appearance: Appearance) -> String {

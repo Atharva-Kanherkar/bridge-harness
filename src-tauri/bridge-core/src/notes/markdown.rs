@@ -237,7 +237,7 @@ pub fn visible_text(body: &str) -> std::borrow::Cow<'_, str> {
 
 /// The words an HTML document shows: no head, style, script, template or
 /// comment, tags as spaces, the common entities decoded, whitespace folded.
-fn shown_text(html: &str) -> String {
+pub(crate) fn shown_text(html: &str) -> String {
     use std::sync::OnceLock;
     static HIDDEN: OnceLock<regex::Regex> = OnceLock::new();
     static TAG: OnceLock<regex::Regex> = OnceLock::new();

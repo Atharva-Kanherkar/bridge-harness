@@ -234,3 +234,16 @@ fn a_doctype_that_swallows_a_tag_still_ends_at_its_first_angle_bracket() {
     assert!(document.starts_with(&format!("<!DOCTYPE ha{{heiyle=\"minht:37s`</script>{head}")), "{document}");
     assert!(document.ends_with("<p>after</p>"));
 }
+
+#[test]
+fn the_block_policy_is_the_frame_policy_and_replaces_the_chat_policy() {
+    // `HTML_POLICY` is string literals joined with `+`.
+    let frame = include_str!("../../../../shared/interactive/frame.ts");
+    let start = frame.find("export const HTML_POLICY =").expect("HTML_POLICY in frame.ts");
+    let end = start + frame[start..].find("\";\n").expect("the policy's end") + 2;
+    let policy: String = frame[start..end].split('"').skip(1).step_by(2).collect();
+    assert_eq!(policy, BLOCK_CSP);
+    let document = block_document("<p>hi</p>", Appearance::Dark);
+    assert!(document.contains(BLOCK_CSP) && !document.contains(PAGE_CSP.trim()), "{document}");
+    assert!(document.ends_with("<p>hi</p>"));
+}

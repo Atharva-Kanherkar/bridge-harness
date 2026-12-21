@@ -29,6 +29,9 @@ pub const BROWSER_ENV: &str = "BRIDGE_HTML_PREVIEW_BROWSER";
 pub const MAX_CAPTURE_HEIGHT: u32 = 4000;
 pub const MAX_CONSOLE_MESSAGES: usize = 20;
 pub const MAX_CONSOLE_CHARS: usize = 500;
+/// The reason a capture gives when the page did not finish in time: a script
+/// that never yields, for example. `notes_html` refuses such a block.
+pub const TOO_LONG: &str = "the browser took too long";
 
 /// The page's own height, measured the way the frame's bootstrap measures it.
 pub const HEIGHT_EXPRESSION: &str = "(() => { const root = document.documentElement; return Math.ceil(root.scrollHeight > root.clientHeight ? root.scrollHeight : root.getBoundingClientRect().height); })()";
@@ -194,7 +197,7 @@ mod mac {
         fn left(&self) -> Result<Duration, String> {
             let left = self.0.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                Err("the browser took too long".to_owned())
+                Err(super::TOO_LONG.to_owned())
             } else {
                 Ok(left)
             }
