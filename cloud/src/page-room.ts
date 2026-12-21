@@ -876,7 +876,7 @@ export class PageRoom extends DurableObject<Env> {
           if (match[1]) found.add(match[1]);
         }
       }
-      return [...found].sort();
+      return [...found].toSorted();
     } finally {
       doc.destroy();
     }

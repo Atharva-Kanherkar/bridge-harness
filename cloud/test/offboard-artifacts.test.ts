@@ -34,11 +34,11 @@ const send = <T = Record<string, unknown>>(who: SignedIn, path: string, method: 
   callJson<T>(path, { method, token: who.token, device: who.device, body });
 
 async function workosId(org: Org): Promise<string> {
-  const row = await env.DB.prepare("SELECT workos_organization_id FROM organizations WHERE id = ?1")
+  const found = await env.DB.prepare("SELECT workos_organization_id FROM organizations WHERE id = ?1")
     .bind(org.id)
     .first<{ workos_organization_id: string }>();
-  if (!row?.workos_organization_id) throw new Error("no workos organization");
-  return row.workos_organization_id;
+  if (!found?.workos_organization_id) throw new Error("no workos organization");
+  return found.workos_organization_id;
 }
 
 /** Someone the organization manages, their own space inside it, in team A. */
