@@ -64,6 +64,15 @@ pub fn record(db: &Connection, session_id: &str, ids: &[String]) -> Result<(), B
     Ok(())
 }
 
+/// Owe `ids` to this chat again: the turn that carried them never reached
+/// the model.
+pub fn unrecord(db: &Connection, session_id: &str, ids: &[String]) -> Result<(), BridgeError> {
+    for id in ids {
+        db.execute("DELETE FROM team_rule_reminders WHERE session_id = ?1 AND record_id = ?2", params![session_id, id])?;
+    }
+    Ok(())
+}
+
 /// What one turn needs to know about the chat's team rules, read under the
 /// database lock; the git read that follows runs without it.
 #[derive(Debug, Default)]

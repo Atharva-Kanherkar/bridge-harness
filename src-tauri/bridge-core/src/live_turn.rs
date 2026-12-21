@@ -4214,6 +4214,9 @@ fn handle_agent_value_timed(
                     // a real failure in the new turn is never mistaken for
                     // fallout from a stop the user already got.
                     state.user_stop_requested.lock().unwrap().remove(session_id);
+                    // The provider took the input: its team rule reminder
+                    // stays recorded.
+                    state.unaccepted_rule_reminders.lock().unwrap().remove(session_id);
                     // Not the steer flag: this may be the acknowledgement of
                     // the very turn a steer just interrupted. That turn's end
                     // retires it below.
@@ -4519,6 +4522,9 @@ fn handle_agent_value_timed(
                     }
                 }
                 "error" => {
+                    if crate::agent::is_codex_input_rejection(event) {
+                        unsend_rule_reminder(&state, &db, session_id);
+                    }
                     let status = event.status.as_deref().unwrap_or("failed");
                     if status == "failed" {
                         turn_completed = true;
@@ -13494,6 +13500,18 @@ fn record_rule_reminder(state: &BridgeCore, session_id: &str, owed: Option<&crat
     let db = state.db.lock().unwrap();
     if let Err(error) = crate::taste::rule_reminders::record(&db, session_id, &owed.ids) {
         eprintln!("[bridge] team rule reminder for {session_id} not recorded: {error}");
+        return;
+    }
+    // Recorded now, so the next turn does not say it again, and undone if
+    // the provider refuses this one ([`unsend_rule_reminder`]).
+    state.unaccepted_rule_reminders.lock().unwrap().entry(session_id.to_owned()).or_default().extend(owed.ids.iter().cloned());
+}
+
+/// The provider refused the input a reminder rode on: owe it again.
+fn unsend_rule_reminder(state: &BridgeCore, db: &rusqlite::Connection, session_id: &str) {
+    let Some(ids) = state.unaccepted_rule_reminders.lock().unwrap().remove(session_id) else { return };
+    if let Err(error) = crate::taste::rule_reminders::unrecord(db, session_id, &ids) {
+        eprintln!("[bridge] team rule reminder for {session_id} not owed again: {error}");
     }
 }
 
@@ -17714,6 +17732,48 @@ mod submit_input_tests {
         assert_eq!(reminders(2), 0, "once per chat");
         let recorded = crate::taste::rule_reminders::reminded(&core.db.lock().unwrap(), "chat").unwrap();
         assert_eq!(recorded.into_iter().collect::<Vec<_>>(), ["pbk_tsx_rule"]);
+    }
+
+    /// Codex can refuse a `turn/start` after Bridge wrote it. The reminder that
+    /// send carried is owed again, and only a turn Codex started keeps it.
+    #[test]
+    fn a_team_rule_reminder_codex_refuses_after_the_write_is_owed_again() {
+        use crate::codex_adapter::TURN_START_REQUEST_ID_BASE;
+        use crate::taste::chat_rules::REMINDER_HEADING;
+        use crate::taste::rule_reminders::tests::{in_a_team, repository, team_rule, turn};
+        let (_dir, core, _guard) = core_with_chat("ready");
+        let repo = repository();
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("UPDATE sessions SET cwd=?1, harness='codex' WHERE id='chat'", params![repo.path().to_string_lossy()]).unwrap();
+            in_a_team(&db);
+            team_rule(&db, "own_team", "pbk_tsx_rule", "Components export one default", false, &["src/**/*.tsx"], 1);
+        }
+        let handles = attach_handles(&core, false);
+        let ready = || {
+            core.db.lock().unwrap().execute("UPDATE sessions SET status='ready' WHERE id='chat'", []).unwrap();
+        };
+        let current_turn = Arc::new(Mutex::new(None));
+        let reminded = || crate::taste::rule_reminders::reminded(&core.db.lock().unwrap(), "chat").unwrap();
+        turn(repo.path(), "chat", &["src/app/page.tsx"]);
+
+        send_turn(&core, "chat".into(), "first".into()).unwrap();
+        assert!(reminded().contains("pbk_tsx_rule"), "recorded at the write, so a quick next turn does not repeat it");
+        handle_agent_value(&core, "chat", &current_turn, &serde_json::json!({"id": TURN_START_REQUEST_ID_BASE, "error": {"code": -32600, "message": "turn/start refused"}}));
+        assert!(reminded().is_empty(), "Codex refused the turn: owed again");
+
+        ready();
+        send_turn(&core, "chat".into(), "retry".into()).unwrap();
+        handle_agent_value(&core, "chat", &current_turn, &serde_json::json!({"method": "turn/started", "params": {"turn": {"id": "t1"}}}));
+        assert!(core.unaccepted_rule_reminders.lock().unwrap().is_empty(), "a started turn keeps it");
+        handle_agent_value(&core, "chat", &current_turn, &serde_json::json!({"id": TURN_START_REQUEST_ID_BASE + 7, "error": {"code": -32600, "message": "a later refusal"}}));
+        assert!(reminded().contains("pbk_tsx_rule"), "a later refusal does not undo a delivered reminder");
+
+        ready();
+        send_turn(&core, "chat".into(), "third".into()).unwrap();
+        let contexts = handles.contexts.lock().unwrap().clone();
+        let reminders = |turn: usize| contexts[turn].iter().map(|text| text.matches(REMINDER_HEADING).count()).sum::<usize>();
+        assert_eq!((reminders(0), reminders(1), reminders(2)), (1, 1, 0), "{contexts:?}");
     }
 
     // -- stop / interrupt ----------------------------------------------------
