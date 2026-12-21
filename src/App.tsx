@@ -162,6 +162,7 @@ import { MemoryUsedChip } from "./components/MemoryUsedChip";
 import { ModelSetupWizard } from "./components/ModelSetupWizard";
 import { ProviderSignInDialog } from "./components/ProviderSignInDialog";
 import { ChatUsageDot } from "./components/UsageDot";
+import { LimitsPrompt } from "./components/LimitsPrompt";
 import { ContextRing } from "./components/ContextRing";
 import { ContextLensDialog } from "./components/ContextLensDialog";
 import { DevCaptureOverlay } from "./components/DevCaptureOverlay";
@@ -5629,6 +5630,9 @@ function AppContent() {
       />
     )}
     </NoticeTray>
+
+    {/* Once per agent: Cursor and Antigravity limits are off by default. */}
+    <LimitsPrompt harness={session?.harness} />
 
     <ProviderSignInDialog
       provider={loginTarget?.provider ?? null}

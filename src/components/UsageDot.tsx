@@ -212,7 +212,7 @@ const LIMITS_SWITCH = {
 } as const satisfies Record<UsageProvider, keyof MenuBarSettings>;
 
 /** What turning a provider's limits on starts, said before the person does. */
-const LIMITS_SOURCE: Record<UsageProvider, string> = {
+export const LIMITS_SOURCE: Record<UsageProvider, string> = {
   codex: "Turn them on to read them through Codex.",
   claude: "Turn them on to read them through Claude Code.",
   cursor: "Turn them on to read them with your Cursor desktop sign-in.",

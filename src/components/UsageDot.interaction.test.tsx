@@ -196,6 +196,20 @@ describe("ChatUsageDot", () => {
     expect(claude().textContent).toContain("No quota reported yet");
   });
 
+  it("offers Turn on in an Antigravity row whose limits are off", async () => {
+    const rows = overviews(63);
+    rows.providers.push({ schemaVersion: 1, generatedAt: rows.generatedAt, provider: "antigravity", observedAt: null, coverage: "test", today: empty, month: empty, windows: [], error: null });
+    vi.mocked(bridgeApi.getProviderUsageOverviews).mockResolvedValue(rows);
+    const save = vi.spyOn(bridgeApi, "saveMenuBarSettings").mockImplementation(async value => value);
+    await mount();
+    await act(async () => { trigger().click(); });
+    const row = panel().querySelector<HTMLElement>('section[aria-label="Antigravity usage"]')!;
+    expect(row.textContent).toContain("at most every 15 minutes");
+    await act(async () => { [...row.querySelectorAll("button")].find(button => button.textContent === "Turn on")!.click(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ antigravityEnabled: true }));
+  });
+
   it("never claims limits are off when the settings cannot be read", async () => {
     const withClaude = overviews(63);
     withClaude.providers.push({ schemaVersion: 1, generatedAt: withClaude.generatedAt, provider: "claude", observedAt: null, coverage: "test", today: empty, month: empty, windows: [], error: null });
