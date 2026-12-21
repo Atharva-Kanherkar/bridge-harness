@@ -42,7 +42,8 @@ The list returns metadata only: `id, name, slug, description, harnesses, author_
 ## Kept apart from sync
 
 - The generic `records:push` refuses any change to `skill` with `reserved_collection`, before the policy check. Other changes in the same push still apply.
-- The generic pull (`GET .../records`) never returns a `skill` record, live or removed. The cursor still moves past them, so `next_after` and `has_more` stay right.
+- The generic pull (`GET .../records`) never returns a `skill` record, live or removed. Skills neither fill a page nor count toward its 4 MB, `next_after` is the last returned record's `seq`, and `has_more` is never true on an empty page (the Mac stops on one).
+- For every other record, a pull answers exactly what a store that never held a skill answers: the same records, once each, in `seq` order, at their latest rev, with pages cut by the same count and byte rules. A Mac that syncs while skills are written, and a new Mac starting from nothing, end up holding the same records.
 - `records:share` and record lock/unlock refuse `skill` (`400 reserved_collection`).
 
 ## Policy and audit
@@ -79,5 +80,7 @@ Worker (`cloud/test/skills.test.ts`):
 - The generic push refuses `skill` and still applies the rest. The pull leaves out live and removed skills and still pages right. Share and lock refuse `skill`.
 
 Owner store (`cloud/test/owner-store.test.ts`): the pull leaves out excluded collections and the cursor moves past them; summaries read fields without loading payloads.
+
+Owner store under random histories (`cloud/test/owner-store-pull-fuzz.test.ts`): five seeded histories of creates, updates, deletes and re-creates across four collections, with skills mixed in from 10% to 80% of writes and payloads near their limits so pages are cut by bytes. Every page a simulated Mac pulls, at random page sizes from 1 to 500, is checked against a model of the store; a twin store gets the same history without the skills, and both Macs must end up holding the same records.
 
 Console (`cloud/admin`): the Skills screen's list, empty state, error state and remove; the Policy screen showing Shared skills; the audit labels.
