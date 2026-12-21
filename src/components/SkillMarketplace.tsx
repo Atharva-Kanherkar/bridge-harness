@@ -71,6 +71,7 @@ export function SkillMarketplace({ query }: { query: string }) {
   const [sharedFailure, setSharedFailure] = useState<{ ownerId: string; message: string }>();
   const [publishing, setPublishing] = useState<{ skill: PersonalSkill; ownerId: string }>();
   const [removing, setRemoving] = useState<SharedSkill>();
+  const sharedTicket = useRef(0);
   const refresh = useCallback(async () => { try { setCatalog(await bridgeApi.skillCatalog()); setFailure(undefined); } catch (error) { setFailure(friendlyError(error, "Couldn't load the skills.")); } }, []);
   // oxlint-disable-next-line react/set-state-in-effect -- refresh sets state only from its answer, after an await
   useEffect(() => { void refresh(); }, [refresh]);
@@ -87,7 +88,11 @@ export function SkillMarketplace({ query }: { query: string }) {
       }
     };
     void load();
-    const stop = bridgeApi.onAccountChanged(() => { setOwners([]); void load(); });
+    const stop = bridgeApi.onAccountChanged(() => {
+      sharedTicket.current += 1;
+      setOwners([]); setShared(undefined); setSharedFailure(undefined);
+      void load();
+    });
     return () => { ticket += 1; void stop.then(unlisten => unlisten()).catch(() => undefined); };
   }, []);
   const teams = useMemo(() => owners.filter(owner => owner.kind === "team"), [owners]);
@@ -95,17 +100,17 @@ export function SkillMarketplace({ query }: { query: string }) {
   const pool = scope === "team" ? teams : scope === "org" ? orgs : [];
   const owner = scope === "team" || scope === "org" ? pool.find(item => item.id === chosen[scope]) ?? pool[0] : undefined;
   const ownerId = owner?.id;
-  // Only the latest owner's answer lands: switching teams quickly never lets
-  // a slower answer for the team left behind replace the one shown.
-  const latestOwner = useRef<string>();
+  // Only the newest list request lands. A remove or an account change also
+  // takes a ticket, so an older answer (another team's, or this team's from
+  // before) never replaces what is shown.
   const loadShared = useCallback(async (id: string) => {
-    latestOwner.current = id;
+    const ticket = ++sharedTicket.current;
     try {
       const next = await bridgeApi.listSharedSkills(id);
-      if (latestOwner.current !== id) return;
+      if (ticket !== sharedTicket.current) return;
       setShared(next); setSharedFailure(undefined);
     } catch (error) {
-      if (latestOwner.current !== id) return;
+      if (ticket !== sharedTicket.current) return;
       setSharedFailure({ ownerId: id, message: friendlyError(error, "Couldn't load the shared skills.") });
     }
   }, []);
@@ -138,7 +143,13 @@ export function SkillMarketplace({ query }: { query: string }) {
   };
   const removeFromPage = async (skill: SharedSkill) => {
     setBusy(true);
-    try { setShared(await bridgeApi.removeSharedSkill(skill.ownerId, skill.recordId)); setNotice(`Removed ${skill.name} from ${owners.find(item => item.id === skill.ownerId)?.name ?? "the page"}. Teammates who installed it keep their copy.`); setRemoving(undefined); }
+    const ticket = ++sharedTicket.current;
+    try {
+      const left = await bridgeApi.removeSharedSkill(skill.ownerId, skill.recordId);
+      if (ticket === sharedTicket.current) setShared(left);
+      setNotice(`Removed ${skill.name} from ${owners.find(item => item.id === skill.ownerId)?.name ?? "the page"}. Teammates who installed it keep their copy.`);
+      setRemoving(undefined);
+    }
     catch (error) { setFailure(friendlyError(error, "Couldn't remove that skill.")); setRemoving(undefined); }
     finally { setBusy(false); }
   };
@@ -189,7 +200,7 @@ export function SkillMarketplace({ query }: { query: string }) {
       {sharedLoaded && shared?.disabled && shared.skills.length > 0 && <Alert variant="warning" className="mb-5"><Ban aria-hidden="true" /><AlertTitle>Shared skills are off</AlertTitle><AlertDescription>Members can't see or share these. As an admin you can still remove them, or turn shared skills on in the console's Policy page.</AlertDescription></Alert>}
       {sharedLoaded && (!shared?.disabled || shared.skills.length > 0) && (sharedRows.length === 0
         ? <PaneState icon={Users} title={needle || provider !== "all" ? "No matching shared skills" : "Nothing shared here yet"}>{needle || provider !== "all" ? "Try another search or provider." : `Share one of your Personal skills with ${owner.name} from the Personal list.`}</PaneState>
-        : sharedRows.map(skill => <SharedRow key={skill.id} skill={skill} busy={busy} open={expanded === skill.id} canRemove={canRemoveFromPage(skill)} ownerName={owner.name}
+        : sharedRows.map(skill => <SharedRow key={skill.id} skill={skill} busy={busy} sharingOff={!!shared?.disabled} open={expanded === skill.id} canRemove={canRemoveFromPage(skill)} ownerName={owner.name}
           onToggle={() => setExpanded(expanded === skill.id ? undefined : skill.id)} onRequest={(action, targets) => void request(skill.id, action, targets)} onRemove={() => setRemoving(skill)} />))}
     </>}
     <Dialog open={!!preview} onOpenChange={open => { if (!open && !busy) setPreview(undefined); }}>{preview && <DialogContent showCloseButton={!busy}>
@@ -280,9 +291,11 @@ function PublishDialog({ skill, ownerId, owners, onClose, onShared }: {
 
 /** One skill a team or organization shares. Its row opens what can be done
  *  with it on this Mac. */
-function SharedRow({ skill, busy, open, canRemove, ownerName, onToggle, onRequest, onRemove }: {
+function SharedRow({ skill, busy, sharingOff, open, canRemove, ownerName, onToggle, onRequest, onRemove }: {
   skill: SharedSkill;
   busy: boolean;
+  /** The organization turned shared skills off: an admin may remove, never install or update. */
+  sharingOff: boolean;
   open: boolean;
   canRemove: boolean;
   ownerName: string;
@@ -291,8 +304,9 @@ function SharedRow({ skill, busy, open, canRemove, ownerName, onToggle, onReques
   onRemove: () => void;
 }) {
   const installed = skill.installs.filter(state => state.installed);
-  const installable = skill.installs.filter(state => !state.installed && !state.blocked).map(state => state.provider);
-  const updates = installed.filter(state => state.updateAvailable);
+  // A harness the author dropped is listed only to remove Bridge's copy.
+  const installable = sharingOff ? [] : skill.installs.filter(state => !state.installed && !state.blocked && skill.harnesses.includes(state.provider)).map(state => state.provider);
+  const updates = sharingOff ? [] : installed.filter(state => state.updateAvailable);
   return <article className="border-b border-foreground/8">
     <ListRow rule="none" className="min-h-[72px]" title={skill.name} onOpen={onToggle} expanded={open} chevron={false}
       lead={<span className="grid size-9 place-items-center rounded-tile border border-border bg-accent font-display text-meta font-semibold text-foreground" aria-hidden="true">{skill.name.slice(0, 2).toUpperCase()}</span>}

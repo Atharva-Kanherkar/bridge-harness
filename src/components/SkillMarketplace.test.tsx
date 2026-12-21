@@ -225,6 +225,40 @@ describe("SkillMarketplace shared skills under review", () => {
     expect(text()).toContain("As an admin you can still remove them");
     await click(/^Release notes/);
     expect(button("Remove from Engineering")).toBeDefined();
+    expect(button(/^Install for/), "sharing off installs nothing").toBeUndefined();
+    expect(button(/^Update /)).toBeUndefined();
+  });
+
+  it("never offers an install for a harness the author dropped", async () => {
+    signedIn();
+    const listed = mockListSharedSkills("own_team_eng");
+    const release = listed.skills.find(skill => skill.name === "Release notes")!;
+    release.harnesses = ["claude"];
+    release.installs = [...release.installs.filter(state => state.provider === "claude"), { provider: "codex", installed: false, installedVersion: null, updateAvailable: false, rollbackAvailable: false, blocked: null }];
+    vi.spyOn(bridgeApi, "listSharedSkills").mockResolvedValue(listed);
+    await mount();
+    await scope("Team");
+    await click(/^Release notes/);
+    expect(button("Install for Codex")).toBeUndefined();
+    expect(button("Install for Claude")).toBeDefined();
+    expect(button("Install for all")).toBeUndefined();
+  });
+
+  it("never lets an older answer for the same team replace a newer one", async () => {
+    signedIn();
+    let first: ((list: SharedSkillList) => void) | undefined;
+    vi.spyOn(bridgeApi, "listSharedSkills")
+      .mockImplementationOnce(() => new Promise(resolve => { first = resolve; }))
+      .mockImplementation(async ownerId => mockListSharedSkills(ownerId));
+    await mount();
+    await scope("Team");
+    await scope("Personal");
+    await scope("Team");
+    expect(text()).toContain("Release notes");
+    await act(async () => { first!({ ownerId: "own_team_eng", disabled: false, skills: [] }); });
+    await act(flush);
+    expect(text()).toContain("Release notes");
+    expect(text()).not.toContain("Nothing shared here yet");
   });
 
   it("lets an organization's admin remove a teammate's skill from a team page", async () => {
