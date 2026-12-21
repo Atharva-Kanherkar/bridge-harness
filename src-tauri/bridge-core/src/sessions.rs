@@ -3655,8 +3655,8 @@ mod tests {
     fn history_digest_ignores_sibling_workspace_activity_while_full_digest_moves() {
         let (_scratch, core) = fixture();
         seed_workspace(&core, false);
-        core.create_workspace_session("w", &Harness::Codex, Some("stub-standard"), Some("Open"))
-            .unwrap();
+        let plan = core.plan_workspace_session("w", false).unwrap();
+        core.persist_workspace_session(plan, None).unwrap();
         let session_id = only_session_id(&core);
         core.db
             .lock()

@@ -149,8 +149,8 @@ export function startSerialPoll(
   const options: SerialPollOptions = typeof optionsOrSchedule === "function"
     ? { schedule: optionsOrSchedule, cancel: cancelArg }
     : (optionsOrSchedule ?? {});
-  const schedule = options.schedule ?? setTimeout;
-  const cancel = options.cancel ?? clearTimeout;
+  const schedule = options.schedule ?? ((callback: () => void, delay: number): TimerHandle => setTimeout(callback, delay));
+  const cancel = options.cancel ?? ((handle: TimerHandle) => { clearTimeout(handle); });
   const doc = options.doc === undefined ? (typeof document === "undefined" ? null : document) : options.doc;
   const win = options.win === undefined ? (typeof window === "undefined" ? null : window) : options.win;
   const hiddenIntervalMs = options.hiddenIntervalMs;
