@@ -66,8 +66,8 @@ const PROFILES: Profile[] = [
   { name: "small records, many skills", seed: 1483, batches: 160, skills: 0.4, big: 0.05, ids: 10 },
   { name: "small records, few skills", seed: 2026, batches: 160, skills: 0.1, big: 0.05, ids: 10 },
   { name: "mostly skills", seed: 77, batches: 140, skills: 0.8, big: 0.1, ids: 6 },
-  { name: "pages cut by the 4 MB limit", seed: 4096, batches: 220, skills: 0.3, big: 0.9, ids: 24 },
-  { name: "pages cut by the 4 MB limit, among large skills", seed: 512, batches: 200, skills: 0.5, big: 0.9, ids: 24 },
+  { name: "pages cut by the 4 MB limit", seed: 4096, batches: 340, skills: 0.3, big: 0.9, ids: 40 },
+  { name: "pages cut by the 4 MB limit, among large skills", seed: 512, batches: 420, skills: 0.5, big: 0.9, ids: 40 },
 ];
 
 const key = (collection: string, id: string) => `${collection}/${id}`;
