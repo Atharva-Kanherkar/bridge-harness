@@ -119,7 +119,8 @@ async function toBottom() {
   const t0 = performance.now();
   let watching = true;
   const tick = () => {
-    trace.push([Math.round(performance.now() - t0), Math.round(el.scrollTop), gap()]);
+    const lead = el.firstElementChild?.firstElementChild;
+    trace.push([Math.round(performance.now() - t0), Math.round(el.scrollTop), gap(), Math.round(el.scrollHeight), lead?.hasAttribute("data-transcript-spacer") ? Math.round(lead.getBoundingClientRect().height) : -1]);
     if (watching) requestAnimationFrame(tick);
   };
   // Every script write to the scroller on the way, with where it came from:
@@ -157,7 +158,7 @@ async function toBottom() {
     delete el.scrollTop;
   }
   // Every point where the offset changed, so the trace stays short.
-  const moves = trace.filter((point, index) => index === 0 || point[1] !== trace[index - 1][1]).slice(0, 24);
+  const moves = trace.filter((point, index) => index === 0 || point[1] !== trace[index - 1][1] || point[3] !== trace[index - 1][3] || point[4] !== trace[index - 1][4]).slice(0, 40);
   return { gapPx: gap(), moves, writes: writes.slice(0, 16) };
 }
 
@@ -485,7 +486,7 @@ async function checkBrowser(kind, playwright) {
         const box = el.getBoundingClientRect();
         for (const row of el.querySelectorAll("[data-row-key]")) {
           const rect = row.getBoundingClientRect();
-          if (rect.top < box.top || rect.bottom > box.bottom) continue;
+          if (rect.bottom < box.top || rect.top > box.bottom) continue;
           const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
           let node;
           while ((node = walker.nextNode())) {
@@ -493,6 +494,8 @@ async function checkBrowser(kind, playwright) {
             const range = document.createRange();
             range.setStart(node, 0);
             range.setEnd(node, 24);
+            const at = range.getBoundingClientRect();
+            if (!at.height || at.top < box.top || at.bottom > box.bottom) continue;
             const selection = window.getSelection();
             selection.removeAllRanges();
             selection.addRange(range);
