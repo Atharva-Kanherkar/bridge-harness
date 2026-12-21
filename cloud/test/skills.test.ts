@@ -340,6 +340,9 @@ describe("the policy switch and the audit", () => {
       expect(JSON.stringify(row.detail)).not.toContain("merged PRs");
     }
     expect(rows[1]?.detail).toMatchObject({ skill_id: made.id, version: 2, file_count: 2 });
+    // The same size the list and the console show: the files' text, not the stored JSON.
+    const text = skill().files.reduce((total, file) => total + new TextEncoder().encode(file.text).byteLength, 0);
+    expect(rows.map((row) => row.detail.bytes)).toEqual([text, text, text]);
     const pushes = await env.DB.prepare("SELECT count(*) AS n FROM audit_events WHERE target_id = ?1 AND action = 'records.push'")
       .bind(org.teamA)
       .first<{ n: number }>();

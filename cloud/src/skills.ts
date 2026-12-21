@@ -197,7 +197,6 @@ interface Loaded {
   payload: SkillPayload;
   rev: number;
   updated_at: string;
-  bytes: number;
 }
 
 async function load(env: Env, ownerId: string, id: string): Promise<Loaded> {
@@ -207,7 +206,6 @@ async function load(env: Env, ownerId: string, id: string): Promise<Loaded> {
     payload: JSON.parse(record.payload_json) as SkillPayload,
     rev: record.rev,
     updated_at: record.updated_at,
-    bytes: new TextEncoder().encode(record.payload_json).byteLength,
   };
 }
 
@@ -233,12 +231,13 @@ function metaOf(ownerId: string, id: string, payload: SkillPayload, rev: number,
   };
 }
 
-const auditDetail = (id: string, payload: SkillPayload, bytes: number) => ({
+/** An audit row's detail: the same `bytes` the list and the console show, never file text. */
+const auditDetail = (id: string, payload: SkillPayload) => ({
   skill_id: id,
   slug: payload.slug,
   version: payload.version,
   file_count: payload.files.length,
-  bytes,
+  bytes: textBytes(payload),
 });
 
 /** Write one skill change and turn the store's answer into an HTTP one. */
@@ -289,10 +288,9 @@ async function write(
 const tooLarge = () =>
   new HttpError(413, "payload_too_large", `A skill's files come to at most ${LIMITS.maxSkillPayloadBytes / 1024} KB.`);
 
-function sized(payload: SkillPayload): number {
-  const bytes = payloadBytes(payload);
-  if (bytes > LIMITS.maxSkillPayloadBytes) throw tooLarge();
-  return bytes;
+/** The 512 KB limit applies to the payload as stored. */
+function checkSize(payload: SkillPayload): void {
+  if (payloadBytes(payload) > LIMITS.maxSkillPayloadBytes) throw tooLarge();
 }
 
 /** POST /v1/owners/:owner_id/skills: any member publishes. */
@@ -303,9 +301,9 @@ export async function publishSkillHandler(ctx: Context): Promise<Response> {
   const input = parseSkillInput(await readJson(ctx.request), false);
   const { base_rev: _unused, ...fields } = input;
   const payload: SkillPayload = { ...fields, author_person_id: ctx.caller.personId, version: 1 };
-  const bytes = sized(payload);
+  checkSize(payload);
   const id = `skl_${crypto.randomUUID().replace(/-/g, "")}`;
-  const applied = await write(ctx, access, id, payload, 0, "skill.publish", auditDetail(id, payload, bytes));
+  const applied = await write(ctx, access, id, payload, 0, "skill.publish", auditDetail(id, payload));
   const author = (await names(ctx.env.DB, [ctx.caller.personId])).get(ctx.caller.personId) ?? null;
   return json(201, { skill: metaOf(access.owner.id, id, payload, applied.rev, iso(ctx.now), author) });
 }
@@ -392,8 +390,8 @@ export async function updateSkillHandler(ctx: Context): Promise<Response> {
     author_person_id: current.payload.author_person_id,
     version: current.payload.version + 1,
   };
-  const bytes = sized(payload);
-  const applied = await write(ctx, access, id, payload, baseRev ?? 0, "skill.update", auditDetail(id, payload, bytes));
+  checkSize(payload);
+  const applied = await write(ctx, access, id, payload, baseRev ?? 0, "skill.update", auditDetail(id, payload));
   const author = (await names(ctx.env.DB, [payload.author_person_id])).get(payload.author_person_id) ?? null;
   return json(200, { skill: metaOf(access.owner.id, id, payload, applied.rev, iso(ctx.now), author) });
 }
@@ -405,6 +403,6 @@ export async function removeSkillHandler(ctx: Context): Promise<Response> {
   const id = skillIdOf(ctx);
   const current = await load(ctx.env, access.owner.id, id);
   mayChange(ctx, access, current.payload);
-  await write(ctx, access, id, null, current.rev, "skill.remove", auditDetail(id, current.payload, current.bytes));
+  await write(ctx, access, id, null, current.rev, "skill.remove", auditDetail(id, current.payload));
   return json(200, { removed: true, id });
 }
