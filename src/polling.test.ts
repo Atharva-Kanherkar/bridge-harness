@@ -127,6 +127,58 @@ describe("createCoalescedRefresh", () => {
     await expect(refresh()).resolves.toBeUndefined();
     expect(task).toHaveBeenCalledTimes(3);
   });
+
+  it("carries a with-config request through a burst of sessions-only hints", async () => {
+    const finish: Array<() => void> = [];
+    const seen: boolean[] = [];
+    const task = vi.fn((withConfig: boolean) => {
+      seen.push(withConfig);
+      return new Promise<void>(resolve => finish.push(resolve));
+    });
+    const refresh = createCoalescedRefresh<boolean>(task, {
+      merge: (pending, incoming) => Boolean(pending || incoming),
+    });
+
+    const first = refresh(false);
+    await Promise.resolve();
+    expect(seen).toEqual([false]);
+
+    // A config save lands mid-flight, followed by several sessions-only hints.
+    const burst = [refresh(false), refresh(true), refresh(false), refresh(false)];
+    finish.shift()!();
+    await Promise.resolve();
+    expect(seen).toEqual([false, true]);
+    finish.shift()!();
+    await Promise.all([first, ...burst]);
+
+    // The next sessions-only hint after the burst no longer carries config.
+    const after = refresh(false);
+    await Promise.resolve();
+    expect(seen).toEqual([false, true, false]);
+    finish.shift()!();
+    await after;
+  });
+
+  it("preserves a failed with-config request when a sessions-only hint triggers the follow-up", async () => {
+    let rejectFirst!: (error: Error) => void;
+    const seen: boolean[] = [];
+    const task = vi.fn()
+      .mockImplementationOnce((withConfig: boolean) => {
+        seen.push(withConfig);
+        return new Promise<void>((_, reject) => { rejectFirst = reject; });
+      })
+      .mockImplementationOnce(async (withConfig: boolean) => { seen.push(withConfig); });
+    const refresh = createCoalescedRefresh<boolean>(task, {
+      merge: (pending, incoming) => Boolean(pending || incoming),
+    });
+
+    const first = refresh(true);
+    await Promise.resolve();
+    const followUp = refresh(false);
+    rejectFirst(new Error("transient"));
+    await Promise.all([first, followUp]);
+    expect(seen).toEqual([true, true]);
+  });
 });
 
 describe("startSerialPoll", () => {

@@ -4119,7 +4119,7 @@ fn handle_agent_value_timed(
                             }
                             state.events.publish(CoreEvent::Agent(stored));
                         }
-                        if state_changed { state.events.publish(CoreEvent::StateChanged); }
+                        if state_changed { state.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Sessions)); }
                     }
                     Err(error) => { let _ = store::event(&db,"adapter","subagent.routing_failed",session_id,&error.to_string()); }
                 }
@@ -4294,7 +4294,7 @@ fn handle_agent_value_timed(
                     // Children the provider never closed would read as working
                     // agents forever once the turn that started them is over.
                     if crate::harness_subagents::idle_children(&db, session_id).unwrap_or(0) > 0 {
-                        state.events.publish(CoreEvent::StateChanged);
+                        state.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Sessions));
                     }
                     if let Some(workspace_id) = &workspace_id {
                         let _ = db.execute("UPDATE workspaces SET status=CASE WHEN EXISTS(SELECT 1 FROM sessions WHERE workspace_id=?1 AND status IN ('working','waiting')) THEN 'working' ELSE 'ready' END WHERE id=?1",params![workspace_id]);
@@ -4998,7 +4998,7 @@ fn handle_agent_value_timed(
                     if background_before.is_some_and(|before| {
                         crate::background_activity::open_count(&db, session_id).ok() != Some(before)
                     }) {
-                        state.events.publish(CoreEvent::StateChanged);
+                        state.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Sessions));
                     }
                 }
             }
@@ -5536,7 +5536,7 @@ fn handle_agent_value_timed(
         }
     }
     if bridge_state_changed {
-        core.events.publish(CoreEvent::StateChanged);
+        core.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Sessions));
     }
 }
 
@@ -18460,7 +18460,7 @@ mod submit_input_tests {
         let turn = Arc::new(Mutex::new(Some("turn-1".into())));
         let state_changes = |published: &mut crate::events::EventReceiver| {
             std::iter::from_fn(|| published.try_recv().ok())
-                .filter(|event| matches!(event, CoreEvent::StateChanged))
+                .filter(|event| matches!(event, CoreEvent::StateChanged | CoreEvent::StateChangedScoped(_)))
                 .count()
         };
         let reported = |core: &Arc<BridgeCore>| {

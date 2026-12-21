@@ -781,20 +781,29 @@ function AppContent() {
   const workError = workBoard === undefined ? workQueryError : undefined;
   const workRefreshError = workBoard === undefined ? undefined : workBriefingError ?? workQueryError;
 
-  const reload = useMemo(() => createCoalescedRefresh(async () => {
-    const [nextState, config] = await Promise.all([bridgeApi.state(), bridgeApi.configState()]);
+  const reloadCoalesced = useMemo(() => createCoalescedRefresh<boolean>(async (withConfig) => {
+    const [nextState, config] = await Promise.all([
+      bridgeApi.state(),
+      withConfig ? bridgeApi.configState() : Promise.resolve(undefined),
+    ]);
     setState(nextState);
     setStateLoaded(true);
-    // Re-read with the state it was published alongside: `save_permission_policy`
-    // publishes StateChanged precisely so the badge repaints, and another window
-    // flipping the switch has to reach this one too.
-    setPermissionPolicy(config.permissionPolicy);
-    setAgentShortcutTargets(config.agents);
-    const enabledHarnesses = new Set(config.harnesses.filter(harness => harness.enabled).map(harness => harness.id));
-    setConfiguredAgents(config.agents.filter(agent => enabledHarnesses.has(agent.harness)));
-    setProviderAccounts(accountChoices(config.harnesses));
-    setHarnessConfigs(config.harnesses);
-  }, { maxPauseMs: STATE_RELOAD_MAX_PAUSE_MS }), []);
+    if (config) {
+      // Re-read with the state it was published alongside: `save_permission_policy`
+      // publishes StateChanged precisely so the badge repaints, and another window
+      // flipping the switch has to reach this one too.
+      setPermissionPolicy(config.permissionPolicy);
+      setAgentShortcutTargets(config.agents);
+      const enabledHarnesses = new Set(config.harnesses.filter(harness => harness.enabled).map(harness => harness.id));
+      setConfiguredAgents(config.agents.filter(agent => enabledHarnesses.has(agent.harness)));
+      setProviderAccounts(accountChoices(config.harnesses));
+      setHarnessConfigs(config.harnesses);
+    }
+  }, {
+    maxPauseMs: STATE_RELOAD_MAX_PAUSE_MS,
+    merge: (pending, incoming) => Boolean(pending || incoming),
+  }), []);
+  const reload = useCallback((withConfig = true) => reloadCoalesced(withConfig), [reloadCoalesced]);
   // The first reload can fail because a browser tab's daemon was not up yet.
   // When it attaches, load again and drop an error that only said so.
   useEffect(() => bridgeApi.onBackendAttached(() => {
@@ -812,8 +821,8 @@ function AppContent() {
     let offProviderLogin: (() => void) | undefined;
     let active = true;
     const reloadHealth = invalidateHealth;
-    void bridgeApi.onStateChanged(() => {
-      void reload().catch(value => { if (active) setError(errorMessage(value)); });
+    void bridgeApi.onStateChanged(scope => {
+      void reload(scope !== "sessions").catch(value => { if (active) setError(errorMessage(value)); });
     }).then(fn => {
       if (!active) { fn(); return; }
       offState = fn;

@@ -388,7 +388,19 @@ const AGENT_EVENT_BATCH = "agent-event-batch";
 /** Adapt a contract `UnitResult` (null) to the `Promise<void>` the app uses. */
 const unit = (result: Promise<null>): Promise<void> => result.then(() => undefined);
 const now = new Date().toISOString();
-const stateListeners = new Set<() => void>();
+export type StateChangeScope = "sessions" | "config";
+
+/** Parse the optional scope carried by a `state-changed` notification. Anything
+ *  absent or unrecognized reads as unscoped (`undefined`), meaning refresh all. */
+export function parseStateChangeScope(payload: unknown): StateChangeScope | undefined {
+  if (payload && typeof payload === "object" && "scope" in payload) {
+    const scope = (payload as { scope?: unknown }).scope;
+    if (scope === "sessions" || scope === "config") return scope;
+  }
+  return undefined;
+}
+
+const stateListeners = new Set<(scope?: StateChangeScope) => void>();
 const memoryListeners = new Set<(payload: MemoryChangedPayload) => void>();
 // Mock app preferences: the core's record, held in memory for browser mode.
 let mockAppPreferences: AppPreferences = { revision: 0, values: {} };
@@ -5972,8 +5984,10 @@ export const bridgeApi = {
     initial = false;
     return off;
   },
-  onStateChanged: async (handler: () => void): Promise<UnlistenFn> => {
-    if (hasBackend()) return subscribe("state-changed", handler); stateListeners.add(handler); return () => stateListeners.delete(handler);
+  onStateChanged: async (handler: (scope?: StateChangeScope) => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe("state-changed", payload => handler(parseStateChangeScope(payload)));
+    stateListeners.add(handler);
+    return () => stateListeners.delete(handler);
   },
   onAdaptersChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("adapters-changed", handler);

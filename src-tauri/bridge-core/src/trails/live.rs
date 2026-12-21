@@ -29,7 +29,7 @@ pub enum Relevance {
 
 pub fn relevance(event: &CoreEvent) -> Relevance {
     match event {
-        CoreEvent::StateChanged => Relevance::Links,
+        CoreEvent::StateChanged | CoreEvent::StateChangedScoped(_) => Relevance::Links,
         // A person changed a trail (added an issue, created one from a chat):
         // its new members may need reading from GitHub and watching. The
         // loop's own announcements carry additions or no trail, so it never
