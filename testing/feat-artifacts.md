@@ -2765,6 +2765,36 @@ the page down, and the public link answering 404 afterwards.
   first and then 1,000 a second for 5 minutes. The cost report runs against
   real staging analytics. Both outputs are pasted into the PR.
 
+## A15: HTML blocks in notes (#1582)
+
+### A15 slice 1a plan (locked before code)
+
+Plan note: bridge://p/01a297c2-36dd-7851-937b-cf1d2948c35d.
+
+- Publishing keeps every byte of code (fences, indented blocks, inline
+  spans, so HTML blocks) except bare `bridge://p/` addresses. A link pattern
+  is replaced only where its match starts outside code.
+- The editor writes a code fence longer than the longest backtick run in
+  its body.
+- Previews, search rows and the structure and tasks prompts read an `html`
+  fence as the words it shows.
+
+### A15 slice 1a test plan (locked before code)
+
+- `notes/publish/tests.rs`: `[[...]]`, `<page>`, `<chat>` and Markdown links
+  inside a fence, an HTML block, an indented block and inline code are
+  kept; the same text in prose is still scrubbed; a bare `bridge://p/`
+  address goes everywhere; a chat embed holding a fence is still reduced
+  to its text.
+- `codec.test.ts`: an HTML block holding triple backticks, blank lines and
+  `<details>` splits as one block, writes back unchanged, and survives an
+  edit elsewhere; a plain block still writes three backticks.
+- `notes/markdown.rs`: `visible_text` drops head, style and script, keeps
+  other fences and fences nested in them, and borrows a page with no HTML
+  block.
+- `notes/service.rs`: a page that opens with an HTML block previews as its
+  words, is found by them, and is not found by its CSS or script.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a
