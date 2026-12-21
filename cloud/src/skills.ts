@@ -121,6 +121,9 @@ export function parseSkillInput(body: unknown, update: boolean): SkillInput & { 
     throw badRequest(`body.files: 1 to ${SKILL_LIMITS.maxFiles} files`);
   }
   const seen = new Set<string>();
+  // Every folder a file sits in, so no file can also be a folder: a Mac
+  // cannot write both `scripts` and `scripts/collect.sh`.
+  const folders = new Set<string>();
   const parsed = files.map((file, index) => {
     const where = `body.files[${index}]`;
     const entry = strictObject(file, ["path", "text"], where);
@@ -130,6 +133,13 @@ export function parseSkillInput(body: unknown, update: boolean): SkillInput & { 
     // macOS folders ignore case: README.md and readme.md would be one file.
     const key = path.toLowerCase();
     if (seen.has(key)) throw badRequest(`${where}.path: another file has this path, ignoring case`);
+    if (folders.has(key)) throw badRequest(`${where}.path: another file is inside a folder with this path, ignoring case`);
+    const parts = key.split("/");
+    for (let depth = 1; depth < parts.length; depth += 1) {
+      const folder = parts.slice(0, depth).join("/");
+      if (seen.has(folder)) throw badRequest(`${where}.path: ${folder} is a file, so it cannot be a folder too, ignoring case`);
+      folders.add(folder);
+    }
     seen.add(key);
     return { path, text: entry.text };
   });
