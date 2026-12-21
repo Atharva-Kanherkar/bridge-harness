@@ -1,0 +1,127 @@
+name: Typing bench
+
+# Keystroke latency in the chat composer while agents stream, the merge base
+# and this branch in the same job, in headless Chrome against the browser mock.
+# scripts/bench-composer-typing.mjs has the method. A report, not a gate: the
+# job summary holds both sides' numbers per scenario.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/App.tsx'
+      - 'src/api.ts'
+      - 'src/agentEvents.ts'
+      - 'src/conversation.ts'
+      - 'src/sidebarRunning.ts'
+      - 'src/components/AgentConversation.tsx'
+      - 'src/components/ComposerPill.tsx'
+      - 'src/transcript/**'
+      - 'scripts/bench-composer-typing.mjs'
+      - '.github/workflows/typing-bench.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: typing-bench-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: Compare typing while streaming
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+
+      - name: Prepare the merge base
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: |
+          BASE_DIR="$RUNNER_TEMP/typing-base"
+          REPORT_DIR="$RUNNER_TEMP/typing-reports"
+          printf 'BASE_DIR=%s\nREPORT_DIR=%s\n' "$BASE_DIR" "$REPORT_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$REPORT_DIR"
+          merge_base=$(git merge-base "$BASE_SHA" HEAD)
+          git worktree add --detach "$BASE_DIR" "$merge_base"
+          printf 'Base %s\nHead %s\n' "$merge_base" "$(git rev-parse HEAD)" | tee "$REPORT_DIR/revisions.txt"
+
+      - name: Build both frontends
+        shell: bash
+        run: |
+          for dir in "$GITHUB_WORKSPACE" "$BASE_DIR"; do
+            (cd "$dir" && bun install --frozen-lockfile && bunx vite build)
+          done
+
+      - name: Serve both builds
+        shell: bash
+        run: |
+          (cd "$GITHUB_WORKSPACE" && bunx vite preview --port 4173 --strictPort > "$REPORT_DIR/head-preview.log" 2>&1 &)
+          (cd "$BASE_DIR" && bunx vite preview --port 4174 --strictPort > "$REPORT_DIR/base-preview.log" 2>&1 &)
+          for port in 4173 4174; do
+            for _ in $(seq 1 60); do curl -sf "http://127.0.0.1:$port/" > /dev/null && break; sleep 1; done
+            curl -sf "http://127.0.0.1:$port/" > /dev/null
+          done
+
+      - name: Type into each side, alternating
+        shell: bash
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: |
+          # background: six other chats stream while the long chat is open.
+          # open: the long chat streams too, as when a follow-up is typed during its reply.
+          port=9400
+          for round in 1 2 3; do
+            for scenario in background open; do
+              live=0; [[ $scenario == open ]] && live=1
+              for side in base head; do
+                url=http://127.0.0.1:4173; [[ $side == base ]] && url=http://127.0.0.1:4174
+                port=$((port + 1))
+                line=$(node scripts/bench-composer-typing.mjs --url "$url" --load "chats:40,running:6,turns:300,live:$live" --chars 60 --gap 80 --port "$port")
+                printf '%s\n' "$line"
+                printf '{"side":"%s","scenario":"%s","round":%d,"result":%s}\n' "$side" "$scenario" "$round" "$line" >> "$REPORT_DIR/runs.jsonl"
+              done
+            done
+          done
+
+      - name: Summarize
+        if: always()
+        shell: bash
+        run: |
+          node --input-type=module - "$REPORT_DIR/runs.jsonl" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import { readFileSync, existsSync } from "node:fs";
+          const file = process.argv[2];
+          const runs = existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+          const median = values => { const sorted = [...values].sort((a, b) => a - b); return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null; };
+          console.log("## Typing while streaming\n");
+          console.log("Median over rounds. Keystroke = key press to next paint (Event Timing; under 16 ms counts as 16). Sync = the input event's own work, React's render included.\n");
+          console.log("| Scenario | Side | Keystroke p50 | Keystroke p95 | Keystroke max | Sync p50 | Sync p95 | Over 50 ms | Long-task ms |");
+          console.log("|---|---|---|---|---|---|---|---|---|");
+          for (const scenario of ["background", "open"]) for (const side of ["base", "head"]) {
+            const mine = runs.filter(run => run.scenario === scenario && run.side === side).map(run => run.result);
+            if (!mine.length) continue;
+            const cell = pick => median(mine.map(pick));
+            console.log(`| ${scenario} | ${side} | ${cell(r => r.keystrokeMs.p50)} | ${cell(r => r.keystrokeMs.p95)} | ${cell(r => r.keystrokeMs.max)} | ${cell(r => r.syncWorkMs.p50)} | ${cell(r => r.syncWorkMs.p95)} | ${cell(r => r.over50ms)} | ${cell(r => r.longTaskMs)} |`);
+          }
+          console.log(`\n${runs.length} runs.`);
+          EOF
+          cat "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: typing-bench
+          path: ${{ env.REPORT_DIR }}
