@@ -23,7 +23,9 @@ describe("transcriptBlocks", () => {
     const next = transcriptBlocks(rows(0, 150), keyOf, first.placed);
     for (const [key, block] of first.placed) expect(next.placed.get(key)).toBe(block);
     // The page above gets blocks of its own; it never joins the ones below.
-    expect(next.blocks.at(-2)?.key).toBe("rows-r100");
+    const below = next.blocks.findIndex(block => block.key === "rows-r100");
+    expect(below).toBeGreaterThan(0);
+    expect(next.blocks[below - 1]?.rows.at(-1)?.key).toBe("r99");
     expect(next.blocks.flatMap(block => block.rows)).toEqual(rows(0, 150));
   });
 
