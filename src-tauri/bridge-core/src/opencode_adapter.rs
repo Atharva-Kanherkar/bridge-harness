@@ -353,6 +353,25 @@ fn with_plugin(content: Option<String>, existing: Option<&str>, plugin: &str) ->
     Some(config.to_string())
 }
 
+/// The team-rule commit plugin and rules file of a launch. A 1.x chat whose
+/// rules file was prepared at launch loads the plugin; 2.x loads no plugin
+/// from inline config, so its prepared file goes.
+fn commit_plugin(
+    request: &StartRequest<'_>,
+    kind: &SessionKind<'_>,
+    api: ServerApi,
+) -> Option<(String, crate::taste::commit_hook::RulesFile)> {
+    let chat = matches!(kind, SessionKind::Chat) && request.interactive && request.read_only_sandbox.is_none();
+    if !chat {
+        return None;
+    }
+    if api != ServerApi::V1 {
+        crate::taste::commit_hook::discard_prepared(request.session_id);
+        return None;
+    }
+    crate::taste::commit_hook::opencode_plugin(request.session_id)
+}
+
 fn launch(
     request: StartRequest<'_>,
     resume_session_id: Option<&str>,
@@ -407,15 +426,7 @@ fn launch(
     let bridge_server = matches!(kind, SessionKind::Chat)
         .then(|| crate::mcp_apps::server_for(request.session_id, request.interactive, request.write_mode, request.read_only_sandbox, request.briefing))
         .flatten();
-    // A 1.x chat whose rules file was prepared at launch loads Bridge's
-    // team-rule commit plugin; 2.x loads no plugin from inline config.
-    let chat = matches!(kind, SessionKind::Chat) && request.interactive && request.read_only_sandbox.is_none();
-    let commit_rules = (chat && api == ServerApi::V1)
-        .then(|| crate::taste::commit_hook::opencode_plugin(request.session_id))
-        .flatten();
-    if chat && api != ServerApi::V1 {
-        crate::taste::commit_hook::discard_prepared(request.session_id);
-    }
+    let commit_rules = commit_plugin(&request, &kind, api);
     apply_chat_config(
         &mut command,
         bridge_server.as_ref(),
