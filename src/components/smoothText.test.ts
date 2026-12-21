@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dictationRevealStart, REVEAL_MS, revealedLength, revealStart, stableDictationPrefix } from "./smoothText";
+import { dictationRevealStart, MAX_REVEAL_MS, REVEAL_MS, revealDuration, revealedLength, revealStart, stableDictationPrefix } from "./smoothText";
 
 describe("revealedLength", () => {
   it("never reveals past the target", () => {
@@ -24,6 +24,31 @@ describe("revealedLength", () => {
   it("starts where it stands and treats a negative clock as no progress", () => {
     expect(revealedLength(12, 30, -50)).toBe(12);
     expect(revealedLength(30, 12, 0)).toBe(12);
+  });
+});
+
+describe("revealDuration", () => {
+  it("keeps a fast stream on the usual window", () => {
+    expect(revealDuration(12, 30)).toBe(REVEAL_MS);
+    expect(revealDuration(120, 115)).toBe(REVEAL_MS);
+    expect(revealDuration(3, 5_000)).toBe(REVEAL_MS);
+  });
+
+  it("spreads a coarse burst over the gap it arrived after, up to the ceiling", () => {
+    expect(revealDuration(240, 300)).toBe(300);
+    expect(revealDuration(240, 3_000)).toBe(MAX_REVEAL_MS);
+    expect(revealDuration(40, 3_000)).toBe(240);
+  });
+
+  it("treats a negative gap or backlog as nothing to pace", () => {
+    expect(revealDuration(-5, 1_000)).toBe(REVEAL_MS);
+    expect(revealDuration(500, -10)).toBe(REVEAL_MS);
+  });
+
+  it("drains a paced burst exactly over its own duration", () => {
+    const duration = revealDuration(240, 3_000);
+    expect(revealedLength(0, 240, duration / 2, duration)).toBe(120);
+    expect(revealedLength(0, 240, duration, duration)).toBe(240);
   });
 });
 

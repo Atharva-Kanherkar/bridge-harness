@@ -6592,7 +6592,16 @@ pub fn list_slash_commands(
         })
         .transpose()?
         .unwrap_or((None, None));
-    let catalog = slash::list_commands_for_project(&available_adapter_ids(core), project.as_deref());
+    let advertised = session_harness
+        .as_deref()
+        .map(|harness| slash::advertised_commands(&core.db.lock().unwrap(), session_id, harness))
+        .unwrap_or_default();
+    let catalog = slash::list_commands_for_session(
+        &available_adapter_ids(core),
+        project.as_deref(),
+        session_harness.as_deref(),
+        &advertised,
+    );
     Ok(filter_catalog_for_session_harness(catalog, session_harness.as_deref()))
 }
 
@@ -6658,7 +6667,8 @@ pub fn resolve_slash_command(
         listed.insert(session_harness.clone());
     }
     let project = cwd.as_deref().map(Path::new);
-    let catalog = slash::list_commands_for_project(&listed, project);
+    let advertised = slash::advertised_commands(&core.db.lock().unwrap(), Some(session_id), &session_harness);
+    let catalog = slash::list_commands_for_session(&listed, project, Some(&session_harness), &advertised);
     let matches: Vec<_> = catalog
         .iter()
         .filter(|command| command.name.eq_ignore_ascii_case(name))
