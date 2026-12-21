@@ -12559,6 +12559,16 @@ pub fn telemetry_status(core: &Arc<BridgeCore>) -> Result<wire::TeamTelemetrySta
     crate::team_telemetry::telemetry_status(core)
 }
 
+/// A change to the organization an agent asked for (#1554), as its card reads it.
+pub fn get_org_change(_core: &Arc<BridgeCore>, params: &wire::GetOrgChangeParams) -> Result<wire::OrgChange, BridgeError> {
+    crate::org_changes::get_change(&params.id)
+}
+
+/// The person approves or declines an agent's organization change.
+pub fn decide_org_change(core: &Arc<BridgeCore>, params: &wire::DecideOrgChangeParams) -> Result<wire::OrgChange, BridgeError> {
+    crate::org_changes::decide_change(core, &params.id, params.decision == wire::ArtifactAccessDecision::Approve)
+}
+
 pub fn acknowledge_telemetry_notice(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
     crate::cloud_sync::acknowledge_telemetry_notice(core)
 }

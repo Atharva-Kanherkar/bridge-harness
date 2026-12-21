@@ -693,7 +693,7 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
     // notes, memory, settings, chats or organization.
     if access == Access::ReadOnly && !tool.starts_with(crate::device_tools::PREFIX) { return reply(403, json!({"error": "A worker uses only the device tools here."})); }
     if let Some(org_tool) = tool.strip_prefix(crate::org_tools::ROUTE_PREFIX) {
-        let (status, value) = org_call(core, access, session_id, org_tool, body);
+        let (status, value) = org_call(core, access, session_id, &actor, org_tool, body);
         return reply(status, value);
     }
     // An app that is off refuses its tools at once, even in a chat that
@@ -805,7 +805,7 @@ fn tool_module_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, ac
 
 /// A `bridge-org` request (#1438): its listing or one of its tools, for the
 /// person's own top-level chats only.
-fn org_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, org_tool: &str, body: &[u8]) -> (u16, Value) {
+fn org_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, actor: &str, org_tool: &str, body: &[u8]) -> (u16, Value) {
     if access != Access::Write {
         return (403, json!({"error": "only a top-level chat reads the organization's data"}));
     }
@@ -823,6 +823,11 @@ fn org_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, org_tool: 
     };
     if org_tool == crate::playbooks::PROPOSE_TOOL {
         return crate::playbooks::propose_from_chat(core, session_id, &args);
+    }
+    if crate::org_changes::WRITE_TOOLS.contains(&org_tool) {
+        // A proposal only: the person approves it in Bridge's card (#1554).
+        let harness = actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent");
+        return crate::org_changes::propose(core, &crate::org_changes::Caller { session_id, harness }, org_tool, &args);
     }
     crate::org_tools::run(core, org_tool, &args)
 }
@@ -967,7 +972,9 @@ mod tests {
         assert_eq!(status, 200);
         let mut tools = crate::org_tools::TOOLS.to_vec();
         tools.push(crate::playbooks::PROPOSE_TOOL);
-        assert_eq!(listing["tools"], json!(tools));
+        let mut with_writes = tools.clone();
+        with_writes.extend(crate::org_changes::WRITE_TOOLS);
+        assert_eq!(listing["tools"], json!(with_writes), "an org admin gets every write tool");
         assert_eq!(listing["orgs"], json!([{"orgId": "org_0123456789abcdef0123456789abcdef", "name": "Acme", "role": "org_admin"}]));
         let (status, _) = serve_for(&core, "worker", "org/tools", b"");
         assert_eq!(status, 403, "a worker never reads the organization's data");
@@ -978,6 +985,20 @@ mod tests {
         let (status, body) = serve_for(&core, "chat", "org/sql_select", br#"{"query":"SELECT 1","org":"Globex"}"#);
         assert_eq!(status, 400, "{body}");
         assert!(body.contains("Acme"), "names the organizations the person is in: {body}");
+        let (status, _) = serve_for(&core, "worker", "org/policy_change", br#"{"changes":{"telemetry_level":0}}"#);
+        assert_eq!(status, 403, "a worker never proposes an organization change");
+
+        // A team admin gets the team-scoped write tools; a member none.
+        core.db.lock().unwrap().execute_batch("UPDATE sync_owners SET role='member' WHERE kind='org'; UPDATE sync_owners SET role='team_admin' WHERE kind='team';").unwrap();
+        let mut team_admin = tools.clone();
+        team_admin.extend(crate::org_changes::TEAM_ADMIN_TOOLS);
+        assert_eq!(listed("chat").1["tools"], json!(team_admin));
+        let (status, body) = serve_for(&core, "chat", "org/policy_change", br#"{"changes":{"telemetry_level":0}}"#);
+        assert_eq!(status, 403, "a team admin cannot propose a policy change: {body}");
+        core.db.lock().unwrap().execute_batch("UPDATE sync_owners SET role='member' WHERE kind='team';").unwrap();
+        assert_eq!(listed("chat").1["tools"], json!(tools), "a member gets no write tools");
+        let (status, _) = serve_for(&core, "chat", "org/team_member_add", br#"{"team":"Platform","person":"user_bo"}"#);
+        assert_eq!(status, 403);
     }
 
     #[test]
