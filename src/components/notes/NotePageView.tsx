@@ -108,6 +108,9 @@ export interface NotePageViewProps {
   /** Set on a shared page's copy (A5b): drawn under the header. A copy is
    *  shared, moved and deleted by its owner, so those actions hide. */
   sharedCopy?: ReactNode;
+  /** A shared page's editable copy from outside the reader's organization:
+   *  its blocks open paused (A15). Null while that is being worked out. */
+  blocksOutside?: boolean | null;
 }
 
 /** Where a page can be moved: every page besides tasks, itself and its
@@ -127,7 +130,7 @@ function moveTargetsOf(notes: Note[] | undefined, self: string): Note[] {
 }
 
 export function NotePageView(props: NotePageViewProps) {
-  const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy } = props;
+  const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy, blocksOutside = false } = props;
   const { note } = page;
   const propertiesId = useId();
   const presence = useLivePage(note.id);
@@ -356,7 +359,7 @@ export function NotePageView(props: NotePageViewProps) {
             renderDatabase: (id, viewId) => <DatabaseView databaseId={id} viewId={viewId} bounded hostPageId={note.id} workspaces={workspaces} chatTitle={chatTitle} onOpenChat={onOpenChat} onOpenPage={onOpenPage} onError={onError} />,
             // The owner is never asked before a shared write; an editor of a
             // shared page's copy is, once per block.
-            interactiveBlocks: isolated ? { pageId: note.id, consent: sharedCopy ? blockId => sharedConsent(`bridge:${note.id}`, blockId) : () => null } : undefined,
+            interactiveBlocks: isolated ? { pageId: note.id, consent: sharedCopy ? blockId => sharedConsent(`bridge:${note.id}`, blockId) : () => null, outside: blocksOutside } : undefined,
           }}
           // A child page waits for this one's save; a [[ page stands alone and
           // is made at once, so a click on its new link finds it in flight.

@@ -14,8 +14,8 @@
  * the block. `rpc.ts` checks and answers each request.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Download } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Download, Pause } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { FRAME_VERSION, HTML_FRAME_PATH, HTML_POLICY, relayDocument } from "../../../shared/interactive/frame";
@@ -24,6 +24,7 @@ import { useLatest } from "../../useLatest";
 import { appDocument, isJsonRpc, startAppHost, type AppHooks, type AppHost } from "./appHost";
 import { answer, type BlockFile, type BlockStorage, type HostHooks } from "./rpc";
 import { widgetDocument, type FrameTheme } from "./widget";
+import { blockGuard, guardKey as digestKey, pauseReason, type BlockRun, type PauseReason } from "./guard";
 
 /** Where the relay comes from: the sandbox Worker's origin, or Bridge's srcdoc shell. */
 export type BlockFrame = { origin: string } | "local";
@@ -49,6 +50,9 @@ interface Props {
   /** Page mode (A15): the block fills its box, here a page's reading area,
    *  and the height it reports is ignored. */
   fill?: boolean;
+  /** The page comes from outside the reader's organization: the block opens
+   *  paused until the reader runs it, once per content (A15). */
+  outside?: boolean;
   className?: string;
 }
 
@@ -103,13 +107,91 @@ export function forgetHeights() {
   rememberedHeights.clear();
 }
 
-export function InteractiveBlock(props: Props) {
-  const relay = props.frame === "local" ? null : props.frame.origin;
-  // A new document, block or relay is a new frame: nothing carries over.
-  return <BlockFrameView key={`${relay ?? "local"}\n${props.blockId}\n${props.app ? "app" : "html"}\n${props.app?.view ?? props.html}`} relay={relay} {...props} />;
+/** How long after it starts the block is pinged; it must answer before its
+ *  running marker is cleared. */
+export const PING_AFTER_MS = 1_000;
+
+const NO_RUN: BlockRun = { answered: () => undefined, stopped: () => undefined };
+
+/** Runs on screen in this window. A window that hides was responding, so its
+ *  runs stop: React's cleanups do not reliably run when the app quits. */
+const activeRuns = new Set<BlockRun>();
+let listening = false;
+
+function trackRun(run: BlockRun): BlockRun {
+  if (!listening && typeof window !== "undefined") {
+    listening = true;
+    window.addEventListener("pagehide", () => {
+      for (const each of [...activeRuns]) each.stopped();
+    });
+  }
+  const tracked: BlockRun = {
+    answered: run.answered,
+    stopped: () => {
+      activeRuns.delete(tracked);
+      run.stopped();
+    },
+  };
+  activeRuns.add(tracked);
+  return tracked;
 }
 
-function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = browserSave, app, fill = false, className }: Props & { relay: string | null }) {
+/** A fresh value a block cannot guess before its ping arrives. */
+export function pingNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export const PAUSE_TEXT: Record<PauseReason, string> = {
+  froze: "This block was running when Bridge last stopped responding, so it is paused.",
+  outside: "This block comes from outside your organization. Run it only if you trust who made it.",
+};
+
+export function InteractiveBlock(props: Props) {
+  const relay = props.frame === "local" ? null : props.frame.origin;
+  const content = props.app?.view ?? props.html;
+  const kind = props.app ? "app" : "html";
+  // A new document, block or relay is a new frame: nothing carries over.
+  // So is one whose page turns out to be from outside the organization.
+  const key = `${relay ?? "local"}\n${props.blockId}\n${kind}\n${props.outside ? "outside" : "inside"}\n${content}`;
+  const guardKey = useMemo(() => digestKey(kind, content), [kind, content]);
+  return <GuardedBlock key={key} relay={relay} guardKey={guardKey} {...props} />;
+}
+
+function GuardedBlock(props: Props & { relay: string | null; guardKey: string }) {
+  // Content flagged as from outside, such as a duplicated page's block, stays outside.
+  const [outside] = useState(() => props.outside === true || blockGuard(props.guardKey).flaggedOutside());
+  const [paused, setPaused] = useState(() => pauseReason(blockGuard(props.guardKey), outside, props.relay === null));
+  const [source, setSource] = useState(false);
+  if (paused === null) return <BlockFrameView {...props} />;
+  // Each Run answers the card on screen. Running a block that froze does not
+  // okay it as outside content: that warning comes next, if it applies.
+  const run = () => {
+    const guard = blockGuard(props.guardKey);
+    if (paused === "froze") guard.clearRunning();
+    else guard.okay();
+    setSource(false);
+    setPaused(pauseReason(guard, outside, props.relay === null));
+  };
+  return (
+    <div className={cn("my-3 rounded-md border border-border px-3 py-2.5 text-meta", props.className)} data-interactive-block={props.blockId} data-paused={paused}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Pause aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1 text-muted-foreground">{PAUSE_TEXT[paused]}</span>
+        <Button size="compact" variant="outline" aria-expanded={source} onClick={() => setSource(!source)}>
+          {source ? "Hide source" : "Show source"}
+        </Button>
+        <Button size="compact" onClick={run}>
+          Run
+        </Button>
+      </div>
+      {source && <pre data-block-source="" className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-md bg-code p-3 font-mono text-caption leading-relaxed">{props.app?.view ?? props.html}</pre>}
+    </div>
+  );
+}
+
+function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, theme, save = browserSave, app, fill = false, className }: Props & { relay: string | null; guardKey: string }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const port = useRef<MessagePort | null>(null);
   const sizeKey = contentKey(app ? "app" : "html", app?.view ?? html);
@@ -153,6 +235,29 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
     const channel = new MessageChannel();
     let sent = false;
     let live = true;
+    // Written before the block can run, cleared once it answers: a marker
+    // still here at the next mount means it froze Bridge (A15). Only blocks
+    // in Bridge's own relay are guarded: on the web a block runs on another
+    // site, in its own process, and cannot freeze the page.
+    const run = relay === null ? trackRun(blockGuard(guardKey).start()) : NO_RUN;
+    // Only a pong that echoes this ping's nonce counts: a block cannot
+    // answer a ping it has not been sent.
+    let pending: string | null = null;
+    let pingTimer: ReturnType<typeof setTimeout> | undefined;
+    // Armed when the block starts, not on a height report, so a 0 px block
+    // or one waiting on a library is still asked.
+    const armPing = () => {
+      pingTimer = setTimeout(() => {
+        if (!live) return;
+        pending = pingNonce();
+        channel.port1.postMessage({ bridge: 1, type: "ping", nonce: pending });
+      }, PING_AFTER_MS);
+    };
+    // A block that cannot start is not running.
+    const fail = () => {
+      run.stopped();
+      if (live) setFailed(true);
+    };
     const hooks: HostHooks = {
       get storage() {
         return latest.current.storage;
@@ -192,9 +297,17 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
         })
       : null;
     hostReady?.catch(() => {
-      if (live) setFailed(true);
+      fail();
     });
     channel.port1.onmessage = event => {
+      const pong = event.data as { bridge?: unknown; method?: unknown; params?: { nonce?: unknown } } | null;
+      if (pong && pong.bridge === 1 && pong.method === "host.pong") {
+        if (pending !== null && pong.params?.nonce === pending) {
+          pending = null;
+          run.answered();
+        }
+        return;
+      }
       if (isJsonRpc(event.data)) {
         if (isApp) appHost.current?.deliver(event.data);
         else {
@@ -228,6 +341,7 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
         target.postMessage({ type: "bridge-frame-init", v: FRAME_VERSION, html: document, title: `Interactive block ${blockId}`, theme: now.theme }, "*", [channel.port2]);
         port.current = channel.port1;
         setStarted(true);
+        armPing();
       };
       // An HTML block starts at once; an app block once its host listens.
       if (!isApp) start(null);
@@ -235,13 +349,16 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
     };
     window.addEventListener("message", onReady);
     timer = setTimeout(() => {
-      if (!sent) setFailed(true);
+      if (!sent) fail();
     }, START_TIMEOUT_MS);
     // An HTML block's relay allows the library hosts; an app block's does not.
     if (relay === null) node.srcdoc = isApp ? relayDocument([window.location.origin]) : relayDocument([window.location.origin], HTML_POLICY);
     else node.src = isApp ? `${relay}/frame/v${FRAME_VERSION}` : `${relay}${HTML_FRAME_PATH}`;
     return () => {
       live = false;
+      clearTimeout(pingTimer);
+      // Unmounted, so Bridge was still responding.
+      run.stopped();
       window.removeEventListener("message", onReady);
       clearTimeout(timer);
       channel.port1.onmessage = null;
@@ -254,7 +371,7 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
       for (const resolve of consentWaiters.current) resolve(false);
       consentWaiters.current = [];
     };
-  }, [view, isApp, blockId, relay, latest, resize]);
+  }, [view, isApp, blockId, relay, latest, resize, guardKey]);
 
   useEffect(() => {
     const next: FrameTheme = { theme, variables: styleVariables(iframe.current) };

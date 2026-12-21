@@ -2835,6 +2835,71 @@ slice 1c. Images as `data:` URIs wait for slice 2.
 - `views` test: a page that is only one `html` fence draws it in page mode;
   a mixed page does not.
 
+### A15 slice 1c plan (locked before code)
+
+Plan note: bridge://p/01a2991a-3631-7772-a5ce-0e2e90a652a7.
+
+- Freeze guard: before a block's relay loads, a running marker is written
+  to localStorage under the block's content key. It is cleared once the
+  block has reported a height and answered one ping on its port, or when
+  the block unmounts. A block whose marker is still there when it mounts
+  opens paused, with Run and Show source, so an endless loop freezes Bridge
+  at most once.
+- Outside-org pause: in the shared-page reader, a page with no org, or
+  whose org is none of the reader's cloud owners, opens its HTML blocks
+  paused until the reader clicks Run, remembered per content key. App
+  blocks pause the same way (see the review amendment).
+  Blocks wait until the reader's owners are known.
+- Run clears the marker, remembers the okay, and starts the block. Show
+  source shows the block's HTML as text.
+- The block client answers `{ bridge: 1, type: "ping" }` with a
+  `host.pong` request; the host never passes it to `rpc.ts`.
+
+### A15 slice 1c review amendment
+
+From the review of the slice 1c PR:
+
+- The ping carries a random nonce and only a `host.pong` echoing the
+  pending nonce clears the marker. The ping is armed when the block
+  starts, not on its first height report, so a 0 px block or one waiting
+  on a library still answers.
+- The marker belongs to unanswered runs: it goes once every live copy has
+  answered or stopped. Counts are kept per storage, and a `stopped` with
+  no run is a no-op. A block that cannot start, or a window that hides
+  (`pagehide`), stops its runs.
+- The guard runs only where a freeze takes Bridge down: blocks in Bridge's
+  own srcdoc relay. The web viewer's blocks run on another site, in their
+  own process, and are not guarded.
+- Content keys for the guard are SHA-256 digests. Okays and outside flags
+  are one capped list each (500 entries, newest kept).
+- Run on a frozen block clears the marker and then shows the outside
+  warning if that also applies; only Run on the outside warning okays the
+  content. A change to `outside` remounts the block.
+- The reader keeps blocks in interactive mode while the reader's
+  organizations load and shows a placeholder for each, never the static
+  `Markdown` frame. The organizations are read again on every account or
+  sync change.
+- A shared page's editable copy carries the artifact's organization from
+  when it was opened, and its blocks pause the same way; a copy whose
+  organization is unknown counts as outside. Duplicating a page whose
+  blocks are outside flags those blocks' content as outside, so the
+  duplicate opens them paused.
+- App blocks from outside the organization pause too: their view runs
+  before any connection is approved.
+
+### A15 slice 1c test plan (locked before code)
+
+- `guard.test.ts`: marker set, cleared and read per content key; okay
+  remembered per key; storage failures read as "no marker, not okayed".
+- `InteractiveBlock.test.tsx`: the marker is written before the relay
+  loads; first height then pong clears it; unmount clears it; a leftover
+  marker opens paused and Run starts the frame; `outside` opens paused,
+  Run remembers it, and the same content opens running next time; Show
+  source shows the HTML as text.
+- `widget` test: the client answers a ping with `host.pong`.
+- `SharedPages` test: a page from another org pauses its block; a page
+  from the reader's org runs it.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a

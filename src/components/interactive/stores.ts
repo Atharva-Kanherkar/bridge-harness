@@ -154,7 +154,7 @@ export function publicStorage(namespace: string, blockId: string, snapshot: Shar
   };
 }
 
-function safeLocalStorage(): Storage | null {
+export function safeLocalStorage(): Storage | null {
   try {
     return typeof localStorage === "undefined" ? null : localStorage;
   } catch {
