@@ -97,6 +97,10 @@ pub(crate) struct CloudSkill {
     pub bytes: u64,
     #[serde(default)]
     pub files: Vec<wire::SharedSkillFile>,
+    /// Set on a skill read with its files while its organization has shared
+    /// skills off (an admin may still read it): it is not installed.
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 impl CloudSkill {
@@ -150,6 +154,10 @@ impl Bundle {
     pub fn bytes(&self) -> u64 {
         self.files.iter().map(|file| file.text.len() as u64).sum()
     }
+}
+
+pub(crate) fn is_shared_id(id: &str) -> bool {
+    id.starts_with(SHARED_PREFIX)
 }
 
 pub(crate) fn shared_id(owner_id: &str, record_id: &str) -> String {
@@ -351,22 +359,19 @@ fn has_receipt(id: &str, slug: &str, provider: SkillProvider, store: &Path) -> b
 pub(crate) fn view(skill: &CloudSkill, me: &str, home: &Path, store: &Path) -> wire::SharedSkill {
     let id = shared_id(&skill.owner_id, &skill.id);
     let offered = skill.providers();
-    let mut providers = offered.clone();
+    let mut installs = offered.iter().map(|provider| install_state(skill, *provider, home, store)).collect::<Vec<_>>();
     for provider in ALL_PROVIDERS {
-        if !providers.contains(&provider) && valid_slug(&skill.slug) && has_receipt(&id, &skill.slug, provider, store) {
-            providers.push(provider);
+        if offered.contains(&provider) || !valid_slug(&skill.slug) || !has_receipt(&id, &skill.slug, provider, store) {
+            continue;
+        }
+        let mut state = install_state(skill, provider, home, store);
+        // Only to remove what is there, or say why it cannot be: a dropped
+        // harness is never offered an install or an update.
+        if state.installed || state.blocked.is_some() {
+            state.update_available = false;
+            installs.push(state);
         }
     }
-    let installs = providers
-        .iter()
-        .map(|provider| {
-            let mut state = install_state(skill, *provider, home, store);
-            if !offered.contains(provider) {
-                state.update_available = false;
-            }
-            state
-        })
-        .collect();
     wire::SharedSkill {
         id: shared_id(&skill.owner_id, &skill.id),
         record_id: skill.id.clone(),
@@ -489,6 +494,9 @@ pub(crate) fn preview_install(
     consents: &Mutex<HashMap<String, SkillConsent>>,
 ) -> Result<SkillPreview, BridgeError> {
     let targets = validate_targets(targets)?;
+    if skill.disabled {
+        return Err(BridgeError::Invalid("Your organization turned shared skills off, so Bridge will not install this one.".into()));
+    }
     if !valid_slug(&skill.slug) {
         return Err(BridgeError::Invalid("This skill's name cannot be used as a folder name, so Bridge will not install it.".into()));
     }
@@ -605,6 +613,7 @@ pub(crate) fn preview_local(
         file_count: 0,
         bytes: 0,
         files: Vec::new(),
+        disabled: false,
     };
     let card = card(&skill, home, store);
     let expires_at = Utc::now().timestamp() + CONSENT_TTL_SECONDS;
@@ -903,8 +912,8 @@ fn rollback(id: &str, provider: SkillProvider, home: &Path, store: &Path) -> Res
         .ok_or_else(|| BridgeError::Invalid("Bridge's record of this install disappeared after the preview.".into()))?;
     let backup = rollback_copy(store, provider, &slug);
     let Some(previous) = shared.previous.filter(|_| backup.is_dir()) else {
-        uninstall(id, provider, home, store)?;
-        return Ok(format!("Removed {} from {}: there was no earlier version to put back", shared.name, harness_label(provider)));
+        let removed = uninstall(id, provider, home, store)?;
+        return Ok(format!("{removed}. There was no earlier version to put back."));
     };
     let root = provider.skill_root(home);
     let destination = root.join(&slug);
@@ -956,13 +965,29 @@ fn rollback(id: &str, provider: SkillProvider, home: &Path, store: &Path) -> Res
     Ok(format!("Rolled {} back to version {} for {}", shared.name, previous.version, harness_label(provider)))
 }
 
+/// Remove Bridge's copy, its rollback copy and its receipt. Something other
+/// than a folder where the copy was (a symlink, a file) is not Bridge's, so it
+/// stays; only Bridge's record of the install goes.
 fn uninstall(id: &str, provider: SkillProvider, home: &Path, store: &Path) -> Result<String, BridgeError> {
     let (slug, shared) = installed_receipt(id, provider, store)
         .ok_or_else(|| BridgeError::Invalid("Bridge will not remove a skill it did not install.".into()))?;
-    remove_any(&provider.skill_root(home).join(&slug))?;
+    let folder = provider.skill_root(home).join(&slug);
+    let foreign = fs::symlink_metadata(&folder).is_ok_and(|metadata| !metadata.file_type().is_dir());
+    if !foreign {
+        remove_any(&folder)?;
+    }
     remove_any(&rollback_copy(store, provider, &slug))?;
     remove_any(&receipt_path(store, provider, &slug))?;
-    Ok(format!("Removed {} from {}", shared.name, harness_label(provider)))
+    Ok(if foreign {
+        format!(
+            "Forgot {} for {}. {} is not a folder Bridge made, so it was left alone",
+            shared.name,
+            harness_label(provider),
+            folder.display()
+        )
+    } else {
+        format!("Removed {} from {}", shared.name, harness_label(provider))
+    })
 }
 
 // --- publishing a Personal skill ------------------------------------------------
@@ -1097,7 +1122,9 @@ struct Walk {
 /// Read `folder` as it would be shared. Stops as soon as the skill is over a
 /// limit, so a folder with `node_modules` in it is never read whole.
 fn walk(folder: &Path, prefix: &str, depth: usize, walked: &mut Walk) -> Result<(), BridgeError> {
-    let mut entries = fs::read_dir(folder)?.flatten().collect::<Vec<_>>();
+    // Read one entry past the limit at most, so a huge folder is never listed whole.
+    let room = MAX_ENTRIES.saturating_sub(walked.entries) + 1;
+    let mut entries = fs::read_dir(folder)?.flatten().take(room).collect::<Vec<_>>();
     walked.entries += entries.len();
     if walked.entries > MAX_ENTRIES {
         return Err(too_many_files());
@@ -1117,12 +1144,12 @@ fn walk(folder: &Path, prefix: &str, depth: usize, walked: &mut Walk) -> Result<
             walk(&entry.path(), &path, depth + 1, walked)?;
         } else if kind.is_file() {
             let size = entry.metadata()?.len();
-            if walked.bytes + size > MAX_BYTES {
+            if walked.bytes.saturating_add(size) > MAX_BYTES {
                 // Too big to fit: only a text file makes the skill too large;
                 // a large image or PDF is left out like any other binary.
-                let mut head = vec![0; PEEK_BYTES];
-                let read = std::io::Read::read(&mut fs::File::open(entry.path())?, &mut head)?;
-                if starts_as_text(&head[..read]) {
+                let mut head = Vec::with_capacity(PEEK_BYTES);
+                std::io::Read::read_to_end(&mut std::io::Read::take(fs::File::open(entry.path())?, PEEK_BYTES as u64), &mut head)?;
+                if starts_as_text(&head) {
                     return Err(BridgeError::Invalid(TOO_LARGE.into()));
                 }
                 left_out(&mut walked.skipped, path, "not_text");

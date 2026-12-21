@@ -448,7 +448,7 @@ fn skill_route(state: &mut State, call: &Call, person: &str, path: &str) -> Opti
             (201, json!({ "skill": meta(&skill) }))
         }
         (_, true, None) => (404, json!({ "error": "skill_not_found" })),
-        ("GET", true, Some(index)) => (200, json!({ "skill": state.shared_skills[index] })),
+        ("GET", true, Some(index)) => (200, json!({ "skill": state.shared_skills[index], "disabled": off })),
         ("PUT", true, Some(index)) => {
             let skill = &mut state.shared_skills[index];
             if skill["author_person_id"] != json!(person) {

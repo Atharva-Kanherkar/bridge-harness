@@ -97,7 +97,11 @@ fn fetch_one(core: &Arc<BridgeCore>, owner_id: &str, record_id: &str) -> Result<
     let path = skill_path(owner_id, record_id)?;
     let answer = with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| cloud.json(Method::GET, &path, None)).map_err(BridgeError::Invalid)?;
     match answer.map_err(BridgeError::Invalid)? {
-        Ok(body) => parse_skill(&body["skill"]),
+        Ok(body) => {
+            let mut skill = parse_skill(&body["skill"])?;
+            skill.disabled = body["disabled"].as_bool().unwrap_or(false);
+            Ok(skill)
+        }
         Err(refusal) => Err(BridgeError::Invalid(refusal_message(&refusal))),
     }
 }

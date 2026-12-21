@@ -29,6 +29,7 @@ fn skill(rev: u64, version: u32, files: Vec<wire::SharedSkillFile>) -> CloudSkil
         file_count: files.len() as u32,
         bytes: files.iter().map(|file| file.text.len() as u64).sum(),
         files,
+        disabled: false,
     }
 }
 
@@ -563,4 +564,55 @@ fn previews_waiting_for_a_confirm_are_capped() {
         preview_install(skill(1, 1, v1()), &[SkillProvider::Codex], home.path(), store.path(), &consents).unwrap();
     }
     assert_eq!(consents.lock().unwrap().len(), 16);
+}
+
+#[test]
+fn a_dropped_harness_whose_folder_is_gone_is_not_offered_an_install() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    install_now(skill(1, 1, v1()), home.path(), store.path());
+    fs::remove_dir_all(folder(home.path())).unwrap();
+    let mut claude_only = skill(2, 2, Vec::new());
+    claude_only.harnesses = vec!["claude".into()];
+    let listed = view(&claude_only, "ben", home.path(), store.path());
+    assert!(listed.installs.iter().all(|state| state.provider != wire::SkillProvider::Codex), "{:?}", listed.installs);
+}
+
+#[test]
+fn a_skill_read_with_sharing_off_is_never_installed() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    let mut off = skill(1, 1, v1());
+    off.disabled = true;
+    let error = preview_install(off, &[SkillProvider::Codex], home.path(), store.path(), &consents()).unwrap_err();
+    assert!(error.to_string().contains("turned shared skills off"), "{error}");
+    assert!(!folder(home.path()).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn removing_or_rolling_back_never_deletes_a_symlink_bridge_did_not_make() {
+    for action in [SkillAction::Uninstall, SkillAction::Rollback] {
+        let home = tempdir().unwrap();
+        let store = tempdir().unwrap();
+        install_now(skill(1, 1, v1()), home.path(), store.path());
+        let elsewhere = tempdir().unwrap();
+        fs::write(elsewhere.path().join("SKILL.md"), "someone else's").unwrap();
+        fs::remove_dir_all(folder(home.path())).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), folder(home.path())).unwrap();
+        let results = local_now(action, home.path(), store.path());
+        assert!(results[0].success && results[0].message.contains("left alone"), "{action:?}: {results:?}");
+        assert!(fs::symlink_metadata(folder(home.path())).unwrap().file_type().is_symlink(), "{action:?}");
+        assert_eq!(fs::read_to_string(elsewhere.path().join("SKILL.md")).unwrap(), "someone else's");
+        assert!(matches!(read_receipt(store.path(), SkillProvider::Codex, "release-notes"), ReceiptRead::Missing), "{action:?}");
+    }
+}
+
+#[test]
+fn an_installed_shared_skill_is_not_suggested_by_its_display_name() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    install_now(skill(1, 1, v1()), home.path(), store.path());
+    let capabilities = super::super::available_capabilities(home.path(), store.path()).unwrap();
+    assert!(!capabilities.contains("skill:Release notes"), "{capabilities:?}");
 }

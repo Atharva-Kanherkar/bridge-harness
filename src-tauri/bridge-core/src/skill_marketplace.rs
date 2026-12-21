@@ -577,10 +577,12 @@ pub fn suggestions(
             },
         ));
     }
+    // A teammate's shared skill is listed under Personal by its display name
+    // and shared id, which is not a command an agent can run.
     for skill in catalog
         .personal
         .into_iter()
-        .filter(|skill| skill.providers.contains(&provider))
+        .filter(|skill| skill.providers.contains(&provider) && !shared::is_shared_id(&skill.id))
     {
         let haystack = query_tokens(&format!("{} {}", skill.name, skill.description));
         let matches = tokens.intersection(&haystack).cloned().collect::<Vec<_>>();
@@ -639,7 +641,7 @@ pub fn available_capabilities(home: &Path, store: &Path) -> Result<HashSet<Strin
             capabilities.insert("code_review".into());
         }
     }
-    for skill in catalog.personal {
+    for skill in catalog.personal.into_iter().filter(|skill| !shared::is_shared_id(&skill.id)) {
         capabilities.insert("skill".into());
         capabilities.insert(format!("skill:{}", skill.name));
     }
