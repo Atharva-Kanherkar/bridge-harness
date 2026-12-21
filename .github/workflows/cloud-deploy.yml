@@ -171,6 +171,8 @@ jobs:
         run: |
           headers=$(curl -fsS -D - -o /dev/null "$SANDBOX/frame/v1")
           echo "$headers" | grep -qi "content-security-policy:.*connect-src 'none'.*frame-ancestors $PAGES_URL" || { echo "::error::The sandbox relay is missing its policy"; exit 1; }
+          html=$(curl -fsS -D - -o /dev/null "$SANDBOX/frame/v1/html")
+          echo "$html" | grep -qi "content-security-policy:.*https://cdnjs.cloudflare.com.*connect-src 'none'.*frame-ancestors $PAGES_URL" || { echo "::error::The HTML block relay is missing its policy"; exit 1; }
         env:
           SANDBOX: ${{ steps.sandbox.outputs.origin }}
           PAGES_URL: ${{ needs.target.outputs.pages_url }}

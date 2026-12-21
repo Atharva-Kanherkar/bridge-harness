@@ -375,6 +375,14 @@ criterion.
   `allow-top-navigation`), a `MessageChannel` bound to `iframe.contentWindow`,
   and `connect-src 'none'`. Connector approval is pinned to the block's content
   hash and is asked again when it changes.
+- A15 slice 1b: an HTML block's relay is `/frame/v1/html` (in Bridge, the
+  srcdoc relay with the same policy), whose `HTML_POLICY` also allows scripts
+  from cdnjs.cloudflare.com, cdn.jsdelivr.net/npm/, cdn.tailwindcss.com,
+  code.jquery.com, unpkg.com and cdn.plot.ly, and styles and fonts from
+  Google Fonts, the hosts Claude artifacts allow. Fetch, sockets, remote
+  images and frames stay blocked. App blocks keep `/frame/v1` and its closed
+  policy. A loaded library is code the block runs, so it can do whatever the
+  block's own script can, and no more.
 - A9 part 1 as built: the viewer frames one relay page (`/frame/v1`) that
   takes the block's HTML once, from an allowed host, and runs it in an inner
   `sandbox="allow-scripts"` srcdoc. The widget's only way out is the port:

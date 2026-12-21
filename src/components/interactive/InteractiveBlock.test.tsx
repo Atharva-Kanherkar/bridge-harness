@@ -2,8 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { relayDocument } from "../../../shared/interactive/frame";
-import { InteractiveBlock, SHARE_PROMPT, START_TIMEOUT_MS, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
+import { FRAME_POLICY, HTML_POLICY, relayDocument } from "../../../shared/interactive/frame";
+import { InteractiveBlock, contentKey, forgetHeights, SHARE_PROMPT, START_TIMEOUT_MS, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
 import type { BlockStorage, Reply } from "./rpc";
 import { appRuntime, type AppHooks } from "./appHost";
 
@@ -19,6 +19,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  forgetHeights();
   container.remove();
   vi.useRealTimers();
 });
@@ -32,10 +33,10 @@ function storage(): BlockStorage & { [K in keyof BlockStorage]: ReturnType<typeo
   } as never;
 }
 
-function render(options: { frame?: BlockFrame; consent?: SharedConsent | null; store?: BlockStorage; save?: () => Promise<boolean>; html?: string; theme?: "light" | "dark" } = {}) {
+function render(options: { frame?: BlockFrame; consent?: SharedConsent | null; store?: BlockStorage; save?: () => Promise<boolean>; html?: string; theme?: "light" | "dark"; fill?: boolean } = {}) {
   const store = options.store ?? storage();
   act(() => {
-    root.render(<InteractiveBlock html={options.html ?? "<button>+1</button>"} blockId="calc" frame={options.frame ?? "local"} storage={store} consent={options.consent ?? null} theme={options.theme ?? "dark"} save={options.save} />);
+    root.render(<InteractiveBlock html={options.html ?? "<button>+1</button>"} blockId="calc" frame={options.frame ?? "local"} storage={store} consent={options.consent ?? null} theme={options.theme ?? "dark"} save={options.save} fill={options.fill} />);
   });
   const iframe = container.querySelector("iframe")!;
   const post = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
@@ -67,13 +68,15 @@ describe("InteractiveBlock frame", () => {
     const { iframe } = render();
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
-    expect(iframe.srcdoc).toBe(relayDocument([window.location.origin]));
+    // An HTML block's relay carries the policy that lets it load the library hosts (A15).
+    expect(iframe.srcdoc).toBe(relayDocument([window.location.origin], HTML_POLICY));
+    expect(iframe.srcdoc).not.toContain(FRAME_POLICY);
     expect(iframe.getAttribute("src")).toBeNull();
   });
 
   it("loads the sandbox Worker's relay on the web", () => {
     const { iframe } = render({ frame: { origin: "https://bridge-sandbox-staging.example.workers.dev" } });
-    expect(iframe.getAttribute("src")).toBe("https://bridge-sandbox-staging.example.workers.dev/frame/v1");
+    expect(iframe.getAttribute("src")).toBe("https://bridge-sandbox-staging.example.workers.dev/frame/v1/html");
     expect(iframe.hasAttribute("srcdoc")).toBe(false);
   });
 
@@ -91,7 +94,7 @@ describe("InteractiveBlock frame", () => {
     expect(target).toBe("*");
     expect(message).toMatchObject({ type: "bridge-frame-init", v: 1 });
     expect(message.html).toContain("<button>+1</button>");
-    expect(message.html).toContain("connect-src 'none'");
+    expect(message.html).toContain(`content="${HTML_POLICY}"`);
     expect(port).toBeInstanceOf(MessagePort);
     stranger.remove();
   });
@@ -125,6 +128,31 @@ describe("InteractiveBlock frame", () => {
     expect(await relay.request(1, "storage.get", { scope: "personal", key: "count" })).toEqual({ bridge: 1, id: 1, result: { value: "3", rev: 1 } });
     expect(store.get).toHaveBeenCalledWith("personal", "count");
     expect((await relay.request(2, "host.fetch", {})).error?.code).toBe("unknown_method");
+  });
+
+  it("opens a block again at the height its content last reported (A15)", async () => {
+    const first = render({ html: "<p>tall</p>" });
+    ready(first.iframe.contentWindow);
+    relayPort(first.post).port.postMessage({ bridge: 1, id: 0, method: "host.resize", params: { height: 640 } });
+    await vi.waitFor(() => expect(first.iframe.style.height).toBe("640px"));
+    act(() => root.render(<></>));
+    const again = render({ html: "<p>tall</p>" });
+    expect(again.iframe.style.height).toBe("640px");
+    act(() => root.render(<></>));
+    expect(render({ html: "<p>other</p>" }).iframe.style.height).toBe("120px");
+    expect(contentKey("html", "<p>tall</p>")).not.toBe(contentKey("app", "<p>tall</p>"));
+    expect(contentKey("html", "<p>tall</p>")).not.toBe(contentKey("html", "<p>tall!</p>"));
+  });
+
+  it("fills its box in page mode and ignores the height the block reports (A15)", async () => {
+    const { iframe, post } = render({ fill: true });
+    expect(iframe.style.height).toBe("");
+    expect(iframe.className).toContain("h-full");
+    expect(container.querySelector("[data-interactive-block]")?.hasAttribute("data-fill")).toBe(true);
+    ready(iframe.contentWindow);
+    relayPort(post).port.postMessage({ bridge: 1, id: 0, method: "host.resize", params: { height: 300 } });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(iframe.style.height).toBe("");
   });
 
   it("follows the block's height within bounds", async () => {
@@ -263,6 +291,20 @@ describe("app blocks", () => {
     // The host's tool calls reach the block's caller.
     await bridge.instances[0]!.oncalltool!({ name: "list_issues", arguments: { team: "core" } });
     expect(callTool).toHaveBeenCalledWith("list_issues", { team: "core" });
+  });
+
+  it("keeps the closed policy and the plain relay path, with no library hosts (A15)", async () => {
+    fakeBridge();
+    const { iframe, post } = renderApp({ view: "<p>board</p>", input: {}, callTool: async () => ({ content: [] }) });
+    expect(iframe.srcdoc).toBe(relayDocument([window.location.origin]));
+    expect(iframe.srcdoc).not.toContain("cdnjs");
+    ready(iframe.contentWindow);
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(relayPort(post).message.html).toContain(`content="${FRAME_POLICY}"`);
+    act(() => {
+      root.render(<InteractiveBlock html="" app={{ view: "<p>board</p>", input: {}, callTool: async () => ({ content: [] }) }} blockId="board" frame={{ origin: "https://sandbox.example" }} storage={storage()} consent={null} theme="dark" />);
+    });
+    expect(container.querySelector("iframe")?.getAttribute("src")).toBe("https://sandbox.example/frame/v1");
   });
 
   it("follows theme changes in its host context", async () => {

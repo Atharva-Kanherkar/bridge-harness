@@ -1,4 +1,4 @@
-import { FRAME_POLICY, FRAME_VERSION, relayPage } from "../../../shared/interactive/frame";
+import { FRAME_POLICY, FRAME_VERSION, HTML_FRAME_PATH, HTML_POLICY, relayPage } from "../../../shared/interactive/frame";
 
 /**
  * `bridge-sandbox-<env>` (A9): serves the relay interactive blocks run in, on
@@ -22,10 +22,10 @@ export function hostOrigins(value: string | undefined): string[] {
 
 const PERMISSIONS = "camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=(), payment=(), usb=(), bluetooth=(), interest-cohort=()";
 
-export function frameHeaders(hosts: readonly string[]): Record<string, string> {
+export function frameHeaders(hosts: readonly string[], policy: string = FRAME_POLICY): Record<string, string> {
   return {
     "content-type": "text/html; charset=utf-8",
-    "content-security-policy": `${FRAME_POLICY}; frame-ancestors ${hosts.length > 0 ? hosts.join(" ") : "'none'"}`,
+    "content-security-policy": `${policy}; frame-ancestors ${hosts.length > 0 ? hosts.join(" ") : "'none'"}`,
     "permissions-policy": PERMISSIONS,
     "cross-origin-opener-policy": "same-origin",
     "cross-origin-resource-policy": "cross-origin",
@@ -42,9 +42,11 @@ const plain = (status: number, body: string, extra: Record<string, string> = {})
 export default {
   async fetch(request: Request, env: SandboxEnv): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname !== `/frame/v${FRAME_VERSION}`) return plain(404, "Not found");
+    // An app block's relay, or an HTML block's, which may load the library hosts (A15).
+    const policy = url.pathname === `/frame/v${FRAME_VERSION}` ? FRAME_POLICY : url.pathname === HTML_FRAME_PATH ? HTML_POLICY : null;
+    if (policy === null) return plain(404, "Not found");
     if (request.method !== "GET" && request.method !== "HEAD") return plain(405, "Method not allowed", { allow: "GET, HEAD" });
     const hosts = hostOrigins(env.HOST_ORIGINS);
-    return new Response(request.method === "HEAD" ? null : relayPage(hosts), { status: 200, headers: frameHeaders(hosts) });
+    return new Response(request.method === "HEAD" ? null : relayPage(hosts), { status: 200, headers: frameHeaders(hosts, policy) });
   },
 } satisfies ExportedHandler<SandboxEnv>;

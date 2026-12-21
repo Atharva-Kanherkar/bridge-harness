@@ -2795,6 +2795,46 @@ Plan note: bridge://p/01a297c2-36dd-7851-937b-cf1d2948c35d.
 - `notes/service.rs`: a page that opens with an HTML block previews as its
   words, is found by them, and is not found by its CSS or script.
 
+### A15 slice 1b plan (locked before code)
+
+Plan note: bridge://p/01a29844-d32e-76e2-8c42-5517afd4d2bb.
+
+A9 (#1607) already runs HTML blocks in Bridge and on the web through the
+relay. This slice adds what A15 slice 1 asks on top of it:
+
+- An HTML block may load scripts from the six library hosts
+  (cdnjs.cloudflare.com, cdn.jsdelivr.net/npm/, cdn.tailwindcss.com,
+  code.jquery.com, unpkg.com, cdn.plot.ly) and styles and fonts from Google
+  Fonts. Everything else stays closed: no fetch, WebSocket, remote image,
+  other script host or frame. The policy is `HTML_POLICY` in
+  `shared/interactive/frame.ts`, set on the relay (the block inherits it)
+  and on the block's own document.
+- App blocks keep `FRAME_POLICY` and `/frame/v1` unchanged. The sandbox
+  Worker also serves `/frame/v1/html` with `HTML_POLICY`.
+- A block opens at the height it last reported for the same content,
+  remembered for the window's life, instead of 120 px.
+- A page whose body, ignoring blank lines, is exactly one `html` fence
+  draws that block at the height of the reading area (page mode), and the
+  block's reported height is ignored.
+
+Departure from #1582: the freeze guard and the outside-org pause move to
+slice 1c. Images as `data:` URIs wait for slice 2.
+
+### A15 slice 1b test plan (locked before code)
+
+- `cloud/sandbox/test/frame.test.ts`: `/frame/v1/html` answers with
+  `HTML_POLICY` plus `frame-ancestors`; `/frame/v1` is unchanged;
+  `HTML_POLICY` is exactly the listed policy; the srcdoc relay carries the
+  policy it is given.
+- `widget` / `appHost` tests: an HTML block's document carries
+  `HTML_POLICY`, an app's carries `FRAME_POLICY`.
+- `InteractiveBlock.test.tsx`: an HTML block frames `/frame/v1/html` or the
+  local relay with `HTML_POLICY`; an app block still frames `/frame/v1`; a
+  remount with the same content starts at the last reported height; `fill`
+  ignores reported heights.
+- `views` test: a page that is only one `html` fence draws it in page mode;
+  a mixed page does not.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a

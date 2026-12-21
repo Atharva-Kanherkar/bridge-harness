@@ -111,7 +111,7 @@ describe("reading a page", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(bundle("Before\n\n```html id=calc\n<b>x</b>\n```\n\nAfter", { sharedSnapshot: { calc: { count: "2" } } })));
     await render({ mode: "public", title: "Launch plan", currentVersion: HASH, sandboxOrigin: "https://sandbox.example" });
     const frame = host.querySelector("iframe");
-    expect(frame?.getAttribute("src")).toBe("https://sandbox.example/frame/v1");
+    expect(frame?.getAttribute("src")).toBe("https://sandbox.example/frame/v1/html");
     expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame?.closest("[data-comment-skip]")).not.toBeNull();
     expect(host.querySelector("[data-interactive-block=calc]")).not.toBeNull();

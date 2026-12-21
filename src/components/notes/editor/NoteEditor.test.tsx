@@ -529,6 +529,17 @@ describe("rich fences", () => {
     expect(onChange.mock.calls.at(-1)?.[0]).toBe(text.replace("Intro", "Intro!"));
   });
 
+  it("draws a page that is only one HTML block in page mode, and a mixed page inline (A15)", async () => {
+    const blocks = { interactiveBlocks: { pageId: "pg_1", consent: () => null } };
+    const only = await mount("```html\n<p>dashboard</p>\n```\n");
+    await only.rerender({ pages: { ...only.props.pages, ...blocks } });
+    expect(host.querySelector("[data-page-mode] [data-interactive-block]")?.hasAttribute("data-fill")).toBe(true);
+    await act(async () => { editor().chain().insertContentAt(0, { type: "paragraph", content: [{ type: "text", text: "Intro" }] }).run(); });
+    await settle();
+    expect(host.querySelector("[data-page-mode]")).toBeNull();
+    expect(host.querySelector("[data-interactive-block]")?.hasAttribute("data-fill")).toBe(false);
+  });
+
   it("round-trips a mermaid fence unchanged", async () => {
     const text = "Intro\n\n```mermaid\ngraph TD; A-->B\n```\n";
     const { onChange } = await mount(text);

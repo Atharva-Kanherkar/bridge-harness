@@ -4,7 +4,7 @@
  * covered by the Playwright suite; here, what the Worker answers.
  */
 import { describe, expect, it } from "vitest";
-import { FRAME_POLICY, relayDocument, relayScript } from "../../../shared/interactive/frame";
+import { FRAME_POLICY, HTML_POLICY, relayDocument, relayScript } from "../../../shared/interactive/frame";
 import worker, { hostOrigins } from "../src/index";
 
 const HOST = "https://bridge-pages-staging.agentclash.dev";
@@ -33,6 +33,21 @@ describe("the relay page", () => {
     expect(html).not.toContain("Content-Security-Policy");
   });
 
+  it("serves an HTML block's relay at /frame/v1/html with the library hosts allowed (A15)", async () => {
+    expect(HTML_POLICY).toBe(
+      "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ https://cdn.tailwindcss.com https://code.jquery.com https://unpkg.com https://cdn.plot.ly; " +
+        "style-src 'unsafe-inline' https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com; img-src data: blob:; media-src data: blob:; worker-src blob:; " +
+        "connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+    );
+    const response = await fetchFrame("/frame/v1/html");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-security-policy")).toBe(`${HTML_POLICY}; frame-ancestors ${HOST}`);
+    expect(await response.text()).toContain(`const HOSTS=["${HOST}"];`);
+    // The app relay keeps the closed policy.
+    expect((await fetchFrame("/frame/v1")).headers.get("content-security-policy")).toBe(`${FRAME_POLICY}; frame-ancestors ${HOST}`);
+    expect((await fetchFrame("/frame/v1/html", {}, "")).headers.get("content-security-policy")).toMatch(/frame-ancestors 'none'$/);
+  });
+
   it("lets no one frame it when its hosts are unset or malformed, and never echoes them", async () => {
     for (const hosts of ["", "*", "javascript:alert(1)", "https://a.example; script-src *", "https://a.example/path"]) {
       const response = await fetchFrame("/frame/v1", {}, hosts);
@@ -46,6 +61,7 @@ describe("the relay page", () => {
     expect((await fetchFrame("/")).status).toBe(404);
     expect((await fetchFrame("/frame/v2")).status).toBe(404);
     expect((await fetchFrame("/frame/v1/x")).status).toBe(404);
+    expect((await fetchFrame("/frame/v1/html/")).status).toBe(404);
     const posted = await fetchFrame("/frame/v1", { method: "POST", body: "x" });
     expect(posted.status).toBe(405);
     expect(posted.headers.get("allow")).toBe("GET, HEAD");
@@ -64,5 +80,11 @@ describe("the relay script", () => {
     const doc = relayDocument(["tauri://localhost"]);
     expect(doc).toContain(`<meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}">`);
     expect(doc).toContain(relayScript(["tauri://localhost"]));
+  });
+
+  it("carries the policy it is given, so an HTML block's relay allows the library hosts (A15)", () => {
+    const doc = relayDocument(["tauri://localhost"], HTML_POLICY);
+    expect(doc).toContain(`<meta http-equiv="Content-Security-Policy" content="${HTML_POLICY}">`);
+    expect(doc).not.toContain(FRAME_POLICY);
   });
 });
