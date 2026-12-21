@@ -210,6 +210,29 @@ describe("reader", () => {
     expect(host.querySelector("[data-paused=outside]")).not.toBeNull();
   });
 
+  it("reads the reader's organizations again after an account or sync change (A15)", async () => {
+    const owners = vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
+    const accountHandlers: (() => void)[] = [];
+    const syncHandlers: (() => void)[] = [];
+    vi.spyOn(bridgeApi, "onAccountChanged").mockImplementation(async handler => { accountHandlers.push(handler); return () => {}; });
+    vi.spyOn(bridgeApi, "onSyncChanged").mockImplementation(async handler => { syncHandlers.push(handler); return () => {}; });
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
+    // The reader left the organization, or signed in as someone else.
+    owners.mockResolvedValue({ owners: [] } as never);
+    await act(async () => { accountHandlers.forEach(handler => handler()); });
+    await settle();
+    expect(host.querySelector("[data-paused=outside]")).not.toBeNull();
+    owners.mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
+    await act(async () => { syncHandlers.forEach(handler => handler()); });
+    await settle();
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
+    expect(owners).toHaveBeenCalledTimes(3);
+  });
+
   it("counts a page as outside when it has no organization or one the reader is not in, never their own (A15)", () => {
     const orgs = new Set(["org_acme"]);
     expect(fromOutside({ orgId: "org_acme", viewerRole: "viewer" }, orgs)).toBe(false);

@@ -381,23 +381,43 @@ function BlockWaiting() {
 }
 
 let readerOrgs: Promise<Set<string>> | null = null;
+let asking = false;
 
-/** The organizations the reader belongs to, from their cloud owners; asked
- *  once per window. Null until known. A failed read counts as none, so a
- *  page's blocks open paused rather than run unchecked. */
-export function useReaderOrgs(): Set<string> | null {
-  const [orgs, setOrgs] = useState<Set<string> | null>(null);
-  useEffect(() => {
-    let current = true;
-    readerOrgs ??= bridgeApi.listCloudOwners().then(
+function askReaderOrgs(): Promise<Set<string>> {
+  if (!readerOrgs) {
+    asking = true;
+    readerOrgs = bridgeApi.listCloudOwners().then(
       ({ owners }) => new Set(owners.flatMap(owner => (owner.orgId ? [owner.orgId] : []))),
       () => {
         readerOrgs = null;
         return new Set<string>();
       },
-    );
-    void readerOrgs.then(next => { if (current) setOrgs(next); });
-    return () => { current = false; };
+    ).finally(() => { asking = false; });
+  }
+  return readerOrgs;
+}
+
+/** The organizations the reader belongs to, from their cloud owners. Read
+ *  once and shared, and read again on every account or sync change, so a
+ *  sign-out, account switch, join or leave takes effect. Null until known.
+ *  A failed read counts as none, so a page's blocks open paused rather than
+ *  run unchecked. */
+export function useReaderOrgs(): Set<string> | null {
+  const [orgs, setOrgs] = useState<Set<string> | null>(null);
+  useEffect(() => {
+    let current = true;
+    const take = (asked: Promise<Set<string>>) => void asked.then(next => { if (current) setOrgs(next); });
+    take(askReaderOrgs());
+    // A burst of changes shares the read already on its way.
+    const again = () => {
+      if (!asking) readerOrgs = null;
+      take(askReaderOrgs());
+    };
+    const unlisten = [bridgeApi.onAccountChanged(again), bridgeApi.onSyncChanged(again)];
+    return () => {
+      current = false;
+      for (const stop of unlisten) void stop.then(fn => fn(), () => undefined);
+    };
   }, []);
   return orgs;
 }
@@ -405,6 +425,7 @@ export function useReaderOrgs(): Set<string> | null {
 /** For tests: ask for the reader's organizations again. */
 export function forgetReaderOrgs() {
   readerOrgs = null;
+  asking = false;
 }
 
 /** Whether a shared page comes from outside the reader's organization (A15):
