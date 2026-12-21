@@ -435,6 +435,66 @@ describe("policy", () => {
     expect(own?.detail).not.toHaveProperty("via");
   });
 
+  it("refuses a policy PATCH when x-bridge-if-policy no longer matches", async () => {
+    const org = await organization();
+    const patch = (who: typeof org.admin, body: unknown, headers: Record<string, string> = {}) =>
+      callJson<{ policy?: PolicyView; error?: string }>(`/v1/organizations/${org.id}/policy`, {
+        method: "PATCH",
+        token: who.token,
+        device: who.device,
+        headers,
+        body,
+      });
+
+    // Approval read saw telemetry_level 0; a second admin saved 1; stamped PATCH for 2 must not overwrite 1.
+    expect((await readPolicy(org, org.admin)).body.policy.telemetry_level).toBe(0);
+    expect((await patch(org.owner, { telemetry_level: 1 })).status).toBe(200);
+
+    const stale = await patch(
+      org.admin,
+      { telemetry_level: 2 },
+      {
+        "x-bridge-via": "bridge-org",
+        "x-bridge-chat": "chat-race",
+        "x-bridge-if-policy": JSON.stringify({ telemetry_level: 0 }),
+      },
+    );
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toBe("policy_moved");
+    expect((await readPolicy(org, org.owner)).body.policy.telemetry_level).toBe(1);
+    expect((await readLog(org, org.owner, "?action=policy.telemetry_changed")).body.events).toHaveLength(1);
+
+    // Even when the target already equals the patch value, a stale precondition is refused.
+    const alreadyMoved = await patch(
+      org.admin,
+      { telemetry_level: 1 },
+      { "x-bridge-if-policy": JSON.stringify({ telemetry_level: 0 }) },
+    );
+    expect(alreadyMoved.status).toBe(409);
+    expect(alreadyMoved.body.error).toBe("policy_moved");
+
+    // An unrelated key changing still allows a matching precondition to apply.
+    expect((await patch(org.owner, { artifacts: "off" })).status).toBe(200);
+    const ok = await patch(
+      org.admin,
+      { telemetry_level: 2 },
+      {
+        "x-bridge-via": "bridge-org",
+        "x-bridge-chat": "chat-race",
+        "x-bridge-if-policy": JSON.stringify({ telemetry_level: 1 }),
+      },
+    );
+    expect(ok.status).toBe(200);
+    expect(ok.body.policy?.telemetry_level).toBe(2);
+    expect(ok.body.policy?.artifacts).toBe("off");
+
+    // Malformed precondition headers are rejected with 400 and leave the policy intact.
+    for (const bad of ["", "not-json", "{}", JSON.stringify({ no_such_key: 1 })]) {
+      expect((await patch(org.admin, { telemetry_level: 3 }, { "x-bridge-if-policy": bad })).status, bad).toBe(400);
+    }
+    expect((await readPolicy(org, org.owner)).body.policy.telemetry_level).toBe(2);
+  });
+
   it("me_carries_policy_on_org_owners", async () => {
     const org = await organization();
     type MeOwner = { id: string; kind: string; policy?: PolicyView };

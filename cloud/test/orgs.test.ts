@@ -1345,4 +1345,28 @@ describe("/v1/me asks WorkOS only about the caller's own invitations (#1539)", (
     expect((await me(invitee)).owners).not.toContain(owner.id);
     expect((await me(invitee)).owners).toContain(owner.id);
   });
+
+  it("rejects a malformed agent stamp before sending a WorkOS invitation or storing a pending invite", async () => {
+    const founder = await person("bad_stamp_founder");
+    const { organization } = await createOrg(founder, "Stamp Org");
+    const beforeCount = workosState.invitations.size;
+    const rejected = await callJson(`/v1/organizations/${organization.id}/invitations`, {
+      method: "POST",
+      token: founder.token,
+      device: founder.device,
+      headers: { "x-bridge-via": "bridge-org" },
+      body: { email: "nope@stamp.test" },
+    });
+    expect(rejected.status).toBe(400);
+    expect(workosState.invitations.size).toBe(beforeCount);
+    const listed = await callJson<{ invitations: { id: string }[] }>(`/v1/organizations/${organization.id}/invitations`, {
+      token: founder.token,
+      device: founder.device,
+    });
+    expect(listed.body.invitations).toEqual([]);
+    const audits = await env.DB.prepare("SELECT action FROM audit_events WHERE org_id = ?1 AND action = 'invitation.create'")
+      .bind(organization.id)
+      .all<{ action: string }>();
+    expect(audits.results).toEqual([]);
+  });
 });

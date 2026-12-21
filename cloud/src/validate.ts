@@ -715,6 +715,30 @@ export function parsePolicyPatch(body: unknown): PolicyPatch {
   return out;
 }
 
+const MAX_POLICY_EXPECTED_BYTES = 16 * 1024;
+
+/**
+ * Optional `x-bridge-if-policy` precondition: a non-empty JSON object of the
+ * policy values the caller reviewed before sending the PATCH.
+ */
+export function parsePolicyExpected(raw: string | null): PolicyPatch | null {
+  if (raw === null) return null;
+  if (raw.length === 0 || raw.length > MAX_POLICY_EXPECTED_BYTES) {
+    throw badRequest("x-bridge-if-policy: a JSON object of policy settings");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw badRequest("x-bridge-if-policy: valid JSON");
+  }
+  const expected = parsePolicyPatch(parsed);
+  if (Object.keys(expected).length === 0) {
+    throw badRequest("x-bridge-if-policy: at least one policy setting");
+  }
+  return expected;
+}
+
 /** A capture level, `0` (Off) to `4` (Transcripts). */
 export function telemetryLevel(value: unknown, where: string): TelemetryLevel {
   const level = TELEMETRY_LEVELS.find((candidate) => candidate === value);
