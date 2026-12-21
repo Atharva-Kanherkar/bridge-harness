@@ -78,3 +78,17 @@ Locked before implementation. The cloud routes are PR 2 (`testing/feat-team-skil
 - Protocol: params round-trip, strictness, the minor test, regenerated artifacts.
 - Frontend (`SkillMarketplace.test.tsx`, mock mode): Team tab rows, empty, policy off, the install dialog showing file text, and the publish dialog listing files.
 - Live (B6, B7): two throwaway staging accounts against a preview Worker with PR 2. A publishes from the UI and B installs from the UI. Then a fresh Claude chat and a fresh Codex chat on B use the skill. Screenshots go in the PR.
+
+## Review fixes (locked before the code)
+
+- An install refuses any hidden path part (`.env`, `.git/config`, `a/.claude/settings.json`, `...`); Bridge Cloud refuses the same.
+- A symlink or file where Bridge installed the skill's folder is reported blocked, never installed.
+- An installed shared skill stays visible and removable: a harness the author dropped still shows (with no update), and every receipted shared skill is in the Personal list with Remove, which needs no cloud.
+- The install preview says "Markdown only" only when every file is plain Markdown, and otherwise names the files an agent may run. The file list opens SKILL.md and those files first, marked.
+- A rollback whose kept copy is gone previews as a removal.
+- Install and rollback copy first, then rename; a failed receipt write puts every folder back and leaves no temporary folder. A receipt whose folder was deleted reinstalls fresh.
+- Sharing: a large binary is left out, not fatal; over 64 files or 2,048 entries stops early; at most 100 left-out entries are listed; the 512 KB limit counts the JSON Bridge Cloud stores; a name is cut at 80 UTF-16 units; the description comes from the uploaded SKILL.md, and the folder picked matches the Personal list.
+- At most 16 previews wait for a Confirm.
+- A list answer without `skills` is an error. An admin's list with sharing off says `disabled`, and Share is refused before upload.
+- A share goes out only as the person who previewed it.
+- UI: only the latest team's list or error shows; an organization admin can remove from a team page and no unknown role can; a failed share offers Preview again.
