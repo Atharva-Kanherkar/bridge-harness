@@ -133,6 +133,11 @@ function record(model: Model, changes: Change[], answer: unknown): void {
   });
 }
 
+/** A push's answer without seqs, which differ between the store and its twin. */
+function outcome(answer: unknown) {
+  return (answer as ChangeResult[]).map((r) => [r.status, r.collection, r.id, "rev" in r ? r.rev : null]);
+}
+
 /** What the store must answer to `pull(after, limit, exclude)`, worked out from the model. */
 function expectedPage(model: Model, after: number, limit: number, exclude: readonly string[]) {
   const due = [...model.values()]
@@ -235,8 +240,6 @@ describe("an owner store's pull under random histories with shared skills", () =
           // The twin takes the same change and must land it at the same rev.
           const twin = await without.push(PLAIN, changes);
           if ("gone" in twin) throw new Error("twin unexpectedly wiped");
-          const outcome = (answer: unknown) =>
-            (answer as ChangeResult[]).map((r) => [r.status, r.collection, r.id, "rev" in r ? r.rev : null]);
           expect(outcome(twin)).toEqual(outcome(results));
           record(modelWithout, changes, twin);
         }
