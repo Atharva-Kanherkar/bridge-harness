@@ -119,8 +119,9 @@ async function toBottom() {
   const t0 = performance.now();
   let watching = true;
   const tick = () => {
-    const lead = el.firstElementChild?.firstElementChild;
-    trace.push([Math.round(performance.now() - t0), Math.round(el.scrollTop), gap(), Math.round(el.scrollHeight), lead?.hasAttribute("data-transcript-spacer") ? Math.round(lead.getBoundingClientRect().height) : -1]);
+    const spacers = [...(el.firstElementChild?.querySelectorAll(":scope > [data-transcript-spacer]") ?? [])].map(item => Math.round(item.getBoundingClientRect().height));
+    const rows = el.firstElementChild?.querySelectorAll(":scope > [data-row-key]") ?? [];
+    trace.push([Math.round(performance.now() - t0), Math.round(el.scrollTop), gap(), Math.round(el.scrollHeight), spacers.join("/"), rows[0]?.dataset.rowKey?.slice(-14) ?? "", rows.length]);
     if (watching) requestAnimationFrame(tick);
   };
   // Every script write to the scroller on the way, with where it came from:
@@ -145,6 +146,10 @@ async function toBottom() {
     get() { return top.get.call(this); },
     set(value) { writes.push([at(), "scrollTop", Math.round(value), from()]); top.set.call(this, value); },
   });
+  const events = [];
+  const onEvent = event => events.push([at(), event.type, Math.round(el.scrollTop)]);
+  el.addEventListener("scroll", onEvent);
+  const active = document.activeElement;
   try {
     window.__bench.to(el, el.scrollHeight);
     requestAnimationFrame(tick);
@@ -156,10 +161,13 @@ async function toBottom() {
     proto.scrollTo = scrollTo;
     proto.scrollIntoView = intoView;
     delete el.scrollTop;
+    el.removeEventListener("scroll", onEvent);
   }
+  writes.push(["active", active?.tagName, active?.getAttribute?.("aria-label") ?? "", el.contains(active)]);
+  writes.push(["events", JSON.stringify(events.slice(0, 20))]);
   // Every point where the offset changed, so the trace stays short.
-  const moves = trace.filter((point, index) => index === 0 || point[1] !== trace[index - 1][1] || point[3] !== trace[index - 1][3] || point[4] !== trace[index - 1][4]).slice(0, 40);
-  return { gapPx: gap(), moves, writes: writes.slice(0, 16) };
+  const moves = trace.filter((point, index) => index === 0 || point.slice(1).join() !== trace[index - 1].slice(1).join()).slice(0, 40);
+  return { gapPx: gap(), moves, writes: writes.slice(-18) };
 }
 
 /** The row holding `marker`, and whether it is on screen. */
