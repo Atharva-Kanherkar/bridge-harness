@@ -2900,6 +2900,58 @@ From the review of the slice 1c PR:
 - `SharedPages` test: a page from another org pauses its block; a page
   from the reader's org runs it.
 
+### A15 slice 2 plan (locked before code)
+
+Plan note: bridge://p/01a299bd-2beb-7392-b59a-c5038384b233. The gated live
+eval is slice 2b.
+
+- `notes_html { id, block?, new?, html? | edits?: [{ oldStr, newStr }], ifRev? }`
+  adds, replaces or edits one `html` block. Bridge writes the fence, one
+  backtick longer than the longest backtick run in the source (at least
+  three). Without `block` the first block changes; a page with none, or
+  `new: true`, gets one at the end. `new` with `block`, both or neither
+  of `html` and `edits`, and a block number past the last are refused.
+- Before saving: `page_problems` (viewport heights allowed when the block
+  is the page's only content), at most 256 KB per block, and a refusal
+  when the page's Markdown after the write would pass 480 KB. Each edit's
+  `oldStr` matches the block exactly once.
+- Then the headless preview at 640 px, dark, under the block policy (the
+  Rust copy of `HTML_POLICY` is tested against `shared/interactive/frame.ts`).
+  A preview that runs out of time refuses the write: the block never
+  settles. With no preview browser, or a browser that fails to start, the
+  block is saved and the answer says it was not checked.
+- A change to an existing block is written as an exact replacement of its
+  whole fence, so a stale `ifRev` on a shared page comes back as the usual
+  409. When another block has the same fence text, it is a whole-text save
+  against the seq read. A new block is appended.
+- The answer: page, block, bytes, contentHeight, console messages,
+  checked, the picture and rev.
+- `notes_read` replaces each block's source with a marker and lists
+  `htmlBlocks: [{ block, title, bytes, text }]` (text clipped at 600
+  characters). `notes_read { id, block, offset }` returns that block's
+  source, 16 KB at a time, with the next offset.
+- `notes_create`, `notes_append` and `notes_edit` answer `htmlProblems`
+  for each `html` block they leave on the page with a problem.
+- Guidance in the `notes_` paragraph, `notes_create`, `notes_draw` and
+  the Notes agent prompt: prose in Markdown, an HTML block for something
+  to see or try, a drawing for a hand sketch, no new Mermaid, several small
+  blocks over one large one, and one block alone for an artifact, page or
+  dashboard.
+- `notesBrief.ts` puts the same marker in place of each block's source.
+
+### A15 slice 2 test plan (locked before code)
+
+- `notes/tool.rs`, with a fake preview: create, replace, edit; edit with
+  an `oldStr` found zero or two times; stale `ifRev`; block over 256 KB;
+  write over 480 KB; refused page (viewport height in a mixed note,
+  allowed alone); preview timeout writes nothing; no browser saves
+  unchecked; a source holding three backticks round-trips; the read marker,
+  `htmlBlocks` and the source in parts; `htmlProblems` from
+  `notes_create`.
+- `html_render` test: the Rust block policy equals `HTML_POLICY`.
+- `notes_tools` test: the guidance words are in the descriptions.
+- `notesBrief.test.ts`: the block becomes a marker.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a
