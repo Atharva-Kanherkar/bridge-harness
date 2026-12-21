@@ -4,8 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import type { CloudOwner, SharedSkillList } from "../protocol/generated/protocol";
+import { mockListSharedSkills } from "../sharedSkillsMock";
 import { resetMockSharedSkills } from "../sharedSkillsMock";
-import { SkillMarketplace, sizeLabel } from "./SkillMarketplace";
+import { adminsPage, readingOrder, SkillMarketplace, sizeLabel } from "./SkillMarketplace";
 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
@@ -97,7 +98,7 @@ describe("SkillMarketplace shared skills", () => {
     await click(/^Release notes/);
     await click("Install for Claude");
     expect(text()).toContain("Written by a teammate. Bridge has not reviewed it.");
-    expect(text()).toContain("Includes scripts an agent may run");
+    expect(text()).toContain("Includes files an agent may run: scripts/changelog.sh");
     expect(text()).toContain("scripts/changelog.sh");
     expect(text()).toContain("git log --merges --oneline");
     expect(text()).toContain("Shared by");
@@ -180,6 +181,129 @@ describe("SkillMarketplace shared skills", () => {
     await click("Remove");
     expect(text()).toContain("Removed PR review checklist from Engineering");
     expect(text()).not.toContain("By you · version 1");
+  });
+});
+
+describe("SkillMarketplace shared skills under review", () => {
+  it("never lets a slower answer for the team left behind replace the one shown", async () => {
+    signedIn();
+    const waiting = new Map<string, (list: SharedSkillList) => void>();
+    vi.spyOn(bridgeApi, "listSharedSkills").mockImplementation(ownerId => new Promise(resolve => { waiting.set(ownerId, resolve); }));
+    await mount();
+    await scope("Team");
+    await scope("Org");
+    await act(async () => { waiting.get("own_org_acme")!(mockListSharedSkills("own_org_acme")); });
+    await act(flush);
+    expect(text()).toContain("Incident write-up");
+    await act(async () => { waiting.get("own_team_eng")!(mockListSharedSkills("own_team_eng")); });
+    await act(flush);
+    expect(text()).toContain("Incident write-up");
+    expect(text()).not.toContain("Release notes");
+    expect(text()).not.toContain("Reading Acme");
+  });
+
+  it("does not show one team's error on another", async () => {
+    signedIn();
+    vi.spyOn(bridgeApi, "listSharedSkills").mockImplementation(async ownerId => {
+      if (ownerId === "own_team_eng") throw new Error("Bridge Cloud could not answer (500). Try again in a moment.");
+      return mockListSharedSkills(ownerId);
+    });
+    await mount();
+    await scope("Team");
+    expect(text()).toContain("could not answer");
+    await scope("Org");
+    expect(text()).not.toContain("could not answer");
+    expect(text()).toContain("Incident write-up");
+  });
+
+  it("shows an admin the skills with sharing off, so they can remove them", async () => {
+    signedIn([{ id: "own_team_eng", kind: "team", name: "Engineering", orgId: "org_acme", role: "team_admin" }]);
+    vi.spyOn(bridgeApi, "listSharedSkills").mockResolvedValue({ ...mockListSharedSkills("own_team_eng"), disabled: true });
+    await mount();
+    await scope("Team");
+    expect(text()).toContain("Shared skills are off");
+    expect(text()).toContain("As an admin you can still remove them");
+    await click(/^Release notes/);
+    expect(button("Remove from Engineering")).toBeDefined();
+  });
+
+  it("lets an organization's admin remove a teammate's skill from a team page", async () => {
+    signedIn([
+      { id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "org_admin" },
+      { id: "own_team_eng", kind: "team", name: "Engineering", orgId: "org_acme", parentOwnerId: "own_org_acme", role: "member" },
+    ]);
+    await mount();
+    await scope("Team");
+    await click(/^Release notes/);
+    expect(button("Remove from Engineering")).toBeDefined();
+  });
+
+  it("removes a teammate's skill Bridge installed from the Personal list, without Bridge Cloud", async () => {
+    signedIn();
+    vi.spyOn(bridgeApi, "skillCatalog").mockResolvedValue({
+      community: [], installer: "Bridge",
+      personal: [{ id: "shared:own_team_eng:skl_00000000000000000000000000000009", name: "Old checklist", description: "Left its page", providers: ["codex"], source: "Shared skill, version 2, installed by Bridge" }],
+    });
+    const preview = vi.spyOn(bridgeApi, "previewSkillChange").mockRejectedValue(new Error("stop here"));
+    await mount();
+    await scope("Personal");
+    expect(button("Share")).toBeUndefined();
+    await click("Remove");
+    expect(preview).toHaveBeenCalledWith("shared:own_team_eng:skl_00000000000000000000000000000009", "uninstall", ["codex"]);
+  });
+
+  it("offers Preview again after a share fails", async () => {
+    signedIn();
+    await mount();
+    await scope("Personal");
+    const previews = vi.spyOn(bridgeApi, "previewSharedSkillPublish");
+    await click("Share");
+    vi.spyOn(bridgeApi, "publishSharedSkill").mockRejectedValueOnce(new Error("The skill changed in Bridge Cloud since your preview. Preview it again."));
+    const share = () => [...document.querySelectorAll("[role=dialog] button")].find(item => item.textContent?.trim() === "Share") as HTMLButtonElement;
+    await act(async () => { share().click(); });
+    await act(flush);
+    expect(text()).toContain("since your preview");
+    expect(share().disabled).toBe(true);
+    await click("Preview again");
+    expect(previews).toHaveBeenCalledTimes(2);
+    expect(share().disabled).toBe(false);
+  });
+
+  it("marks files an agent may run in the install preview", async () => {
+    signedIn();
+    await mount();
+    await scope("Team");
+    await click(/^Release notes/);
+    await click("Install for Claude");
+    const rows = [...document.querySelectorAll("[aria-label='Files in this skill'] details")] as HTMLDetailsElement[];
+    expect(rows.map(row => [row.querySelector("summary")?.textContent, row.open])).toEqual([["SKILL.md", true], ["scripts/changelog.shAn agent may run this", true]]);
+  });
+});
+
+describe("readingOrder", () => {
+  it("puts SKILL.md first and anything an agent could run before plain Markdown", () => {
+    const files = [
+      { path: "README.md", text: "read me" }, { path: "tool.mts", text: "x" }, { path: "SKILL.md", text: "x" },
+      { path: "run.md", text: "\n#!/bin/sh" }, { path: "notes.md", text: "y" },
+    ];
+    expect(readingOrder(files).map(({ file, runnable }) => [file.path, runnable])).toEqual([
+      ["SKILL.md", false], ["tool.mts", true], ["run.md", true], ["README.md", false], ["notes.md", false],
+    ]);
+  });
+});
+
+describe("adminsPage", () => {
+  const team = (role: string): CloudOwner => ({ id: "own_team", kind: "team", name: "T", orgId: "org_1", role });
+  const org = (role: string): CloudOwner => ({ id: "own_org", kind: "org", name: "O", orgId: "org_1", role });
+  it("names a team's admins and its organization's admins, and no other role", () => {
+    expect(adminsPage(team("team_admin"), [])).toBe(true);
+    expect(adminsPage(team("member"), [org("org_owner")])).toBe(true);
+    expect(adminsPage(team("member"), [org("org_admin")])).toBe(true);
+    expect(adminsPage(team("member"), [org("member")])).toBe(false);
+    expect(adminsPage(team("viewer"), [])).toBe(false);
+    expect(adminsPage(org("org_admin"), [])).toBe(true);
+    expect(adminsPage(org("viewer"), [])).toBe(false);
+    expect(adminsPage(undefined, [])).toBe(false);
   });
 });
 

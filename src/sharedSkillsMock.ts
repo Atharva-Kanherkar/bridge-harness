@@ -108,11 +108,14 @@ export function mockRemoveSharedSkill(ownerId: string, recordId: string): Shared
 
 function card(skill: Stored): CommunitySkill {
   const shown = view(skill);
-  const scripts = skill.files.some(file => /\.(sh|py|js|mjs|ts|rb)$/.test(file.path) || file.text.startsWith("#!"));
+  // As the core says it: name every file that is not plain Markdown.
+  const runnable = skill.files.filter(file => !/\.(md|markdown)$/i.test(file.path) || file.text.trimStart().startsWith("#!")).map(file => file.path);
+  const access = runnable.length === 0 ? "Markdown only, but its instructions can still ask an agent to run commands"
+    : `Includes files an agent may run: ${runnable.slice(0, 3).join(", ")}${runnable.length > 3 ? ` and ${runnable.length - 3} more` : ""}`;
   return {
     id: skill.id, slug: skill.slug, name: skill.name, description: skill.description, source: skill.authorName ?? "A teammate", sourceUrl: "",
     pinnedRef: `version ${skill.version}`, installs: 0, official: false, compatibility: skill.harnesses, fileCount: skill.files.length,
-    permissions: [scripts ? "Includes scripts an agent may run" : "Instructions only"], risk: "unreviewed", riskSummary: UNREVIEWED, categories: [],
+    permissions: [access], risk: "unreviewed", riskSummary: UNREVIEWED, categories: [],
     providerStates: shown.installs.map(state => ({
       provider: state.provider, installed: state.installed, managed: state.installed, installedRef: state.installedVersion ? `version ${state.installedVersion}` : null,
       updateAvailable: state.updateAvailable, rollbackAvailable: state.rollbackAvailable, receiptError: state.blocked ?? null,

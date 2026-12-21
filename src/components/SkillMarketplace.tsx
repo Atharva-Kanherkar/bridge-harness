@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Ban, Check, ChevronDown, Download, ExternalLink, RotateCcw, SearchX, Share2, ShieldCheck, Trash2, Users, X } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
@@ -31,6 +31,27 @@ type Scope = "community" | "personal" | "team" | "org";
 
 const ownerLabel = (owner: CloudOwner) => owner.kind === "org" ? `${owner.name} (organization)` : owner.name;
 
+const isOrgAdmin = (role: string) => role === "org_owner" || role === "org_admin";
+
+/** Whether Bridge Cloud lets this person remove anyone's skill from `owner`'s
+ *  page: a team's admins and its organization's admins, an organization's
+ *  admins. Any other role, including one added later, cannot. */
+export const adminsPage = (owner: CloudOwner | undefined, owners: CloudOwner[]) => {
+  if (!owner) return false;
+  if (owner.kind === "org") return isOrgAdmin(owner.role);
+  if (owner.kind !== "team") return false;
+  return owner.role === "team_admin" || owners.some(other => other.kind === "org" && !!owner.orgId && other.orgId === owner.orgId && isOrgAdmin(other.role));
+};
+
+const plainMarkdown = (file: { path: string; text: string }) => /\.(md|markdown)$/i.test(file.path) && !file.text.trimStart().startsWith("#!");
+
+/** A shared skill's files in reading order: SKILL.md, then anything an agent
+ *  could run, then the rest. */
+export const readingOrder = <T extends { path: string; text: string }>(files: T[]) =>
+  files.map((file, index) => ({ file, index, rank: file.path === "SKILL.md" ? 0 : plainMarkdown(file) ? 2 : 1 }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map(({ file, rank }) => ({ file, runnable: rank === 1 }));
+
 /** The skills a person can add to their agents, the ones already on this
  *  Mac, and the ones their team and organization share. The Store's toolbar
  *  holds the search. */
@@ -47,7 +68,7 @@ export function SkillMarketplace({ query }: { query: string }) {
   const [owners, setOwners] = useState<CloudOwner[]>([]);
   const [chosen, setChosen] = useState<Partial<Record<"team" | "org", string>>>({});
   const [shared, setShared] = useState<SharedSkillList>();
-  const [sharedFailure, setSharedFailure] = useState<string>();
+  const [sharedFailure, setSharedFailure] = useState<{ ownerId: string; message: string }>();
   const [publishing, setPublishing] = useState<{ skill: PersonalSkill; ownerId: string }>();
   const [removing, setRemoving] = useState<SharedSkill>();
   const refresh = useCallback(async () => { try { setCatalog(await bridgeApi.skillCatalog()); setFailure(undefined); } catch (error) { setFailure(friendlyError(error, "Couldn't load the skills.")); } }, []);
@@ -74,9 +95,19 @@ export function SkillMarketplace({ query }: { query: string }) {
   const pool = scope === "team" ? teams : scope === "org" ? orgs : [];
   const owner = scope === "team" || scope === "org" ? pool.find(item => item.id === chosen[scope]) ?? pool[0] : undefined;
   const ownerId = owner?.id;
+  // Only the latest owner's answer lands: switching teams quickly never lets
+  // a slower answer for the team left behind replace the one shown.
+  const latestOwner = useRef<string>();
   const loadShared = useCallback(async (id: string) => {
-    try { const next = await bridgeApi.listSharedSkills(id); setShared(next); setSharedFailure(undefined); }
-    catch (error) { setShared(undefined); setSharedFailure(friendlyError(error, "Couldn't load the shared skills.")); }
+    latestOwner.current = id;
+    try {
+      const next = await bridgeApi.listSharedSkills(id);
+      if (latestOwner.current !== id) return;
+      setShared(next); setSharedFailure(undefined);
+    } catch (error) {
+      if (latestOwner.current !== id) return;
+      setSharedFailure({ ownerId: id, message: friendlyError(error, "Couldn't load the shared skills.") });
+    }
   }, []);
   // oxlint-disable-next-line react/set-state-in-effect -- loadShared sets state only from its answer, after an await
   useEffect(() => { if (ownerId) void loadShared(ownerId); }, [ownerId, loadShared]);
@@ -87,6 +118,7 @@ export function SkillMarketplace({ query }: { query: string }) {
   const personal = useMemo(() => (catalog?.personal ?? []).filter(skill => (provider === "all" || skill.providers.includes(provider)) && (!needle || `${skill.name} ${skill.description}`.toLowerCase().includes(needle))), [catalog, provider, needle]);
   const sharedRows = useMemo(() => (shared && shared.ownerId === ownerId ? shared.skills : []).filter(skill => (provider === "all" || skill.harnesses.includes(provider)) && (!needle || `${skill.name} ${skill.description} ${skill.authorName ?? ""}`.toLowerCase().includes(needle))), [shared, ownerId, provider, needle]);
   const sharedLoaded = !!shared && shared.ownerId === ownerId;
+  const sharedError = sharedFailure && sharedFailure.ownerId === ownerId ? sharedFailure.message : undefined;
   const request = async (skillId: string, action: SkillAction, targets: SkillProvider[]) => {
     setBusy(true); setResults([]); setNotice(undefined); setFailure(undefined);
     try { setPreview(await bridgeApi.previewSkillChange(skillId, action, targets)); }
@@ -119,7 +151,7 @@ export function SkillMarketplace({ query }: { query: string }) {
   const description = shownScope === "community" ? "Add workflows such as reviewing code or creating documents."
     : shownScope === "personal" ? "Skills already on this Mac. Manage their files in the app that installed them."
     : "Skills your teammates shared. Read every file before you install one.";
-  const canRemoveFromPage = (skill: SharedSkill) => skill.mine || (owner?.role ?? "member") !== "member";
+  const canRemoveFromPage = (skill: SharedSkill) => skill.mine || adminsPage(owner, owners);
   return <>
     <ScreenHeading title="Skills" description={description} className="mb-4" action={<>
       <FilterMenu label="Catalog" value={shownScope} options={scopes} onChange={setScope} />
@@ -144,13 +176,18 @@ export function SkillMarketplace({ query }: { query: string }) {
       : personal.map(skill => <article key={skill.id}><ListRow rule="always" title={skill.name} description={<span className="line-clamp-2">{skill.description || "Local skill"}</span>}
         end={<>
           {skill.providers.map(item => <Badge key={item} variant="secondary">{providerLabel(item)}</Badge>)}
-          {owners.length > 0 && <Button variant="outline" size="compact" disabled={busy} onClick={() => setPublishing({ skill, ownerId: (teams[0] ?? orgs[0]).id })}><Share2 aria-hidden="true" />Share</Button>}
+          {skill.id.startsWith("shared:")
+            // A teammate's skill Bridge installed: removable here even after it left its page or Bridge Cloud is out of reach.
+            ? <Button variant="destructive-ghost" size="compact" disabled={busy} onClick={() => void request(skill.id, "uninstall", skill.providers)}><Trash2 aria-hidden="true" />Remove</Button>
+            : teams.length + orgs.length > 0 && <Button variant="outline" size="compact" disabled={busy} onClick={() => setPublishing({ skill, ownerId: (teams[0] ?? orgs[0]).id })}><Share2 aria-hidden="true" />Share</Button>}
         </>} /></article>))}
     {(shownScope === "team" || shownScope === "org") && owner && <>
-      {sharedFailure && <Alert variant="error" className="mb-5"><AlertTriangle aria-hidden="true" /><AlertTitle>{sharedFailure}</AlertTitle><AlertAction><Button variant="outline" onClick={() => void loadShared(owner.id)}><RotateCcw aria-hidden="true" />Try again</Button></AlertAction></Alert>}
-      {!sharedLoaded && !sharedFailure && <SkeletonRows label={`Reading ${owner.name}'s skills`} rows={3} lead="tile" />}
-      {sharedLoaded && shared?.disabled && <PaneState icon={Ban} title="Shared skills are off">Your organization turned shared skills off. An admin can turn them on in the console's Policy page.</PaneState>}
-      {sharedLoaded && !shared?.disabled && (sharedRows.length === 0
+      {sharedError && <Alert variant="error" className="mb-5"><AlertTriangle aria-hidden="true" /><AlertTitle>{sharedError}</AlertTitle><AlertAction><Button variant="outline" onClick={() => void loadShared(owner.id)}><RotateCcw aria-hidden="true" />Try again</Button></AlertAction></Alert>}
+      {!sharedLoaded && !sharedError && <SkeletonRows label={`Reading ${owner.name}'s skills`} rows={3} lead="tile" />}
+      {sharedLoaded && shared?.disabled && shared.skills.length === 0 && <PaneState icon={Ban} title="Shared skills are off">Your organization turned shared skills off. An admin can turn them on in the console's Policy page.</PaneState>}
+      {/* An admin still sees the skills with sharing off, to remove them. */}
+      {sharedLoaded && shared?.disabled && shared.skills.length > 0 && <Alert variant="warning" className="mb-5"><Ban aria-hidden="true" /><AlertTitle>Shared skills are off</AlertTitle><AlertDescription>Members can't see or share these. As an admin you can still remove them, or turn shared skills on in the console's Policy page.</AlertDescription></Alert>}
+      {sharedLoaded && (!shared?.disabled || shared.skills.length > 0) && (sharedRows.length === 0
         ? <PaneState icon={Users} title={needle || provider !== "all" ? "No matching shared skills" : "Nothing shared here yet"}>{needle || provider !== "all" ? "Try another search or provider." : `Share one of your Personal skills with ${owner.name} from the Personal list.`}</PaneState>
         : sharedRows.map(skill => <SharedRow key={skill.id} skill={skill} busy={busy} open={expanded === skill.id} canRemove={canRemoveFromPage(skill)} ownerName={owner.name}
           onToggle={() => setExpanded(expanded === skill.id ? undefined : skill.id)} onRequest={(action, targets) => void request(skill.id, action, targets)} onRemove={() => setRemoving(skill)} />))}
@@ -161,7 +198,7 @@ export function SkillMarketplace({ query }: { query: string }) {
       <DialogFooter variant="bare"><Button variant="ghost" loading={busy} onClick={() => setPreview(undefined)}>Cancel</Button><Button loading={busy} onClick={() => void execute()}>Confirm once</Button></DialogFooter>
     </DialogContent>}</Dialog>
     {publishing && <PublishDialog skill={publishing.skill} ownerId={publishing.ownerId} owners={[...teams, ...orgs]} onClose={() => setPublishing(undefined)}
-      onShared={(made, ownerName) => { setPublishing(undefined); setNotice(`Shared ${made.name} with ${ownerName} as version ${made.version}.`); if (ownerId === made.ownerId) void loadShared(made.ownerId); }} />}
+      onShared={(made, ownerName) => { setPublishing(undefined); setNotice(`Shared ${made.name} with ${ownerName} as version ${made.version}.`); }} />}
     <Dialog open={!!removing} onOpenChange={open => { if (!open && !busy) setRemoving(undefined); }}>{removing && <DialogContent showCloseButton={!busy}>
       <DialogHeader><DialogTitle>Remove {removing.name} from {owner?.name ?? "this page"}?</DialogTitle><DialogDescription>Teammates can no longer install it. Anyone who installed it keeps their copy until they remove it.</DialogDescription></DialogHeader>
       <DialogFooter><Button variant="ghost" disabled={busy} onClick={() => setRemoving(undefined)}>Cancel</Button><Button variant="destructive" loading={busy} onClick={() => void removeFromPage(removing)}>Remove</Button></DialogFooter>
@@ -182,8 +219,8 @@ function SharedPreview({ preview }: { preview: SkillPreview }) {
       <dt className="text-muted-foreground">Files</dt><dd className="text-muted-foreground">{shared.files.length}, {sizeLabel(shared.files.reduce((sum, file) => sum + new TextEncoder().encode(file.text).length, 0))}</dd>
     </dl>
     <div className="mt-4 space-y-2" aria-label="Files in this skill">
-      {shared.files.map((file, index) => <details key={file.path} open={index === 0} className="rounded-control border border-foreground/8">
-        <summary className="cursor-pointer px-3 py-2 font-mono text-caption text-foreground/80">{file.path}</summary>
+      {readingOrder(shared.files).map(({ file, runnable }) => <details key={file.path} open={file.path === "SKILL.md" || runnable} className="rounded-control border border-foreground/8">
+        <summary className="cursor-pointer px-3 py-2 font-mono text-caption text-foreground/80">{file.path}{runnable && <Badge variant="warning" className="ml-2">An agent may run this</Badge>}</summary>
         <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words border-t border-foreground/8 px-3 py-2 font-mono text-caption text-foreground/75">{file.text}</pre>
       </details>)}
     </div>
@@ -203,6 +240,8 @@ function PublishDialog({ skill, ownerId, owners, onClose, onShared }: {
   const [preview, setPreview] = useState<SharedSkillPublishPreview>();
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
+  // Bumped by "Preview again": a failed share used up its confirmation.
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
     bridgeApi.previewSharedSkillPublish(skill.id, target).then(
@@ -210,7 +249,7 @@ function PublishDialog({ skill, ownerId, owners, onClose, onShared }: {
       error => { if (current) setFailure(friendlyError(error, "Couldn't prepare that skill for sharing.")); },
     );
     return () => { current = false; };
-  }, [skill.id, target]);
+  }, [skill.id, target, attempt]);
   const destination = owners.find(item => item.id === target);
   const share = async () => {
     if (!preview) return;
@@ -223,7 +262,7 @@ function PublishDialog({ skill, ownerId, owners, onClose, onShared }: {
     <DialogHeader><DialogTitle>Share {skill.name}</DialogTitle><DialogDescription>Everyone on the page you pick can read every file and install it into their agents.</DialogDescription></DialogHeader>
     <DialogPanel>
       <SelectField label="Share with" value={target} options={owners.map(item => ({ value: item.id, label: ownerLabel(item) }))} onChange={next => { setTarget(next); setPreview(undefined); setFailure(undefined); }} disabled={busy} className="w-full" />
-      {failure && <Alert variant="error" className="mt-4"><AlertTriangle aria-hidden="true" /><AlertTitle>{failure}</AlertTitle></Alert>}
+      {failure && <Alert variant="error" className="mt-4"><AlertTriangle aria-hidden="true" /><AlertTitle>{failure}</AlertTitle><AlertAction><Button variant="outline" disabled={busy} onClick={() => { setFailure(undefined); setPreview(undefined); setAttempt(count => count + 1); }}><RotateCcw aria-hidden="true" />Preview again</Button></AlertAction></Alert>}
       {!preview && !failure && <SkeletonRows label="Reading the skill's files" rows={3} className="mt-4" />}
       {preview && <div className="mt-4 text-ui">
         <p className="text-foreground/80">{preview.replacesVersion ? `Replaces your version ${preview.replacesVersion} as version ${preview.replacesVersion + 1}.` : `Shares as ${preview.slug}.`} {preview.files.length} {preview.files.length === 1 ? "file" : "files"}, {sizeLabel(preview.bytes)}, for {preview.harnesses.map(providerLabel).join(" + ")}.</p>
