@@ -529,6 +529,17 @@ describe("rich fences", () => {
     expect(onChange.mock.calls.at(-1)?.[0]).toBe(text.replace("Intro", "Intro!"));
   });
 
+  it("opens an outside copy's blocks paused, and holds a placeholder while that is worked out (A15)", async () => {
+    const text = "Intro\n\n```html id=calc\n<button>+1</button>\n```\n";
+    const { props, rerender } = await mount(text);
+    await rerender({ pages: { ...props.pages, interactiveBlocks: { pageId: "pg_1", consent: () => null, outside: null } } });
+    expect(host.querySelector("[data-block-waiting]")).not.toBeNull();
+    expect(host.querySelector("[data-interactive-block]")).toBeNull();
+    await rerender({ pages: { ...props.pages, interactiveBlocks: { pageId: "pg_1", consent: () => null, outside: true } } });
+    expect(host.querySelector("[data-interactive-block=calc]")?.getAttribute("data-paused")).toBe("outside");
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).toBeNull();
+  });
+
   it("draws a page that is only one HTML block in page mode, and a mixed page inline (A15)", async () => {
     const blocks = { interactiveBlocks: { pageId: "pg_1", consent: () => null } };
     const only = await mount("```html\n<p>dashboard</p>\n```\n");

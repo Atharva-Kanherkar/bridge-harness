@@ -26,6 +26,7 @@ import { InteractiveBlock } from "../interactive/InteractiveBlock";
 import { ReaderAppBlock } from "../interactive/ReaderAppBlock";
 import { bridgeStorage } from "../interactive/bridgeStorage";
 import { sharedConsent } from "../interactive/stores";
+import { blockGuard, guardKey } from "../interactive/guard";
 import { useIsolatedPreviews } from "../interactive/useIsolation";
 import { parseScene } from "./editor/drawingScene";
 import { NoteOutline } from "./NoteOutline";
@@ -302,6 +303,9 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   const duplicate = async () => {
     setCopying(true);
     try {
+      // The copy is the reader's own page, but its blocks are still someone
+      // else's: they open paused there too until the reader runs them.
+      if (state.kind === "ready" && (orgs === null || fromOutside(state.reading.artifact, orgs))) flagOutsideBlocks(state.reading.markdown);
       const copy = await bridgeApi.duplicateArtifact(artifactId);
       onDuplicated(copy.pageId);
     } catch (error) {
@@ -420,6 +424,26 @@ export function useReaderOrgs(): Set<string> | null {
     };
   }, []);
   return orgs;
+}
+
+/** Whether an editable copy's blocks count as outside the reader's
+ *  organization: null while the organizations load, and true when the
+ *  copy's organization is unknown. */
+export function copyOutside(copy: { shared: Pick<SharedPage, "role">; orgId?: string | null }, orgs: ReadonlySet<string> | null): boolean | null {
+  if (orgs === null) return null;
+  if (copy.orgId === undefined) return copy.shared.role !== "owner";
+  return fromOutside({ orgId: copy.orgId, viewerRole: copy.shared.role }, orgs);
+}
+
+/** Flags each HTML block of a page as content from outside the organization. */
+export function flagOutsideBlocks(markdown: string) {
+  const visit = (pieces: BundlePiece[]) => {
+    for (const piece of pieces) {
+      if (piece.kind === "html") blockGuard(guardKey("html", piece.html)).flagOutside();
+      else if (piece.kind === "toggle") visit(piece.pieces);
+    }
+  };
+  visit(readingParts(markdown, true));
 }
 
 /** For tests: ask for the reader's organizations again. */

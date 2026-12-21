@@ -35,7 +35,13 @@ export interface EditorPages {
   renderDatabase?: (id: string, view: string | null) => ReactNode;
   /** Set once Bridge may run HTML blocks (A9): the page their state is kept
    *  on, and who to ask before a `shared` write. Unset, they stay static. */
-  interactiveBlocks?: { pageId: string; consent: (blockId: string) => SharedConsent | null };
+  interactiveBlocks?: {
+    pageId: string;
+    consent: (blockId: string) => SharedConsent | null;
+    /** The page is a copy of one from outside the reader's organization: its
+     *  blocks open paused (A15). Null while that is being worked out. */
+    outside?: boolean | null;
+  };
 }
 export const EditorPagesContext = createContext<EditorPages>({ title: () => undefined, open: () => undefined });
 
@@ -331,7 +337,8 @@ function useOnlyBlock(editor: ReactNodeViewProps["editor"], getPos: ReactNodeVie
 /** An HTML block that runs, keeping its state on the page's room. */
 function InteractiveFence({ html, blockId, blocks, page }: { html: string; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]>; page: boolean }) {
   const dark = useDarkTheme();
-  const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} fill={page} />;
+  if (blocks.outside === null) return <div data-block-waiting="" className="my-3 h-24 rounded-md bg-muted/40" />;
+  const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} fill={page} outside={blocks.outside === true} />;
   // A page that is only this block is a plain artifact: the block takes the
   // reading area's height, so its own `100vh` means the reading area.
   return page ? <div data-page-mode="" className="h-[calc(100dvh-12rem)] min-h-80">{block}</div> : block;

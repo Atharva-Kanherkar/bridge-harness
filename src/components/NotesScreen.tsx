@@ -36,7 +36,7 @@ import { viewInputOf } from "./notes/database/formatValue";
 import { useViewOverride } from "./notes/database/useViewOverride";
 import { ViewToolbar } from "./notes/database/ViewToolbar";
 import { chatName } from "./sidebarChats";
-import { isAccessRemoved, isCopyWiped, SHARED_SYNC_MS, SharedBadge, SharedCopyBar, SharedCopyLocked, SharedPagesContext, SharedReader, SharedSection } from "./notes/SharedPages";
+import { copyOutside, isAccessRemoved, isCopyWiped, SHARED_SYNC_MS, SharedBadge, SharedCopyBar, SharedCopyLocked, SharedPagesContext, SharedReader, SharedSection, useReaderOrgs } from "./notes/SharedPages";
 import { parseArtifactLink } from "../artifactLinks";
 import type { Artifact, SharedPage } from "../types";
 import { NotePageView } from "./notes/NotePageView";
@@ -133,7 +133,10 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
   const navigation = useRef(0);
   // The open page when it is a copy of a page shared with me (A5b). The ref
   // moves with the click, like `selected`.
-  const [copy, setCopyState] = useState<{ shared: SharedPage; ownerKind?: Artifact["ownerKind"]; title: string } | null>(null);
+  // `orgId` is the artifact's organization when the copy was opened through
+  // it; undefined when unknown, which counts as outside for its blocks (A15).
+  const readerOrgs = useReaderOrgs();
+  const [copy, setCopyState] = useState<{ shared: SharedPage; ownerKind?: Artifact["ownerKind"]; title: string; orgId?: string | null } | null>(null);
   const copyRef = useRef(copy);
   const setCopy = useCallback((next: typeof copy) => { copyRef.current = next; setCopyState(next); }, []);
   const [copyBusy, setCopyBusy] = useState<"copy" | "remove" | null>(null);
@@ -366,12 +369,12 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
       setReading({ artifactId, publicLink: link?.kind === "public", webUrl, nonce: ++readingNonce.current });
     };
     // An editor's copy on this Mac: synced now, then opened as a page.
-    const edit = async (artifactId: string, ownerKind: Artifact["ownerKind"] | undefined, title: string) => {
+    const edit = async (artifactId: string, ownerKind: Artifact["ownerKind"] | undefined, title: string, orgId: string | null) => {
       const shared = await bridgeApi.syncSharedPage(artifactId);
       if (nav !== navigation.current) return true;
       if (!shared.mirrored) { void open(shared.pageId); return true; }
       setCopyNotice(null);
-      setCopy({ shared, ownerKind, title });
+      setCopy({ shared, ownerKind, title, orgId });
       void open(shared.pageId);
       return true;
     };
@@ -382,7 +385,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
       const role = opened.artifact.viewerRole;
       if (link?.kind === "public" || (role !== "editor" && role !== "owner")) { read(opened.artifact.id); return; }
       try {
-        await edit(opened.artifact.id, opened.artifact.ownerKind, opened.artifact.title);
+        await edit(opened.artifact.id, opened.artifact.ownerKind, opened.artifact.title, opened.artifact.orgId ?? null);
       } catch (error) {
         if (nav !== navigation.current) return;
         const detail = errorMessage(error);
@@ -777,6 +780,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
         sharedCopy={copy?.shared.pageId === page.note.id
           ? <SharedCopyBar shared={copy.shared} ownerKind={copy.ownerKind} pinning={pinning} notice={copyNotice} onPin={pinned => void pinCopy(pinned)} />
           : undefined}
+        blocksOutside={copy?.shared.pageId === page.note.id ? copyOutside(copy, readerOrgs) : undefined}
         page={page}
         jobs={list?.jobs.filter(job => job.pageId === page.note.id) ?? []}
         adapters={adapters}

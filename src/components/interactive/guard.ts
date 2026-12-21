@@ -9,6 +9,7 @@ import { safeLocalStorage } from "./stores";
 
 const RUNNING = "bridge:block-running:";
 const RUN_OK = "bridge:block-run-ok";
+const OUTSIDE = "bridge:block-outside";
 /** Okays and outside flags kept, newest last; older ones are asked again. */
 export const MAX_LISTED = 500;
 
@@ -163,6 +164,10 @@ export function blockGuard(key: string, local: Storage | null = safeLocalStorage
     clearRunning: () => write(RUNNING + key, false, local),
     okayed: () => listed(RUN_OK, key, local),
     okay: () => addListed(RUN_OK, key, local),
+    /** Content that came from outside the organization, such as a duplicated
+     *  page's blocks: it pauses wherever it shows. */
+    flaggedOutside: () => listed(OUTSIDE, key, local),
+    flagOutside: () => addListed(OUTSIDE, key, local),
   };
 }
 

@@ -6,9 +6,10 @@ import { bridgeApi } from "../../api";
 import { setPagesOrigin } from "../../artifactLinks";
 import * as externalLinks from "../../externalLinks";
 import { mockPublishArtifact, mockRevokeShared, mockUnpublishArtifact, resetArtifactsMock } from "../../artifactsMock";
+import { guardKey } from "../interactive/guard";
 import { mockCreatePage, mockReadPage, resetMockNotes } from "../../notesMock";
 import type { ArtifactReading, ArtifactsChangedPayload } from "../../types";
-import { forgetReaderOrgs, fromOutside, readingParts, SHARED_FOCUS_MIN_MS, SHARED_LIST_PAGES, SHARED_REFRESH_MS, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./SharedPages";
+import { copyOutside, flagOutsideBlocks, forgetReaderOrgs, fromOutside, readingParts, SHARED_FOCUS_MIN_MS, SHARED_LIST_PAGES, SHARED_REFRESH_MS, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./SharedPages";
 
 // Excalidraw needs a real canvas; mirror NoteEditor.test.tsx to test the block around it.
 vi.mock("./editor/drawingCanvas", () => ({
@@ -231,6 +232,28 @@ describe("reader", () => {
     await settle();
     expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
     expect(owners).toHaveBeenCalledTimes(3);
+  });
+
+  it("flags an outside page's blocks when it is duplicated, so the copy opens them paused (A15)", async () => {
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, artifact: { ...base.artifact, orgId: "org_elsewhere" }, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });
+    vi.spyOn(bridgeApi, "duplicateArtifact").mockResolvedValue({ pageId: "pg_copy" } as never);
+    const given = await read();
+    await settle();
+    await click("Duplicate to my space");
+    expect(given.onDuplicated).toHaveBeenCalledWith("pg_copy");
+    expect(JSON.parse(localStorage.getItem("bridge:block-outside") ?? "[]")).toContain(guardKey("html", "<button>+1</button>"));
+    flagOutsideBlocks("```html\n<i>second</i>\n```\n");
+    expect(JSON.parse(localStorage.getItem("bridge:block-outside") ?? "[]")).toEqual([guardKey("html", "<button>+1</button>"), guardKey("html", "<i>second</i>")]);
+  });
+
+  it("counts an editable copy as outside when its organization is unknown or not the reader's (A15)", () => {
+    const orgs = new Set(["org_acme"]);
+    expect(copyOutside({ shared: { role: "editor" }, orgId: "org_acme" }, orgs)).toBe(false);
+    expect(copyOutside({ shared: { role: "editor" }, orgId: "org_other" }, orgs)).toBe(true);
+    expect(copyOutside({ shared: { role: "editor" } }, orgs)).toBe(true);
+    expect(copyOutside({ shared: { role: "owner" } }, orgs)).toBe(false);
+    expect(copyOutside({ shared: { role: "editor" }, orgId: "org_acme" }, null)).toBeNull();
   });
 
   it("counts a page as outside when it has no organization or one the reader is not in, never their own (A15)", () => {

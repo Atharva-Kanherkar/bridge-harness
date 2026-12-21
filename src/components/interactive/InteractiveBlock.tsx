@@ -160,7 +160,9 @@ export function InteractiveBlock(props: Props) {
 }
 
 function GuardedBlock(props: Props & { relay: string | null; guardKey: string }) {
-  const [paused, setPaused] = useState(() => pauseReason(blockGuard(props.guardKey), props.outside === true, props.relay === null));
+  // Content flagged as from outside, such as a duplicated page's block, stays outside.
+  const [outside] = useState(() => props.outside === true || blockGuard(props.guardKey).flaggedOutside());
+  const [paused, setPaused] = useState(() => pauseReason(blockGuard(props.guardKey), outside, props.relay === null));
   const [source, setSource] = useState(false);
   if (paused === null) return <BlockFrameView {...props} />;
   // Each Run answers the card on screen. Running a block that froze does not
@@ -170,7 +172,7 @@ function GuardedBlock(props: Props & { relay: string | null; guardKey: string })
     if (paused === "froze") guard.clearRunning();
     else guard.okay();
     setSource(false);
-    setPaused(pauseReason(guard, props.outside === true, props.relay === null));
+    setPaused(pauseReason(guard, outside, props.relay === null));
   };
   return (
     <div className={cn("my-3 rounded-md border border-border px-3 py-2.5 text-meta", props.className)} data-interactive-block={props.blockId} data-paused={paused}>

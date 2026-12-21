@@ -345,6 +345,14 @@ describe("freeze guard and pause (A15)", () => {
     expect(localStorage.getItem("bridge:block-run-ok")).toContain(guardKey("html", "<button>+1</button>"));
   });
 
+  it("opens content flagged as from outside paused, wherever it shows, such as a duplicated page", () => {
+    localStorage.setItem("bridge:block-outside", JSON.stringify([guardKey("html", "<button>+1</button>")]));
+    render();
+    expect(container.querySelector("[data-paused=outside]")).not.toBeNull();
+    clickButton("Run");
+    expect(container.querySelector("iframe")).not.toBeNull();
+  });
+
   it("pauses a running block when its page turns out to be from outside the organization", () => {
     render();
     expect(container.querySelector("iframe")).not.toBeNull();
