@@ -1549,6 +1549,7 @@ pub fn start_session(
         checkpoint_context.is_some(),
         false,
     );
+    crate::taste::commit_hook::prepare_for_launch(&state.db, &session_id, adapter_id, interactive);
     let start_fresh = |instructions: &str| {
         state.adapter_registry.start(
             dispatch_id,
@@ -2758,6 +2759,8 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         tool_launch.as_ref(),
         provider_id.is_some() || has_prior_history,
     )?;
+    // Codex and OpenCode add the team-rule commit hook from this file.
+    crate::taste::commit_hook::prepare_for_launch(&state.db, &session_id, adapter_id, interactive);
     let start_fresh = |instructions: &str| {
         registry.start_chat(
             &launch_adapter_id,
@@ -13481,10 +13484,6 @@ fn send_prepared_input(
 
 /// Hand the runtime the team rules its commit check uses. Never fails a turn.
 fn send_commit_rules(runtime: &dyn adapters::AdapterRuntime, session_id: &str, commit_rules: &[serde_json::Value]) {
-    if !commit_rules.is_empty() {
-        // Later Codex and OpenCode launches add the commit hook from here on.
-        crate::taste::commit_hook::mark_rules_seen();
-    }
     if let Err(error) = runtime.set_commit_rules(commit_rules) {
         eprintln!("[bridge] commit rules for {session_id} not sent: {error}");
     }

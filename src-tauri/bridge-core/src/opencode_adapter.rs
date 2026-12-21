@@ -407,13 +407,15 @@ fn launch(
     let bridge_server = matches!(kind, SessionKind::Chat)
         .then(|| crate::mcp_apps::server_for(request.session_id, request.interactive, request.write_mode, request.read_only_sandbox, request.briefing))
         .flatten();
-    // A 1.x chat loads Bridge's team-rule commit plugin once this Mac has
-    // seen team rules with paths; 2.x loads no plugin from inline config.
+    // A 1.x chat whose rules file was prepared at launch loads Bridge's
+    // team-rule commit plugin; 2.x loads no plugin from inline config.
     let chat = matches!(kind, SessionKind::Chat) && request.interactive && request.read_only_sandbox.is_none();
     let commit_rules = (chat && api == ServerApi::V1)
-        .then(crate::taste::commit_hook::opencode_plugin)
-        .flatten()
-        .and_then(|plugin| Some((plugin, crate::taste::commit_hook::RulesFile::for_session(request.session_id)?)));
+        .then(|| crate::taste::commit_hook::opencode_plugin(request.session_id))
+        .flatten();
+    if chat && api != ServerApi::V1 {
+        crate::taste::commit_hook::discard_prepared(request.session_id);
+    }
     apply_chat_config(
         &mut command,
         bridge_server.as_ref(),

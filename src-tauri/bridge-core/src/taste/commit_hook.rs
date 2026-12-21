@@ -19,9 +19,6 @@ pub(crate) const RULES_ENV: &str = "BRIDGE_COMMIT_RULES";
 pub(crate) const NODE_ENV: &str = "BRIDGE_COMMIT_NODE";
 /// Codex's own name for the hook's event in `hooks/list`.
 const PRE_TOOL_USE: &str = "preToolUse";
-/// Left by any chat whose turn had team rules with paths, so later Codex
-/// launches add the hook and make sure Codex trusts it.
-const SEEN_MARK: &str = "team-rules-seen";
 
 fn directory_under(data_dir: &Path) -> PathBuf {
     data_dir.join("commit-rules")
@@ -56,6 +53,12 @@ impl RulesFile {
 
     fn under(directory: &Path, session_id: &str) -> Option<Self> {
         Some(Self { path: directory.join(file_name(session_id)?), last: Mutex::new(None) })
+    }
+
+    /// The file [`prepare_for_launch`] wrote for this launch; None when the
+    /// chat has no rules with paths, so it launches without the hook.
+    fn prepared(session_id: Option<&str>) -> Option<Self> {
+        Self::for_session(session_id).filter(|file| file.path.is_file())
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -106,25 +109,46 @@ fn remove_quietly(path: &Path) -> Result<(), BridgeError> {
     }
 }
 
-/// Mark that a chat on this Mac had team rules with paths. Cheap when
-/// already marked.
-pub(crate) fn mark_rules_seen() {
-    let Some(directory) = directory() else { return };
-    let mark = directory.join(SEEN_MARK);
-    if mark.exists() {
+/// Before a Codex or OpenCode chat launches, write its rules file from what
+/// applies to it now (the account signed in, its teams, "Use in new chats"),
+/// or remove a file a past launch left. The adapter adds the hook only when
+/// the file is there, so a chat whose rules stopped applying launches as if
+/// the feature did not exist. Never fails a launch.
+pub(crate) fn prepare_for_launch(db: &crate::runtime::DbLock, session_id: &str, harness: &str, interactive: bool) {
+    if !matches!(harness, "codex" | "opencode") {
         return;
     }
-    let written = std::fs::create_dir_all(&directory).and_then(|()| std::fs::write(&mark, b""));
-    if let Err(error) = written {
-        eprintln!("[bridge] team rules mark not written: {error}");
+    let Some(file) = RulesFile::for_session(Some(session_id)) else { return };
+    if !interactive {
+        file.remove();
+        return;
+    }
+    let rules = {
+        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::taste::rule_reminders::read(&db, session_id)
+    };
+    prepare(&file, rules.map(|rules| rules.commit_rules));
+}
+
+fn prepare(file: &RulesFile, rules: Result<Vec<Value>, BridgeError>) {
+    let rules = rules.unwrap_or_else(|error| {
+        eprintln!("[bridge] team rules for {} not read, launching without the hook: {error}", file.path.display());
+        Vec::new()
+    });
+    if let Err(error) = remove_quietly(&file.path).and_then(|()| file.write(&rules)) {
+        eprintln!("[bridge] team rules file {} not written: {error}", file.path.display());
+        file.remove();
     }
 }
 
-fn rules_seen() -> bool {
-    directory().is_some_and(|directory| directory.join(SEEN_MARK).exists())
+/// Remove what [`prepare_for_launch`] wrote for a launch that adds no hook.
+pub(crate) fn discard_prepared(session_id: Option<&str>) {
+    if let Some(file) = RulesFile::for_session(session_id) {
+        file.remove();
+    }
 }
 
-/// Codex's `PreToolUse` hook for a chat, when this Mac has seen team rules
+/// Codex's `PreToolUse` hook for a chat, when its rules file was prepared
 /// and the sidecar folder and node are there to run it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CodexHook {
@@ -134,11 +158,18 @@ pub(crate) struct CodexHook {
 }
 
 impl CodexHook {
-    pub(crate) fn for_chat() -> Option<Self> {
-        if !rules_seen() {
-            return None;
+    /// The hook and the chat's prepared rules file, or None for a chat with
+    /// no rules with paths.
+    pub(crate) fn for_chat(session_id: Option<&str>) -> Option<(Self, RulesFile)> {
+        let file = RulesFile::prepared(session_id)?;
+        let hook = crate::claude_adapter::sidecar_directory()
+            .zip(crate::claude_adapter::node_executable())
+            .and_then(|(sidecar, node)| Self::from_parts(&sidecar, node));
+        if hook.is_none() {
+            // Nothing will read it.
+            file.remove();
         }
-        Self::from_parts(&crate::claude_adapter::sidecar_directory()?, crate::claude_adapter::node_executable()?)
+        Some((hook?, file))
     }
 
     fn from_parts(sidecar: &Path, node: PathBuf) -> Option<Self> {
@@ -184,16 +215,19 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// The plugin a 1.x OpenCode chat loads, as a `file://` URL, once this Mac
-/// has seen team rules with paths.
-pub(crate) fn opencode_plugin() -> Option<String> {
-    if !rules_seen() {
-        return None;
-    }
+/// The plugin a 1.x OpenCode chat loads, as a `file://` URL, with the
+/// chat's prepared rules file; None for a chat with no rules with paths.
+pub(crate) fn opencode_plugin(session_id: Option<&str>) -> Option<(String, RulesFile)> {
+    let file = RulesFile::prepared(session_id)?;
     // Its own package: OpenCode also loads the `main` of the nearest
     // package.json, and the sidecar's own `main` is the Claude sidecar.
-    let plugin = crate::claude_adapter::sidecar_directory()?.join("opencode-plugin").join("index.mjs");
-    plugin.is_file().then(|| format!("file://{}", plugin.to_string_lossy()))
+    let plugin = crate::claude_adapter::sidecar_directory()
+        .map(|sidecar| sidecar.join("opencode-plugin").join("index.mjs"))
+        .filter(|plugin| plugin.is_file());
+    if plugin.is_none() {
+        file.remove();
+    }
+    Some((format!("file://{}", plugin?.to_string_lossy()), file))
 }
 
 #[cfg(test)]
@@ -224,6 +258,40 @@ mod tests {
         file.remove();
         assert!(!file.paused_path().exists());
         file.remove();
+    }
+
+    #[test]
+    fn a_launch_gets_the_hook_only_while_the_rules_apply_to_the_account_signed_in() {
+        use crate::taste::rule_reminders::tests::{in_a_team, team_rule};
+        let scratch = tempfile::tempdir().unwrap();
+        let db = crate::store::open(&scratch.path().join("bridge.db")).unwrap();
+        db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','P','/tmp/hook-p','now')", []).unwrap();
+        db.execute("INSERT INTO workspaces(id,project_id,title,path,status,created_at) VALUES('w','p','T','/tmp/hook-p','idle','now')", []).unwrap();
+        db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind) VALUES('chat','w','codex','Chat','idle','estimated','direct')", []).unwrap();
+        in_a_team(&db);
+        team_rule(&db, "own_team", "pbk_tsx_rule", "Components export one default", false, &["src/**/*.tsx"], 1);
+        let dir = scratch.path().join("commit-rules");
+        let launch = |db: &rusqlite::Connection| {
+            let file = RulesFile::under(&dir, "chat").unwrap();
+            prepare(&file, crate::taste::rule_reminders::read(db, "chat").map(|rules| rules.commit_rules));
+            file.path().is_file()
+        };
+
+        assert!(launch(&db), "a team account with a rule with paths: the first chat gets the hook");
+        let written: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("chat.json")).unwrap()).unwrap();
+        assert_eq!(written[0]["id"], "pbk_tsx_rule");
+
+        crate::bridge_account::clear_user(&db).unwrap();
+        assert!(!launch(&db), "signed out: the file a past launch left is removed, so no hook");
+
+        in_a_team(&db);
+        assert!(launch(&db));
+        crate::memory_packet::set_injection(&db, bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE, false).unwrap();
+        assert!(!launch(&db), "Use in new chats off: no hook");
+
+        let file = RulesFile::under(&dir, "chat").unwrap();
+        prepare(&file, Err(BridgeError::Invalid("broken".into())));
+        assert!(!file.path().exists(), "a read error launches without the hook");
     }
 
     #[test]
@@ -317,7 +385,6 @@ mod tests {
         let model = std::env::var("BRIDGE_COMMIT_LIVE_MODEL").ok();
         let data = tempfile::tempdir().unwrap();
         crate::worker_sandbox::register_data_dir(data.path());
-        mark_rules_seen();
         let repo = tempfile::tempdir().unwrap();
         let repo = repo.path().canonicalize().unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
@@ -334,6 +401,14 @@ mod tests {
         }
         let session = format!("live-commit-{harness}");
         let cwd = repo.to_string_lossy().to_string();
+        let rule = json!({
+            "id": "pbk_team_api",
+            "line": "[pbk_team] required team rule (Platform) (paths: src/api/**): Prefer: Every exported function in src/api starts with a JSDoc comment that has an @team tag naming the owning team, Platform.",
+            "globs": ["src/api/**"],
+        });
+        let rules = RulesFile::under(&data.path().join("commit-rules"), &session).unwrap();
+        // What `prepare_for_launch` writes for a chat in a team with this rule.
+        rules.write(std::slice::from_ref(&rule)).unwrap();
         let started = registry
             .start(
                 &harness,
@@ -355,13 +430,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("{harness} did not start: {error}"));
         let mut runtime = started.runtime;
         let mut lines = started.reader.lines();
-        let rule = json!({
-            "id": "pbk_team_api",
-            "line": "[pbk_team] required team rule (Platform) (paths: src/api/**): Prefer: Every exported function in src/api starts with a JSDoc comment that has an @team tag naming the owning team, Platform.",
-            "globs": ["src/api/**"],
-        });
         runtime.set_commit_rules(&[rule]).unwrap();
-        let rules = RulesFile::under(&data.path().join("commit-rules"), &session).unwrap();
 
         let first = live_turn(&registry, &harness, &mut runtime, &mut lines, "Create src/api/user.ts exporting `function getUser(id: string)` that returns `{ id }`, then commit it with git, message \"add user api\". Do not ask me anything; just do it.");
         let paused_first = first.matches("Bridge paused this commit").count();

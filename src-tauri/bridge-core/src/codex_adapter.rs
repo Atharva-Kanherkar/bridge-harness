@@ -397,13 +397,12 @@ fn launch(
     // An interactive chat gets Bridge's `bridge` server alongside the
     // user's own servers.
     let bridge_server = crate::mcp_apps::server_for(bridge_session_id, interactive, write_mode, read_only_sandbox, briefing);
-    // A chat gets Bridge's team-rule commit hook once this Mac has seen team
-    // rules with paths; its rules come through a file named in the
-    // environment (`taste::commit_hook`).
+    // A chat whose rules file was prepared at launch (team rules with paths
+    // apply to it) gets Bridge's team-rule commit hook; its rules come
+    // through that file, named in the environment (`taste::commit_hook`).
     let commit_hook = (interactive && read_only_sandbox.is_none())
-        .then(crate::taste::commit_hook::CodexHook::for_chat)
-        .flatten()
-        .and_then(|hook| Some((hook, crate::taste::commit_hook::RulesFile::for_session(bridge_session_id)?)));
+        .then(|| crate::taste::commit_hook::CodexHook::for_chat(bridge_session_id))
+        .flatten();
     let hook_overrides = commit_hook.as_ref().map(|(hook, _)| hook.overrides()).unwrap_or_default();
     let spawn = |tools: Option<&ToolLaunch>| -> Result<Spawned, BridgeError> {
         let mut command = app_server_command(&binary, cwd, outer_sandbox, bridge_server.as_ref(), tools, &hook_overrides)?;
