@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { checkpointOf, createCommitRules, decide, globCovers, MAX_RULES, pathsInCommand, reminderFor, sanitizeRules } from "../commit-rules.mjs";
+import { checkpointOf, checkWithFile, commandsIn, createCommitRules, decide, emptyState, globCovers, MAX_RULES, remember, reminderFor, sanitizeRules, withLock } from "../commit-rules.mjs";
 import { codexHookOutput } from "../commit-check.mjs";
 import { BridgeTeamRules } from "../opencode-plugin/index.mjs";
 import { buildOptions } from "../options.mjs";
@@ -61,8 +61,44 @@ test("a commit or a pull request is found in the command, through chains, cd and
     ["echo git commit", null],
     ["gh pr view 12", null],
     ["", null],
+    ["echo \"git commit -m x\" > notes.md", null],
+    ["cat <<'EOF' > notes.md\nrun git commit -m example to save\nEOF", null],
+    ["cat <<-EOF\n\tgit commit -m example\n\tEOF\nls", null],
+    ["grep -q x <<< 'git commit' && ls", null],
+    ["# git commit later\nls", null],
+    ["git commit -m \"$(cat <<'EOF'\nfix: a && b; c\nEOF\n)\"", { kind: "commit", dir: "/repo" }],
+    ["cat <<'EOF' > notes.md\ngit commit -m example\nEOF\ngit commit -m real", { kind: "commit", dir: "/repo" }],
   ];
-  for (const [command, expected] of cases) assert.deepEqual(checkpointOf(command, "/repo"), expected, command);
+  for (const [command, expected] of cases) {
+    const found = checkpointOf(command, "/repo");
+    assert.deepEqual(found && { kind: found.kind, dir: found.dir }, expected, command);
+  }
+});
+
+test("a shell line splits into the commands that would run, with what each writes", () => {
+  assert.deepEqual(commandsIn("printf 'a; b' > src/a.ts 2>&1 && git add src/a.ts | tee -a log.txt"), [
+    { words: ["printf", "a; b"], writes: ["src/a.ts"] },
+    { words: ["git", "add", "src/a.ts"], writes: [] },
+    { words: ["tee", "-a", "log.txt"], writes: [] },
+  ]);
+  assert.deepEqual(commandsIn("cat <<EOF >> out.md\ngit commit\nEOF\necho done # git commit"), [
+    { words: ["cat"], writes: ["out.md"] },
+    { words: ["echo", "done"], writes: [] },
+  ]);
+  assert.deepEqual(commandsIn(null), []);
+});
+
+test("what a commit carries: its options, pathspecs, earlier git add calls and written files", () => {
+  const commit = checkpointOf("cd web && printf x > src/a.ts && git add -A && git commit -am 'a b' --author 'A <a@example.org>' -- lib/x.rs", "/repo");
+  assert.equal(commit.all, true);
+  assert.deepEqual(commit.specs, ["lib/x.rs"], "a message or an author is never a path");
+  assert.deepEqual(commit.adds, [{ dir: "/repo/web", all: true, update: false, specs: [] }]);
+  assert.deepEqual(commit.writes, [{ dir: "/repo/web", path: "src/a.ts" }]);
+  assert.deepEqual(checkpointOf("git commit -m x", "/repo").specs, []);
+  assert.equal(checkpointOf("git commit --message=x", "/repo").all, false);
+  const pr = checkpointOf("gh pr create --base release -t 'x' -H me:feature", "/repo");
+  assert.deepEqual({ base: pr.base, head: pr.head }, { base: "release", head: "feature" });
+  assert.deepEqual(checkpointOf("gh pr create -Bmain --fill", "/repo").base, "main");
 });
 
 const denied = (out) => out.hookSpecificOutput?.permissionDecision === "deny" ? out.hookSpecificOutput.permissionDecisionReason : null;
@@ -147,29 +183,34 @@ test("a file the command writes and commits in one go counts, though it is not o
   }
 });
 
-test("paths in a command are words with a slash that are not options, URLs or variables", () => {
-  assert.deepEqual(
-    pathsInCommand("printf 'a b' > src/a.ts && git add ./src/b.ts docs/ -- 'lib/c d.rs' && git commit -m x --file=msg/m.txt https://x.dev/a $HOME/x", "/repo"),
-    ["src/a.ts", "src/b.ts", "docs/"],
-  );
-  assert.deepEqual(pathsInCommand("cat /repo/src/a.ts /etc/hosts ../up/x.ts", "/repo"), ["src/a.ts"]);
-  assert.deepEqual(pathsInCommand(null, "/repo"), []);
-});
-
-test("a decision pauses only for rules not yet paused for, and caps what one pause shows", () => {
-  const paused = new Set(["pbk_tsx_rule"]);
-  assert.deepEqual(decide([tsx, sql], ["src/a.tsx", "db/x.sql"], "commit", paused).ids, ["pbk_sql_rule"]);
-  const note = decide([tsx], ["src/a.tsx"], "commit", paused);
+test("a decision pauses only for rules not yet paused for", () => {
+  const state = { paused: new Set(["pbk_tsx_rule"]), shown: new Set(["pbk_tsx_rule"]) };
+  assert.deepEqual(decide([tsx, sql], ["src/a.tsx", "db/x.sql"], "commit", state).ids, ["pbk_sql_rule"]);
+  const note = decide([tsx], ["src/a.tsx"], "commit", state);
   assert.equal(note.action, "note");
   assert.ok(note.text.includes(tsx.line));
-  assert.equal(decide([tsx], ["lib/a.rs"], "commit", new Set()), null);
-  const many = Array.from({ length: 11 }, (_, n) => ({ id: `pbk_${n}`, line: `[pbk_${n}] team rule: Prefer: rule ${n}`, globs: ["src/**"] }));
-  const first = decide(many, ["src/a.rs"], "commit", new Set());
-  assert.equal(first.ids.length, MAX_RULES);
-  assert.match(first.text, /3 more team rules cover these files/);
-  const after = decide(many, ["src/a.rs"], "commit", new Set(first.ids));
-  assert.equal(after.action, "pause", "rules past the cap pause a later commit");
-  assert.deepEqual(after.ids, ["pbk_8", "pbk_9", "pbk_10"]);
+  assert.equal(decide([tsx], ["lib/a.rs"], "commit", emptyState()), null);
+});
+
+test("past the caps, the retry of the same command is a note with the rest, never a second pause", () => {
+  const nine = Array.from({ length: 9 }, (_, n) => ({ id: `pbk_${n}`, line: `[pbk_${n}] team rule: Prefer: rule ${n}`, globs: ["src/**"] }));
+  const long = [1, 2].map((n) => ({ id: `pbk_long${n}`, line: `[pbk_long${n}] ${"x".repeat(1_500)}`, globs: ["src/**"] }));
+  for (const rules of [nine, long]) {
+    const state = emptyState();
+    const first = decide(rules, ["src/a.rs"], "commit", state);
+    remember(state, first);
+    assert.equal(first.action, "pause");
+    assert.deepEqual(first.ids, rules.map((rule) => rule.id), "every covering rule is paused for");
+    assert.ok(first.shown.length < rules.length, "the caps held");
+    assert.match(first.text, /more team rules? covers? these files/);
+    const left = rules.at(-1);
+    assert.ok(!first.text.includes(left.line));
+    const retry = decide(rules, ["src/a.rs"], "commit", state);
+    remember(state, retry);
+    assert.equal(retry.action, "note", "the same command goes through");
+    assert.ok(retry.text.split("\n")[1].includes(left.id), "the note starts with what the pause left out");
+    assert.equal(decide(rules, ["src/a.rs"], "commit", state).action, "note");
+  }
 });
 
 test("no rules, other tools and other commands run no git at all", async () => {
@@ -246,7 +287,8 @@ test("the Codex hook pauses once through the rules file, then notes", async () =
     const first = JSON.parse(await codexHookOutput(input, env));
     assert.equal(first.hookSpecificOutput.permissionDecision, "deny");
     assert.ok(first.hookSpecificOutput.permissionDecisionReason.includes(tsx.line));
-    assert.deepEqual(JSON.parse(readFileSync(`${file.path}.paused`, "utf8")), ["pbk_tsx_rule"], "a new process remembers the pause");
+    assert.deepEqual(JSON.parse(readFileSync(`${file.path}.paused`, "utf8")), { paused: ["pbk_tsx_rule"], shown: ["pbk_tsx_rule"] }, "a new process remembers the pause");
+    assert.ok(!existsSync(`${file.path}.lock`), "the lock is released");
     const second = JSON.parse(await codexHookOutput(input, env));
     assert.equal(second.hookSpecificOutput.permissionDecision, undefined);
     assert.ok(second.hookSpecificOutput.additionalContext.includes(tsx.line));
@@ -312,4 +354,126 @@ test("the OpenCode plugin is its own package, so OpenCode never loads the Claude
   assert.equal(own.main, "index.mjs");
   assert.equal(own.type, "module");
   assert.equal(own.dependencies, undefined, "nothing for OpenCode to install");
+});
+
+test("a plain commit takes the index: a staged change counts, an unstaged one does not", async () => {
+  const dir = repository();
+  try {
+    write(dir, "src/a.tsx", "export default 1\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "a");
+    write(dir, "src/a.tsx", "export default 2\n");
+    git(dir, "add", "src/a.tsx");
+    git(dir, "restore", "--worktree", "--source=HEAD", "src/a.tsx");
+    const staged = createCommitRules();
+    staged.set([tsx]);
+    assert.ok(denied(await staged.hook(bash("git commit -m a", dir))).includes(tsx.line), "staged, working copy back at HEAD");
+
+    git(dir, "reset", "-q");
+    write(dir, "src/a.tsx", "export default 3\n");
+    write(dir, "README.md", "changed\n");
+    git(dir, "add", "README.md");
+    const readme = createCommitRules();
+    readme.set([tsx]);
+    assert.deepEqual(await readme.hook(bash("git commit -m readme", dir)), { continue: true }, "only README is in the commit");
+    assert.ok(denied(await readme.hook(bash("git commit -am all", dir))).includes(tsx.line), "-a takes the unstaged change, and the pause was not spent");
+
+    const pathspec = createCommitRules();
+    pathspec.set([tsx]);
+    assert.ok(denied(await pathspec.hook(bash("git commit -m page -- src/a.tsx", dir))), "a commit pathspec");
+    const added = createCommitRules();
+    added.set([tsx]);
+    assert.ok(denied(await added.hook(bash("git add src && git commit -m page", dir))), "a git add before it");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a move counts both sides", async () => {
+  const dir = repository();
+  try {
+    write(dir, "src/old.tsx", "export default 1\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "old");
+    git(dir, "mv", "src/old.tsx", "lib/new.ts");
+    const rules = createCommitRules();
+    rules.set([tsx]);
+    assert.ok(denied(await rules.hook(bash("git commit -m move", dir))).includes(tsx.line));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a heredoc that mentions git commit is not a commit, and the real one still gets the first pause", async () => {
+  const dir = repository();
+  try {
+    write(dir, "src/app/page.tsx", "export default 1\n");
+    git(dir, "add", "-A");
+    const rules = createCommitRules();
+    rules.set([tsx]);
+    assert.deepEqual(await rules.hook(bash("cat <<'EOF' > notes.md\nThen run git commit -m example\nEOF", dir)), { continue: true });
+    assert.ok(denied(await rules.hook(bash("git commit -m page", dir))).includes(tsx.line));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a pull request with --base compares with that base, a stacked branch included", async () => {
+  const dir = repository();
+  try {
+    git(dir, "checkout", "-qb", "release");
+    write(dir, "src/release.tsx", "export default 1\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "release");
+    git(dir, "checkout", "-qb", "docs");
+    write(dir, "README.md", "docs\n");
+    git(dir, "commit", "-qam", "docs");
+    const onRelease = createCommitRules();
+    onRelease.set([tsx]);
+    assert.deepEqual(await onRelease.hook(bash("gh pr create --base release --fill", dir)), { continue: true }, "only README is new on release");
+    const onMain = createCommitRules();
+    onMain.set([tsx]);
+    assert.ok(denied(await onMain.hook(bash("gh pr create --fill", dir))), "against main the release change is in it");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("two file-backed checks at once: one pause per rule, and neither drops the other's ids", async () => {
+  const file = rulesFile([tsx, sql]);
+  try {
+    // Both collect their files before either decides.
+    const slow = (files) => async (_dir, args) => {
+      await new Promise((done) => setTimeout(done, 30));
+      return args.includes("--cached") ? `${files}\0` : "";
+    };
+    const same = await Promise.all([1, 2].map(() => checkWithFile({ command: "git commit -m x", cwd: "/repo", rulesPath: file.path, run: slow("src/a.tsx") })));
+    assert.deepEqual(same.map((verdict) => verdict.action).sort(), ["note", "pause"]);
+
+    rmSync(`${file.path}.paused`);
+    const different = await Promise.all([
+      checkWithFile({ command: "git commit -m x", cwd: "/repo", rulesPath: file.path, run: slow("src/a.tsx") }),
+      checkWithFile({ command: "git commit -m y", cwd: "/repo", rulesPath: file.path, run: slow("db/x.sql") }),
+    ]);
+    assert.deepEqual(different.map((verdict) => verdict.action), ["pause", "pause"]);
+    assert.deepEqual(JSON.parse(readFileSync(`${file.path}.paused`, "utf8")).paused.sort(), ["pbk_sql_rule", "pbk_tsx_rule"]);
+  } finally {
+    rmSync(file.dir, { recursive: true, force: true });
+  }
+});
+
+test("a lock another check holds is waited for, a stale one is taken over", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "commit-rules-lock-"));
+  const lock = join(dir, "chat.json.lock");
+  try {
+    writeFileSync(lock, "");
+    await assert.rejects(withLock(lock, () => "ran", { waitMs: 60 }), /did not finish/);
+    assert.ok(existsSync(lock), "a live lock is left alone");
+    const old = (Date.now() - 60_000) / 1000;
+    utimesSync(lock, old, old);
+    assert.equal(await withLock(lock, () => "ran", { waitMs: 60 }), "ran");
+    assert.ok(!existsSync(lock), "released after");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
