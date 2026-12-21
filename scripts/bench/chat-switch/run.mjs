@@ -42,6 +42,11 @@ const ROUNDS = Number(flag("--rounds", 3));
 const WARM = Number(flag("--warm", 30));
 const SETTLE_MS = Number(flag("--settle", 900));
 const TIMEOUT_MS = Number(flag("--timeout", 20000));
+// Rows held when the scroll scenario measures, and its sweep: frames, and
+// pixels a frame (about 5,400 px a second, a fast trackpad swipe).
+const SCROLL_TARGETS = String(flag("--scroll-rows", "100,1000")).split(",").map(Number).filter(Boolean);
+const SWEEP_FRAMES = Number(flag("--sweep-frames", 120));
+const SWEEP_STEP = Number(flag("--sweep-step", 90));
 const artifacts = resolve(flag("--artifacts", join(tmpdir(), `chat-switch-${label}`)));
 const fixture = JSON.parse(readFileSync(join(fixtureDir, "fixture.json"), "utf8"));
 // Scratch space outside the artifacts: the data directory copy and the
@@ -211,58 +216,161 @@ window.__bench = {
     while (el && !/(auto|scroll)/.test(getComputedStyle(el).overflowY)) el = el.parentElement;
     return el;
   },
+  /** Rows in the page. */
+  mounted() {
+    return document.querySelectorAll('[data-row-key]').length;
+  },
+  /** Rows the transcript holds, mounted or not. A side that mounts every row
+   *  it holds (main before virtualization) says nothing, and counts them. */
+  held() {
+    const content = document.querySelector('[data-conversation-content]');
+    const rows = content && Number(content.dataset.rows);
+    return Number.isFinite(rows) && rows > 0 ? rows : this.mounted();
+  },
+  /** The first row the transcript holds, mounted or not. */
+  headKey() {
+    const content = document.querySelector('[data-conversation-content]');
+    if (content && content.dataset.headKey) return content.dataset.headKey;
+    const row = document.querySelector('[data-row-key]');
+    return row ? row.dataset.rowKey : null;
+  },
+  /** The first row whose bottom is below the top of the scroller. */
+  firstVisible(el) {
+    const top = el.getBoundingClientRect().top;
+    return [...document.querySelectorAll('[data-row-key]')].find(row => row.getBoundingClientRect().bottom > top) || null;
+  },
+  nodes() {
+    return document.getElementsByTagName('*').length;
+  },
+  frames(n) {
+    return new Promise(done => { const step = left => left ? requestAnimationFrame(() => step(left - 1)) : done(); step(n); });
+  },
+  /** Scroll to the top until the transcript holds \`target\` rows, each time
+   *  waiting for the next older page to land. */
+  async loadUntil(target, pageTimeoutMs = 8000) {
+    const el = this.scroller();
+    if (!el) return { error: 'no rows' };
+    let pages = 0;
+    while (this.held() < target) {
+      const before = this.held();
+      el.scrollTop = 0;
+      const until = performance.now() + pageTimeoutMs;
+      while (performance.now() < until && this.held() <= before) await new Promise(done => setTimeout(done, 100));
+      if (this.held() <= before) break;
+      pages += 1;
+      await new Promise(done => setTimeout(done, 300));
+    }
+    await new Promise(done => setTimeout(done, 600));
+    return { pages, held: this.held(), mountedAtRest: this.mounted(), nodesAtRest: this.nodes() };
+  },
+  /** Scroll down through the chat \`step\` pixels a frame for up to \`count\`
+   *  frames, the way a fast trackpad swipe moves: how long each frame took, how
+   *  many showed blank space where rows belong, and the most rows mounted. */
+  async sweep(count, step) {
+    const el = this.scroller();
+    if (!el) return { error: 'no rows' };
+    // Four screens down: below the point where nearing the top asks for the
+    // next older page, so no page lands during the sweep.
+    el.scrollTop = el.clientHeight * 4;
+    await this.frames(3);
+    await new Promise(done => setTimeout(done, 400));
+    const box = el.getBoundingClientRect();
+    const probe = [box.left + box.width / 2, box.top + box.height / 2];
+    const durations = [];
+    let blank = 0;
+    let mountedMax = 0;
+    let nodesMax = 0;
+    await new Promise(resolve => {
+      let last = performance.now();
+      let left = count;
+      const tick = () => {
+        const now = performance.now();
+        durations.push(now - last);
+        last = now;
+        const hit = document.elementFromPoint(probe[0], probe[1]);
+        if (hit && hit.closest('[data-transcript-spacer]')) blank += 1;
+        mountedMax = Math.max(mountedMax, this.mounted());
+        if (left % 10 === 0) nodesMax = Math.max(nodesMax, this.nodes());
+        left -= 1;
+        const bottom = el.scrollTop >= el.scrollHeight - el.clientHeight - 1;
+        if (!left || bottom) { resolve(); return; }
+        el.scrollTop += step;
+        requestAnimationFrame(tick);
+      };
+      el.scrollTop += step;
+      requestAnimationFrame(tick);
+    });
+    durations.shift();
+    const sorted = [...durations].sort((a, b) => a - b);
+    const at = p => sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.ceil(p / 100 * sorted.length) - 1)] * 10) / 10 : null;
+    return { frames: durations.length, frameP50: at(50), frameP95: at(95), frameMax: at(100), longFrames: durations.filter(ms => ms > 1000 / 60 * 1.5).length, blankFrames: blank, mountedMax, nodesMax };
+  },
   /** Scroll to the top \`pages\` times, each time waiting for older history to
-   *  land, then park on a row about 60% of the way down and scroll by a pixel
-   *  the way a reader does, so the transcript records the row they are on. */
+   *  land, then park about 60% of the way down and scroll by a pixel the way a
+   *  reader does, so the transcript records the row they are on. */
   async parkFar(pages) {
     const el = this.scroller();
     if (!el) return { error: 'no rows with a reading key' };
-    const count = () => document.querySelectorAll('[data-row-key]').length;
-    const rowsOpened = count();
+    const rowsOpened = this.held();
     for (let page = 0; page < pages; page += 1) {
-      const before = count();
+      const before = this.held();
       el.scrollTop = 0;
       const until = performance.now() + 8000;
-      while (performance.now() < until && count() <= before) await new Promise(done => setTimeout(done, 100));
-      if (count() <= before) break;
+      while (performance.now() < until && this.held() <= before) await new Promise(done => setTimeout(done, 100));
+      if (this.held() <= before) break;
       await new Promise(done => setTimeout(done, 300));
     }
-    const rows = [...document.querySelectorAll('[data-row-key]')];
-    const target = rows[Math.floor(rows.length * 0.6)];
-    target.scrollIntoView({ block: 'start' });
-    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * 0.6);
+    await this.frames(2);
+    await new Promise(done => setTimeout(done, 300));
     el.scrollTop += 1;
     await new Promise(done => setTimeout(done, 400));
+    const target = this.firstVisible(el);
+    if (!target) return { error: 'no row on screen after parking' };
     this.parked = target.dataset.rowKey;
-    return { rowsOpened, rowsParked: rows.length };
+    return { rowsOpened, rowsParked: this.held() };
   },
   /** Watch the parked row every frame for \`ms\`: how far it moves on screen
-   *  while the chat grows and older turns are trimmed above it. */
+   *  while the chat grows and older turns are trimmed above it, and how long
+   *  each of those frames took. */
   watchParked(ms) {
     const el = this.scroller();
     const key = this.parked;
-    const rows = () => document.querySelectorAll('[data-row-key]');
-    const firstKey = () => rows()[0] && rows()[0].dataset.rowKey;
     const offset = () => {
-      const row = [...rows()].find(item => item.dataset.rowKey === key);
+      const row = [...document.querySelectorAll('[data-row-key]')].find(item => item.dataset.rowKey === key);
       return row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
     };
     const start = offset();
-    const startFirst = firstKey();
-    const rowsBefore = rows().length;
+    const startFirst = this.headKey();
+    const rowsBefore = this.held();
     return new Promise(resolve => {
       const t0 = performance.now();
+      let last = t0;
+      const durations = [];
       let maxShift = 0;
       let lost = false;
       let trimmedAt = null;
+      let mountedMax = 0;
       const tick = () => {
+        const now = performance.now();
+        durations.push(now - last);
+        last = now;
         const top = offset();
         if (top === null) lost = true;
         else maxShift = Math.max(maxShift, Math.abs(top - start));
-        if (trimmedAt === null && firstKey() !== startFirst) trimmedAt = Math.round(performance.now() - t0);
-        if (performance.now() - t0 < ms) { requestAnimationFrame(tick); return; }
+        if (trimmedAt === null && this.headKey() !== startFirst) trimmedAt = Math.round(now - t0);
+        mountedMax = Math.max(mountedMax, this.mounted());
+        if (now - t0 < ms) { requestAnimationFrame(tick); return; }
         const end = offset();
-        resolve({ trimmed: trimmedAt !== null, trimmedAtMs: trimmedAt, rowsBefore, rowsAfter: rows().length, maxShiftPx: Math.round(maxShift), finalShiftPx: end === null ? null : Math.round(Math.abs(end - start)), lost });
+        durations.shift();
+        const sorted = [...durations].sort((a, b) => a - b);
+        const at = p => sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.ceil(p / 100 * sorted.length) - 1)] * 10) / 10 : null;
+        resolve({
+          trimmed: trimmedAt !== null, trimmedAtMs: trimmedAt, rowsBefore, rowsAfter: this.held(),
+          maxShiftPx: Math.round(maxShift), finalShiftPx: end === null ? null : Math.round(Math.abs(end - start)), lost,
+          frameP50: at(50), frameP95: at(95), frameMax: at(100), longFrames: durations.filter(ms => ms > 1000 / 60 * 1.5).length,
+          mountedMax, nodes: this.nodes(),
+        });
       };
       requestAnimationFrame(tick);
     });
@@ -445,6 +553,22 @@ async function main() {
       writeFileSync(join(artifacts, `return-${scheme}.png`), Buffer.from(shot.data, "base64"));
     }
     await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+    // Scrolling through `long` with about 100 and then about 1,000 rows held:
+    // what is in the page at rest, and how a fast sweep down through it runs.
+    results.scroll = [];
+    try {
+      await open("medium-01");
+      await open("long");
+      for (const target of SCROLL_TARGETS) {
+        const loaded = await cdp.evaluate(`window.__bench.loadUntil(${target})`, { timeout: 300_000 });
+        if (loaded?.error) throw new Error(loaded.error);
+        const sweep = await cdp.evaluate(`window.__bench.sweep(${SWEEP_FRAMES}, ${SWEEP_STEP})`, { timeout: 60_000 });
+        results.scroll.push({ target, ...loaded, ...sweep, ...(await heap()) });
+        console.log(`${label}: scroll at ${loaded.held} rows held done`);
+      }
+    } catch (error) {
+      results.scroll.push({ error: String(error?.message ?? error) });
+    }
     // A long chat trimmed above a reader who scrolled far back: the row they
     // are on must hold still while older turns leave. Measurement only: a
     // side without reading keys (main) reports why it has no number.

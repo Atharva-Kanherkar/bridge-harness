@@ -80,13 +80,31 @@ for (const side of ["base", "head"]) {
     if (run.viewState) lines.push(`| pass ${index + 1} | ${side} | ${run.viewState.expandedAfterReturn ?? "n/a"} |`);
   }
 }
-lines.push("", "Reader parked far back in `long` while it grows and older turns are trimmed above them: how far their row moved on screen, every frame for 9 s.", "", "| Trim above a parked reader | Side | trimmed | rows parked / before / after | max shift | final shift |", "|---|---|---|---|---:|---:|");
+const num = value => value === null || value === undefined ? "n/a" : String(value);
+lines.push("", "Scrolling down through `long` after scrolling back until it holds about 100, then about 1,000 rows. At rest: rows in the page and DOM nodes. Sweep: 90 px a frame for up to 120 frames, starting four screens from the top; frame times, frames over 25 ms, frames with a blank spacer under the middle of the viewport, and the most rows in the page.", "");
+lines.push("| Rows held | Side | rows in page at rest | DOM nodes (CDP) | JS heap | frame p50 / p95 / max | long frames | blank frames | most rows in page |");
+lines.push("|---|---|---:|---:|---:|---|---:|---:|---:|");
+for (const target of [...new Set([...runs.base, ...runs.head].flatMap(run => (run.scroll ?? []).map(point => point.target)).filter(Boolean))]) {
+  for (const side of ["base", "head"]) {
+    for (const [index, run] of runs[side].entries()) {
+      const point = (run.scroll ?? []).find(item => item.target === target);
+      if (!point) continue;
+      lines.push(`| ~${target}: ${num(point.held)} (pass ${index + 1}) | ${side} | ${num(point.mountedAtRest)} | ${num(point.nodes)} | ${num(point.jsHeapUsedMb)} MB | ${num(point.frameP50)} / ${num(point.frameP95)} / ${num(point.frameMax)} ms | ${num(point.longFrames)} of ${num(point.frames)} | ${num(point.blankFrames)} | ${num(point.mountedMax)} |`);
+    }
+  }
+}
+for (const side of ["base", "head"]) {
+  for (const [index, run] of runs[side].entries()) {
+    for (const point of run.scroll ?? []) if (point.error) lines.push(`| (pass ${index + 1}) | ${side} | n/a: ${point.error} | | | | | | |`);
+  }
+}
+lines.push("", "Reader parked far back in `long` while it grows and older turns are trimmed above them: how far their row moved on screen, every frame for 9 s, and how those frames ran.", "", "| Trim above a parked reader | Side | trimmed | rows parked / before / after | max shift | final shift | frame p50 / p95 / max | long frames | most rows in page |", "|---|---|---|---|---:|---:|---|---:|---:|");
 for (const side of ["base", "head"]) {
   for (const [index, run] of runs[side].entries()) {
     const trim = run.trim;
     if (!trim) continue;
-    if (trim.error) lines.push(`| pass ${index + 1} | ${side} | n/a: ${trim.error} | | | |`);
-    else lines.push(`| pass ${index + 1} | ${side} | ${trim.trimmed}${trim.trimmedAtMs !== null ? ` at ${trim.trimmedAtMs} ms` : ""} | ${trim.rowsParked} / ${trim.rowsBefore} / ${trim.rowsAfter} | ${trim.maxShiftPx} px | ${trim.finalShiftPx ?? "row gone"}${trim.finalShiftPx !== null ? " px" : ""} |`);
+    if (trim.error) lines.push(`| pass ${index + 1} | ${side} | n/a: ${trim.error} | | | | | | |`);
+    else lines.push(`| pass ${index + 1} | ${side} | ${trim.trimmed}${trim.trimmedAtMs !== null ? ` at ${trim.trimmedAtMs} ms` : ""} | ${trim.rowsParked} / ${trim.rowsBefore} / ${trim.rowsAfter} | ${trim.maxShiftPx} px | ${trim.finalShiftPx ?? "row gone"}${trim.finalShiftPx !== null ? " px" : ""} | ${num(trim.frameP50)} / ${num(trim.frameP95)} / ${num(trim.frameMax)} ms | ${num(trim.longFrames)} | ${num(trim.mountedMax)} |`);
   }
 }
 const failures = [...runs.base, ...runs.head].flatMap(run => (run.failures ?? []).map(failure => `${run.label}: ${String(failure).split("\n")[0]}`));
