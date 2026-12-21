@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FRAME_POLICY, HTML_POLICY, relayDocument } from "../../../shared/interactive/frame";
-import { InteractiveBlock, contentKey, forgetHeights, SHARE_PROMPT, START_TIMEOUT_MS, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
+import { InteractiveBlock, contentKey, forgetHeights, PAUSE_TEXT, PING_AFTER_MS, SHARE_PROMPT, START_TIMEOUT_MS, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
 import type { BlockStorage, Reply } from "./rpc";
 import { appRuntime, type AppHooks } from "./appHost";
 
@@ -15,6 +15,8 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); }, removeItem: (key: string) => { store.delete(key); } } });
 });
 
 afterEach(() => {
@@ -33,12 +35,13 @@ function storage(): BlockStorage & { [K in keyof BlockStorage]: ReturnType<typeo
   } as never;
 }
 
-function render(options: { frame?: BlockFrame; consent?: SharedConsent | null; store?: BlockStorage; save?: () => Promise<boolean>; html?: string; theme?: "light" | "dark"; fill?: boolean } = {}) {
+function render(options: { frame?: BlockFrame; consent?: SharedConsent | null; store?: BlockStorage; save?: () => Promise<boolean>; html?: string; theme?: "light" | "dark"; fill?: boolean; outside?: boolean } = {}) {
   const store = options.store ?? storage();
   act(() => {
-    root.render(<InteractiveBlock html={options.html ?? "<button>+1</button>"} blockId="calc" frame={options.frame ?? "local"} storage={store} consent={options.consent ?? null} theme={options.theme ?? "dark"} save={options.save} fill={options.fill} />);
+    root.render(<InteractiveBlock html={options.html ?? "<button>+1</button>"} blockId="calc" frame={options.frame ?? "local"} storage={store} consent={options.consent ?? null} theme={options.theme ?? "dark"} save={options.save} fill={options.fill} outside={options.outside} />);
   });
   const iframe = container.querySelector("iframe")!;
+  if (!iframe) return { iframe, post: undefined as unknown as ReturnType<typeof vi.spyOn>, store };
   const post = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
   return { iframe, post, store };
 }
@@ -231,6 +234,63 @@ describe("InteractiveBlock frame", () => {
     relay.port.onmessage = event => seen.push(event.data);
     act(() => root.render(<InteractiveBlock html="<button>+1</button>" blockId="calc" frame="local" storage={storage()} consent={null} theme="light" />));
     await vi.waitFor(() => expect(seen).toContainEqual(expect.objectContaining({ bridge: 1, type: "theme", theme: expect.objectContaining({ theme: "light" }) })));
+  });
+});
+
+describe("freeze guard and pause (A15)", () => {
+  const running = (html = "<button>+1</button>") => localStorage.getItem(`bridge:block-running:${contentKey("html", html)}`);
+  const clickButton = (label: string) => {
+    const target = [...container.querySelectorAll("button")].find(node => node.textContent?.trim() === label);
+    if (!target) throw new Error(`no button ${label}`);
+    act(() => target.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  };
+
+  it("marks a block running before its relay loads, and clears it once the block reports a height and answers a ping", async () => {
+    const { iframe, post } = render();
+    expect(running()).toBe("1");
+    ready(iframe.contentWindow);
+    const relay = relayPort(post);
+    relay.port.postMessage({ bridge: 1, id: 0, method: "host.resize", params: { height: 200 } });
+    // The host pings once, a while after the first height.
+    await vi.waitFor(() => expect(relay.replies).toContainEqual({ bridge: 1, type: "ping" }), { timeout: PING_AFTER_MS + 2_000 });
+    expect(running()).toBe("1");
+    relay.port.postMessage({ bridge: 1, id: 0, method: "host.pong" });
+    await vi.waitFor(() => expect(running()).toBeNull());
+  });
+
+  it("clears the marker when the block unmounts, since Bridge was still responding", () => {
+    render();
+    expect(running()).toBe("1");
+    act(() => root.render(<></>));
+    expect(running()).toBeNull();
+  });
+
+  it("opens a block that was running when Bridge stopped paused, and Run starts it", () => {
+    localStorage.setItem(`bridge:block-running:${contentKey("html", "<button>+1</button>")}`, "1");
+    render();
+    const block = container.querySelector("[data-interactive-block=calc]");
+    expect(block?.getAttribute("data-paused")).toBe("froze");
+    expect(block?.textContent).toContain(PAUSE_TEXT.froze);
+    expect(container.querySelector("iframe")).toBeNull();
+    clickButton("Show source");
+    expect(container.querySelector("[data-block-source]")?.textContent).toBe("<button>+1</button>");
+    clickButton("Run");
+    expect(container.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(running()).toBe("1");
+  });
+
+  it("opens a block from outside the organization paused, and remembers the reader ran it", () => {
+    render({ outside: true });
+    expect(container.querySelector("[data-interactive-block=calc]")?.getAttribute("data-paused")).toBe("outside");
+    expect(container.querySelector("iframe")).toBeNull();
+    clickButton("Run");
+    expect(container.querySelector("iframe")).not.toBeNull();
+    act(() => root.render(<></>));
+    render({ outside: true });
+    expect(container.querySelector("iframe")).not.toBeNull();
+    act(() => root.render(<></>));
+    render({ outside: true, html: "<button>changed</button>" });
+    expect(container.querySelector("[data-paused=outside]")).not.toBeNull();
   });
 });
 
