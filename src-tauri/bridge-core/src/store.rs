@@ -4862,7 +4862,11 @@ fn opens_turn(entries: &[SessionEntry], index: usize) -> bool {
 /// nothing else: no Git, no workspace rows, no worker state. Payloads arrive
 /// as stored. Only an entry that alone is larger than the byte budget has its
 /// strings shortened, down the same ladder the snapshot uses, so a page always
-/// carries at least the newest entry.
+/// carries at least the newest entry. When the ladder is not enough, the entry
+/// collapses to its scalar fields, so a page never passes `max_bytes`. Pasted
+/// images are the one exception: they are never cut (a cut image is gone on
+/// every reload), so an entry carrying them may pass the budget, never
+/// [`HISTORY_PAGE_MAX_BYTES`].
 ///
 /// When the limits cut the walk inside a turn, the partial turn is left to the
 /// older page and this one starts at the next turn boundary: a page seam never
@@ -4903,14 +4907,30 @@ pub fn session_history_page(
         }
         let mut payload = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
         let mut size = raw.len();
-        let trimmed = size > max_bytes;
-        if trimmed {
-            for &cap in &SNAPSHOT_STRING_CAPS {
-                trim_snapshot_strings(&mut payload, cap);
-                size = payload.to_string().len();
-                if size <= max_bytes {
-                    break;
+        let mut trimmed = false;
+        if size > max_bytes {
+            // Pasted images are never cut (a cut image is gone on every
+            // reload): an entry fits when the rest of it does, up to the
+            // ceiling. The ladder leaves image bytes alone, so count them once.
+            let images = image_bytes(&payload);
+            let fits = |size: usize| {
+                size <= max_bytes || (size.saturating_sub(images) <= max_bytes && size <= HISTORY_PAGE_MAX_BYTES)
+            };
+            if !fits(size) {
+                for &cap in &SNAPSHOT_STRING_CAPS {
+                    trimmed |= trim_snapshot_strings(&mut payload, cap);
+                    size = payload.to_string().len();
+                    if fits(size) {
+                        break;
+                    }
                 }
+            }
+            // The ladder only shortens long strings. A payload of many small
+            // values is still too big after it, and collapses.
+            if !fits(size) {
+                payload = collapse_history_payload(&payload, raw.len(), max_bytes);
+                size = payload.to_string().len();
+                trimmed = true;
             }
         }
         bytes += size;
@@ -4943,6 +4963,63 @@ pub fn session_history_page(
     let has_more = entries.first().is_some_and(|oldest| oldest.parent_entry_id.is_some());
     let trimmed_payloads = trimmed.iter().filter(|&&was| was).count() as i64;
     Ok(HistoryPage { entries, has_more, trimmed_payloads })
+}
+
+/// Bytes of pasted image data in `value`: the strings the trim ladder never
+/// cuts.
+fn image_bytes(value: &serde_json::Value) -> usize {
+    fn walk(value: &serde_json::Value, key: Option<&str>) -> usize {
+        match value {
+            serde_json::Value::String(text) if !is_trimmable(key, text) => text.len(),
+            serde_json::Value::Array(items) => items.iter().map(|item| walk(item, None)).sum(),
+            serde_json::Value::Object(fields) => fields.iter().map(|(name, field)| walk(field, Some(name))).sum(),
+            _ => 0,
+        }
+    }
+    walk(value, None)
+}
+
+/// What is left of a history entry the trim ladder could not bring under its
+/// page's budget: a payload of many small values (a long list of paths, a
+/// wide object) rather than a few long strings. Its scalar fields survive, two
+/// objects deep, while they fit in half the budget, so the transcript still
+/// knows what the entry was; arrays and the rest are left out, and
+/// `omittedBytes` says how much was stored.
+fn collapse_history_payload(payload: &serde_json::Value, stored_bytes: usize, max_bytes: usize) -> serde_json::Value {
+    type Fields = serde_json::Map<String, serde_json::Value>;
+    fn keep(fields: &Fields, depth: usize, room: &mut usize) -> Fields {
+        let mut kept = Fields::new();
+        for (name, field) in fields {
+            // Quotes, colon, comma and, for an object, its braces.
+            let overhead = name.len() + 6;
+            if overhead > *room {
+                continue;
+            }
+            match field {
+                serde_json::Value::Object(inner) if depth > 0 => {
+                    *room -= overhead;
+                    let inner = keep(inner, depth - 1, room);
+                    kept.insert(name.clone(), serde_json::Value::Object(inner));
+                }
+                serde_json::Value::Object(_) | serde_json::Value::Array(_) => {}
+                scalar => {
+                    let cost = overhead + scalar.to_string().len();
+                    if cost <= *room {
+                        *room -= cost;
+                        kept.insert(name.clone(), scalar.clone());
+                    }
+                }
+            }
+        }
+        kept
+    }
+    let mut room = max_bytes / 2;
+    let mut kept = match payload {
+        serde_json::Value::Object(fields) => keep(fields, 1, &mut room),
+        _ => Fields::new(),
+    };
+    kept.insert("omittedBytes".to_owned(), serde_json::Value::from(stored_bytes));
+    serde_json::Value::Object(kept)
 }
 
 /// Whether `entry_id` is an entry of `session_id`.
@@ -9760,6 +9837,52 @@ mod tests {
         let roomy = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MAX_BYTES).unwrap();
         assert_eq!(roomy.entries.len(), 5);
         assert_eq!(roomy.trimmed_payloads, 0);
+    }
+
+    #[test]
+    fn a_history_page_holds_its_byte_budget_when_an_entry_is_many_small_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        // No string is long enough for the trim ladder to shorten: 20,000
+        // short paths, about 900 KiB.
+        let paths: Vec<String> = (0..20_000).map(|index| format!("src/generated/module_{index:05}/index.ts")).collect();
+        let stored = json!({"text": "Listed the files.", "data": {"name": "list_files", "paths": paths}});
+        append_session_entry(&db, "s", None, "assistant.message", &stored, None, "eligible", Some(1)).unwrap();
+
+        let page = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MIN_BYTES).unwrap();
+        assert_eq!(page.entries.len(), 1, "the newest entry always arrives");
+        assert_eq!(page.trimmed_payloads, 1);
+        let payload = &page.entries[0].payload;
+        let size = payload.to_string().len();
+        assert!(size <= HISTORY_PAGE_MIN_BYTES, "{size} bytes in a {HISTORY_PAGE_MIN_BYTES}-byte page");
+        assert_eq!(payload["text"], "Listed the files.", "small fields survive the collapse");
+        assert_eq!(payload["data"]["name"], "list_files");
+        assert!(payload["data"].get("paths").is_none());
+        assert!(payload["omittedBytes"].as_u64().unwrap() > HISTORY_PAGE_MIN_BYTES as u64);
+    }
+
+    #[test]
+    fn a_pasted_image_is_never_cut_to_fit_a_history_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let image = format!("data:image/png;base64,{}", "a".repeat(200 * 1024));
+        let words = "w".repeat(8 * 1024);
+        let stored = json!({
+            "text": words,
+            "data": {"attachments": [{"mediaType": "image/png", "dataUri": image.clone()}]},
+        });
+        let first = append_session_entry(&db, "s", None, "user.message", &stored, None, "eligible", Some(1)).unwrap();
+        let reply = append_session_entry(&db, "s", Some(&first.id), "assistant.message", &json!({"text": "older"}), None, "eligible", Some(1)).unwrap();
+        append_session_entry(&db, "s", Some(&reply.id), "user.message", &stored, None, "eligible", Some(1)).unwrap();
+
+        let page = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MIN_BYTES).unwrap();
+        let entry = page.entries.last().unwrap();
+        assert_eq!(entry.payload["data"]["attachments"][0]["dataUri"], json!(image), "a reload must keep the image");
+        assert_eq!(entry.payload["text"], json!(words), "the rest fits, so nothing is cut");
+        assert_eq!(page.trimmed_payloads, 0);
+        assert_eq!(page.entries.len(), 1, "an entry past the budget leaves no room for another");
     }
 
     #[test]
