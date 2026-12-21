@@ -6,6 +6,11 @@ name: Chat switch bench
 
 on:
   workflow_dispatch:
+    inputs:
+      webview_only:
+        description: Build this branch only and run the real-browser checks, not the base against head bench
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'src/App.tsx'
@@ -93,6 +98,7 @@ jobs:
             sha256sum "$RUNNER_TEMP/bridged-$side" | tee -a "$REPORT_DIR/revisions.txt"
           }
           build head "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/src-tauri/target"
+          if [ "${{ inputs.webview_only }}" = "true" ]; then exit 0; fi
           build base "$BASE_DIR" "$RUNNER_TEMP/target-base"
           if cmp -s "$RUNNER_TEMP/bridged-head" "$RUNNER_TEMP/bridged-base"; then
             echo "::error::base and head daemons are byte-identical"; exit 1
@@ -102,6 +108,7 @@ jobs:
         run: node scripts/bench/chat-switch/seed.mjs --bridged "$RUNNER_TEMP/bridged-head" --out "$RUNNER_TEMP/fixture" --log "$REPORT_DIR/seed-bridged.log"
 
       - name: Measure base and head, interleaved
+        if: ${{ !inputs.webview_only }}
         shell: bash
         run: |
           chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)

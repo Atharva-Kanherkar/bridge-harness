@@ -108,14 +108,27 @@ async function park(fraction) {
   return row ? { key: row.dataset.rowKey, scrollHeight: el.scrollHeight } : null;
 }
 
+/** Scroll to the bottom and settle there. Returns how far from the bottom the
+ *  reader ended, with a trace of the scroll offset every frame on the way. */
 async function toBottom() {
   const el = window.__bench.scroller();
+  const gap = () => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);
+  const trace = [];
+  const t0 = performance.now();
+  let watching = true;
+  const tick = () => {
+    trace.push([Math.round(performance.now() - t0), Math.round(el.scrollTop), gap()]);
+    if (watching) requestAnimationFrame(tick);
+  };
   window.__bench.to(el, el.scrollHeight);
-  await window.__bench.frames(2);
+  requestAnimationFrame(tick);
   await new Promise(done => setTimeout(done, 800));
   window.__bench.to(el, el.scrollHeight);
   await new Promise(done => setTimeout(done, 400));
-  return el.scrollHeight - el.scrollTop - el.clientHeight;
+  watching = false;
+  // Every point where the offset changed, so the trace stays short.
+  const moves = trace.filter((point, index) => index === 0 || point[1] !== trace[index - 1][1]).slice(0, 24);
+  return { gapPx: gap(), moves };
 }
 
 /** The row holding `marker`, and whether it is on screen. */
@@ -301,7 +314,7 @@ async function checkBrowser(kind, playwright) {
 
     // jump: from the bottom to a reply halfway up what the chat holds.
     await step("jump", async () => {
-      await page.evaluate(toBottom);
+      const fromBottom = await page.evaluate(toBottom);
       const lastTurn = await page.evaluate(() => Number((document.body.textContent.match(/\[\[bench:long:t(\d+)\]\]\s*\[\[bench:long:last\]\]/) || [])[1]));
       const held = await page.evaluate(() => window.__bench.held());
       const turn = Math.max(0, lastTurn - Math.floor(held / 6));
@@ -325,12 +338,12 @@ async function checkBrowser(kind, playwright) {
       await sleep(500);
       const afterJump = await page.evaluate(() => window.__bench.mounted());
       check("jump", !away.mounted && landed.onScreen && afterJump <= BOUND,
-        { turn, inPageBefore: away.mounted, onScreenAfter: landed.onScreen, rowTopPx: landed.top ?? null, inPageAfter: afterJump });
+        { turn, startGapPx: fromBottom.gapPx, inPageBefore: away.mounted, onScreenAfter: landed.onScreen, rowTopPx: landed.top ?? null, inPageAfter: afterJump });
       await shot("jump");
     });
 
-    if (await page.$('input[aria-label="Search this chat"]')) {
-      await page.keyboard.press("Escape");
+    if (await page.$('button[aria-label="Close search"]')) {
+      await page.click('button[aria-label="Close search"]');
       await sleep(300);
     }
 
@@ -351,10 +364,10 @@ async function checkBrowser(kind, playwright) {
       });
       if (!focused?.focused) check("focus", false, { reason: focused ? "the control did not take focus" : "no control on screen" });
       else {
-        await page.evaluate(toBottom);
+        const away = await page.evaluate(toBottom);
         await sleep(600);
         const kept = await page.evaluate(() => ({ connected: window.__focused.isConnected, active: document.activeElement === window.__focused }));
-        check("focus", kept.connected && kept.active, { row: focused.row, ...kept });
+        check("focus", kept.connected && kept.active && away.gapPx <= 2, { row: focused.row, ...kept, scrolledAwayGapPx: away.gapPx, ...(away.gapPx > 2 ? { moves: away.moves } : {}) });
         await page.evaluate(() => window.__focused?.blur());
       }
     });
@@ -395,7 +408,7 @@ async function checkBrowser(kind, playwright) {
 
     // pinned: at the bottom while a writer appends replies to this chat.
     await step("pinned", async () => {
-      await page.evaluate(toBottom);
+      const start = await page.evaluate(toBottom);
       stopWriter = startWriter(dataDir, fixture.sessions.long);
       const during = await page.evaluate(ms => new Promise(done => {
         const el = window.__bench.scroller();
@@ -425,7 +438,8 @@ async function checkBrowser(kind, playwright) {
           newestOnScreen: !!last && last.getBoundingClientRect().bottom <= box.bottom + 2,
         };
       });
-      check("pinned", end.gapPx <= 2 && end.newestStreamed && end.newestOnScreen && during.mostInPage <= BOUND, { ...end, ...during });
+      check("pinned", start.gapPx <= 2 && end.gapPx <= 2 && end.newestStreamed && end.newestOnScreen && during.mostInPage <= BOUND,
+        { startGapPx: start.gapPx, ...end, ...during, ...(start.gapPx > 2 ? { moves: start.moves } : {}) });
     });
   } catch (error) {
     result.error = String(error?.stack ?? error).slice(0, 2000);
