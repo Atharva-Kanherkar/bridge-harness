@@ -395,6 +395,7 @@ test("a move counts both sides", async () => {
     write(dir, "src/old.tsx", "export default 1\n");
     git(dir, "add", "-A");
     git(dir, "commit", "-qm", "old");
+    mkdirSync(join(dir, "lib"), { recursive: true });
     git(dir, "mv", "src/old.tsx", "lib/new.ts");
     const rules = createCommitRules();
     rules.set([tsx]);
