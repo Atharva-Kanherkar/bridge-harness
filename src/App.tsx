@@ -7,7 +7,7 @@ import type { ActiveTurnInput, ArrangeChatsParams, ArrangeProjectsParams, ChatDe
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { ForestCache } from "./forestCache";
-import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
+import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
 import { type ClipboardEvent, type ComponentProps, lazy, startTransition, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -43,7 +43,7 @@ import { parseInsightLink } from "./insightLinks";
 import { appendAgentEventBatch } from "./agentEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
-import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
+import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
@@ -732,6 +732,11 @@ function AppContent() {
   const forestCacheRef = useRef(new ForestCache());
   // Where each chat's history pages back from, as the daemon handed it out.
   const historyCursorsRef = useRef(new HistoryCursors());
+  // A chat whose history could not be read and has nothing on screen. The
+  // poll keeps trying; Try again starts the open over at once.
+  const [historyFailure, setHistoryFailure] = useState<{ sessionId: string; message: string } | null>(null);
+  const [historyAttempt, setHistoryAttempt] = useState(0);
+  const retryHistory = useCallback(() => setHistoryAttempt(attempt => attempt + 1), []);
   // A cold chat's first history read, started at the moment it is selected:
   // the selection commit of an app this size takes tens of milliseconds, and
   // the read runs beside it rather than after it. The open path takes it once.
@@ -2295,6 +2300,9 @@ function AppContent() {
   // The selected chat's history past its snapshot window, paged in as the
   // reader scrolls up. The first page of a long chat is not a window yet.
   const earlierHistory = useEarlierHistory(session?.id, forest?.entries, forest?.head?.activeEntryId, !!forest, historyCursorsRef.current);
+  const historyError = useMemo(() => historyFailure && historyFailure.sessionId === session?.id
+    ? { message: historyFailure.message, retry: retryHistory }
+    : undefined, [historyFailure, retryHistory, session?.id]);
   // Pages the reader scrolled back through are cached with the chat, so a
   // return lands on the row they were reading rather than on the newest page.
   useEffect(() => {
@@ -2317,6 +2325,7 @@ function AppContent() {
     const sessionId = session?.id;
     forestKeyRef.current = "";
     setPendingAdoptions([]);
+    setHistoryFailure(null);
     if (!sessionId) { setForest(undefined); return; }
     // The render already drew this chat from the cache on the commit that
     // selected it; adopt that same value, so a durable card (a pending
@@ -2334,10 +2343,19 @@ function AppContent() {
     let shown: SessionForestSnapshot | undefined = cached?.value;
     let latestDetails: SessionForestSnapshot | undefined;
     const cursors = historyCursorsRef.current;
-    const readHistory = async (early?: Promise<{ page?: SessionHistoryPage; error?: unknown }>) => {
-      const started = early ? await early : undefined;
-      if (started?.error !== undefined) throw started.error;
-      const page = started?.page ?? await bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE);
+    const readHistory = async (early?: Promise<{ page?: SessionHistoryPage; error?: unknown }>): Promise<{ page: SessionHistoryPage; entries: SessionEntry[]; details?: SessionForestSnapshot }> => {
+      let page: SessionHistoryPage;
+      try {
+        const started = early ? await early : undefined;
+        if (started?.error !== undefined) throw started.error;
+        page = started?.page ?? await bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE);
+      } catch (error) {
+        // A daemon from before history pages, or a history read that failed:
+        // the snapshot still carries the newest entries, its details with
+        // them. It checks Git, which is why it is the fallback.
+        const snapshot = await bridgeApi.sessionForest(sessionId, { limit: FIRST_HISTORY_PAGE.maxEntries }).catch(() => { throw error; });
+        return { page: historyFromSnapshot(snapshot), entries: snapshot.entries, details: snapshot };
+      }
       cursors.remember(sessionId, page);
       let entries = page.entries;
       let cursor = page.olderCursor ?? undefined;
@@ -2358,17 +2376,6 @@ function AppContent() {
       bridgeApi.sessionForest(sessionId, { limit: 1 }).catch(() => undefined),
       bridgeApi.pendingWorkerAdoptions(sessionId).catch(() => []),
     ]);
-    const showHistory = (history: Awaited<ReturnType<typeof readHistory>>, digest?: string) => {
-      setForest(current => {
-        // Details already drawn stay; history drawn first takes the newest read.
-        const details = current?.sessionId === sessionId ? undefined : latestDetails;
-        const value = foldHistory(current, sessionId, history.entries, history.page.head ?? null, details, history.page.trimmedPayloads);
-        shown = value;
-        forestCacheRef.current.set(sessionId, value, digest);
-        return value;
-      });
-      liveReplay.seed(sessionId, newestHistorySequence(history.entries));
-    };
     const showDetails = (details: SessionForestSnapshot) => {
       latestDetails = details;
       // History not drawn yet: it picks these details up when it lands.
@@ -2380,12 +2387,54 @@ function AppContent() {
         return value;
       });
     };
+    const showHistory = (history: Awaited<ReturnType<typeof readHistory>>) => {
+      setForest(current => {
+        // Details already drawn stay; history drawn first takes the newest read.
+        const details = current?.sessionId === sessionId ? undefined : history.details ?? latestDetails;
+        const value = foldHistory(current, sessionId, history.entries, history.page.head ?? null, details, history.page.trimmedPayloads);
+        shown = value;
+        forestCacheRef.current.set(sessionId, value);
+        return value;
+      });
+      // The snapshot fallback read the details too.
+      if (history.details) showDetails(history.details);
+      setHistoryFailure(current => current?.sessionId === sessionId ? null : current);
+      liveReplay.seed(sessionId, newestHistorySequence(history.entries));
+    };
+    // Nothing on screen and nothing to draw: say so, rather than leave the
+    // skeleton up. Every poll still tries again.
+    const historyFailed = (error: unknown) => {
+      if (shown?.sessionId === sessionId) return;
+      setHistoryFailure({ sessionId, message: friendlyError(error, "Bridge will keep trying.") });
+    };
     const trust = (digest: string) => {
       forestKeyRef.current = digest;
       setForest(current => {
         if (current?.sessionId === sessionId) forestCacheRef.current.set(sessionId, current, digest);
         return current;
       });
+    };
+    // The history read is the paint; the details (still Git) and adoptions
+    // run beside it and land whenever they do. `trusted` says whether the pair
+    // may be keyed by `digest`.
+    const readBoth = async (history: Promise<Awaited<ReturnType<typeof readHistory>>>, digest: string | undefined, trusted: (read: Awaited<ReturnType<typeof readHistory>>, details: SessionForestSnapshot) => boolean) => {
+      const shownHistory = history.then(value => {
+        if (active) showHistory(value);
+        return value;
+      }, error => {
+        if (active) historyFailed(error);
+        return undefined;
+      });
+      const [details, adoptions] = await readDetails();
+      if (!active) return;
+      setPendingAdoptions(adoptions);
+      if (details) showDetails(details);
+      const read = await shownHistory;
+      if (!active) return;
+      pollsSinceFullFetch = 0;
+      const both = read && (read.details ?? details);
+      if (read && both && digest !== undefined && trusted(read, both)) trust(digest);
+      else forestKeyRef.current = "";
     };
     // First open with nothing cached. The history read starts at once and is
     // the paint; the digest and the details follow beside it. The pair is
@@ -2394,20 +2443,13 @@ function AppContent() {
     const openFresh = async () => {
       const early = earlyHistoryRef.current?.sessionId === sessionId ? earlyHistoryRef.current.read : undefined;
       earlyHistoryRef.current = null;
-      const history = readHistory(early).then(value => {
-        if (active) showHistory(value);
-        return value;
-      }, () => undefined);
+      const history = readHistory(early);
+      // Settled here as well, so a failure is never an unhandled rejection
+      // while the digest is read.
+      void history.catch(() => undefined);
       const digest = await bridgeApi.sessionForestDigest(sessionId).catch(() => undefined);
       if (!active) return;
-      const [details, adoptions] = await readDetails();
-      if (!active) return;
-      setPendingAdoptions(adoptions);
-      if (details) showDetails(details);
-      const read = await history;
-      if (!active) return;
-      pollsSinceFullFetch = 0;
-      if (read && details && digest !== undefined && detailsMatchHistory(details, read.page)) trust(digest);
+      await readBoth(history, digest, (read, details) => detailsMatchHistory(details, read.page));
     };
     const refresh = async () => {
       const firstPoll = opening;
@@ -2430,17 +2472,12 @@ function AppContent() {
         }
         return;
       }
-      const [history, [details, adoptions]] = await Promise.all([readHistory().catch(() => undefined), readDetails()]);
-      if (!active) return;
-      pollsSinceFullFetch = 0;
-      setPendingAdoptions(adoptions);
-      if (details) showDetails(details);
-      if (history) showHistory(history, details && digest !== undefined ? digest : undefined);
-      forestKeyRef.current = history && details && digest !== undefined ? digest : "";
+      // Both reads start after the digest, so the pair may carry its key.
+      await readBoth(readHistory(), digest, () => true);
     };
     const stop = startSerialPoll(refresh, 3000);
     return () => { active = false; stop(); };
-  }, [liveReplay, session?.id]);
+  }, [liveReplay, session?.id, historyAttempt]);
 
   // Keep git stats fresh for the selected chat's connected workspace.
   useEffect(() => {
@@ -5089,6 +5126,7 @@ function AppContent() {
                   activeProcessEntries={forest?.activeProcessEntries}
                   entryWindow={forest?.entryWindow}
                   earlier={earlierHistory}
+                  historyError={historyError}
                   activeLeafId={forest?.head?.activeEntryId}
                   repositoryDivergence={forest?.repositoryDivergence.status}
                   completion={forest?.completion}

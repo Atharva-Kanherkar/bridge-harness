@@ -50,12 +50,17 @@ let holdDetails: boolean;
 let heldHistory: Map<string, Array<() => void>>;
 let holdHistory: Set<string>;
 let failHistory: Set<string>;
+/** Chats whose daemon has no history pages, and chats whose snapshot fails too. */
+let noHistory: Set<string>;
+let failForest: Set<string>;
+/** How long every chat's active branch is now; a test grows it. */
+let total: number;
 
 function historyPage(id: string, cursor: string | undefined, maxEntries = 300): SessionHistoryPage {
-  const before = cursor ? Number(cursor.slice(2)) : TOTAL + 1;
+  const before = cursor ? Number(cursor.slice(2)) : total + 1;
   const from = Math.max(1, before - maxEntries);
-  const page = forest(id, from, before - 1, TOTAL);
-  return { sessionId: id, head: forest(id, 1, TOTAL, TOTAL).head, revision: `r-${id}`, entries: page.entries, olderCursor: from > 1 ? `c-${from}` : null, trimmedPayloads: 0 };
+  const page = forest(id, from, before - 1, total);
+  return { sessionId: id, head: forest(id, 1, total, total).head, revision: `r-${id}`, entries: page.entries, olderCursor: from > 1 ? `c-${from}` : null, trimmedPayloads: 0 };
 }
 
 async function settle(ms = 20) {
@@ -75,7 +80,7 @@ beforeEach(async () => {
   });
   const state: BridgeState = { projects: [], workspaces: [], sessions: [chat("Alpha"), chat("Beta")], events: [] };
   vi.spyOn(bridgeApi, "state").mockImplementation(async () => state);
-  vi.spyOn(bridgeApi, "sessionForestDigest").mockImplementation(async id => `digest-${id}`);
+  vi.spyOn(bridgeApi, "sessionForestDigest").mockImplementation(async id => `digest-${id}-${total}`);
   vi.spyOn(bridgeApi, "pendingWorkerAdoptions").mockResolvedValue([]);
   forestCalls = [];
   historyCalls = [];
@@ -84,15 +89,20 @@ beforeEach(async () => {
   heldHistory = new Map();
   holdHistory = new Set();
   failHistory = new Set();
+  noHistory = new Set();
+  failForest = new Set();
+  total = TOTAL;
   vi.spyOn(bridgeApi, "sessionForest").mockImplementation((id, options = {}) => {
     forestCalls.push([id, options.limit]);
-    const value = forest(id, TOTAL - (options.limit ?? 900) + 1, TOTAL, TOTAL);
+    if (failForest.has(id)) return Promise.reject(new Error("database is locked"));
+    const value = forest(id, total - (options.limit ?? 900) + 1, total, total);
     if (!holdDetails) return Promise.resolve(value);
     // Git on this chat's repository is stuck until the test lets it go.
     return new Promise(resolve => { heldDetails.push(() => resolve(value)); });
   });
   vi.spyOn(bridgeApi, "sessionHistory").mockImplementation((id, options = {}) => {
     historyCalls.push([id, options.cursor]);
+    if (noHistory.has(id)) return Promise.reject(new Error("Method not found: sessions/get_session_history"));
     if (failHistory.has(id)) { failHistory.delete(id); return Promise.reject(new Error("database is locked")); }
     const page = historyPage(id, options.cursor, options.maxEntries);
     if (!holdHistory.has(id)) return Promise.resolve(page);
@@ -208,15 +218,60 @@ it("drops a reply for a chat the reader already left", async () => {
   expect(container.textContent).not.toContain(`Beta message ${TOTAL}`);
 });
 
-it("recovers from a failed history read on the next poll", async () => {
+it("falls back to the snapshot at once when a history read fails", async () => {
   failHistory.add("Alpha");
   await act(async () => row("Alpha")!.click());
   await settle();
-  expect(container.textContent).not.toContain(`Alpha message ${TOTAL}`);
-  // The poll that follows reads it again.
-  for (let waited = 0; waited < 100 && !container.textContent?.includes(`Alpha message ${TOTAL}`); waited += 1) await settle(50);
   expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
-  expect(historyCalls.filter(([id]) => id === "Alpha").length).toBe(2);
+  expect(skeleton()).toBeNull();
+  expect(forestCalls).toContainEqual(["Alpha", 160]);
+});
+
+it("opens chats on a daemon from before history pages, from the snapshot", async () => {
+  noHistory.add("Alpha");
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  // Later polls keep working the same way, with the snapshot as the history.
+  total = TOTAL + 2;
+  for (let waited = 0; waited < 100 && !container.textContent?.includes(`Alpha message ${total}`); waited += 1) await settle(50);
+  expect(container.textContent).toContain(`Alpha message ${total}`);
+}, 20_000);
+
+it("says when a chat cannot be loaded instead of leaving the skeleton up, and Try again reads it again", async () => {
+  noHistory.add("Alpha");
+  failForest.add("Alpha");
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  const alert = () => [...container.querySelectorAll('[role="alert"]')].find(node => node.textContent?.includes("Couldn't load this conversation"));
+  expect(alert()).toBeTruthy();
+  expect(skeleton()).toBeNull();
+
+  noHistory.delete("Alpha");
+  failForest.delete("Alpha");
+  const retry = [...alert()!.querySelectorAll("button")].find(button => button.textContent === "Try again")!;
+  const histories = historyCalls.filter(([id]) => id === "Alpha").length;
+  await act(async () => retry.click());
+  await settle();
+  // At once, not on the next poll.
+  expect(historyCalls.filter(([id]) => id === "Alpha").length).toBe(histories + 1);
+  expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
+  expect(alert()).toBeUndefined();
+});
+
+it("draws a refresh's new turns while its details still wait on Git", async () => {
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
+  holdDetails = true;
+  total = TOTAL + 2;
+  for (let waited = 0; waited < 100 && !container.textContent?.includes(`Alpha message ${total}`); waited += 1) await settle(50);
+  expect(container.textContent).toContain(`Alpha message ${total}`);
+  // The details read that started with it is still out.
+  expect(heldDetails.length).toBeGreaterThan(0);
+  await act(async () => heldDetails.forEach(resolve => resolve()));
+  await settle();
 }, 20_000);
 
 it("warms a chat the pointer rests on from its history, so the click paints from memory", async () => {
