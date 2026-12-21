@@ -126,7 +126,7 @@ class StreamingCandidates {
 }
 
 /** Working state. One object so every step is visibly a fold over it. */
-interface Fold {
+export interface Fold {
   items: Map<string, ConversationItem>;
   assistantCandidates: StreamingCandidates;
   thinkingCandidates: StreamingCandidates;
@@ -173,7 +173,14 @@ interface Fold {
  * previous index there rather than inventing a boundary the forest never saw.
  */
 export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] {
-  const fold: Fold = {
+  const fold = createFold();
+  for (const event of orderTranscript(events)) applyEvent(fold, event);
+  return finishFold(fold);
+}
+
+/** An empty fold, before the first event. */
+export function createFold(): Fold {
+  return {
     items: new Map(),
     assistantCandidates: new StreamingCandidates(),
     thinkingCandidates: new StreamingCandidates(true),
@@ -187,11 +194,14 @@ export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] 
     userOpenedTurn: false,
     turnHasContent: false,
   };
+}
 
-  for (const event of orderTranscript(events)) {
-    applyEvent(fold, event);
-  }
-
+/**
+ * The rows a fold stands for. Reads the fold and leaves it as it was, so more
+ * events can still be applied to it: `incremental.ts` keeps one fold across
+ * live batches.
+ */
+export function finishFold(fold: Fold): ConversationItem[] {
   const answeredByCard = questionCalls(fold);
   const reduced = [...fold.items.values()]
     .filter(item => !answeredByCard.has(item))
@@ -206,7 +216,7 @@ export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] 
   return reduced.map(withIdentity);
 }
 
-function applyEvent(fold: Fold, event: TranscriptEvent): void {
+export function applyEvent(fold: Fold, event: TranscriptEvent): void {
   const envelope = event.envelope;
 
   // Ahead of everything else, including this event's own key: the user's
