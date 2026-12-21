@@ -486,7 +486,7 @@ async function checkBrowser(kind, playwright) {
         const box = el.getBoundingClientRect();
         for (const row of el.querySelectorAll("[data-row-key]")) {
           const rect = row.getBoundingClientRect();
-          if (rect.bottom < box.top || rect.top > box.bottom) continue;
+          if (rect.bottom < box.top || rect.top > box.bottom || !(row.dataset.rowKey || "").startsWith("row:")) continue;
           const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
           let node;
           while ((node = walker.nextNode())) {
@@ -517,6 +517,26 @@ async function checkBrowser(kind, playwright) {
 
     // pinned: at the bottom while a writer appends replies to this chat.
     await step("pinned", async () => {
+      // Diagnosis: the same move with the scroller's CSS smooth scrolling off.
+      // If this one holds where the other does not, the engine animated a
+      // scroll the page asked to be instant.
+      const probe = await page.evaluate(async () => {
+        const el = window.__bench.scroller();
+        const before = el.scrollTop;
+        el.scrollTo({ top: 0, behavior: "instant" });
+        const now = el.scrollTop;
+        await new Promise(done => setTimeout(done, 300));
+        return { before: Math.round(before), afterInstant: Math.round(now), after300: Math.round(el.scrollTop), behavior: getComputedStyle(el).scrollBehavior };
+      });
+      await sleep(800);
+      const plain = await page.evaluate(`(async () => {
+        const el = window.__bench.scroller();
+        el.style.scrollBehavior = "auto";
+        try { return await (${toBottom.toString()})(); } finally { el.style.scrollBehavior = ""; }
+      })()`).catch(error => ({ error: String(error).slice(0, 200) }));
+      console.log(`${kind}: probe ${JSON.stringify({ probe, plainGapPx: plain.gapPx, plainMoves: plain.moves, plainError: plain.error })}`);
+      await page.evaluate(() => { const el = window.__bench.scroller(); el.scrollTo({ top: el.scrollHeight * 0.3, behavior: "instant" }); });
+      await sleep(800);
       const start = await page.evaluate(toBottom);
       stopWriter = startWriter(dataDir, fixture.sessions.long);
       const during = await page.evaluate(ms => new Promise(done => {
