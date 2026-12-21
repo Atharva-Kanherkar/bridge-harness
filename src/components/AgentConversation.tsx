@@ -2606,7 +2606,12 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
           now.heights.set(key, height);
           moved = true;
         }
-        if (moved) schedule();
+        if (!moved) return;
+        // A row above the reader changed height while the transcript's total
+        // did not (another row made up for it, or the height floor held it):
+        // the scroller's own observer sees nothing, so hold the row here.
+        scroller?.holdView();
+        schedule();
       });
     }
     for (const element of observed.current) {
