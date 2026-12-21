@@ -2855,6 +2855,38 @@ Plan note: bridge://p/01a2991a-3631-7772-a5ce-0e2e90a652a7.
 - The block client answers `{ bridge: 1, type: "ping" }` with a
   `host.pong` request; the host never passes it to `rpc.ts`.
 
+### A15 slice 1c review amendment
+
+From the review of the slice 1c PR:
+
+- The ping carries a random nonce and only a `host.pong` echoing the
+  pending nonce clears the marker. The ping is armed when the block
+  starts, not on its first height report, so a 0 px block or one waiting
+  on a library still answers.
+- The marker belongs to unanswered runs: it goes once every live copy has
+  answered or stopped. Counts are kept per storage, and a `stopped` with
+  no run is a no-op. A block that cannot start, or a window that hides
+  (`pagehide`), stops its runs.
+- The guard runs only where a freeze takes Bridge down: blocks in Bridge's
+  own srcdoc relay. The web viewer's blocks run on another site, in their
+  own process, and are not guarded.
+- Content keys for the guard are SHA-256 digests. Okays and outside flags
+  are one capped list each (500 entries, newest kept).
+- Run on a frozen block clears the marker and then shows the outside
+  warning if that also applies; only Run on the outside warning okays the
+  content. A change to `outside` remounts the block.
+- The reader keeps blocks in interactive mode while the reader's
+  organizations load and shows a placeholder for each, never the static
+  `Markdown` frame. The organizations are read again on every account or
+  sync change.
+- A shared page's editable copy carries the artifact's organization from
+  when it was opened, and its blocks pause the same way; a copy whose
+  organization is unknown counts as outside. Duplicating a page whose
+  blocks are outside flags those blocks' content as outside, so the
+  duplicate opens them paused.
+- App blocks from outside the organization pause too: their view runs
+  before any connection is approved.
+
 ### A15 slice 1c test plan (locked before code)
 
 - `guard.test.ts`: marker set, cleared and read per content key; okay
