@@ -1620,10 +1620,14 @@ function readingAnchor(el: HTMLElement): ReadPosition["anchor"] {
     else high = middle;
   }
   const row = rows[low]!;
+  // Only a row on screen: over a spacer, the nearest mounted row can be
+  // screens away, and holding it would hold nothing the reader sees.
+  const rect = row.getBoundingClientRect();
+  if (rect.bottom <= top || rect.top >= box.bottom) return undefined;
   const key = row.dataset.rowKey;
   // The entry the row starts with, so history retention keeps it.
   const entryId = row.dataset.entryId ?? row.querySelector<HTMLElement>("[data-entry-id]")?.dataset.entryId;
-  return key ? { key, offset: row.getBoundingClientRect().top - top, entryId } : undefined;
+  return key ? { key, offset: rect.top - top, entryId } : undefined;
 }
 
 /// Where a remembered anchor row now sits, as a scroll offset; undefined when
@@ -1677,6 +1681,12 @@ interface ScrollerHandle {
   /** Put the first row on screen back where it was before the layout above it
    *  moved. False when there is no row to hold (no layout, nothing drawn). */
   holdView(): boolean;
+  /** How far the first row on screen has moved down since it was read, in
+   *  pixels; undefined when there is no row to hold or the reader is following
+   *  the newest message. */
+  drift(): number | undefined;
+  /** Stop holding the row read last: the reader asked for somewhere else. */
+  release(): void;
   /** Bring a row to the middle of the viewport at once. */
   reveal(row: HTMLElement): void;
   /** Called after every scroll the transcript makes itself. */
@@ -1742,8 +1752,14 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   /// placement, so the `scroll` event it raises does not read as the reader's.
   const holdView = useCallback((): boolean => {
     const el = ref.current;
+    if (!el || trackedFor.current !== sessionKey) return false;
     const anchor = viewAnchor.current;
-    if (!el || !anchor || trackedFor.current !== sessionKey) return false;
+    // Nothing was on screen to hold (the viewport was over a spacer): hold
+    // whatever is there now from here on.
+    if (!anchor) {
+      viewAnchor.current = readingAnchor(el) ?? null;
+      return false;
+    }
     const top = anchorTop(el, anchor);
     if (top === undefined) {
       viewAnchor.current = readingAnchor(el) ?? null;
@@ -1757,6 +1773,16 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     if (Math.abs(target - top) > 1) viewAnchor.current = readingAnchor(el) ?? null;
     return true;
   }, [sessionKey]);
+
+  const drift = useCallback((): number | undefined => {
+    const el = ref.current;
+    const anchor = viewAnchor.current;
+    if (!el || !anchor || pinned.current || trackedFor.current !== sessionKey) return undefined;
+    const top = anchorTop(el, anchor);
+    return top === undefined ? undefined : top - el.scrollTop;
+  }, [sessionKey]);
+
+  const release = useCallback(() => { viewAnchor.current = null; }, []);
 
   /// The opening placement: the last-read position when this chat has one, the
   /// latest message otherwise.
@@ -1937,7 +1963,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     placedListeners.current.add(listener);
     return () => { placedListeners.current.delete(listener); };
   }, []);
-  const handle = useMemo<ScrollerHandle>(() => ({ element: () => ref.current, holdView, reveal, subscribe }), [holdView, reveal, subscribe]);
+  const handle = useMemo<ScrollerHandle>(() => ({ element: () => ref.current, holdView, drift, release, reveal, subscribe }), [holdView, drift, release, reveal, subscribe]);
 
   return <><div ref={attach} className={className} onScroll={event => {
     const el = event.currentTarget;
@@ -2313,6 +2339,11 @@ function sameInUse(left: InUse, right: InUse): boolean {
   return left.focus === right.focus && left.selection?.[0] === right.selection?.[0] && left.selection?.[1] === right.selection?.[1];
 }
 
+/** The first of the transcript's own children: the spacer on top, or the first row. */
+const TRANSCRIPT_LEAD = ":scope > [data-transcript-spacer], :scope > [data-row-key]";
+/** How long after the last scroll event the reader counts as at rest. */
+const SCROLL_IDLE_MS = 150;
+
 /** Whether a row draws, or holds, the entry with this id. */
 function rowHoldsEntry(entry: Rendered, entryId: string): boolean {
   return entry.kind === "item" ? entry.item.entryId === entryId : entry.items.some(item => item.entryId === entryId);
@@ -2400,10 +2431,17 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
   }
   const mounted = (index: number) => (index >= range.first && index <= range.last) || kept.has(index) || (!!selected && index >= selected.first && index <= selected.last);
   const parts = windowParts(blocks.length, mounted, extents, gap);
+  // The spacer on top, at its rows' heights.
+  const topSpacer = parts[0]?.kind === "spacer" ? parts[0].height : 0;
+
+  // How much taller (or, negative, shorter) the spacer on top is drawn than its
+  // rows add up to: what it absorbed while the reader scrolled. Zero at rest.
+  const topAdjust = useRef({ chat: chatKey, value: 0 });
+  const lastScroll = useRef(-Infinity);
 
   // What the callbacks below read: the latest render, not the one that made them.
-  const latest = useRef({ blocks, extents, range, virtual, chatKey, heights, gap });
-  useIsomorphicLayoutEffect(() => { latest.current = { blocks, extents, range, virtual, chatKey, heights, gap }; });
+  const latest = useRef({ blocks, extents, range, virtual, chatKey, heights, gap, topSpacer });
+  useIsomorphicLayoutEffect(() => { latest.current = { blocks, extents, range, virtual, chatKey, heights, gap, topSpacer }; });
 
   // Cut a new window when the viewport has moved past the current one. In a
   // frame callback, so a fling does it at most once a frame; drawn before that
@@ -2414,10 +2452,21 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     const content = el?.firstElementChild;
     if (!now.virtual || !el || !content || !el.clientHeight || !now.blocks.length) return;
     noteTranscriptLayout(el.clientHeight);
-    const first = content.querySelector<HTMLElement>(":scope > [data-transcript-spacer], :scope > [data-row-key]");
+    const lead = content.querySelector<HTMLElement>(TRANSCRIPT_LEAD);
     const box = el.getBoundingClientRect();
-    const origin = first ? first.getBoundingClientRect().top - box.top + el.scrollTop : 0;
-    const next = planWindow(now.extents, origin, el.scrollTop, el.clientHeight, now.range);
+    const origin = lead ? lead.getBoundingClientRect().top - box.top + el.scrollTop : 0;
+    // Where the viewport is in the heights the window plans with. A spacer on
+    // top that absorbed a move is drawn at another height than its rows add
+    // up to: inside it, scale; below it, shift.
+    const drawn = lead?.hasAttribute("data-transcript-spacer") ? lead.getBoundingClientRect().height : 0;
+    const planned = lead?.hasAttribute("data-transcript-spacer") ? now.topSpacer : 0;
+    const offset = el.scrollTop - origin;
+    const at = Math.abs(drawn - planned) <= 1 ? offset : offset < drawn && drawn > 0 ? offset * planned / drawn : offset + planned - drawn;
+    let next = planWindow(now.extents, 0, at, el.clientHeight, now.range);
+    // While the spacer on top holds a move it absorbed, its first block stays
+    // in it: mounting that block would hand the move to the scroll offset in
+    // the middle of a scroll. It mounts once the scrolling stops.
+    if (next.first === 0 && next.last > 0 && topAdjust.current.value && performance.now() - lastScroll.current < SCROLL_IDLE_MS) next = { first: 1, last: next.last };
     if (next.first === now.range.first && next.last === now.range.last) return;
     const update = () => setMountedWindow({
       chat: now.chatKey,
@@ -2527,6 +2576,20 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
       observed.current.add(element);
     }
     // What mounted or unmounted above the reader moved their row: put it back.
+    // While they scroll, by resizing the spacer on top, which leaves the scroll
+    // offset alone: writing it would stop a smooth scroll in flight (the Home
+    // key, a page key, a jump). At rest, by moving the offset; the spacer goes
+    // back to its rows' heights once the scrolling stops.
+    const lead = content.querySelector<HTMLElement>(TRANSCRIPT_LEAD);
+    const spacerOnTop = !!lead?.hasAttribute("data-transcript-spacer");
+    if (!spacerOnTop || topAdjust.current.chat !== chatKey) topAdjust.current = { chat: chatKey, value: 0 };
+    const moved = scroller?.drift();
+    if (lead && spacerOnTop && moved !== undefined && Math.abs(moved) > 1 && performance.now() - lastScroll.current < SCROLL_IDLE_MS) {
+      const height = lead.getBoundingClientRect().height;
+      const next = Math.max(0, height - moved);
+      lead.style.height = `${next}px`;
+      topAdjust.current = { chat: chatKey, value: topAdjust.current.value + next - height };
+    }
     scroller?.holdView();
     // A jump to an entry the window did not hold: centre it now.
     if (!highlightEntryId) revealed.current = null;
@@ -2562,7 +2625,27 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
   useEffect(() => {
     const el = scroller?.element();
     if (!virtual || !el || !scroller) return;
-    const onScroll = () => schedule();
+    let idle = 0;
+    // At rest: the spacer on top back to its rows' heights, and the reader's
+    // row held by the offset instead.
+    // At the top edge the reader asked for the top: they get the chat's first
+    // rows, not the row they passed on the way.
+    const rest = () => {
+      const adjust = topAdjust.current;
+      if (!adjust.value) return;
+      topAdjust.current = { chat: adjust.chat, value: 0 };
+      const lead = el.firstElementChild?.querySelector<HTMLElement>(TRANSCRIPT_LEAD);
+      if (lead?.hasAttribute("data-transcript-spacer")) lead.style.height = `${latest.current.topSpacer}px`;
+      if (el.scrollTop <= 1) scroller.release();
+      else scroller.holdView();
+      refresh(true);
+    };
+    const onScroll = () => {
+      lastScroll.current = performance.now();
+      schedule();
+      window.clearTimeout(idle);
+      idle = window.setTimeout(rest, SCROLL_IDLE_MS);
+    };
     // The opening placement may have scrolled before this listened.
     schedule();
     el.addEventListener("scroll", onScroll, { passive: true });
@@ -2600,13 +2683,14 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
       el.removeEventListener("focusin", onFocusIn);
       el.removeEventListener("focusout", onFocusOut);
       document.removeEventListener("selectionchange", onSelection);
+      window.clearTimeout(idle);
       unsubscribe();
     };
   }, [virtual, scroller, schedule, refresh]);
 
-  /* oxlint-disable react/refs -- `seen` only decides a block's entrance, which its first render alone reads */
+  /* oxlint-disable react/refs -- `seen` only decides a block's entrance, which its first render alone reads; `topAdjust` mirrors a height settle already drew */
   return <>{parts.map(part => part.kind === "spacer"
-    ? <div key={`spacer:${blocks[part.from]!.key}`} aria-hidden="true" data-transcript-spacer="" className="shrink-0" style={{ height: part.height }}/>
+    ? <div key={`spacer:${blocks[part.from]!.key}`} aria-hidden="true" data-transcript-spacer="" className="shrink-0" style={{ height: Math.max(0, part.height + (part.from === 0 && topAdjust.current.chat === chatKey ? topAdjust.current.value : 0)) }}/>
     : <TranscriptBlockRows
       key={`${presenceKey}:${blocks[part.index]!.key}`}
       rows={blocks[part.index]!.rows}
