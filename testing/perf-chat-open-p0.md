@@ -56,7 +56,9 @@ waiting on Git, worker adoptions or workspace metadata.
   message. A reader scrolled further back keeps everything from 200 entries
   above the row they are on, so their screen never loses a row; the bound
   returns on the next poll once they come down. When turns are trimmed above a
-  reader, the row they are on holds its place. A poll that brings nothing new
+  reader, the row they are on holds its place, also after the trimmed rows'
+  exit animations finish. Jump to latest forgets the row they left, for
+  retention and for the position a return lands on. A poll that brings nothing new
   keeps the held array without merging or sorting.
 - A rewind resets paging: the chat's cache entry and every cursor it held are
   dropped, and the next read follows the new branch. A refused cursor is
@@ -126,7 +128,10 @@ waiting on Git, worker adoptions or workspace metadata.
 - `src/chatViewState.test.ts` and `AgentConversation.viewState.test.tsx`:
   expanded and closed groups restored per chat, across a full unmount; LRU
   bounds. Reading anchor and pinned state ride the existing scroll tests
-  (pixel fallback where there is no layout) and the bench.
+  (pixel fallback where there is no layout) and the bench. Jump to latest
+  clears the recorded row and the remembered position (scroll test). The
+  bench parks a reader far back in the long chat, grows it until turns are
+  trimmed above them, and records how far their row moves, every frame.
 - Bench (`scripts/bench/chat-switch`): release `bridged` and production
   bundle on synthetic fixtures, at least 30 switches per scenario (warm
   return, evicted, first open, each with and without a background stream),

@@ -1676,6 +1676,11 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   // the reader; scroll anchoring is off (WebKit does not implement it), so the
   // height that arrived is added to `scrollTop` before paint.
   const previousFrame = useRef<{ key: string; windowStart: number; total: number; headKey?: string; height: number } | null>(null);
+  // Rows trimmed from the top of a long chat leave on their exit animation, a
+  // moment after the commit that trimmed them. Until the settle window ends,
+  // or the reader scrolls, the row they are on is put back in place whenever
+  // the transcript's height moves.
+  const heldAnchor = useRef<{ anchor: NonNullable<ReadPosition["anchor"]>; until: number } | null>(null);
   // `pinned`, mirrored into state so the jump button can render. The ref stays
   // the source of truth: placement reads it synchronously, mid-commit.
   const [away, setAway] = useState(false);
@@ -1695,8 +1700,10 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     settleUntil.current = Date.now() + SETTLE_MS;
     const target = scrollInstantly(el, top);
     placedTop.current = target;
+    // Following the newest message again: no row up the chat needs keeping.
+    if (pin && chatViewState.get(sessionKey, READING_FROM) !== undefined) chatViewState.set(sessionKey, READING_FROM, undefined);
     return target;
-  }, []);
+  }, [sessionKey]);
 
   /// The opening placement: the last-read position when this chat has one, the
   /// latest message otherwise.
@@ -1762,6 +1769,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     const anchored = anchor ? anchorTop(el, anchor) : undefined;
     if (anchored !== undefined) {
       if (Math.abs(anchored - el.scrollTop) > 1) rememberReadPosition(sessionKey, { top: place(el, anchored, false), pinned: false, anchor });
+      if (anchor) heldAnchor.current = { anchor, until: Date.now() + SETTLE_MS };
       return;
     }
     // A shrink changes the branch; it is not history arriving above a reader.
@@ -1806,7 +1814,15 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (trackedFor.current !== sessionKey || !pinned.current) return;
+      if (trackedFor.current !== sessionKey) return;
+      if (!pinned.current) {
+        // Rows above the reader finished leaving: hold their row again.
+        const held = heldAnchor.current;
+        if (!held || Date.now() > held.until) return;
+        const top = anchorTop(el, held.anchor);
+        if (top !== undefined && Math.abs(top - el.scrollTop) > 1) place(el, top, false);
+        return;
+      }
       if (!liveRef.current && Date.now() > settleUntil.current) return;
       place(el, el.scrollHeight, true);
     });
@@ -1826,8 +1842,15 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   // from the same placement the opening landing uses.
   const jump = useCallback(() => {
     const el = ref.current;
-    if (el) place(el, el.scrollHeight, true);
-  }, [place]);
+    if (!el) return;
+    const top = place(el, el.scrollHeight, true);
+    // Our own move never reaches the scroll handler, so forget the row the
+    // reader left here: a return lands on the newest message, and history
+    // retention no longer keeps that row.
+    heldAnchor.current = null;
+    rememberReadPosition(sessionKey, { top, pinned: true });
+    chatViewState.set(sessionKey, READING_FROM, undefined);
+  }, [place, sessionKey]);
 
   return <><div ref={attach} className={className} onScroll={event => {
     const el = event.currentTarget;
@@ -1836,6 +1859,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     // Our own move, arriving back as an event. Leave `pinned` alone: this is
     // what used to disarm live follow halfway through its own animation.
     if (placed !== null && Math.abs(el.scrollTop - placed) <= 2) return;
+    heldAnchor.current = null;
     pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < PIN_SLACK;
     setAway(!pinned.current);
     const anchor = pinned.current ? undefined : readingAnchor(el);
