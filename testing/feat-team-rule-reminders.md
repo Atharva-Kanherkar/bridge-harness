@@ -83,16 +83,27 @@ packet-only), shared skills (PR 2 and 3).
   when the runtime stops. The hook finds the file through the
   `BRIDGE_COMMIT_RULES` variable on the harness process.
 - Which command: `git commit` (also `git -C <dir> commit`, after `cd`) or `gh
-  pr create`, including inside `&&`, `;` and `|` chains. Anything else, and
-  any tool but the shell, passes untouched.
+  pr create`, including inside `&&`, `||`, `;`, `|` and newline chains.
+  Quoted text, heredoc bodies, here-strings and comments are data, never a
+  command (`cat <<'EOF'` with a line `git commit -m example` commits nothing).
+  Anything else, and any tool but the shell, passes untouched.
 - Which files:
-  - `git commit`: files changed against `HEAD`, plus untracked files, in the
-    command's folder;
-  - `gh pr create`: files changed since the merge base with `origin/HEAD`
-    (falling back to `origin/main`, then `main`);
-  - plus any path written in the command itself (`printf ... > src/api/a.ts
-    && git add src/api/a.ts && git commit`), because a command that writes a
-    file and commits it in one go has nothing on disk when the check runs.
+  - `git commit`: what the index holds (`git diff --cached --name-only
+    --no-renames`, both sides of a move); with `-a`/`--all`, also tracked
+    changes against `HEAD`; with pathspecs, the changes under them and the
+    paths themselves. An unstaged change the commit does not take never
+    counts;
+  - plus, for each `git add` earlier in the same command: the changes and
+    new files under its pathspecs and the paths themselves (`-A`, `--all`
+    with no pathspec: every change and new file; `-u`: tracked changes
+    only), and the files the command writes before it (`>`, `>>` targets,
+    `tee`, `touch`, the target of `cp`/`mv`) when that `git add` covers them,
+    because a command that writes a file and commits it in one go has
+    nothing on disk when the check runs;
+  - `gh pr create`: files changed since the merge base with `--base`/`-B`
+    (`origin/<base>`, then `<base>`) when given, else `origin/HEAD`,
+    `origin/main`, `main`; up to `--head`/`-H` when it is a local ref, else
+    `HEAD`.
 - Decision:
   - a rule covering one of those files that this process has not paused for:
     **pause**. The command does not run. The agent gets "Bridge paused this
@@ -102,8 +113,16 @@ packet-only), shared skills (PR 2 and 3).
     agent gets the rules as context (Claude and Codex; OpenCode has no
     channel for it and stays silent).
   - nothing covers: pass untouched.
-- At most 8 rules and 2,000 characters in one pause or note. Rules past the
-  cap are not marked paused, so a later commit pauses for them.
+- At most 8 rules and 2,000 characters in one pause or note. A pause marks
+  every covering rule it found as paused, shown or not, so the retry of the
+  same command is never paused again; the retry's note shows first the rules
+  the pause left out.
+- Codex and OpenCode keep `{ paused, shown }` in `<rules file>.paused`. The
+  read, the decision and the update run under `<rules file>.lock` (created
+  exclusively, waited for up to 2 s, taken over when older than 10 s), so two
+  hooks at once never both pause for one rule or drop each other's ids. A
+  lock not won in time lets the command pass untouched. The git reads run
+  before the lock.
 - Never fails closed: no rules file, a bad file, git failing or timing out
   (3 s), or any error in the hook means the command passes untouched.
 - Claude: `{ continue: true, hookSpecificOutput: { hookEventName: "PreToolUse",
@@ -117,19 +136,48 @@ packet-only), shared skills (PR 2 and 3).
   uses for Claude (`BRIDGE_COMMIT_NODE`). Output is Codex's `PreToolUse`
   JSON: `permissionDecision: "deny"` with a reason to pause,
   `additionalContext` for a note.
+- Which chats get the hook: before core launches a Codex or OpenCode chat, it
+  resolves that chat's rules now (signed-in account, team membership, rule
+  sync, the chat's repository, and the "Use in new chats" setting) and writes
+  or removes the chat's rules file. The adapter adds the hook or plugin only
+  when that file has rules. No Mac-wide mark: a later account or chat with no
+  rules gets no hook, no `features.hooks` and no Codex config write. Rules
+  that go away during a chat empty the file, so the hook passes everything
+  until the chat relaunches.
 - Codex trust: Codex skips a hook until the person's Codex config trusts it.
-  The first time a Codex chat on this Mac has team rules, Bridge marks
-  `<data dir>/commit-rules/codex-trust-wanted`. Every later Codex chat launch
-  with that mark asks its app-server `hooks/list` before the thread starts
-  and, when Bridge's hook is not trusted, writes its hash with
-  `config/value/write` (`hooks.state."<key>".trusted_hash`). The chat in which
-  rules first appear keeps A3 only until it relaunches: trust written after a
-  thread starts is not picked up (found live).
+  A launch with the hook asks its app-server `hooks/list` before the thread
+  starts and, when Bridge's hook is not trusted, writes its hash with
+  `config/value/write` (`hooks.state."<key>".trusted_hash`). Bridge's hook is
+  the entry with event `preToolUse`, source `sessionFlags`, a key under
+  `/<session-flags>/`, matcher `Bash` when listed, and Bridge's command. A user
+  hook with the same command is never trusted by Bridge. More than one such
+  entry: no write. Trust written after a thread starts is not picked up
+  (found live).
+- Codex fallback: when the handshake of a launch with the hook fails, or
+  `hooks/list` or the trust write fails, Codex starts again with no hook: no
+  overrides, no rules variable, no rules file kept. Later launches in this
+  run skip the hook only when that hookless start worked.
+- Leftovers: core's start removes every file under `<data dir>/commit-rules/`
+  (rules, `.paused`, `.lock`, temporary files), since no harness process of
+  an earlier run is alive. A crash during an incognito chat leaves none of
+  its rules behind.
 - OpenCode 1.x: a chat's inline config gets `plugin:
   ["file://<sidecar>/opencode-plugin/index.mjs"]`. Its `tool.execute.before`
   throws the pause text for `bash`. OpenCode 2.x gets no plugin.
 - Docs: `docs/team-rules.md` says what Bridge adds to the Codex config, and
   why.
+
+### Review fixes (Dec 21) that touch the turn-start reminder
+
+- Eligibility: with the account's "Use in new chats" setting off, the chat
+  gets no reminder and no commit rules, and a runtime that had rules gets an
+  empty list (Claude's frame, Codex's and OpenCode's file removed).
+- A reminder recorded at a send is undone when Codex rejects that
+  `turn/start` afterwards (a JSON-RPC error to the turn-start request), so the
+  retry still carries it. `turn.started` for the chat settles it.
+- A turn sent while this chat's end-of-turn snapshot is still being written
+  waits for it, up to 3 s, before reading the chat's changed paths, so a
+  queued "commit this" follow-up is reminded of the edit it follows.
 
 ## Tests
 
@@ -151,6 +199,22 @@ packet-only), shared skills (PR 2 and 3).
   without trusted context gets none.
 - Migration 146 creates the table and the delete trigger; the schema test
   passes.
+- Eligibility: with account injection off, `read` gives no candidates and no
+  commit rules; a runtime that had rules is sent an empty list.
+- A Codex turn-start rejection after a successful send undoes the reminder;
+  the retry carries it; `turn.started` keeps it recorded.
+- `chat_changes`: a pending End snapshot is waited for (bounded); a reminder
+  computed while the snapshot worker is held still sees the edit.
+- Launch: the chat's rules file is written before a Codex or OpenCode launch
+  from the chat's current rules and removed when it has none (team account,
+  then a personal one, then injection off).
+- Codex trust: Bridge's hook is picked by source, key, event, matcher and
+  command, in either order with a user hook of the same command; two
+  candidates write nothing.
+- Codex fallback (stand-in app-server): a handshake that fails with the hook,
+  and a `hooks/list` error, each start a hookless process; the runtime keeps no
+  rules file; the next launch starts once, hookless.
+- Core start removes leftover files under `commit-rules/`.
 - The packet heading carries the new sentence.
 - Claude: the `commit_rules` frame is written once for an unchanged list and
   again when it changes.
@@ -164,8 +228,19 @@ packet-only), shared skills (PR 2 and 3).
 
 - The glob fixture.
 - Decision: a covering rule pauses once, then notes; a second rule on the same
-  commit pauses for itself only; caps leave the rest unpaused; a path written
-  in the command counts; no match passes.
+  commit pauses for itself only; with nine rules, or two long ones, the
+  retry of the same command is a note that shows the rest, never a second
+  pause; no match passes.
+- Files: a staged change whose working copy was restored to `HEAD` pauses;
+  an unstaged change under a rule with only README staged does not;
+  `-a`, commit pathspecs, `git add -A`, `git add <path>` and a file written
+  and added in the same command count; a move counts both sides.
+- Commands: a heredoc body or quoted text mentioning `git commit` is not a
+  commit, and the real commit after it still gets the first pause.
+- `gh pr create --base release` on a branch cut from `release` compares with
+  `release`; without `--base` the default branch.
+- Two overlapping file-backed checks: for one rule, one pause and one note;
+  for two different rules, both ids end up paused.
 - Claude hook: pause returns `permissionDecision: "deny"`; the retry returns
   `additionalContext`; `git status`, `ls` and a non-Bash tool pass; no rules,
   no match and a git failure pass.
