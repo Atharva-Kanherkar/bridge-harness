@@ -1099,6 +1099,7 @@ export interface OrgArtifact {
   owner_kind: "person" | "team" | "organization";
   owner_display_name: string | null;
   published_title: string | null;
+  is_published: boolean;
   visibility: ArtifactVisibility;
   has_public_link: boolean;
   grant_count: number;

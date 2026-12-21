@@ -195,6 +195,7 @@ function PagesTab({ api, org }: ScreenProps) {
       if (mine !== generation.current) return;
       setRows((current) => [...(current ?? []), ...page.artifacts]);
       setNext(page.next_after);
+      setError(null);
     } catch (failure) {
       if (mine === generation.current) setError(failure);
     } finally {
@@ -266,11 +267,13 @@ function PagesTab({ api, org }: ScreenProps) {
         </div>
       </div>
       <Notice error={error} />
-      {rows === null && !error ? (
-        <SkeletonRegion label="Artifacts">
-          <SkeletonRows rows={6} />
-        </SkeletonRegion>
-      ) : rows && rows.length === 0 ? (
+      {rows === null ? (
+        error ? null : (
+          <SkeletonRegion label="Artifacts">
+            <SkeletonRows rows={6} />
+          </SkeletonRegion>
+        )
+      ) : rows.length === 0 ? (
         <p className="text-ui text-muted-foreground">No pages match these filters.</p>
       ) : (
         <div className="overflow-x-auto rounded-card border border-border">
@@ -287,7 +290,7 @@ function PagesTab({ api, org }: ScreenProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {(rows ?? []).map((row) => (
+              {rows.map((row) => (
                 <tr key={row.id} data-artifact-id={row.id}>
                   <td className="px-4 py-2">
                     <div className="flex flex-col gap-1">
@@ -295,8 +298,10 @@ function PagesTab({ api, org }: ScreenProps) {
                       {row.takedown_at ? (
                         <span className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
                           <Badge variant="error">Taken down</Badge>
-                          <span data-takedown-reason>{row.takedown_reason}</span>
+                          <span className="max-w-md break-words" data-takedown-reason>{row.takedown_reason}</span>
                         </span>
+                      ) : !row.is_published && row.last_published_at ? (
+                        <Badge variant="muted" className="self-start">Unpublished</Badge>
                       ) : null}
                     </div>
                   </td>
@@ -312,7 +317,7 @@ function PagesTab({ api, org }: ScreenProps) {
                         <Button variant="ghost" onClick={() => open("clear", row)}>Clear takedown</Button>
                       ) : (
                         <>
-                          {row.last_published_at ? <Button variant="ghost" onClick={() => open("unpublish", row)}>Unpublish</Button> : null}
+                          {row.is_published || row.has_public_link ? <Button variant="ghost" onClick={() => open("unpublish", row)}>Unpublish</Button> : null}
                           <Button variant="ghost" onClick={() => open("takedown", row)}>Take down</Button>
                         </>
                       )}
@@ -332,7 +337,15 @@ function PagesTab({ api, org }: ScreenProps) {
           </Button>
         </div>
       ) : null}
-      <ActionDialog pending={pending} busy={acting} error={actionError} onConfirm={(reason) => void confirm(reason)} onClose={() => setPending(null)} />
+      <ActionDialog
+        pending={pending}
+        busy={acting}
+        error={actionError}
+        onConfirm={(reason) => void confirm(reason)}
+        onClose={() => {
+          if (!acting) setPending(null);
+        }}
+      />
     </>
   );
 }
@@ -349,7 +362,18 @@ function ReportsTab({ api, org }: ScreenProps) {
   const generation = useRef(0);
 
   useEffect(() => {
-    api.people(org.id).then(setPeople, () => setPeople([]));
+    let live = true;
+    api.people(org.id).then(
+      (list) => {
+        if (live) setPeople(list);
+      },
+      () => {
+        if (live) setPeople([]);
+      },
+    );
+    return () => {
+      live = false;
+    };
   }, [api, org.id]);
 
   const loadFirst = useCallback(async () => {
@@ -381,6 +405,7 @@ function ReportsTab({ api, org }: ScreenProps) {
       if (mine !== generation.current) return;
       setRows((current) => [...(current ?? []), ...page.reports]);
       setNext(page.next_after);
+      setError(null);
     } catch (failure) {
       if (mine === generation.current) setError(failure);
     } finally {
@@ -419,6 +444,7 @@ function ReportsTab({ api, org }: ScreenProps) {
 
   const nameOf = (personId: string | null) => {
     if (!personId) return "";
+    if (personId === "ops") return "Bridge";
     const person = people.find((row) => row.person_id === personId);
     return person?.name || person?.email || personId;
   };
@@ -441,11 +467,13 @@ function ReportsTab({ api, org }: ScreenProps) {
         </div>
       </div>
       <Notice error={error} />
-      {rows === null && !error ? (
-        <SkeletonRegion label="Reports">
-          <SkeletonRows rows={4} />
-        </SkeletonRegion>
-      ) : rows && rows.length === 0 ? (
+      {rows === null ? (
+        error ? null : (
+          <SkeletonRegion label="Reports">
+            <SkeletonRows rows={4} />
+          </SkeletonRegion>
+        )
+      ) : rows.length === 0 ? (
         <p className="text-ui text-muted-foreground">{status === "open" ? "No open reports." : "No reports here."}</p>
       ) : (
         <div className="overflow-x-auto rounded-card border border-border">
@@ -462,7 +490,7 @@ function ReportsTab({ api, org }: ScreenProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {(rows ?? []).map((report) => (
+              {rows.map((report) => (
                 <tr key={report.id} data-report-id={report.id}>
                   <td className="whitespace-nowrap px-4 py-2 text-muted-foreground">{when(report.created_at)}</td>
                   <td className="px-4 py-2">
@@ -474,11 +502,13 @@ function ReportsTab({ api, org }: ScreenProps) {
                   <td className="px-4 py-2">
                     <div className="flex flex-col gap-1">
                       <span>{REPORT_REASONS[report.reason] ?? report.reason}</span>
-                      {report.detail ? <span className="text-meta text-muted-foreground">{report.detail}</span> : null}
+                      {report.detail ? <span className="max-w-md break-words text-meta text-muted-foreground">{report.detail}</span> : null}
                     </div>
                   </td>
                   <td className="px-4 py-2 text-muted-foreground">
-                    {report.status === "open" ? report.open_on_artifact : `${nameOf(report.resolved_by)} · ${when(report.resolved_at)}`}
+                    {report.status === "open"
+                      ? report.open_on_artifact
+                      : [nameOf(report.resolved_by), when(report.resolved_at)].filter(Boolean).join(" · ")}
                   </td>
                   <td className="px-4 py-2">
                     {report.status === "open" ? (
@@ -510,7 +540,15 @@ function ReportsTab({ api, org }: ScreenProps) {
           </Button>
         </div>
       ) : null}
-      <ActionDialog pending={pending} busy={busy !== null && busy !== "more"} error={actionError} onConfirm={(reason) => void confirm(reason)} onClose={() => setPending(null)} />
+      <ActionDialog
+        pending={pending}
+        busy={busy !== null && busy !== "more"}
+        error={actionError}
+        onConfirm={(reason) => void confirm(reason)}
+        onClose={() => {
+          if (!busy || busy === "more") setPending(null);
+        }}
+      />
     </>
   );
 }

@@ -32,6 +32,7 @@ const MESSAGES: Record<string, string> = {
   telemetry_busy: "Bridge Cloud is busy taking in agent data. Try again in a few seconds.",
   already_taken_down: "This page is already taken down. Reload to see the current state.",
   not_taken_down: "This page is not taken down any more. Reload to see the current state.",
+  report_resolved: "This report was already resolved. Reload to see the current queue.",
   network: "Bridge Cloud could not be reached. Check your connection.",
   seat_open: "This person already has an open seat for that harness. Change or end that seat instead.",
   seat_ended: "That seat has already ended. Reload to see the current seats.",

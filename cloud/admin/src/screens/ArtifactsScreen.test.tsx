@@ -11,6 +11,7 @@ const artifact = (id: string, extra: Record<string, unknown> = {}) => ({
   owner_kind: "team",
   owner_display_name: "Launch",
   published_title: `Title ${id}`,
+  is_published: true,
   visibility: "shared",
   has_public_link: false,
   grant_count: 0,
@@ -57,7 +58,8 @@ describe("artifacts: pages", () => {
       artifacts: [
         artifact("art_1", { visibility: "public", has_public_link: true, grant_count: 2 }),
         artifact("art_2", { takedown_at: "2026-12-18T11:00:00.000Z", takedown_reason: "Phishing" }),
-        artifact("art_3", { last_published_at: null, published_title: null }),
+        artifact("art_3", { is_published: false, last_published_at: null, published_title: null }),
+        artifact("art_4", { is_published: false, last_published_at: "2026-12-18T08:00:00.000Z" }),
       ],
       next_after: null,
     });
@@ -73,7 +75,16 @@ describe("artifacts: pages", () => {
     expect(buttons(rows[1])).toEqual(["Clear takedown", "Delete"]);
     expect(rows[2]?.textContent).toContain("Untitled");
     expect(buttons(rows[2])).toEqual(["Take down", "Delete"]);
+    expect(rows[3]?.textContent).toContain("Unpublished");
+    expect(buttons(rows[3])).toEqual(["Take down", "Delete"]);
     expect(reads(cloud, LIST)).toEqual([{ limit: "50" }]);
+  });
+
+  it("hides the table when the first load fails", async () => {
+    const cloud = new FakeCloud().on(LIST, refusal(500, "internal"));
+    const host = await screen(cloud);
+    expect(host.querySelector("table")).toBeNull();
+    expect(host.textContent).toContain("Bridge Cloud had a problem.");
   });
 
   it("sends each filter, and search once after the pause", async () => {
@@ -219,7 +230,14 @@ describe("artifacts: reports", () => {
   it("filters by status and shows who resolved a closed report, with no actions", async () => {
     const cloud = reportsCloud().on(REPORTS, (sent: Sent) =>
       query(sent).status === "dismissed"
-        ? { reports: [report("arep_3", { status: "dismissed", resolved_by: "p_eve", resolved_at: "2026-12-18T12:00:00.000Z" })], next_after: null }
+        ? {
+            reports: [
+              report("arep_3", { status: "dismissed", resolved_by: "p_eve", resolved_at: "2026-12-18T12:00:00.000Z" }),
+              report("arep_4", { status: "dismissed", resolved_by: "ops", resolved_at: "2026-12-18T12:30:00.000Z" }),
+              report("arep_5", { status: "dismissed", resolved_by: null, resolved_at: "2026-12-18T13:00:00.000Z" }),
+            ],
+            next_after: null,
+          }
         : { reports: [], next_after: null },
     );
     const host = await screen(cloud);
@@ -230,5 +248,24 @@ describe("artifacts: reports", () => {
     const row = host.querySelector('tr[data-report-id="arep_3"]');
     expect(row?.textContent).toContain("Eve · 2026-12-18 12:00 UTC");
     expect(row?.querySelectorAll("button")).toHaveLength(0);
+    expect(host.querySelector('tr[data-report-id="arep_4"]')?.textContent).toContain("Bridge · 2026-12-18 12:30 UTC");
+    expect(host.querySelector('tr[data-report-id="arep_5"]')?.querySelectorAll("td")[3]?.textContent).toBe("2026-12-18 13:00 UTC");
+  });
+
+  it("shows a clear message when a report was already resolved and hides the table on load error", async () => {
+    const failCloud = reportsCloud().on(REPORTS, refusal(500, "internal"));
+    const failHost = await screen(failCloud);
+    await click(byText("Reports"));
+    expect(failHost.querySelector("table")).toBeNull();
+    expect(failHost.textContent).toContain("Bridge Cloud had a problem.");
+    await cleanup();
+
+    const cloud = reportsCloud()
+      .on(REPORTS, { reports: [report("arep_9")], next_after: null })
+      .on("POST /v1/organizations/org_1/artifact-reports/arep_9/resolve", refusal(409, "report_resolved"));
+    const host = await screen(cloud);
+    await click(byText("Reports"));
+    await click(byText("Dismiss"));
+    expect(host.textContent).toContain("This report was already resolved.");
   });
 });
