@@ -161,6 +161,8 @@ describe("reader", () => {
   };
 
   it("runs an HTML block once previews are isolated, and keeps it static on a public link", async () => {
+    // The page is from the reader's own organization, so its blocks run (A15).
+    vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
     const base = await bridgeApi.readArtifact(ROADMAP);
     vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });
     await read();
