@@ -64,6 +64,67 @@ export function createCoalescedRefresh<T = void>(
   };
 }
 
+export interface VisibilitySource {
+  readonly visibilityState: DocumentVisibilityState;
+  addEventListener(type: "visibilitychange", listener: () => void): void;
+  removeEventListener(type: "visibilitychange", listener: () => void): void;
+}
+
+export interface FocusSource {
+  addEventListener(type: "focus", listener: () => void): void;
+  removeEventListener(type: "focus", listener: () => void): void;
+}
+
+export interface WindowWakeOptions {
+  doc?: VisibilitySource | null;
+  win?: FocusSource | null;
+  /** Suppress duplicate visibilitychange + focus fires from one window switch. */
+  dedupeMs?: number;
+}
+
+/** Run `onWake` once whenever the document becomes visible or the window
+ *  regains focus, deduplicating back-to-back events from a single switch. */
+export function subscribeWindowWake(
+  onWake: () => void,
+  {
+    doc = typeof document === "undefined" ? null : document,
+    win = typeof window === "undefined" ? null : window,
+    dedupeMs = 250,
+  }: WindowWakeOptions = {},
+): () => void {
+  let lastWake = -Infinity;
+  const trigger = () => {
+    if (doc && doc.visibilityState === "hidden") return;
+    const now = Date.now();
+    if (now - lastWake < dedupeMs) return;
+    lastWake = now;
+    onWake();
+  };
+  const onVisibility = () => {
+    if (doc && doc.visibilityState !== "hidden") trigger();
+  };
+  const onFocus = () => trigger();
+  doc?.addEventListener("visibilitychange", onVisibility);
+  win?.addEventListener("focus", onFocus);
+  return () => {
+    doc?.removeEventListener("visibilitychange", onVisibility);
+    win?.removeEventListener("focus", onFocus);
+  };
+}
+
+export interface SerialPollOptions {
+  /** Slower cadence while `document.visibilityState === "hidden"`. */
+  hiddenIntervalMs?: number;
+  /** Run one immediate catch-up poll when the window becomes visible or gains focus. */
+  wakeOnFocus?: boolean;
+  /** Subscribe to an extra wake trigger (e.g. backend reattach); returns unsubscribe. */
+  onWake?: (wake: () => void) => () => void;
+  doc?: VisibilitySource | null;
+  win?: FocusSource | null;
+  schedule?: (callback: () => void, delay: number) => TimerHandle;
+  cancel?: (handle: TimerHandle) => void;
+}
+
 /**
  * Runs a poll immediately, then schedules the next run only after the current
  * one settles. Slow native work can therefore never build an invoke backlog.
@@ -71,26 +132,106 @@ export function createCoalescedRefresh<T = void>(
 export function startSerialPoll(
   task: () => Promise<unknown>,
   intervalMs: number,
-  schedule: (callback: () => void, delay: number) => TimerHandle = setTimeout,
-  cancel: (handle: TimerHandle) => void = clearTimeout,
+  options?: SerialPollOptions,
+): () => void;
+export function startSerialPoll(
+  task: () => Promise<unknown>,
+  intervalMs: number,
+  schedule: (callback: () => void, delay: number) => TimerHandle,
+  cancel?: (handle: TimerHandle) => void,
+): () => void;
+export function startSerialPoll(
+  task: () => Promise<unknown>,
+  intervalMs: number,
+  optionsOrSchedule?: SerialPollOptions | ((callback: () => void, delay: number) => TimerHandle),
+  cancelArg?: (handle: TimerHandle) => void,
 ): () => void {
+  const options: SerialPollOptions = typeof optionsOrSchedule === "function"
+    ? { schedule: optionsOrSchedule, cancel: cancelArg }
+    : (optionsOrSchedule ?? {});
+  const schedule = options.schedule ?? setTimeout;
+  const cancel = options.cancel ?? clearTimeout;
+  const doc = options.doc === undefined ? (typeof document === "undefined" ? null : document) : options.doc;
+  const win = options.win === undefined ? (typeof window === "undefined" ? null : window) : options.win;
+  const hiddenIntervalMs = options.hiddenIntervalMs;
+
   let stopped = false;
+  let inFlight = false;
+  let pendingWake = false;
   let timer: TimerHandle | undefined;
 
+  const currentDelay = () => (
+    hiddenIntervalMs !== undefined && doc?.visibilityState === "hidden"
+      ? hiddenIntervalMs
+      : intervalMs
+  );
+
+  const scheduleNext = () => {
+    if (stopped || inFlight) return;
+    if (timer !== undefined) cancel(timer);
+    timer = schedule(() => {
+      timer = undefined;
+      void run();
+    }, currentDelay());
+  };
+
   const run = async () => {
+    if (stopped || inFlight) return;
+    inFlight = true;
     try {
       await task();
     } catch {
       // Polls are best-effort snapshots. A transient native/provider failure
       // must not stop future refreshes or surface as an unhandled rejection.
     } finally {
-      if (!stopped) timer = schedule(() => void run(), intervalMs);
+      inFlight = false;
+      if (!stopped) {
+        if (pendingWake) {
+          pendingWake = false;
+          void run();
+        } else {
+          scheduleNext();
+        }
+      }
     }
   };
+
+  const wake = () => {
+    if (stopped) return;
+    if (inFlight) {
+      pendingWake = true;
+      return;
+    }
+    if (timer !== undefined) {
+      cancel(timer);
+      timer = undefined;
+    }
+    void run();
+  };
+
+  let offHide: (() => void) | undefined;
+  if (hiddenIntervalMs !== undefined && doc) {
+    const onVisibilityHide = () => {
+      if (doc.visibilityState === "hidden" && !inFlight && timer !== undefined) {
+        scheduleNext();
+      }
+    };
+    doc.addEventListener("visibilitychange", onVisibilityHide);
+    offHide = () => doc.removeEventListener("visibilitychange", onVisibilityHide);
+  }
+  const offFocus = options.wakeOnFocus ? subscribeWindowWake(wake, { doc, win }) : undefined;
+  const offExternal = options.onWake ? options.onWake(wake) : undefined;
 
   void run();
   return () => {
     stopped = true;
-    if (timer !== undefined) cancel(timer);
+    pendingWake = false;
+    if (timer !== undefined) {
+      cancel(timer);
+      timer = undefined;
+    }
+    offHide?.();
+    offFocus?.();
+    offExternal?.();
   };
 }

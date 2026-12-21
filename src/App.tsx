@@ -7,7 +7,7 @@ import type { ActiveTurnInput, ArrangeChatsParams, ArrangeProjectsParams, ChatDe
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { ForestCache } from "./forestCache";
-import { decideForestPoll, EMPTY_FOREST_KEYS, type ForestDigestPair, type ForestPollKeys } from "./forestPoll";
+import { decideForestPoll, EMPTY_FOREST_KEYS, SAFETY_NET_POLL_INTERVAL, type ForestDigestPair, type ForestPollKeys } from "./forestPoll";
 import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
@@ -225,7 +225,7 @@ import { isCodexVersionError } from "./codexUpdate";
 import { useCodexUpdate } from "./useCodexUpdate";
 import { CodexUpdateDialog } from "./components/CodexUpdateDialog";
 import { useShallowStableArray, useStableCallback } from "./useStableProps";
-import { createCoalescedRefresh, startSerialPoll } from "./polling";
+import { createCoalescedRefresh, startSerialPoll, subscribeWindowWake } from "./polling";
 import { withWorkspace } from "./workspaceStats";
 import { reviewBadge, useChatChanges } from "./chatChanges";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -807,9 +807,13 @@ function AppContent() {
   // The first reload can fail because a browser tab's daemon was not up yet.
   // When it attaches, load again and drop an error that only said so.
   useEffect(() => bridgeApi.onBackendAttached(() => {
-    void reload()
+    void reload(true)
       .then(() => setError(current => isTransportError(current) ? undefined : current))
       .catch(value => setError(errorMessage(value)));
+  }), [reload]);
+  // Returning to the window catches up state and config at once.
+  useEffect(() => subscribeWindowWake(() => {
+    void reload(true).catch(value => setError(errorMessage(value)));
   }), [reload]);
   useEffect(() => {
     void reload().catch(value => setError(errorMessage(value)));
@@ -2506,7 +2510,14 @@ function AppContent() {
       // Both reads start after the digest, so the pair may carry its key.
       await readBoth(readHistory(), digest, () => true);
     };
-    const stop = startSerialPoll(refresh, 3000);
+    const stop = startSerialPoll(refresh, 3000, {
+      hiddenIntervalMs: 15_000,
+      wakeOnFocus: true,
+      onWake: wake => bridgeApi.onBackendAttached(() => {
+        pollsSinceFullFetch = SAFETY_NET_POLL_INTERVAL;
+        wake();
+      }),
+    });
     return () => { active = false; stop(); };
   }, [liveReplay, session?.id, historyAttempt]);
 
@@ -2518,7 +2529,11 @@ function AppContent() {
     const stop = startSerialPoll(async () => {
       const next = await bridgeApi.refreshWorkspaceStats(workspaceId).catch(() => undefined);
       if (active && next) setState(current => withWorkspace(current, next));
-    }, 5000);
+    }, 5000, {
+      hiddenIntervalMs: 30_000,
+      wakeOnFocus: true,
+      onWake: wake => bridgeApi.onBackendAttached(wake),
+    });
     return () => { active = false; stop(); };
   }, [workspace?.id, hasRepo]);
 

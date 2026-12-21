@@ -22,6 +22,8 @@ on:
       - 'src/api.ts'
       - 'src/sessionHistory.ts'
       - 'src/forestCache.ts'
+      - 'src/forestPoll.ts'
+      - 'src/polling.ts'
       - 'src/earlierHistory.ts'
       - 'src/chatViewState.ts'
       - 'src/components/AgentConversation.tsx'
