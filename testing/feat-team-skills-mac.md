@@ -2,7 +2,7 @@
 
 Locked before implementation. The cloud routes are PR 2 (`testing/feat-team-skills-cloud.md`).
 
-## Protocol (minor 1.124, additive)
+## Protocol (minor 1.125, additive)
 
 | Method | Params | Result |
 |---|---|---|

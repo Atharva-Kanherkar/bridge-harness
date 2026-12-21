@@ -1549,6 +1549,7 @@ pub fn start_session(
         checkpoint_context.is_some(),
         false,
     );
+    crate::taste::commit_hook::prepare_for_launch(&state.db, &session_id, adapter_id, interactive);
     let start_fresh = |instructions: &str| {
         state.adapter_registry.start(
             dispatch_id,
@@ -2758,6 +2759,8 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         tool_launch.as_ref(),
         provider_id.is_some() || has_prior_history,
     )?;
+    // Codex and OpenCode add the team-rule commit hook from this file.
+    crate::taste::commit_hook::prepare_for_launch(&state.db, &session_id, adapter_id, interactive);
     let start_fresh = |instructions: &str| {
         registry.start_chat(
             &launch_adapter_id,
@@ -4211,6 +4214,9 @@ fn handle_agent_value_timed(
                     // a real failure in the new turn is never mistaken for
                     // fallout from a stop the user already got.
                     state.user_stop_requested.lock().unwrap().remove(session_id);
+                    // The provider took the input: its team rule reminder
+                    // stays recorded.
+                    state.unaccepted_rule_reminders.lock().unwrap().remove(session_id);
                     // Not the steer flag: this may be the acknowledgement of
                     // the very turn a steer just interrupted. That turn's end
                     // retires it below.
@@ -4516,6 +4522,9 @@ fn handle_agent_value_timed(
                     }
                 }
                 "error" => {
+                    if crate::agent::is_codex_input_rejection(event) {
+                        unsend_rule_reminder(&state, &db, session_id);
+                    }
                     let status = event.status.as_deref().unwrap_or("failed");
                     if status == "failed" {
                         turn_completed = true;
@@ -6324,27 +6333,9 @@ pub fn reserve_worker_launch_outcome(
         &outcome,
         directive.capability_tier,
     )?;
-    let outbox_created_at = Utc::now().to_rfc3339();
-    store::enqueue_outbox(
-        &transaction,
-        &OutboxMessage {
-            id: Uuid::new_v4().to_string(),
-            destination: "integration".into(),
-            event_type: "worker.spawned".into(),
-            payload: serde_json::json!({
-                "sessionId": session_id,
-                "parentSessionId": parent_session_id,
-                "turnId": turn_id,
-            }),
-            idempotency_key: format!("worker-spawn:{parent_session_id}:{turn_id}:{session_id}"),
-            status: "pending".into(),
-            attempt_count: 0,
-            next_attempt_at: outbox_created_at.clone(),
-            last_error: None,
-            created_at: outbox_created_at,
-            delivered_at: None,
-        },
-    )?;
+    // No outbox row: nothing reads an `integration` destination, so each
+    // spawn used to leave a row pending forever that the idle-release check
+    // then walked on every pass.
     transaction.commit()?;
     Ok(WorkerReservationOutcome::Reserved(
         WorkerLaunchReservation {
@@ -12779,7 +12770,8 @@ pub fn run_history_snapshot_pass(
 pub const WORKTREE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 /// Reconcile the worktree inventory against git and the filesystem, then
-/// reclaim what can be proven expendable.
+/// reclaim what can be proven expendable, then sweep the leftovers of
+/// settled background runs (`storage_sweep`).
 ///
 /// Not on the boot path, for the reason `start_history_snapshot_maintenance`
 /// documents: this pass walks directories and spawns git, and boot has to reach
@@ -12789,19 +12781,39 @@ pub const WORKTREE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60)
 pub fn start_worktree_maintenance(core: Arc<BridgeCore>) {
     thread::spawn(move || {
         let retention = worktree_registry::WorktreeRetention::default();
+        let chats_dir = core.chats_dir();
         worktree_registry::run_maintenance_pass(&core.db, &core.worktrees, &retention);
+        crate::storage_sweep::run_pass(&core.db, &chats_dir);
         loop {
             thread::sleep(WORKTREE_MAINTENANCE_INTERVAL);
             worktree_registry::run_maintenance_pass(&core.db, &core.worktrees, &retention);
+            crate::storage_sweep::run_pass(&core.db, &chats_dir);
         }
     });
 }
 
-/// Drop telemetry spans past [`store::TELEMETRY_RETENTION`]. One batch per
-/// lock, so the frame handler (which only ever `try_lock`s this database and
-/// skips telemetry when busy) is never held off for long.
-fn prune_telemetry_pass(core: &BridgeCore) {
+/// Set once this process has tried to rebuild an old telemetry file, so a
+/// rebuild that fails (a full disk, say) is not retried every pass.
+static TELEMETRY_CONVERSION_TRIED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Drop telemetry spans past [`store::TELEMETRY_RETENTION`], then hand the
+/// freed pages back to the disk. One batch or vacuum step per lock, so the
+/// frame handler (which only ever `try_lock`s this database and skips
+/// telemetry when busy) is never held off for long.
+fn prune_telemetry_pass(core: &BridgeCore, convert: bool) {
     const BATCH: usize = 5_000;
+    // 2,000 pages is 8 MB at the default page size: short enough that a frame
+    // rarely finds the telemetry lock taken, and its span is only skipped.
+    const VACUUM_STEP_PAGES: u32 = 2_000;
+    if convert
+        && !TELEMETRY_CONVERSION_TRIED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        let Ok(telemetry) = core.telemetry_db.lock() else { return };
+        if let Err(error) = store::convert_telemetry_to_incremental_vacuum(&telemetry) {
+            eprintln!("bridge: telemetry auto_vacuum conversion failed: {error}");
+        }
+    }
     let cutoff = (Utc::now() - store::TELEMETRY_RETENTION).to_rfc3339();
     loop {
         let deleted = {
@@ -12809,15 +12821,38 @@ fn prune_telemetry_pass(core: &BridgeCore) {
             store::prune_telemetry(&telemetry, &cutoff, BATCH).unwrap_or(0)
         };
         if deleted < BATCH {
-            return;
+            break;
         }
         thread::sleep(Duration::from_millis(5));
+    }
+    // Stops when the free list is empty or a step frees nothing: a file still
+    // in `auto_vacuum = NONE` keeps its free pages whatever this asks.
+    let mut freed_any = false;
+    loop {
+        let (freed, remaining) = {
+            let Ok(telemetry) = core.telemetry_db.lock() else { return };
+            store::telemetry_incremental_vacuum(&telemetry, VACUUM_STEP_PAGES).unwrap_or((0, 0))
+        };
+        freed_any |= freed > 0;
+        if freed <= 0 || remaining == 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    if freed_any {
+        if let Ok(telemetry) = core.telemetry_db.lock() {
+            let _ = store::checkpoint_truncate(&telemetry);
+        }
     }
 }
 
 pub fn start_history_snapshot_maintenance(core: Arc<BridgeCore>) {
+    let mut first_pass = true;
     thread::spawn(move || loop {
-        prune_telemetry_pass(&core);
+        // The one-time rebuild of an old telemetry file waits for the second
+        // pass, so it never competes with startup.
+        prune_telemetry_pass(&core, !first_pass);
+        first_pass = false;
         // Every pass, the boot one included, is gated on the newest snapshot's
         // age, so a development restart loop does not export once per restart
         // and a large database is not copied every tick.
@@ -12989,11 +13024,17 @@ fn prepare_input(
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
 
-    let dispatch = slash::dispatch_for_project(
+    let advertised = if sanitized_input.text.contains('/') {
+        slash::advertised_commands(&state.db.lock().unwrap(), Some(session_id), &session_harness)
+    } else {
+        Vec::new()
+    };
+    let dispatch = slash::dispatch_for_session(
         &sanitized_input.text,
         &session_harness,
         &available,
         cwd.as_deref().map(Path::new),
+        &advertised,
     );
     if !allow_session_control && session_input::requires_idle_session(&dispatch) {
         return Err(BridgeError::Invalid(
@@ -13339,12 +13380,20 @@ fn send_prepared_input(
     // Commands the person ran with `!` since the last delivery. Read before
     // the adapter map for the same reason as the frame above.
     let shell_context = state.shell_runs.pending_context(session_id);
+    // Team rules whose files this chat's changes reached since its packet,
+    // and the list a commit hook checks (`taste::rule_reminders`). Read
+    // before the adapter map too; the git read inside holds no lock.
+    let (rule_reminder, commit_rules) = crate::taste::rule_reminders::for_turn(&state.db, session_id);
     let adapters = state.adapters.lock().unwrap();
     let runtime = adapters
         .get(session_id)
         .ok_or_else(|| BridgeError::Invalid("Structured adapter session is not running".into()))?;
     let supports_context = runtime.supports_trusted_turn_context();
     let session_frame = session_frame.filter(|_| supports_context);
+    // Admin-written rules are trusted application context; a runtime that
+    // cannot carry that gets no reminder, and none is recorded for it.
+    let rule_reminder = rule_reminder.filter(|_| supports_context);
+    send_commit_rules(&**runtime, session_id, &commit_rules);
     let credential_context = state
         .credential_broker
         .turn_context(session_id, &prepared.outbound);
@@ -13374,7 +13423,7 @@ fn send_prepared_input(
     };
     #[cfg(not(target_os = "macos"))]
     let clone_context: Option<String> = supports_context.then(|| PLAIN_BROWSER_CONTEXT.to_owned());
-    let application_context = [credential_context, browser_context, clone_context]
+    let application_context = [credential_context, browser_context, clone_context, rule_reminder.as_ref().map(|owed| owed.text.clone())]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
@@ -13440,7 +13489,36 @@ fn send_prepared_input(
     if let Some(context) = &shell_context {
         state.shell_runs.record_delivered(session_id, context);
     }
+    // Recorded only now: a turn the provider refused reminds again next time.
+    record_rule_reminder(state, session_id, rule_reminder.as_ref());
     Ok(repository_state)
+}
+
+/// Hand the runtime the team rules its commit check uses. Never fails a turn.
+fn send_commit_rules(runtime: &dyn adapters::AdapterRuntime, session_id: &str, commit_rules: &[serde_json::Value]) {
+    if let Err(error) = runtime.set_commit_rules(commit_rules) {
+        eprintln!("[bridge] commit rules for {session_id} not sent: {error}");
+    }
+}
+
+fn record_rule_reminder(state: &BridgeCore, session_id: &str, owed: Option<&crate::taste::rule_reminders::Owed>) {
+    let Some(owed) = owed else { return };
+    let db = state.db.lock().unwrap();
+    if let Err(error) = crate::taste::rule_reminders::record(&db, session_id, &owed.ids) {
+        eprintln!("[bridge] team rule reminder for {session_id} not recorded: {error}");
+        return;
+    }
+    // Recorded now, so the next turn does not say it again, and undone if
+    // the provider refuses this one ([`unsend_rule_reminder`]).
+    state.unaccepted_rule_reminders.lock().unwrap().entry(session_id.to_owned()).or_default().extend(owed.ids.iter().cloned());
+}
+
+/// The provider refused the input a reminder rode on: owe it again.
+fn unsend_rule_reminder(state: &BridgeCore, db: &rusqlite::Connection, session_id: &str) {
+    let Some(ids) = state.unaccepted_rule_reminders.lock().unwrap().remove(session_id) else { return };
+    if let Err(error) = crate::taste::rule_reminders::unrecord(db, session_id, &ids) {
+        eprintln!("[bridge] team rule reminder for {session_id} not owed again: {error}");
+    }
 }
 
 /// Record the user message when this delivery owns it, then mark the session working.
@@ -17615,6 +17693,93 @@ mod submit_input_tests {
             contexts.last().unwrap().iter().any(|c| c.as_str() == frame.text()),
             "the owed frame is re-delivered on the retry",
         );
+    }
+
+    // -- team rule reminders (#1483) -----------------------------------------
+
+    /// A team rule whose files the chat's own turn changed rides in the next
+    /// turn's trusted context, once. A send the provider refused records
+    /// nothing, so the retry still carries it.
+    #[test]
+    fn a_team_rule_reminder_rides_the_next_delivered_turn_once() {
+        use crate::taste::chat_rules::REMINDER_HEADING;
+        use crate::taste::rule_reminders::tests::{in_a_team, repository, team_rule, turn};
+        let (_dir, core, _guard) = core_with_chat("ready");
+        let repo = repository();
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("UPDATE sessions SET cwd=?1 WHERE id='chat'", params![repo.path().to_string_lossy()]).unwrap();
+            in_a_team(&db);
+            team_rule(&db, "own_team", "pbk_tsx_rule", "Components export one default", false, &["src/**/*.tsx"], 1);
+        }
+        let handles = attach_handles(&core, false);
+        let ready = || {
+            core.db.lock().unwrap().execute("UPDATE sessions SET status='ready' WHERE id='chat'", []).unwrap();
+        };
+
+        send_turn(&core, "chat".into(), "first".into()).unwrap();
+        turn(repo.path(), "chat", &["src/app/page.tsx"]);
+        ready();
+        handles.refuse.store(true, Ordering::SeqCst);
+        assert!(send_turn(&core, "chat".into(), "refused".into()).is_err());
+        handles.refuse.store(false, Ordering::SeqCst);
+        ready();
+        send_turn(&core, "chat".into(), "second".into()).unwrap();
+        ready();
+        send_turn(&core, "chat".into(), "third".into()).unwrap();
+
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["first", "second", "third"], "the person's words are untouched");
+        let contexts = handles.contexts.lock().unwrap().clone();
+        // The application context arrives as one entry; count the heading in it.
+        let reminders = |turn: usize| contexts[turn].iter().map(|text| text.matches(REMINDER_HEADING).count()).sum::<usize>();
+        assert_eq!(reminders(0), 0, "nothing was changed before the first turn");
+        assert_eq!(reminders(1), 1, "the refused send left it owed: {:?}", contexts[1]);
+        assert!(contexts[1].iter().any(|text| text.contains(&format!("{REMINDER_HEADING}[pbk_tsx_] team rule (Platform) (paths: src/**/*.tsx): Prefer: Components export one default"))));
+        assert_eq!(reminders(2), 0, "once per chat");
+        let recorded = crate::taste::rule_reminders::reminded(&core.db.lock().unwrap(), "chat").unwrap();
+        assert_eq!(recorded.into_iter().collect::<Vec<_>>(), ["pbk_tsx_rule"]);
+    }
+
+    /// Codex can refuse a `turn/start` after Bridge wrote it. The reminder that
+    /// send carried is owed again, and only a turn Codex started keeps it.
+    #[test]
+    fn a_team_rule_reminder_codex_refuses_after_the_write_is_owed_again() {
+        use crate::codex_adapter::TURN_START_REQUEST_ID_BASE;
+        use crate::taste::chat_rules::REMINDER_HEADING;
+        use crate::taste::rule_reminders::tests::{in_a_team, repository, team_rule, turn};
+        let (_dir, core, _guard) = core_with_chat("ready");
+        let repo = repository();
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("UPDATE sessions SET cwd=?1, harness='codex' WHERE id='chat'", params![repo.path().to_string_lossy()]).unwrap();
+            in_a_team(&db);
+            team_rule(&db, "own_team", "pbk_tsx_rule", "Components export one default", false, &["src/**/*.tsx"], 1);
+        }
+        let handles = attach_handles(&core, false);
+        let ready = || {
+            core.db.lock().unwrap().execute("UPDATE sessions SET status='ready' WHERE id='chat'", []).unwrap();
+        };
+        let current_turn = Arc::new(Mutex::new(None));
+        let reminded = || crate::taste::rule_reminders::reminded(&core.db.lock().unwrap(), "chat").unwrap();
+        turn(repo.path(), "chat", &["src/app/page.tsx"]);
+
+        send_turn(&core, "chat".into(), "first".into()).unwrap();
+        assert!(reminded().contains("pbk_tsx_rule"), "recorded at the write, so a quick next turn does not repeat it");
+        handle_agent_value(&core, "chat", &current_turn, &serde_json::json!({"id": TURN_START_REQUEST_ID_BASE, "error": {"code": -32600, "message": "turn/start refused"}}));
+        assert!(reminded().is_empty(), "Codex refused the turn: owed again");
+
+        ready();
+        send_turn(&core, "chat".into(), "retry".into()).unwrap();
+        handle_agent_value(&core, "chat", &current_turn, &serde_json::json!({"method": "turn/started", "params": {"turn": {"id": "t1"}}}));
+        assert!(core.unaccepted_rule_reminders.lock().unwrap().is_empty(), "a started turn keeps it");
+        handle_agent_value(&core, "chat", &current_turn, &serde_json::json!({"id": TURN_START_REQUEST_ID_BASE + 7, "error": {"code": -32600, "message": "a later refusal"}}));
+        assert!(reminded().contains("pbk_tsx_rule"), "a later refusal does not undo a delivered reminder");
+
+        ready();
+        send_turn(&core, "chat".into(), "third".into()).unwrap();
+        let contexts = handles.contexts.lock().unwrap().clone();
+        let reminders = |turn: usize| contexts[turn].iter().map(|text| text.matches(REMINDER_HEADING).count()).sum::<usize>();
+        assert_eq!((reminders(0), reminders(1), reminders(2)), (1, 1, 0), "{contexts:?}");
     }
 
     // -- stop / interrupt ----------------------------------------------------

@@ -6,7 +6,8 @@ import { ChatToolsControl } from "./components/ChatToolsControl";
 import type { ActiveTurnInput, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
-import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
+import { ForestCache } from "./forestCache";
+import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
 import { type ClipboardEvent, type ComponentProps, lazy, startTransition, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -42,7 +43,7 @@ import { parseInsightLink } from "./insightLinks";
 import { appendAgentEventBatch } from "./agentEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
-import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
+import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
@@ -148,7 +149,7 @@ import { AccessControl, type AccessMode } from "./components/AccessControl";
 import type { Section as SettingsSection } from "./components/SettingsScreen";
 import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
-import { ComposerHarnessLabel, ComposerPill } from "./components/ComposerPill";
+import { ComposerHarnessLabel, ComposerPill, useCaretRequest } from "./components/ComposerPill";
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
 import { IncognitoBadge, IncognitoIntro, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
@@ -161,10 +162,12 @@ import { MemoryUsedChip } from "./components/MemoryUsedChip";
 import { ModelSetupWizard } from "./components/ModelSetupWizard";
 import { ProviderSignInDialog } from "./components/ProviderSignInDialog";
 import { ChatUsageDot } from "./components/UsageDot";
+import { LimitsPrompt } from "./components/LimitsPrompt";
 import { ContextRing } from "./components/ContextRing";
 import { ContextLensDialog } from "./components/ContextLensDialog";
 import { DevCaptureOverlay } from "./components/DevCaptureOverlay";
 import { DevCaptureInbox } from "./components/DevCaptureInbox";
+import { DevRecordingControls } from "./components/DevRecordingControls";
 import { getRecentDevErrors } from "./devCapture/errorBuffer";
 import { useDevCapture } from "./devCapture/useDevCapture";
 import { formatShortcut } from "./lib/platform";
@@ -220,7 +223,6 @@ import { describeError, errorMessage, friendlyError, unavailableHarnessText } fr
 import { isCodexVersionError } from "./codexUpdate";
 import { useCodexUpdate } from "./useCodexUpdate";
 import { CodexUpdateDialog } from "./components/CodexUpdateDialog";
-import { mergeForestSnapshot } from "./forest";
 import { useShallowStableArray, useStableCallback } from "./useStableProps";
 import { createCoalescedRefresh, startSerialPoll } from "./polling";
 import { withWorkspace } from "./workspaceStats";
@@ -729,22 +731,39 @@ function AppContent() {
   // forest shows it immediately instead of flashing to empty while the poll
   // refetches. Never read across sessions.
   const forestCacheRef = useRef(new ForestCache());
-  // Pointing at a chat in the sidebar reads its newest page into the cache, so
-  // the click that usually follows paints from memory. One read per chat at a
-  // time; never over anything already cached, and never for the open chat.
+  // Where each chat's history pages back from, as the daemon handed it out.
+  const historyCursorsRef = useRef(new HistoryCursors());
+  // A chat whose history could not be read and has nothing on screen. The
+  // poll keeps trying; Try again starts the open over at once.
+  const [historyFailure, setHistoryFailure] = useState<{ sessionId: string; message: string } | null>(null);
+  const [historyAttempt, setHistoryAttempt] = useState(0);
+  const retryHistory = useCallback(() => setHistoryAttempt(attempt => attempt + 1), []);
+  // A cold chat's first history read, started at the moment it is selected:
+  // the selection commit of an app this size takes tens of milliseconds, and
+  // the read runs beside it rather than after it. The open path takes it once.
+  const earlyHistoryRef = useRef<{ sessionId: string; read: Promise<{ page?: SessionHistoryPage; error?: unknown }> } | null>(null);
+  const startHistoryRead = useCallback((sessionId: string) => {
+    if (sessionId === selectedSessionIdRef.current || forestCacheRef.current.has(sessionId) || earlyHistoryRef.current?.sessionId === sessionId) return;
+    earlyHistoryRef.current = {
+      sessionId,
+      read: bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE).then(page => ({ page }), error => ({ error })),
+    };
+  }, []);
+  // Pointing at a chat in the sidebar reads its newest turns into the cache,
+  // so the click that usually follows paints from memory. One read per chat
+  // at a time; never over anything already cached, and never for the open
+  // chat. History alone: no Git, workspace rows or adoptions. Cached without
+  // a digest, so the open still reads the chat's details once.
   const prefetchingRef = useRef(new Set<string>());
   const prefetchSession = useCallback((sessionId: string) => {
     if (sessionId === selectedSessionIdRef.current || forestCacheRef.current.has(sessionId) || prefetchingRef.current.has(sessionId)) return;
     prefetchingRef.current.add(sessionId);
     void (async () => {
       try {
-        // The digest first, so a page that turns out complete can be trusted
-        // under it, the same order the open path uses.
-        const digest = await bridgeApi.sessionForestDigest(sessionId).catch(() => undefined);
-        const page = await bridgeApi.sessionForest(sessionId, { limit: FIRST_PAGE_ENTRIES }).catch(() => undefined);
+        const page = await bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE).catch(() => undefined);
         if (!page || forestCacheRef.current.has(sessionId) || sessionId === selectedSessionIdRef.current) return;
-        if (pageIsComplete(page)) forestCacheRef.current.set(sessionId, page, digest);
-        else forestCacheRef.current.set(sessionId, markPartialForest(page));
+        historyCursorsRef.current.remember(sessionId, page);
+        forestCacheRef.current.set(sessionId, forestFromHistory(sessionId, page.entries, page.head ?? null, undefined, page.trimmedPayloads));
       } finally {
         prefetchingRef.current.delete(sessionId);
       }
@@ -802,8 +821,11 @@ function AppContent() {
     // pseudo-workspace; when the vendor process exits, re-read health so a
     // completed sign-in populates the widget without a restart.
     void bridgeApi.onTerminalExited(exit => {
-      if (exit.sessionId === "provider-login") reloadHealth();
-    }).then(fn => offProviderLogin = fn);
+      if (active && exit.sessionId === "provider-login") reloadHealth();
+    }).then(fn => {
+      if (!active) { fn(); return; }
+      offProviderLogin = fn;
+    });
     // Adapter availability can change after startup (OpenCode catalog discovery
     // runs in the background) — re-read health when the backend says so.
     void bridgeApi.onAdaptersChanged(reloadHealth).then(fn => {
@@ -855,6 +877,7 @@ function AppContent() {
       offLagged = fn;
     });
     void bridgeApi.onAccountUsage(payload => {
+      if (!active) return;
       // Codex quota comes from the versioned shared overview. A legacy
       // rollout tick must not overwrite it with an inferred fresh zero.
       if (payload.provider === "codex") return;
@@ -872,7 +895,10 @@ function AppContent() {
         return;
       }
       setUsageByProvider(current => ({ ...current, [payload.provider]: snapshot }));
-    }).then(fn => offUsage = fn);
+    }).then(fn => {
+      if (!active) { fn(); return; }
+      offUsage = fn;
+    });
     // Native tray (menu-bar meter companion): left-click opens the meter
     // popover, the tray menu's refresh triggers a shared usage refresh. Both
     // route through the same handler as the Usage screen refresh.
@@ -1071,11 +1097,12 @@ function AppContent() {
 
   const applyPlace = useCallback((place: AppPlace) => {
     skipNavRecord.current = true;
+    if (place.sessionId) startHistoryRead(place.sessionId);
     setView(place.view);
     if (place.view === "personal-app") setPersonalAppId(place.appId ?? null);
     setSelectedSessionId(place.sessionId ?? undefined);
     setParadigm(place.paradigm);
-  }, []);
+  }, [startHistoryRead]);
 
   const goBack = useCallback(() => {
     if (navPlaces.index <= 0) return;
@@ -1132,7 +1159,9 @@ function AppContent() {
   );
   useEffect(() => {
     if (!registryHarnessIds) return;
-    void Promise.resolve().then(() => bridgeApi.acpRegistry()).catch(() => undefined);
+    void Promise.resolve()
+      .then(() => bridgeApi.acpRegistry())
+      .catch(cause => { console.warn("[bridge] acpRegistry refresh failed", cause); });
   }, [registryHarnessIds]);
   const adaptersReady = adapters.some(adapter => adapter.available);
   const topSessions = useMemo(() => visibleSessions.filter(s => s.harness !== "shell" && !s.parentSessionId), [visibleSessions]);
@@ -1144,8 +1173,12 @@ function AppContent() {
   composerOwnerRef.current = view === "workspace" && paradigm !== "grid" ? session?.id : undefined;
   presenceChatRef.current = view === "workspace" ? session?.id ?? null : null;
   // Selection changes before the history effect runs. Never paint the prior
-  // chat under the new header, even for that first render.
-  const forest = loadedForest?.sessionId === session?.id ? loadedForest : undefined;
+  // chat under the new header, even for that first render: until the effect
+  // adopts it, a chat held in the cache is drawn straight from the cache, on
+  // the very commit that selects it, so a return to a chat shows no skeleton.
+  const forest = loadedForest?.sessionId === session?.id
+    ? loadedForest
+    : session ? forestCacheRef.current.read(session.id) : undefined;
   const workspace = session?.workspaceId ? state.workspaces.find(w => w.id === session.workspaceId) : undefined;
   // The new-thread hero names the project when it can, dotted-underlined.
   const projectName = (workspace?.projectId ? state.projects.find(p => p.id === workspace.projectId)?.name : undefined) ?? workspace?.title ?? undefined;
@@ -1231,7 +1264,8 @@ function AppContent() {
   // The shelf above the composer and the Work pane in the dock say how those
   // PRs and the agent's background work are doing; neither draws in the
   // transcript.
-  const chatPrs = useChatPullRequests(session?.id, workspace?.id);
+  const listPrs = useSidebarPullRequests();
+  const chatPrs = useChatPullRequests(session?.id, workspace?.id, session && listPrs[session.id]);
   // Commit, push and open-pull-request act on a top-level chat's own checkout.
   // One gate for the evidence read and the controls, so no chat shows a row
   // whose evidence was never read.
@@ -1239,7 +1273,6 @@ function AppContent() {
   const { ready: remoteReady, checkout, refresh: refreshRemote, record: recordRemote } = useRemoteBranch(session?.id, workspace?.id, workspace?.branch, chatGitActions);
   // Every chat's PRs for the chat list. The open chat's own read is fresher
   // (it refreshes on open and polls), so it wins for that one row.
-  const listPrs = useSidebarPullRequests();
   const sidebarPrs = useMemo(
     () => (session?.id && chatPrs.loaded ? { ...listPrs, [session.id]: chatPrs.prs } : listPrs),
     [listPrs, session?.id, chatPrs.loaded, chatPrs.prs],
@@ -1540,7 +1573,12 @@ function AppContent() {
   // in the browser instead of failing in Notes.
   useEffect(() => {
     let live = true;
-    const read = () => { void bridgeApi.accountStatus().then(status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); }, () => {}); };
+    const read = () => {
+      void bridgeApi.accountStatus().then(
+        status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); },
+        cause => { console.warn("[bridge] accountStatus refresh failed", cause); },
+      );
+    };
     read();
     const unlisten = bridgeApi.onAccountChanged(read);
     return () => { live = false; void unlisten.then(stop => stop()); };
@@ -1649,6 +1687,7 @@ function AppContent() {
   }
 
   useEffect(() => {
+    if (!INBOX_PANE_ENABLED) return;
     let active = true;
     const stops: Array<() => void> = [];
     const track = (pending: Promise<() => void>) => {
@@ -2077,7 +2116,7 @@ function AppContent() {
   const refreshVoiceConfig = useCallback(() => {
     void bridgeApi.voiceConfigGet()
       .then(cfg => setVoiceConfig(cfg))
-      .catch(() => {});
+      .catch(cause => { console.warn("[bridge] voiceConfigGet failed", cause); });
   }, []);
   useEffect(() => { refreshVoiceConfig(); }, [refreshVoiceConfig]);
   const voice = useVoiceDictation({
@@ -2261,7 +2300,18 @@ function AppContent() {
 
   // The selected chat's history past its snapshot window, paged in as the
   // reader scrolls up. The first page of a long chat is not a window yet.
-  const earlierHistory = useEarlierHistory(session?.id, forest?.entries, forest?.head?.activeEntryId, !!forest && !isPartialForest(forest));
+  const earlierHistory = useEarlierHistory(session?.id, forest?.entries, forest?.head?.activeEntryId, !!forest, historyCursorsRef.current);
+  const historyError = useMemo(() => historyFailure && historyFailure.sessionId === session?.id
+    ? { message: historyFailure.message, retry: retryHistory }
+    : undefined, [historyFailure, retryHistory, session?.id]);
+  // Pages the reader scrolled back through are cached with the chat, so a
+  // return lands on the row they were reading rather than on the newest page.
+  useEffect(() => {
+    const id = session?.id;
+    const entries = earlierHistory.entries;
+    if (!id || forest?.sessionId !== id || !entries || entries === forest.entries) return;
+    forestCacheRef.current.set(id, { ...forest, entries }, forestCacheRef.current.peek(id)?.digest);
+  }, [earlierHistory.entries, forest, session?.id]);
   const pendingStopIds = useMemo(() => new Set(pending.map(item => item.sessionId)), [pending]);
   const sessionStops = useSessionStops(state.sessions, pendingStopIds,
     id => bridgeApi.interruptTurn(id),
@@ -2276,38 +2326,143 @@ function AppContent() {
     const sessionId = session?.id;
     forestKeyRef.current = "";
     setPendingAdoptions([]);
+    setHistoryFailure(null);
     if (!sessionId) { setForest(undefined); return; }
-    // Seed from this session's own cache rather than clearing to empty: a
-    // durable card (including a pending approval) must never vanish and pop
-    // back just because the poll for the freshly-selected session hasn't
-    // resolved yet. A long chat may be cached as only its newest page; that
-    // paints now and the full window follows.
+    // The render already drew this chat from the cache on the commit that
+    // selected it; adopt that same value, so a durable card (a pending
+    // approval among them) never blinks out while the refresh is in flight.
     const cached = forestCacheRef.current.peek(sessionId);
     setForest(cached?.value);
-    // A whole snapshot cached under a known digest needs no refetch while the
-    // digest still matches: reopening an unchanged chat costs one digest read.
+    // A forest cached with its details under a known digest needs no reread
+    // while the digest holds: reopening an unchanged chat costs one digest read.
     forestKeyRef.current = cached && !cached.partial ? cached.digest ?? "" : "";
     let active = true;
     let pollsSinceFullFetch = 0;
     let opening = true;
-    const newestSequence = (value: SessionForestSnapshot) => value.entries.reduce((newest, entry) => Math.max(newest, entry.sequence), 0);
-    const accept = (value: SessionForestSnapshot, digest: string | undefined) => {
+    // What this chat last drew, to tell whether newer turns join it, and the
+    // newest details read, for history that lands after them.
+    let shown: SessionForestSnapshot | undefined = cached?.value;
+    let latestDetails: SessionForestSnapshot | undefined;
+    const cursors = historyCursorsRef.current;
+    const readHistory = async (early?: Promise<{ page?: SessionHistoryPage; error?: unknown }>): Promise<{ page: SessionHistoryPage; entries: SessionEntry[]; details?: SessionForestSnapshot }> => {
+      let page: SessionHistoryPage;
+      try {
+        const started = early ? await early : undefined;
+        if (started?.error !== undefined) throw started.error;
+        page = started?.page ?? await bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE);
+      } catch (error) {
+        // A daemon from before history pages, or a history read that failed:
+        // the snapshot still carries the newest entries, its details with
+        // them. It checks Git, which is why it is the fallback.
+        const snapshot = await bridgeApi.sessionForest(sessionId, { limit: FIRST_HISTORY_PAGE.maxEntries }).catch(() => { throw error; });
+        return { page: historyFromSnapshot(snapshot), entries: snapshot.entries, details: snapshot };
+      }
+      cursors.remember(sessionId, page);
+      let entries = page.entries;
+      let cursor = page.olderCursor ?? undefined;
+      const held = shown?.sessionId === sessionId && shown.entries.length ? shown.entries : undefined;
+      // A chat that ran far ahead since it was drawn: walk back until the new
+      // turns join the ones on screen, or show the newest on their own.
+      for (let walked = 0; held && cursor && !joinsHeld(entries, held) && walked < RECONNECT_PAGES; walked += 1) {
+        const older = await bridgeApi.sessionHistory(sessionId, { cursor, ...OLDER_HISTORY_PAGE });
+        if (!active) break;
+        cursors.remember(sessionId, older);
+        entries = [...older.entries, ...entries];
+        cursor = older.olderCursor ?? undefined;
+      }
+      return { page, entries };
+    };
+    const readDetails = () => Promise.all([
+      // The details read still checks Git; it is never in the way of the paint.
+      bridgeApi.sessionForest(sessionId, { limit: 1 }).catch(() => undefined),
+      bridgeApi.pendingWorkerAdoptions(sessionId).catch(() => []),
+    ]);
+    const showDetails = (details: SessionForestSnapshot) => {
+      latestDetails = details;
+      // History not drawn yet: it picks these details up when it lands.
+      setForest(current => {
+        if (current?.sessionId !== sessionId) return current;
+        const value = withDetails(current, details);
+        shown = value;
+        forestCacheRef.current.set(sessionId, value);
+        return value;
+      });
+    };
+    const showHistory = (history: Awaited<ReturnType<typeof readHistory>>) => {
+      setForest(current => {
+        // Details already drawn stay; history drawn first takes the newest read.
+        const details = current?.sessionId === sessionId ? undefined : history.details ?? latestDetails;
+        const value = foldHistory(current, sessionId, history.entries, history.page.head ?? null, details, history.page.trimmedPayloads);
+        shown = value;
+        forestCacheRef.current.set(sessionId, value);
+        return value;
+      });
+      // The snapshot fallback read the details too.
+      if (history.details) showDetails(history.details);
+      setHistoryFailure(current => current?.sessionId === sessionId ? null : current);
+      liveReplay.seed(sessionId, newestHistorySequence(history.entries));
+    };
+    // Nothing on screen and nothing to draw: say so, rather than leave the
+    // skeleton up. Every poll still tries again.
+    const historyFailed = (error: unknown) => {
+      if (shown?.sessionId === sessionId) return;
+      setHistoryFailure({ sessionId, message: friendlyError(error, "Bridge will keep trying.") });
+    };
+    const trust = (digest: string) => {
+      forestKeyRef.current = digest;
+      setForest(current => {
+        if (current?.sessionId === sessionId) forestCacheRef.current.set(sessionId, current, digest);
+        return current;
+      });
+    };
+    // The history read is the paint; the details (still Git) and adoptions
+    // run beside it and land whenever they do. `trusted` says whether the pair
+    // may be keyed by `digest`.
+    const readBoth = async (history: Promise<Awaited<ReturnType<typeof readHistory>>>, digest: string | undefined, trusted: (read: Awaited<ReturnType<typeof readHistory>>, details: SessionForestSnapshot) => boolean) => {
+      const shownHistory = history.then(value => {
+        if (active) showHistory(value);
+        return value;
+      }, error => {
+        if (active) historyFailed(error);
+        return undefined;
+      });
+      const [details, adoptions] = await readDetails();
+      if (!active) return;
+      setPendingAdoptions(adoptions);
+      if (details) showDetails(details);
+      const read = await shownHistory;
+      if (!active) return;
       pollsSinceFullFetch = 0;
-      forestKeyRef.current = digest ?? "";
-      forestCacheRef.current.set(sessionId, value, digest);
-      setForest(current => mergeForestSnapshot(current, value));
-      liveReplay.seed(sessionId, newestSequence(value));
+      const both = read && (read.details ?? details);
+      if (read && both && digest !== undefined && trusted(read, both)) trust(digest);
+      else forestKeyRef.current = "";
+    };
+    // First open with nothing cached. The history read starts at once and is
+    // the paint; the digest and the details follow beside it. The pair is
+    // trusted under the digest only when the details, read after it, saw the
+    // very history drawn; otherwise the next poll reads both again.
+    const openFresh = async () => {
+      const early = earlyHistoryRef.current?.sessionId === sessionId ? earlyHistoryRef.current.read : undefined;
+      earlyHistoryRef.current = null;
+      const history = readHistory(early);
+      // Settled here as well, so a failure is never an unhandled rejection
+      // while the digest is read.
+      void history.catch(() => undefined);
+      const digest = await bridgeApi.sessionForestDigest(sessionId).catch(() => undefined);
+      if (!active) return;
+      await readBoth(history, digest, (read, details) => detailsMatchHistory(details, read.page));
     };
     const refresh = async () => {
-      // Read the digest before the snapshot. If state changes between the two,
-      // the snapshot is newer than its key and the next poll safely refetches.
-      // Reading the key afterwards can acknowledge state the snapshot never
-      // saw, leaving the UI stale until the periodic forced fetch.
+      const firstPoll = opening;
+      opening = false;
+      if (firstPoll && !cached) return openFresh();
+      // Read the digest before the history and details. If state changes in
+      // between, they are newer than their key and the next poll safely
+      // reads again; reading the key afterwards could acknowledge state they
+      // never saw.
       const digest = await bridgeApi.sessionForestDigest(sessionId).catch(() => undefined);
       const force = pollsSinceFullFetch >= 9 || digest === undefined;
       if (!active) return;
-      const firstPoll = opening;
-      opening = false;
       if (!force && digest === forestKeyRef.current) {
         pollsSinceFullFetch += 1;
         // Adoptions are not cached: a reopen served from the cache still
@@ -2318,39 +2473,12 @@ function AppContent() {
         }
         return;
       }
-      // Nothing on screen yet: paint the newest page first. For a long chat it
-      // arrives in a fraction of the full window's time, and the full window
-      // is fetched right behind it rather than on the next poll.
-      if (firstPoll && !cached) {
-        const page = await bridgeApi.sessionForest(sessionId, { limit: FIRST_PAGE_ENTRIES }).catch(() => undefined);
-        if (!active) return;
-        if (page && pageIsComplete(page)) {
-          const adoptions = await bridgeApi.pendingWorkerAdoptions(sessionId).catch(() => []);
-          if (!active) return;
-          setPendingAdoptions(adoptions);
-          accept(page, digest);
-          return;
-        }
-        if (page) {
-          const partial = markPartialForest(page);
-          forestCacheRef.current.set(sessionId, partial);
-          setForest(current => current && !isPartialForest(current) ? current : partial);
-          liveReplay.seed(sessionId, newestSequence(partial));
-        }
-      }
-      const [value, adoptions] = await Promise.all([
-        bridgeApi.sessionForest(sessionId).catch(() => undefined),
-        bridgeApi.pendingWorkerAdoptions(sessionId).catch(() => []),
-      ]);
-      if (!active) return;
-      pollsSinceFullFetch = 0;
-      setPendingAdoptions(adoptions);
-      if (!value) return;
-      accept(value, digest);
+      // Both reads start after the digest, so the pair may carry its key.
+      await readBoth(readHistory(), digest, () => true);
     };
     const stop = startSerialPoll(refresh, 3000);
     return () => { active = false; stop(); };
-  }, [liveReplay, session?.id]);
+  }, [liveReplay, session?.id, historyAttempt]);
 
   // Keep git stats fresh for the selected chat's connected workspace.
   useEffect(() => {
@@ -2441,6 +2569,7 @@ function AppContent() {
   // worker from Agent Fleet) must reveal its conversation and approval card,
   // not whatever tab — Changes/Terminal — happened to be open before.
   function openSession(id: string) {
+    startHistoryRead(id);
     void bridgeApi.markAttentionSeen(id).catch(() => undefined);
     setView("workspace");
     setParadigm("single");
@@ -2461,6 +2590,10 @@ function AppContent() {
     try {
       await bridgeApi.activateSessionEntry(sessionId, entryId);
       setState(await bridgeApi.state());
+      // The branch moved: what was cached and every cursor page the old one.
+      forestCacheRef.current.delete(sessionId);
+      historyCursorsRef.current.forget(sessionId);
+      forestKeyRef.current = "";
       setForest(undefined);
     } catch (reason) {
       setError(friendlyError(reason, "Couldn't rewind to that message."));
@@ -4059,6 +4192,7 @@ function AppContent() {
     forestCacheRef.current.set(session.id, next);
     setForest(next);
   }, [session]);
+  const [composerCaretRequest, requestComposerCaret, clearComposerCaret] = useCaretRequest();
   async function applySlash(command: import("./types").SlashCommand) {
     if (session?.kind === "direct" && command.harness !== "bridge" && command.harness !== session.harness) {
       const adapter = adapters.find(item => item.id === command.harness);
@@ -4069,12 +4203,9 @@ function AppContent() {
     const inserted = insertComposerSlash(composer, slashToken, command.name);
     setComposer(inserted.text);
     setComposerSelection([inserted.caret, inserted.caret]);
+    requestComposerCaret(inserted.text, inserted.caret);
     setSlashIndex(0);
     setSlashDismissed(true);
-    window.setTimeout(() => {
-      const input = composerRef.current;
-      if (input?.value === inserted.text) { input.focus(); input.setSelectionRange(inserted.caret, inserted.caret); }
-    }, 0);
   }
   // The `+` control: the system file dialog, so any file on the machine can be
   // attached to any chat — including one with no folder connected. The chosen
@@ -4632,13 +4763,14 @@ function AppContent() {
   });
 
   const captureShortcut = formatShortcut({ meta: true, shift: true }, "B");
+  const recordShortcut = formatShortcut({ meta: true, shift: true }, "R");
   const railTrailing = (
     <div className="flex items-center gap-0.5">
       {devCapture.enabled && (
         <Button
           variant="ghost"
           size={devCapture.openCount > 0 ? "compact" : "icon-compact"}
-          tooltip={`Dev capture inbox (${captureShortcut} to capture)`}
+          tooltip={`Dev capture inbox (${captureShortcut} screenshot · ${recordShortcut} record)`}
           aria-label={devCapture.openCount > 0 ? `Dev capture inbox (${devCapture.openCount} open)` : "Dev capture inbox"}
           onClick={() => devCapture.setInboxOpen(true)}
         >
@@ -4984,10 +5116,7 @@ function AppContent() {
                   })}
                 />
               )}
-              {/* A mask, not a painted fade: the canvas can be translucent, and
-                  no opaque color matches it. */}
-              {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the fade is the last 2rem at any height, which no percentage token expresses */}
-              <div className={cn("flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]", overviewShown && "-mr-75")}>
+              <div className={cn("flex-1 min-h-0 relative", overviewShown && "-mr-75")}>
                 <AgentConversation
                   besideOverview={overviewShown}
                   session={session}
@@ -4996,10 +5125,9 @@ function AppContent() {
                   events={sessionEvents}
                   forestEntries={earlierHistory.entries}
                   activeProcessEntries={forest?.activeProcessEntries}
-                  // A first page is not a window onto the chat: the full one is on its way.
-                  entryWindow={isPartialForest(forest) ? undefined : forest?.entryWindow}
-                  olderPending={isPartialForest(forest)}
+                  entryWindow={forest?.entryWindow}
                   earlier={earlierHistory}
+                  historyError={historyError}
                   activeLeafId={forest?.head?.activeEntryId}
                   repositoryDivergence={forest?.repositoryDivergence.status}
                   completion={forest?.completion}
@@ -5050,6 +5178,10 @@ function AppContent() {
                   leading={memoryUsedChip}
                   onBackgroundWork={backgroundWork.publish}
                 />
+                {/* Soft bottom fade into the composer without a CSS mask-image
+                    on the scroller ancestor, which triggers WKWebView backing-
+                    store flashes when streaming lines grow the scroll height. */}
+                <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent" />
               </div>
               <div className="relative z-10 flex-none safe-bottom">
                 {/* A follow-up the provider cannot take mid-turn is held, not
@@ -5206,6 +5338,8 @@ function AppContent() {
                     onVoiceSetup={() => { setSettingsSection("voice"); setView("settings"); }}
                     onVoicePrewarm={voice.prewarm}
                     inputRef={composerRef}
+                    caretRequest={composerCaretRequest}
+                    onCaretRequestApplied={clearComposerCaret}
                     header={<ChatWorkShelf sessionId={session.id} harness={session.harness} prs={chatPrs.prs} onOpen={showWorkInDock} onFix={draftPullRequestFix} />}
                     leading={contextRing}
                     modelControl={composerHasModelPicker
@@ -5497,6 +5631,9 @@ function AppContent() {
     )}
     </NoticeTray>
 
+    {/* Once per agent: Cursor and Antigravity limits are off by default. */}
+    <LimitsPrompt harness={session?.harness} />
+
     <ProviderSignInDialog
       provider={loginTarget?.provider ?? null}
       account={loginTarget?.account}
@@ -5576,6 +5713,17 @@ function AppContent() {
         onComplete={devCapture.completeCapture}
       />
     )}
+    {devCapture.enabled && (devCapture.recording || devCapture.pendingRecording) && (
+      <DevRecordingControls
+        recording={devCapture.recording}
+        recordingBusy={devCapture.recordingBusy}
+        pendingRecording={devCapture.pendingRecording}
+        onStop={devCapture.stopRecording}
+        onCancel={devCapture.cancelRecording}
+        onDiscardPending={devCapture.discardPendingRecording}
+        onCompletePending={devCapture.completeRecording}
+      />
+    )}
     {devCapture.enabled && (
       <DevCaptureInbox
         open={devCapture.inboxOpen}
@@ -5587,7 +5735,9 @@ function AppContent() {
         sessions={devCaptureSessions}
         activeSessionId={session?.id ?? null}
         bridgeRepoPath={devCapture.bridgeRepoPath}
+        recordingActive={!!devCapture.recording || !!devCapture.recordingBusy}
         onStartCapture={() => void devCapture.startCapture()}
+        onStartRecording={fullScreen => void devCapture.startRecording(fullScreen)}
         onDiscussNewChat={devCapture.discussInNewChat}
         onAttachToSession={devCapture.attachToSession}
         onLinkSession={devCapture.linkSession}
@@ -5771,16 +5921,14 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   const slashMatches = composerSlashMatches(slashCommandsForHarness(slashCommands, harness), slashToken);
   const slashOpen = !!slashToken && slashMatches.length > 0 && !slashDismissed;
   const completion = useComposerSuggestion(draft, suggestionSettings, `welcome:${harness}`, slashToken !== undefined || /^\s*[$#@]/.test(draft));
+  const [welcomeCaretRequest, requestWelcomeCaret, clearWelcomeCaret] = useCaretRequest();
   const applySlash = (command: import("./types").SlashCommand) => {
     if (!slashToken) return;
     const inserted = insertComposerSlash(draft, slashToken, command.name);
     setDraft(inserted.text);
     setSelection([inserted.caret, inserted.caret]);
+    requestWelcomeCaret(inserted.text, inserted.caret);
     setSlashDismissed(true);
-    window.setTimeout(() => {
-      const input = inputRef.current;
-      if (input?.value === inserted.text) { input.focus(); input.setSelectionRange(inserted.caret, inserted.caret); }
-    }, 0);
   };
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [composerError, setComposerError] = useState<string>();
@@ -5855,6 +6003,8 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       layout="hero"
       value={draft}
       inputRef={inputRef}
+      caretRequest={welcomeCaretRequest}
+      onCaretRequestApplied={clearWelcomeCaret}
       onChange={value => { setDraft(value); setSlashDismissed(false); setSlashIndex(0); onDraftChange(); }}
       onSelectionChange={(start, end) => setSelection([start, end])}
       autocomplete={slashOpen ? { controls: "welcome-slash-listbox", activeDescendant: `welcome-slash-listbox-option-${Math.min(slashIndex, slashMatches.length - 1)}` } : undefined}

@@ -20,6 +20,7 @@ export type Boot =
     }
   | { mode: "signed_out"; signIn: string }
   | { mode: "invite" }
+  | { mode: "report"; title: string; siteKey: string | null }
   | { mode: Refusal; canRequest: boolean; artifactId: string | null };
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -62,6 +63,8 @@ export function readBoot(doc: Document = document): Boot | null {
       };
     case "invite":
       return { mode: "invite" };
+    case "report":
+      return { mode: "report", title: text("title"), siteKey: /^[0-9A-Za-z_-]{1,64}$/.test(text("siteKey")) ? text("siteKey") : null };
     case "signed_out":
       return { mode: "signed_out", signIn: text("signIn").startsWith("/auth/start") ? text("signIn") : "/auth/start" };
     default:

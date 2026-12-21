@@ -100,30 +100,42 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
   useEffect(() => () => { for (const id of highlightTimers.current) window.clearTimeout(id); }, []);
   useEffect(() => {
     if (!reveal) return;
-    let cancelled = false;
-    let attempts = 0;
-    let retry: number | undefined;
+    const root = contentRef.current;
+    if (!root) return;
+    let done = false;
+    let observer: MutationObserver | undefined;
+    let giveUp: number | undefined;
+    const stop = () => {
+      done = true;
+      observer?.disconnect();
+      if (giveUp !== undefined) window.clearTimeout(giveUp);
+    };
     // Pages load their data after they mount, so the row may not exist on the
-    // first frame. Look for it for a couple of seconds, then give up quietly.
+    // first frame. Observe DOM mutations until it appears, or give up quietly.
     const attempt = () => {
-      if (cancelled) return;
-      const row = contentRef.current?.querySelector<HTMLElement>(`[data-settings-row="${reveal}"]`);
-      if (!row) {
-        if (++attempts < 40) retry = window.setTimeout(attempt, 50); else setReveal(null);
-        return;
-      }
+      if (done) return;
+      const row = root.querySelector<HTMLElement>(`[data-settings-row="${reveal}"]`);
+      if (!row) return;
       for (let parent = row.parentElement; parent; parent = parent.parentElement) {
         if (parent instanceof HTMLDetailsElement) parent.open = true;
-        // A closed tab opens itself, then the row is looked for again.
-        if (parent.hidden) { parent.dispatchEvent(new Event(REVEAL_EVENT)); retry = window.setTimeout(attempt, 50); return; }
+        if (parent.hidden) {
+          parent.dispatchEvent(new Event(REVEAL_EVENT));
+          return;
+        }
       }
+      stop();
       row.scrollIntoView?.({ block: "center", behavior: "smooth" });
       row.setAttribute("data-search-highlight", "");
       highlightTimers.current.push(window.setTimeout(() => row.removeAttribute("data-search-highlight"), 1600));
       setReveal(null);
     };
     attempt();
-    return () => { cancelled = true; if (retry !== undefined) window.clearTimeout(retry); };
+    if (!done) {
+      observer = new MutationObserver(() => attempt());
+      observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+      giveUp = window.setTimeout(() => { stop(); setReveal(null); }, 2000);
+    }
+    return () => { stop(); };
   }, [reveal, section, config, modelSetup]);
 
   useResetOnChange([onError], () => setBusy(true));

@@ -792,7 +792,9 @@ describe("three layers", () => {
     expect(details).not.toBeNull();
     expect(details.tagName).toBe("DETAILS");
     expect(details.open).toBe(false);
-    expect(details.querySelector("[data-thinking-row]")).not.toBeNull();
+    // The live harness mark lives on the persistent tail row, not duplicated inside Reasoning.
+    expect(details.querySelector("[data-thinking-row]")).toBeNull();
+    expect(host.querySelectorAll("[data-turn-status] [data-thinking-row]")).toHaveLength(1);
 
     const summary = details.querySelector("summary")!;
     expect(summary.textContent).toContain("Thinking");
@@ -914,13 +916,14 @@ describe("three layers", () => {
 describe("thinking visibility", () => {
   const hideThinking = () => localStorage.setItem(SHOW_THINKING_STORAGE_KEY, "false");
 
-  it("keeps the pulsing row and drops the text for a streaming thought", () => {
+  it("keeps the persistent Thinking tail row and drops reasoning rows when hidden", () => {
     hideThinking();
     mount([event(1, "reasoning.started", { itemId: null, status: "streaming", text: "Checking the reducer" })]);
-    const row = host.querySelector("[data-thinking]")!;
-    expect(row.getAttribute("data-thinking")).toBe("streaming");
-    expect(row.querySelector("[data-thinking-row]")).not.toBeNull();
-    expect(row.textContent).toContain("Thinking");
+    expect(host.querySelector("[data-thinking]")).toBeNull();
+    const status = host.querySelector('[data-turn-status="streaming_thought"]')!;
+    expect(status).not.toBeNull();
+    expect(status.querySelector("[data-thinking-row]")).not.toBeNull();
+    expect(status.textContent).toContain("Thinking");
     expect(host.textContent).not.toContain("Checking the reducer");
   });
 
@@ -1293,5 +1296,94 @@ describe("harness subagents (issue #667)", () => {
     act(() => buttonWith("Delegated Explore auth")!.click());
     expect(host.textContent).toContain("Subagent failed");
     expect(host.textContent).not.toContain("Subagent finished");
+  });
+});
+
+describe("persistent turn live state", () => {
+  it("keeps one persistent tail DOM node and never duplicates ThinkingRow across turn phases", () => {
+    const user = event(1, "message.completed", { role: "user", text: "Fix the bug" });
+    const renderTurn = (events: AgentEvent[], working = true) => {
+      act(() => {
+        root.render(<AgentConversation session={session} working={working} events={events} onResolve={() => {}} />);
+      });
+    };
+
+    // 1. Initial thinking gap before any item arrives.
+    renderTurn([user]);
+    const tail = host.querySelector("[data-turn-status]")!;
+    expect(tail).not.toBeNull();
+    expect(tail.getAttribute("data-turn-status")).toBe("thinking_gap");
+    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
+
+    // 2. Streaming thought: same DOM node, still exactly one ThinkingRow.
+    const thoughtLive = event(2, "reasoning.started", { itemId: "r1", status: "streaming", text: "Inspecting state" });
+    renderTurn([user, thoughtLive]);
+    expect(host.querySelector("[data-turn-status]")).toBe(tail);
+    expect(tail.getAttribute("data-turn-status")).toBe("streaming_thought");
+    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
+
+    // 3. Gap after thought settles: same DOM node, no blank frame.
+    const thoughtDone = event(3, "reasoning.completed", { itemId: "r1", status: "completed", text: "Inspecting state", data: { durationMs: 1200 } });
+    renderTurn([user, thoughtDone]);
+    expect(host.querySelector("[data-turn-status]")).toBe(tail);
+    expect(tail.getAttribute("data-turn-status")).toBe("thinking_gap");
+    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
+
+    // 4. Running tool: same DOM node switches label to Working.
+    const toolLive = event(4, "tool.started", { itemId: "t1", title: "Read", status: "inProgress", data: { name: "Read", input: { file_path: "src/app.ts" } } });
+    renderTurn([user, thoughtDone, toolLive]);
+    expect(host.querySelector("[data-turn-status]")).toBe(tail);
+    expect(tail.getAttribute("data-turn-status")).toBe("running_tool");
+    expect(tail.textContent).toContain("Working");
+    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
+
+    // 5. Gap after tool completes: same DOM node returns to Thinking, open ActivityGroup stays Working.
+    const toolDone = event(5, "tool.completed", {
+      itemId: "t1", title: "Read", status: "completed",
+      createdAt: "2026-04-12T10:00:00Z",
+      data: { name: "Read", input: { file_path: "src/app.ts" }, durationMs: 1200 },
+    });
+    renderTurn([user, thoughtDone, toolDone]);
+    expect(host.querySelector("[data-turn-status]")).toBe(tail);
+    expect(tail.getAttribute("data-turn-status")).toBe("thinking_gap");
+    expect(host.querySelector("[data-activity-group]")?.textContent).toContain("Working");
+    expect(host.querySelector("[data-activity-group]")?.textContent).not.toContain("Worked for");
+
+    // 6. Streaming reply: same DOM node stays mounted in quiet mark-only mode.
+    const replyLive = event(6, "message.delta", { itemId: "m1", role: "assistant", status: "streaming", text: "Here is the fix." });
+    renderTurn([user, thoughtDone, toolDone, replyLive]);
+    expect(host.querySelector("[data-turn-status]")).toBe(tail);
+    expect(tail.getAttribute("data-turn-status")).toBe("streaming_reply");
+    expect(tail.textContent).toBe("");
+    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
+
+    // 7. Turn settles: tail unmounts and ActivityGroup settles to Worked for.
+    const replyDone = event(7, "message.completed", { itemId: "m1", role: "assistant", status: "completed", text: "Here is the fix." });
+    renderTurn([user, thoughtDone, toolDone, replyDone], false);
+    expect(host.querySelector("[data-turn-status]")).toBeNull();
+    expect(host.querySelector("[data-activity-group]")?.textContent).toContain("Worked for");
+  });
+
+  it("delays NowCard for silent sub-second tool calls and reveals it after 350ms", () => {
+    vi.useFakeTimers();
+    try {
+      const readLive = event(1, "tool.started", {
+        itemId: "r-fast",
+        title: "Read",
+        status: "inProgress",
+        data: { name: "Read", input: { file_path: "src/index.ts" } },
+      });
+      act(() => {
+        root.render(<AgentConversation session={session} working events={[readLive]} onResolve={() => {}} />);
+      });
+      // Immediately after starting, no 80px NowCard flashes for a silent read.
+      expect(host.querySelector("[data-now-card]")).toBeNull();
+      act(() => { vi.advanceTimersByTime(349); });
+      expect(host.querySelector("[data-now-card]")).toBeNull();
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(host.querySelector("[data-now-card]")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

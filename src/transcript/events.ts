@@ -320,6 +320,8 @@ export interface CompactionReported extends Framed {
   title: string;
   text: string;
   status?: string;
+  /** True when the request runs on a detached outgoing runtime (model switch). */
+  background?: boolean;
 }
 
 /**

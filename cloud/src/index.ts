@@ -1,3 +1,4 @@
+import { runArtifactGc } from "./gc";
 import { parseAllowlist, verifyCaller } from "./auth";
 import { CONSOLE_ROUTE, corsOrigin, isConsoleRequest, preflight, serveConsole, withCors } from "./console";
 import { getDevice, sessionRevoked, touchDevice } from "./directory";
@@ -9,6 +10,7 @@ import { ROUTES, type Context, type PublicRoute, type Route } from "./routes";
 import { wakeTelemetryStores } from "./telemetry-cron";
 import { parseDeviceHeader } from "./validate";
 import { workosApiBase } from "./workos-base";
+import { rateLimit } from "./rate-limit";
 
 export { CompanionHub } from "./companion-hub";
 export { OrgTelemetry } from "./org-telemetry";
@@ -28,9 +30,18 @@ function match(method: string, pathname: string): Match {
     const found = route.pattern.exec(pathname);
     if (!found) continue;
     if (route.method === method) return { route, params: found.slice(1) };
+    if ("hidden" in route && route.hidden) continue;
     allow.push(route.method);
   }
   return allow.length > 0 ? { allow } : null;
+}
+
+/** The route's edge rate limit, after the caller is known (A12). */
+async function limitRoute(route: Route, ctx: Context): Promise<void> {
+  if (!route.limit) return;
+  // Route-table limits key only on the caller; a limit on a resource the
+  // caller names runs in its handler, after access is checked.
+  await rateLimit(ctx.env[route.limit.name], route.limit.name, `person:${ctx.caller.personId}`);
 }
 
 /**
@@ -54,6 +65,7 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
     await requirePageTokenLive(env, token, params[0] ?? "", scopeFor(route.name));
     const caller = { personId: token.minted_by, sessionId: `ptok:${token.jti}`, clientId: "page_tok" };
     const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId: token.jti, device: null, now, pageToken: token };
+    await limitRoute(route, ctx);
     return route.handle(ctx);
   }
   const caller = await verifyCaller(
@@ -78,6 +90,7 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
   if (device) await touchDevice(env.DB, device, caller.sessionId, now);
 
   const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId, device, now };
+  await limitRoute(route, ctx);
   return route.handle(ctx);
 }
 
@@ -143,8 +156,9 @@ export default {
     return response;
   },
 
-  /** The hourly cron: wake this hour's organizations' telemetry stores (#1436). */
+  /** The hourly cron: wake this hour's organizations' telemetry stores (#1436), and collect artifacts (A11). */
   async scheduled(controller, env, ctx): Promise<void> {
     ctx.waitUntil(wakeTelemetryStores(env, controller.scheduledTime));
+    ctx.waitUntil(runArtifactGc(env, controller.scheduledTime));
   },
 } satisfies ExportedHandler<Env>;

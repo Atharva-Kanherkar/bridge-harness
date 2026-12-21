@@ -2041,6 +2041,293 @@ Part 3 is the optional preview image for public links.
 - Actioning a report takes the artifact down and resolves sibling reports.
 - Console screenshots, dark and light.
 
+### A11 ships in four parts
+
+1. Org admin API: catalog, unpublish, takedown, clear, delete, org reports
+   (this part).
+2. Console: an Artifacts screen (catalog and reports tabs) and retention in
+   Policy; the takedown banner in Bridge's Share dialog.
+3. Retention policy and the hourly GC cron (`cloud/src/gc.ts`,
+   `PageRoom.destroy()`).
+4. Offboarding: transfer managed people's shared artifacts; never touch a
+   guest's.
+
+### A11 part 1 plan (locked before code)
+
+- New module `cloud/src/org-artifacts.ts`, with routes under
+  `/v1/organizations/:org_id/`.
+- **Who may call.**
+  - Lists use `requireOrgAdminView`. Anyone who is not an org owner or org
+    admin gets 404, the same as the audit log.
+  - Mutations answer 404 to a non-member and `403 role_required` to a member
+    who is not an admin.
+  - Every audit row's detail carries `actor_role: "org_admin_override"`.
+- **`GET artifacts`**: the organization's live artifacts (`org_id = :org_id`,
+  `deleted_at IS NULL`). It never lists a guest's personal artifact
+  (`org_id IS NULL`).
+  - Keyset paging on `(updated_at DESC, id DESC)` with an `after` cursor.
+    `limit` defaults to 50, maximum 100.
+  - Filters: `visibility` (`private | shared | organization | public`),
+    `has_public_link`, `takedown` (`active | none`), `owner_id`, and `q`
+    (title substring, at most 100 characters, `LIKE` with escaping).
+  - Visibility is derived:
+    - `public` when a public link is on;
+    - else `organization` for an org owner or an organization grant;
+    - else `shared` for a team owner, any grant, or an open invite;
+    - else `private`.
+  - Metadata only: no token, no link URL, no content.
+- **`POST artifacts/:id/unpublish`**: clears the current version and the
+  public link, bumps `grant_epoch`, writes `artifact.unpublish` and purges.
+  The owner may publish again.
+- **`POST artifacts/:id/takedown { reason }`**: reason 1 to 500 characters
+  after trimming. It reuses `takedownArtifact`, which now also clears the
+  public link fields (A12 part 3's operator path changes the same way).
+  Taking down an artifact that is already down answers 409
+  `already_taken_down`.
+- **`POST artifacts/:id/takedown:clear`**: clears the three takedown fields,
+  bumps `grant_epoch` and writes `artifact.takedown_clear`. It does not bring
+  the old link back. 409 `not_taken_down` when there is nothing to clear.
+- **`DELETE artifacts/:id`**: soft delete, the same as the owner's delete
+  (link cleared, epoch bumped, usage decremented, purge, live recheck,
+  versions released from the room). Audit `artifact.delete` with the
+  override role.
+- **`GET artifact-reports?status=open|dismissed|actioned&after=`**: org
+  reports, newest first, keyset paged.
+- **`POST artifact-reports/:id/resolve { action, reason }`**: `dismiss`, or
+  `takedown` with a required reason. Takedown reuses the helper and marks
+  every open report on that artifact `actioned`, recording `resolved_by` and
+  `resolved_at`.
+- An artifact from another organization, or a report from another
+  organization, answers 404.
+
+### A11 part 1 test plan (locked before code)
+
+`cloud/test/org-artifacts.test.ts`:
+- Access:
+  - a member who is not an admin gets 404 on the lists and 403 on a
+    mutation;
+  - a stranger gets 404;
+  - an org admin and an org owner both pass.
+- The list:
+  - holds the org's artifacts and never a guest's personal one;
+  - pages through 7 artifacts with `limit=3` with no repeats, in
+    `updated_at DESC` order;
+  - each filter narrows as expected, and `q` treats `%` and `_` literally;
+  - no response carries `pub_` or a token.
+- Unpublish clears the link and the current version, the owner can publish
+  again, and the audit row has the override role.
+- Takedown:
+  - an empty or 501-character reason gives 400;
+  - a good one sets the fields, clears the link, and makes the owner's
+    publish answer 403 `takedown_active`;
+  - a second takedown gives 409;
+  - clear restores publishing, but not the link;
+  - a clear with nothing to clear gives 409.
+- Delete soft-deletes, decrements usage, and the artifact leaves the list.
+- Reports: list by status, paged; dismiss; takedown resolves every open
+  report on the artifact; a report from another org gives 404.
+- An artifact of another organization gives 404 on every mutation.
+
+### A11 part 2 plan (locked before code)
+
+Amendment to the split: the takedown banner in Bridge's Share dialog already
+shipped with A3 (`ShareDialog.tsx`), and the retention keys do not exist until
+part 3, so the retention fields in Policy move to part 3. Part 2 is the console
+screen only.
+
+- A new console screen `artifacts` ("Artifacts"), for org owners and admins
+  only (`admin: true`), with two tabs (`AppTabs`): **Pages** and **Reports**.
+- **Pages tab**: the part 1 catalog.
+  - Filters: visibility (any, private, shared, organization, public), public
+    link (any, on, off), takedown (any, taken down, not taken down), and a
+    title search that sends `q` after the person stops typing (300 ms).
+  - Table: title, owner name, visibility, link, last published (UTC), and a
+    "Taken down" badge with the reason when one is active.
+  - Per row: Unpublish, Take down (a dialog with a required reason, 1 to 500
+    characters), Clear takedown (only when taken down), Delete (a confirm
+    dialog). After an action the first page loads again.
+  - "Load more" follows `next_after`. An answer for older filters is dropped.
+- **Reports tab**: status (open, dismissed, actioned), newest first.
+  - Table: when (UTC), page title, reason, detail, how many open reports the
+    page has.
+  - Open reports get Dismiss and Take down (the same reason dialog). Closed
+    ones show who resolved them and when.
+- New API client methods: `orgArtifacts`, `orgArtifactAction`
+  (unpublish, takedown, clear, delete), `orgReports`, `resolveOrgReport`.
+- New error words for `already_taken_down` and `not_taken_down`.
+- The audit labels for these actions already exist.
+
+### A11 part 2 test plan (locked before code)
+
+- The nav shows Artifacts to org owners and admins, not to members or team
+  admins.
+- Pages: rows render title, owner, visibility, link and a takedown reason;
+  each filter sends its query parameter; typing in search sends one `q`
+  after the pause; "Load more" appends with `after`; an older answer arriving
+  late is dropped.
+- Take down: the confirm button stays disabled until a reason is typed; the
+  POST carries the trimmed reason; the list loads again afterwards. A 409
+  shows the "already taken down" words.
+- Clear shows only on a taken-down row; Unpublish and Delete send their
+  requests after their confirm dialogs.
+- Reports: the status select sends `status`; Dismiss sends
+  `{ action: "dismiss" }`; Take down sends `{ action: "takedown", reason }`;
+  closed reports show no actions.
+- Screenshots of both tabs and the take-down dialog, dark and light, from the
+  console e2e against the a12 preview with a throwaway org.
+
+### A11 part 3 plan (locked before code)
+
+Retention and the hourly garbage collector. Three deviations from the issue,
+each found by reading the code:
+
+1. **No `PageRoom.destroy()` on hard delete.** A PageRoom is the page's own
+   sync store (Yjs updates, snapshots, comments, storage); the artifact is laid
+   over it. Nothing deletes a cloud page today (`cloud_pages.deleted_at` is
+   never set). Destroying the room when an artifact's 30 days run out would
+   erase the owner's synced page. Hard delete removes artifact data only;
+   destroying a room belongs with page deletion, which does not exist yet.
+2. **The drain subtracts no usage.** `releaseStatements` already takes bundle
+   bytes off when it queues a version, and compaction takes snapshot bytes
+   off as it queues the old snapshot. Subtracting again on drain would count
+   twice.
+3. **No orphan-asset collection.** Owner assets are shared by every artifact
+   of the owner and nothing queues them yet; deleting them needs its own
+   reference audit. Abandoned pending uploads are collected.
+
+- **Policy keys** `artifact_retention_days_private` and
+  `artifact_retention_days_shared`: `null` (keep forever, the default) or a
+  whole number from 7 to 3650; anything else is `400`. A stored value out of
+  range reads as `null`. Making either shorter (including from `null` to a
+  number) is the org owner's alone (`403 role_required`), like telemetry
+  retention. They are not artifact access keys, so `policy_epoch` does not
+  move.
+- **`cloud/src/gc.ts` `runArtifactGc(env, now)`**, called from `scheduled`
+  next to the telemetry wake. Five passes, each in its own `try/catch` with a
+  one-line JSON log of its counts:
+  1. **Expire** (at most 500 a tick): live artifacts of an organization with
+     a retention set, classed shared (a grant, an open invite, a public link,
+     or a team or org owner) or private, whose
+     `coalesce(last_published_at, updated_at, created_at)` is older than that
+     class's days. Each is soft-deleted exactly like the admin delete
+     (link cleared, epoch bumped, count down once, purge, live recheck,
+     versions released) with audit `artifact.expire` (actor null, detail
+     `{ class, days }`).
+  2. **Hard delete** (at most 200): artifacts deleted 30 or more days ago.
+     Release any versions still in the room, then delete the row (grants,
+     invites, requests, image refs and reports cascade).
+  3. **Abandoned uploads** (at most 500): `owner_assets` rows still pending
+     after `expires_at`, deleted with `RETURNING`; only the returned keys are
+     deleted from R2.
+  4. **Drain `r2_gc_queue`** (at most 2,000 due rows, `attempts < 10`):
+     a `version` key still named by a live artifact's current or pinned
+     version is dropped from the queue without deleting; an `asset` key is
+     deleted only when no committed `owner_assets` row and no
+     `artifact_assets` row name it. R2 deletes go in batches of 1,000. On an
+     error the rows get `attempts + 1`, `last_error` (300 characters) and
+     `not_before_at` pushed by `1 h * 2^attempts`, capped at 7 days.
+  5. **Usage drift** (100 owners, oldest `updated_at` first): one `UPDATE`
+     sets `artifact_count` to the live count and `asset_bytes` to the
+     committed sum, and logs how many rows moved.
+- **Console**: the Policy screen gets the two retention fields (empty means
+  keep forever), the owner-only rule's error words, and the audit log names
+  Bridge as the actor of `artifact.expire`.
+
+### A11 part 3 test plan (locked before code)
+
+- Policy: both keys default `null`; 7 and 3650 accepted, 6, 3651, 7.5 and a
+  string refused `400`; an admin lengthening is allowed, an admin shortening
+  or setting from `null` is `403`, the owner may; a stored 2 reads `null`.
+- Expire: with private 7 days, a private artifact 8 days old goes, one 6 days
+  old stays, a shared one stays; with shared 30, a team-owned one 31 days old
+  goes; an artifact of an org with no retention never goes; each expiry
+  writes one `artifact.expire` row and drops `artifact_count` once; a second
+  run changes nothing.
+- Hard delete: deleted 31 days ago goes with its grants and reports; deleted
+  29 days ago stays; the room's synced page updates are still there after.
+- Abandoned uploads: an expired pending row and its R2 object go; a
+  committed row with the same hash pattern and an unexpired pending one stay.
+- Drain: a due version key with no live reference is deleted from R2 and the
+  queue; one still current stays in R2 and leaves the queue; a not-yet-due
+  row stays; a failing delete bumps `attempts` and pushes `not_before_at`;
+  owner usage does not change on drain.
+- Drift: a wrong `artifact_count` and `asset_bytes` are corrected.
+- One failing pass does not stop the others.
+- `scheduled` calls the GC.
+- Console: the two fields save `null` when emptied and a number otherwise,
+  and a 403 shows the owner-only words.
+- Staging: a throwaway org with private retention 7 days and artifacts
+  backdated in D1, then the GC run by a cron trigger on the a12 preview.
+
+### A11 part 4 plan (locked before code)
+
+Plan note: bridge://p/01a2970e-6724-7811-a20f-173e0b99ae7a.
+
+- `cloud/src/offboard-artifacts.ts` runs from the WorkOS webhook's `finish`,
+  before the owner and phone wipes, and again from the event's marker on a
+  repeated delivery (`detail.offboard`). Every step only does what is left.
+- Everyone who leaves: their person grants on the organization's pages go
+  (`artifact.unshare`, epoch bump) and the invites they sent there are revoked
+  (`artifact.invite_revoke`); their open tickets are rechecked.
+- A guest (not managed by this organization) keeps their own pages; only
+  grants to this organization or its teams go.
+- A managed employee's own live pages: shared with exactly one team of the
+  organization and not the organization, they move to that team; shared with
+  the organization or two or more teams, to the organization's owner; shared
+  with neither, soft-deleted (`artifact.delete`, `source: offboard`).
+- A move copies the old owner's committed images the page uses (published
+  ones plus `assets/<16 hex>.` names in the page text) to the new owner in
+  R2, then one D1 batch (guard: still the old owner, not deleted) repoints
+  the artifact, the cloud page and its image rows, moves usage counts and
+  bytes, bumps the epoch, and writes `artifact.transfer`. The new owner's
+  quota is not checked. `PageRoom.transferOwner` then repoints the room and
+  its catalog feed, from the audit rows so a replay finishes it.
+
+### A11 part 4 test plan (locked before code)
+
+- Shared with one team: owner becomes the team in D1 and the room, images
+  readable by the team's owner key, usage moved, one `artifact.transfer`.
+- Shared with the organization, or with two teams: goes to the org owner.
+- Not shared with a team or the organization: soft-deleted with an
+  `artifact.delete` row.
+- A guest's own page: stays theirs; the grant to the organization goes.
+- A person grant and an open invite the leaver sent on an org page go.
+- A repeated delivery of the same event changes nothing more and writes no
+  new transfer rows.
+
+### A11 part 4 review amendments (PR #1669 review, locked before the fixes)
+
+- Manual removal from the organization (`DELETE /v1/owners/:org/members/:person`
+  and `POST /v1/owners/:org/leave`) runs the same offboarding as a guest
+  leaving: person grants, open invites, and shares with the organization or
+  its teams go.
+- Every offboarding change is bounded by the event's time (`offboard.at`):
+  a replay never removes a grant, invite or share made after it.
+- Removal is set-based: one batch per step whatever the count, so no unit
+  is split across D1 transactions. One `artifact.unshare` row per removed
+  grant, naming its real principal.
+- Open invites addressed to the leaver's verified email go too; expired
+  invites and deleted artifacts are left alone.
+- Purges, live rechecks and room moves are driven by this event's audit rows
+  (`org_id`, `at`, indexed), so a replay after a failure finishes them;
+  `purgePeople` runs once access is gone.
+- A move: images are copied by stream and committed under the new owner in
+  chunked batches first (a pending row there is promoted; `asset_bytes` grows
+  only when a row really changed; a queued R2 delete for that key is dropped);
+  then one fixed-size batch flips the owner, guarded by the source still
+  owning it, the destination being live, and every published image being
+  committed under the destination. A failed guard recomputes the destination
+  and retries. `org_id` is set on the artifact, the cloud page and the room.
+- `PageRoom.imageRefs` reads only `Y.Text("body")`, applies chunks one by one
+  and stops past 24 MiB; `ownerUsage` counts only this artifact's versions;
+  `transferOwner` sets `org_id`, cancels open agent dispatches, and flushes
+  the catalog only when it moved the room.
+- Tests: grants and invites past 100 statements, team-only guest share audit,
+  invites to the leaver's email, a replay after a re-grant, a failed first
+  run then a replay, a pending image on the team, a page made before the
+  person was managed, a note with a `Y.Map` root, bundle bytes moving, and
+  manual removal.
+
 ## A12: quotas, abuse, cost (#1468)
 
 - Parallel uploads or publishes at `max_artifacts`, `max_total_bytes` or the
@@ -2060,6 +2347,423 @@ Part 3 is the optional preview image for public links.
 - A private view with a valid ticket stays under 2 ms CPU p95 on staging.
 - Billing alerts at 50% and 80%; the Durable Object spending caveat is in
   `docs/artifacts.md`.
+
+### A12 ships in four parts
+
+1. Atomic storage quotas (this part).
+2. Rate limit bindings and the per-artifact publish cap.
+3. Abuse reports: the Report button, Turnstile, operator triage.
+4. Hibernation guard test, cost report, staging load script, docs.
+
+### A12 part 1 plan (locked before code)
+
+- **`cloud/src/quotas.ts`.** Defaults: personal owner 200 artifacts and
+  512 MiB; team or org owner 2,000 artifacts and 5 GiB; 50 pending uploads per
+  owner. `owner_quotas` columns override per owner; a null column falls back.
+  `resolveOwnerQuota(db, ownerId)`, `reserveOwnerBytes`, `releaseOwnerBytes`,
+  `QuotaExceededError`. Every check is one conditional statement inside a D1
+  batch on the primary, never read then write.
+- **Refusal body.** `{ error: "quota_exceeded", resource, limit, used,
+  message }`. `402` for `artifacts` and `total_bytes`, `429` for
+  `pending_uploads`. `used` is read once after the refusal. `HttpError`
+  gains an optional extra body.
+- **Artifact create.** In one batch: make the usage row, insert the artifact,
+  count it only while under the limit, and delete the new artifact again if it
+  was not counted. A parallel burst never leaves more artifacts than the limit.
+- **Presign.** The pending row is written only when the owner holds fewer than
+  50 live pending uploads, or this hash is already pending, and committed
+  bytes plus live pending bytes plus this upload stay under the byte limit.
+- **Commit.** The bytes are counted only when under the byte limit, and the
+  asset turns committed only when they were. A refused commit stays pending
+  and expires as today.
+- **Publish.** Bundle bytes are reserved before the R2 put and released when
+  the version already existed or recording it failed.
+- **Snapshot bytes** keep being counted by `PageRoom`; compaction is never
+  refused (refusing would strand edits). They count toward `total_bytes`.
+- **Mac.** `Refusal` keeps `resource`, `limit`, `used` of a `quota_exceeded`
+  answer. `cloud_sync::artifacts::refused` maps it to
+  `ArtifactError::QuotaExceeded` (3102). Image upload through the sync engine
+  turns a 402 or 429 `quota_exceeded` into the same error. Its message is
+  plain: "This page's owner has used all 512 MB of storage for shared pages."
+  with byte sizes in MB or GB, and "Shared pages are at their limit of 200."
+- No protocol change: `ArtifactQuotaResource` already has `artifacts`,
+  `total_bytes`, `pending_uploads`.
+
+### A12 part 1 test plan (locked before code)
+
+Cloud (`cloud/test/quotas.test.ts`):
+- Defaults: personal 200 and 512 MiB, team 2,000 and 5 GiB; an
+  `owner_quotas` row overrides one column and leaves the other on default.
+- 20 parallel artifact creates on 20 pages with a limit of 5: exactly 5
+  artifacts exist, `artifact_count` is 5, the rest answer 402 with
+  `resource: "artifacts"`, `limit: 5`, `used: 5` and a message.
+- Delete frees a slot: the next create succeeds.
+- 10 parallel commits of distinct assets against a byte limit that fits 3:
+  `asset_bytes` never exceeds the limit, exactly 3 are committed, the others
+  stay pending and answer 402 `total_bytes`.
+- Presign with 50 live pending uploads answers 429 `pending_uploads`; an
+  already pending hash may presign again; an expired pending row does not
+  count.
+- Presign whose size would push committed plus pending past the limit
+  answers 402 `total_bytes`.
+- Publish past the byte limit answers 402 before anything reaches R2; a
+  publish of a version that already exists releases its reservation, so
+  `bundle_bytes` is unchanged.
+
+Rust (`bridge-core`):
+- `refused` maps 402 and 429 `quota_exceeded` with the body's numbers to
+  `QuotaExceeded`; the message names MB or GB.
+
+Staging (throwaway users and orgs on the preview Workers):
+- A personal owner with a 3-artifact override: 12 parallel creates leave 3.
+- Parallel commits against a small byte override never pass it.
+- 60 parallel presigns stop at 50 pending.
+
+### A12 part 2 plan (locked before code)
+
+- **`cloud/src/rate-limit.ts`.** `RATE_LIMITS` lists every binding with its
+  limit and a 60 s period: `RL_PRESIGN` 60 per owner, `RL_PUBLISH` 10 per
+  artifact (the issue's 10 publishes a minute), `RL_INVITE` 20 per person
+  (invites and access requests), `RL_TOKEN_MINT` 30 per person, `RL_AUTH` 30
+  per IP, `RL_PUBLIC_MISS` 120 per IP. `RL_REPORT` comes with part 3.
+- **Config.** `ratelimits` blocks in `cloud/wrangler.jsonc` and
+  `cloud/pages/wrangler.jsonc` for staging and production with those numbers,
+  each with its own `namespace_id`. The local and test config uses the same
+  names with a limit of 100,000, so bulk suites are not throttled.
+- **Where.** A route-table field `limit` runs after the caller is known and
+  before the handler (publish, invites, access requests, token mint). Presign
+  limits inside its handler, after access, keyed by the page's owner.
+  bridge-pages limits `/auth/*` and `/p/*`, keyed by IP (IPv6 by its /64);
+  `/p/*` only runs on a cache miss, so readers of a cached page never count.
+- **Refusal.** `429 { error: "rate_limited", retry_after_s: 60 }` with
+  `Retry-After: 60`; bridge-pages adds `cache-control: no-store`.
+- **Mac.** A `429 rate_limited` with a `Retry-After` of a minute or less reads
+  "Too many changes to shared pages in a short time. Wait a minute and try
+  again."; the hourly invite cap keeps its wording.
+
+### A12 part 2 test plan (locked before code)
+
+- Config: staging and production of both Workers declare exactly their
+  bindings, with the numbers in `RATE_LIMITS` and a 10 or 60 s period; every
+  `namespace_id` is unique; the local config has the same names.
+- Keys: IPv4 whole, IPv6 by /64, a missing header is one bucket.
+- Routes (binding stubbed to refuse): publish keys `art:<id>`, invites and
+  access requests and token mint key `person:<id>`, presign keys
+  `owner:<id>` and never runs for someone without access; each answers 429
+  with `Retry-After: 60` and the body. Under the limit the call goes through.
+- bridge-pages: `/p/<token>` and a junk token answer 429 `no-store` keyed by
+  IP; `/health` and `/a/` never call the limiter; `/auth/start` and
+  `/auth/callback` are limited per IP.
+- Rust: the burst 429 and the hourly 429 read differently.
+- Staging: 11 publishes to one artifact inside a minute, the 11th is 429;
+  a minute later it goes through. 150 misses from one machine hit 429 near
+  120 while a cached page keeps answering.
+
+### A12 part 2 review amendments (PR #1626 review, locked before the fixes)
+
+1. **The publish limit is counted only after access.** `RL_PUBLISH` runs in
+   the version upload after the editor check, keyed `art:<id>`. Route-table
+   limits key only on the person. Test: a stranger's upload to someone
+   else's artifact gets 404 and never touches `RL_PUBLISH`; the owner's
+   upload is counted under `art:<id>`.
+2. **IPv6 buckets are the real /64.** `::` is expanded against eight groups
+   before the first four are taken, and leading zeros are dropped. Test:
+   `2001::1:a:b:c:d` and `2001:0:0:1::1` share a bucket,
+   `2001::1:a:b:c:d` and `2001::2:a:b:c:d` do not, `2001:0db8::1` equals
+   `2001:db8::1`, and `::1` is `ip6:0:0:0:0`.
+3. **Invites through `/share` count too.** `shareHandler` charges
+   `RL_INVITE` per person when the change carries invites; a share change
+   with no invites (turning a link off, removing a grant) is never limited.
+   Test: invites through `/share` are refused 429 when the limit says no; a
+   share without invites passes with the limiter saying no.
+4. **The web paths count the same.** `bridge-pages` charges `RL_INVITE` per
+   person on `POST /api/a/:id/access-requests` and on `POST /i/:token`, and
+   `bridge-cloud` on `POST /v1/artifact-invites/accept`. Test: each answers
+   429 with the limiter saying no, keyed `person:<id>`.
+5. **`RL_AUTH` meters only sign-in, and primary rechecks are metered per
+   person.** `RL_AUTH` covers `/auth/start` and `/auth/callback` only, so
+   sign-out is never refused. The private gate's primary recheck charges
+   `RL_TOKEN_MINT` per person on `bridge-pages`; over it, the reader gets
+   429. Test: logout passes with `RL_AUTH` saying no; start is refused;
+   a recheck is refused 429 keyed `person:<id>`.
+6. **Presign counts only real uploads, and Bridge words it right.**
+   `RL_PRESIGN` runs after the `committed` fast path, so republishing known
+   images is never limited. Bridge keeps the refusal body on presign, so a
+   `rate_limited` presign uses the one-minute wording, not the pending
+   uploads one. Test (cloud): a committed image passes with the limiter
+   saying no. Test (Rust): a presign `429 rate_limited` maps to "Wait a
+   minute".
+7. **The body's `retry_after_s` counts when the header is gone.**
+   `Refusal::from_body` falls back to `retry_after_s`. Test (Rust): a 429
+   body with `retry_after_s: 60` and no header reads as one minute.
+
+### A12 part 3 plan (locked before code)
+
+- **Report page.** A public page's footer gets a "Report" link to
+  `/p/<token>/report`. That page is the viewer in a new boot mode `report`
+  with its own CSP: the viewer's, plus `https://challenges.cloudflare.com`
+  for script and frame (the Turnstile widget). The reading page's CSP does
+  not change. The report page is `no-store` and answers the uniform 404 when
+  the link does not open.
+- **`POST /p/<token>/report`** with JSON `{ reason, detail, turnstile }`:
+  1. same origin, or 403;
+  2. reason in `phishing, malware, harassment, copyright, pii, other`, detail
+     at most 1,000 characters, or 400;
+  3. no `TURNSTILE_SECRET_KEY`: 503 `reports_unavailable`;
+  4. Turnstile siteverify fails: 403 `turnstile_failed`;
+  5. the link does not open: 202, the same answer as success;
+  6. `RL_REPORT` (5 a minute, keyed by IP and artifact): 429;
+  7. `reporter_ip_hash` = HMAC-SHA256(`REPORT_IP_SALT`, else
+     `VIEWER_TICKET_KEY`, `"<YYYY-MM-DD>:<ip>"`). The raw IP is never stored;
+  8. one batch inserts the report only when no report from the same hash on
+     the same artifact exists in the last 24 h, plus an `artifact.report`
+     audit row (no person, `actor_kind: "anonymous"`); 202.
+- **Takedown helper** `cloud/src/takedown.ts` (A11 reuses it): sets
+  `takedown_at`, `takedown_reason`, bumps `grant_epoch`, writes an
+  `artifact.takedown` audit row, purges the cache tags and rechecks live
+  sockets. Publishing already refuses a taken-down artifact.
+- **Operator routes** on bridge-cloud, for personal artifacts only
+  (`org_id IS NULL`): `GET /v1/ops/artifact-reports?status=open` and
+  `POST /v1/ops/artifact-reports/:id/resolve { action: "dismiss" |
+  "takedown", reason }`. They need `Authorization: Bearer
+  <ABUSE_REVIEWER_SECRET>`, compared in constant time. They answer 404 when the
+  secret is unset or wrong. A takedown marks every open report on that
+  artifact `actioned`.
+- **`scripts/cloud-abuse-triage.mjs`**: `list`, `dismiss <id>`,
+  `takedown <id> --reason "..."`, against `BRIDGE_CLOUD_URL` with
+  `ABUSE_REVIEWER_SECRET` from the environment.
+- Org reports wait for A11's console (#1467); this part stores them with
+  their `org_id`.
+
+### A12 part 3 test plan (locked before code)
+
+bridge-pages (`cloud/pages/test/abuse-reports.test.ts`, siteverify stubbed):
+- A good report answers 202, stores one row with a 64-hex hash, and no
+  column holds the IP; the audit row has no person and no IP.
+- The same IP again within 24 h: 202, still one row. Another IP: two rows.
+- An unknown token, an unpublished artifact and a taken-down one: 202 and no
+  row.
+- Turnstile failure: 403, no row. No secret: 503. Cross-origin: 403. Bad
+  reason or 1,001-character detail: 400.
+- `GET /p/<token>/report`: 200 `no-store`, the report CSP, boot mode
+  `report` with the site key; the reading page's CSP has no Turnstile host.
+- RL_REPORT refusing: 429.
+
+bridge-cloud (`cloud/test/abuse-ops.test.ts`):
+- No secret configured: 404. Wrong secret: 404.
+- List shows open personal reports only, never org ones.
+- Dismiss sets `dismissed`; takedown sets `takedown_at`, actions every open
+  report on the artifact, bumps `grant_epoch`, writes the audit row, and the
+  owner can no longer publish (403 `takedown_active`).
+- Resolving an org report through ops: 404.
+
+Viewer: the public footer links to `report`; report mode renders the form,
+sends `{ reason, detail, turnstile }`, and shows the thanks state on 202.
+
+Staging: Cloudflare's always-pass and always-fail Turnstile test keys. A
+real report, a dedupe, a failed check, the triage script listing and taking
+the page down, and the public link answering 404 afterwards.
+
+### A12 part 3 review amendments (PR #1628 review, locked before the fixes)
+
+1. **A takedown ends shared access, and a page keeps it.** Grants stop
+   counting on a taken-down artifact, so live sockets of grantees close
+   `4403` on the takedown's recheck and new ones are refused; the owner's
+   own access to their notes stays. Creating an artifact on a page whose
+   artifact (live or deleted) was taken down answers 403 `takedown_active`.
+   The takedown reads and writes the primary and logs the governing org.
+   Tests: a grantee's socket closes `4403` and cannot reconnect, the owner's
+   stays; delete then create on the same page is refused; the purge sees the
+   artifact's tags.
+2. **The ops list follows the governing org and pages.** A report counts as
+   personal only when `coalesce(owner org, artifact org)` is null, on a live
+   artifact, read on the primary. Unknown query keys answer 400. The list
+   takes `before=<created_at>|<id>` and `artifact=<id>` and answers
+   `next_before` when more exist. Tests: a report whose owner joined an org
+   drops out; 201 reports page in two; `artifact=` filters.
+3. **Resolving checks the report and the org.** The report must be open (else
+   409 `report_resolved`), its artifact live and personal now (else 404), and
+   the open-report update is scoped to `org_id IS NULL`. A reason that is not
+   a string, over 500 characters, or holds control characters answers 400. The
+   reviewer secret is trimmed before its length check. Tests: each refusal.
+4. **The ops routes stay hidden on a wrong method.** A wrong method on an ops
+   path answers the plain 404, not 405 with `Allow`. Test: both routes.
+5. **`RL_REPORT` runs first.** Before Turnstile and before the link opens,
+   keyed by IP and a hash of the token, so every token, live or not, meets
+   the same limit and siteverify is never called past it. Test: an unknown
+   token gets the same 429, and siteverify is not called.
+6. **The body is read capped.** `readJson` with 8 KiB, whatever the headers
+   say. Test: a chunked body over the cap answers 413.
+7. **The reporter hash uses the rate-limit IP key** (an IPv6 /64), a trimmed
+   key and a `report-ip:v1:` prefix. Test: two addresses in one /64 dedupe.
+8. **Siteverify times out, binds action and hostname, and an outage is 503.**
+   The widget and siteverify both use action `report`; the answer's hostname
+   must be the pages host (Cloudflare's test hostname is allowed only with
+   the test secret). Network errors and 5xx answer 503
+   `turnstile_unavailable`. Tests: wrong action, wrong hostname, 500, throw.
+9. **The report page is `no-store, no-transform`, and hands out the site key
+   only when reports can be taken** (the secret and a hash key are set).
+   Test: no secret means no site key.
+10. **The widget recovers and cleans up.** Error and timeout callbacks show a
+    retry, the script loads once, the widget is removed on unmount. Test.
+11. **One submit at a time, and refusals read the error code.** A second
+    submit while one is in flight sends nothing; only `turnstile_failed`
+    reads as the bot check; the button shows loading and errors are alerts.
+    Test.
+12. **No control characters reach the operator's terminal.** The pages
+    Worker strips them from `detail` on the way in, and the triage script
+    strips them from every field it prints. Test: an escape sequence is gone
+    on both sides.
+13. **The triage script parses strictly.** A flag's value may not be another
+    flag, unknown flags, missing values, `--a=b` and extra arguments print the
+    usage; it runs from a path with spaces; it refuses plain `http://` except
+    for localhost. Tests: each case.
+
+### A12 part 3 second review amendments (PR #1628 follow-up review, locked before the fixes)
+
+1. **Cloudflare's test keys work.** A test secret is `[123]x` then 31 zeros
+   then `AA`; with one, siteverify's `example.com` hostname and missing or
+   empty `action` pass. A body that is not a JSON object, a 429 and a 5xx all
+   answer 503 `turnstile_unavailable`. Tests: Cloudflare's own test answer
+   passes with the test secret; `null` and 429 answer 503.
+2. **Report settings are trimmed once.** The site key, the secret and the
+   hash key (`REPORT_IP_SALT`, else `VIEWER_TICKET_KEY`) are trimmed before
+   any check or use; a blank salt falls through to the ticket key. Tests: a
+   newline-only salt still files a report; a site key with a trailing newline
+   reaches the boot clean.
+3. **A takedown through ops is atomic with its report.** One batch: a guard
+   that the report is still open and personal and its artifact live and
+   personal, then the takedown, then the report update. When the guard fails
+   the answer is 409 `report_resolved` if the report is no longer open, else
+   404. Tests: a dismissed-then-takedown race and a delete race leave nothing
+   changed; a second takedown of an actioned report is 409.
+4. **The triage list pages.** `list` takes `--artifact <id>` and `--before
+   <cursor>` and prints the next cursor when there are more. Test: parsing,
+   and the next-page line.
+5. **The triage script guards its input.** The secret is trimmed; a report id
+   must look like `arep_` plus 24 characters; Bidi controls are dropped from
+   printed text; a missing script path does not throw at import. Tests.
+6. **The widget's lifecycle holds.** An error during `render()` stays shown;
+   a sent report removes the widget and accepts no second submit; a script
+   that loads without Turnstile is removed; callbacks after unmount do
+   nothing; a throwing `reset` is caught. Tests.
+
+### A12 part 4 plan (locked before code)
+
+- **Hibernation guard.** `cloud/test/hibernation-guard.test.ts`:
+  - A static check over `page-room.ts`, `owner-catalog.ts` and
+    `pages/src/purge-queue.ts` fails on `setInterval(`, on a `setTimeout(`
+    that is not an `AbortController` fetch timeout, and on a raw
+    `.accept()` where `this.ctx.acceptWebSocket(` belongs.
+  - A runtime check:
+    1. connect to a PageRoom;
+    2. "ping" answers "pong" without running `webSocketMessage`;
+    3. push an edit and drain the alarms (catalog flush and compaction);
+    4. disconnect;
+    5. `getAlarm()` is `null`.
+  - The same idle check for PurgeQueue lives in
+    `cloud/pages/test/hibernation-guard.test.ts`, because that class
+    belongs to the pages Worker.
+- **Analytics Engine events.**
+  - The dataset binding is `ARTIFACTS_AE`, declared per environment in both
+    wrangler files. It is optional in code: a Worker without the binding
+    writes nothing.
+  - Each event is one data point:
+    - blobs `[env, event, owner, org or "none", status bucket]`;
+    - doubles `[count, bytes out, bytes in, cpu ms estimate]`;
+    - index `[owner]`.
+  - Writes happen only where our code runs:
+    - bridge-pages: `private_view`, `private_ticket_mint`, `public_cache_miss`
+      and `report_submit`;
+    - bridge-cloud: `bundle_publish`, `asset_commit`, `ws_connect` and
+      `snapshot_compact`.
+  - A cached public hit writes nothing, and the docs say so.
+  - A failed write never fails the request.
+- **`scripts/cloud-cost-report.mjs`** (`--days 7`, unit prices are flags).
+  It prints Markdown built from three sources:
+  1. Workers GraphQL for edge requests and the cache status split on the
+     pages script;
+  2. the Analytics Engine SQL API for the events above and the top 20 owners
+     by bytes;
+  3. optionally, R2 and D1 storage from the account GraphQL.
+
+  It shows a total estimate in USD and the cost per 1,000 views. The
+  credentials are `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the
+  environment. Pure parsing and costing functions are exported for tests.
+- **`scripts/cloud-load.mjs`** (staging only). It refuses any host that is
+  not `*-staging*` and refuses `bridge-pages.agentclash.dev` outright.
+  - Public run: warm `/p/<token>`, then hold a fixed rate (default 1,000 a
+    second) for a set time. Half the requests use the clean URL and half use
+    random `utm_source`, `fbclid` and `ref` query strings.
+  - It reports:
+    - status counts;
+    - p50, p95 and p99 latency;
+    - the `cf-cache-status` split.
+  - The clean half must be more than 99% HIT. The query half must be 301
+    (or 429 once the per-IP miss limit trips), with errors under 0.1%.
+  - Before and after the steady window, it reads the D1 read count, the
+    PageRoom and OwnerCatalog requests, and the Worker CPU quantiles from
+    GraphQL.
+  - Private run: `/a/<id>/pointer` with a minted `bridge_at` cookie at 100 a
+    second, then Worker CPU p95 from GraphQL.
+- **Docs** (`docs/artifacts.md`, a new "Limits, abuse and cost" section):
+  - quota defaults;
+  - the rate limits and their measured lag, with a WAF rule recommended for
+    hard ceilings;
+  - Turnstile setup;
+  - billing alerts at 50% and 80%;
+  - the account-wide Durable Object spending-limit caveat and its brakes;
+  - what Analytics Engine cannot see;
+  - how to run the cost report and the load script.
+
+### A12 part 4 amendment (found by the staging load run)
+
+- One signed-in client that drops its `bridge_at` ticket sends every private
+  request through the full D1 check, about 4 queries each. At 100 requests a
+  second, staging D1 answered `D1 DB is overloaded` and 15% of requests got
+  500. That database also serves sync and telemetry.
+- Fix: the per-person `RL_TOKEN_MINT` limit (30 a minute, from A12 part 2)
+  already meters the full check; it is counted only when the
+  ticket path fails and the full check is about to run. Past it, the answer
+  is 429 `rate_limited` with `Retry-After: 60`, `no-store`.
+- Tests:
+  - the limiter refusing gives 429 on a page and on a data route;
+  - a reader with a valid ticket never calls the limiter;
+- Staging: the same 100 a second without a ticket answers 429s, not 500s, and
+  D1 stays healthy.
+
+### A12 part 4 test plan (locked before code)
+
+- Hibernation guard:
+  - The static check passes on the current files and fails on fixture
+    strings with `setInterval(`, a bare `setTimeout(`, and
+    `server.accept()`.
+  - The runtime check: pong without `webSocketMessage`; alarm `null` after
+    the drain for PageRoom, and for PurgeQueue after its flush.
+- Analytics Engine: a fake dataset records the expected blobs and doubles
+  for:
+  - a public miss;
+  - a private view;
+  - a ticket mint;
+  - a report;
+  - a publish;
+  - an asset commit;
+  - a socket connect.
+
+  A dataset whose `writeDataPoint` throws still answers the request. No
+  binding writes nothing.
+- Cost report: pure functions turn fixture GraphQL and SQL responses into the
+  expected totals, cache split, per-1,000 cost and Markdown. `--help` works
+  without credentials. Missing credentials exit 2 with a message.
+- Load script:
+  - the host guard refuses production, a non-staging host and a missing
+    token;
+  - the percentile helper is exact on known arrays;
+  - the URL mixer makes half clean and half query URLs;
+  - a summary over a known sample is correct.
+- Staging: the load script runs against the a12 preview Workers, short runs
+  first and then 1,000 a second for 5 minutes. The cost report runs against
+  real staging analytics. Both outputs are pasted into the PR.
 
 ## A13: browser editing (#1469)
 

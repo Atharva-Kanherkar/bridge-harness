@@ -31,6 +31,10 @@ export interface Policy {
   artifact_people_outside_org: boolean;
   artifact_agent_publish: "ask" | "always_ask" | "allowed" | "off";
   artifact_agent_comments: "off" | "owner_approve" | "page_only";
+  /** Days a private page is kept after its last change; `null` keeps it. */
+  artifact_retention_days_private: number | null;
+  /** Days a shared page is kept after its last change; `null` keeps it. */
+  artifact_retention_days_shared: number | null;
 }
 
 export type ArtifactAudience = "people" | "team" | "organization" | "public_link";
@@ -711,6 +715,23 @@ export interface Team {
   created_at: string;
 }
 
+/** A shared skill as a team's or organization's list shows it: never its files. */
+export interface SharedSkill {
+  id: string;
+  owner_id: string;
+  name: string;
+  slug: string;
+  description: string;
+  harnesses: string[];
+  author_person_id: string;
+  author_name: string | null;
+  version: number;
+  rev: number;
+  updated_at: string;
+  file_count: number;
+  bytes: number;
+}
+
 export interface TeamMembership {
   owner_id: string;
   name: string;
@@ -1088,6 +1109,53 @@ export interface AuditFilters {
   from?: string;
   to?: string;
 }
+
+export type ArtifactVisibility = "private" | "shared" | "organization" | "public";
+
+/** One row of the organization's artifact catalog: metadata only, never a link or content. */
+export interface OrgArtifact {
+  id: string;
+  page_id: string;
+  owner_id: string;
+  owner_kind: "person" | "team" | "organization";
+  owner_display_name: string | null;
+  published_title: string | null;
+  is_published: boolean;
+  visibility: ArtifactVisibility;
+  has_public_link: boolean;
+  grant_count: number;
+  takedown_at: string | null;
+  takedown_by: string | null;
+  takedown_reason: string | null;
+  last_published_at: string | null;
+  updated_at: string;
+}
+
+export interface OrgArtifactFilters {
+  visibility?: ArtifactVisibility;
+  has_public_link?: "true" | "false";
+  takedown?: "active" | "none";
+  q?: string;
+}
+
+export type ReportStatus = "open" | "dismissed" | "actioned";
+
+export interface OrgReport {
+  id: string;
+  artifact_id: string;
+  reason: string;
+  detail: string;
+  status: ReportStatus;
+  created_at: string;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  title: string | null;
+  owner_id: string;
+  takedown_at: string | null;
+  open_on_artifact: number;
+}
+
+export type OrgArtifactAction = "unpublish" | "takedown" | "clear" | "delete";
 
 export type PortalIntent = "sso" | "dsync" | "domain_verification";
 
@@ -1706,6 +1774,15 @@ export class Api {
     }
   }
 
+  /** The shared skills on a team or the organization, newest first. */
+  async skills(ownerId: string): Promise<SharedSkill[]> {
+    return (await this.request<{ skills: SharedSkill[] }>("GET", `/v1/owners/${enc(ownerId)}/skills`)).skills;
+  }
+
+  async removeSkill(ownerId: string, skillId: string): Promise<void> {
+    await this.request("DELETE", `/v1/owners/${enc(ownerId)}/skills/${enc(skillId)}`);
+  }
+
   async setLocked(ownerId: string, collection: string, recordId: string, locked: boolean): Promise<CloudRecord> {
     const action = locked ? "lock" : "unlock";
     return (
@@ -1891,6 +1968,37 @@ export class Api {
   async eraseTelemetry(orgId: string, confirm: string): Promise<{ events: number; bodies: number }> {
     return (await this.request<{ erased: { events: number; bodies: number } }>("POST", `/v1/organizations/${enc(orgId)}/telemetry:erase`, { confirm }))
       .erased;
+  }
+
+  /** The organization's artifacts, newest change first. */
+  orgArtifacts(orgId: string, filters: OrgArtifactFilters, after?: string): Promise<{ artifacts: OrgArtifact[]; next_after: string | null }> {
+    const params = new URLSearchParams({ limit: "50" });
+    for (const key of ["visibility", "has_public_link", "takedown", "q"] as const) {
+      const value = filters[key];
+      if (value) params.set(key, value);
+    }
+    if (after) params.set("after", after);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/artifacts?${params.toString()}`);
+  }
+
+  /** An admin override on one artifact. `takedown` needs a reason. */
+  async orgArtifactAction(orgId: string, artifactId: string, action: OrgArtifactAction, reason?: string): Promise<void> {
+    const base = `/v1/organizations/${enc(orgId)}/artifacts/${enc(artifactId)}`;
+    if (action === "delete") await this.request("DELETE", base);
+    else if (action === "takedown") await this.request("POST", `${base}/takedown`, { reason });
+    else if (action === "clear") await this.request("POST", `${base}/takedown:clear`, {});
+    else await this.request("POST", `${base}/unpublish`, {});
+  }
+
+  orgReports(orgId: string, status: ReportStatus, after?: string): Promise<{ reports: OrgReport[]; next_after: string | null }> {
+    const params = new URLSearchParams({ status, limit: "50" });
+    if (after) params.set("after", after);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/artifact-reports?${params.toString()}`);
+  }
+
+  /** Dismiss a report, or take its page down (which closes every open report on it). */
+  async resolveOrgReport(orgId: string, reportId: string, action: "dismiss" | "takedown", reason?: string): Promise<void> {
+    await this.request("POST", `/v1/organizations/${enc(orgId)}/artifact-reports/${enc(reportId)}/resolve`, action === "takedown" ? { action, reason } : { action });
   }
 
   /** The whole log for these filters, as the file the API names. */

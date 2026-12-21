@@ -41,6 +41,7 @@ import { iso, sha256Hex } from "./bytes";
 import { newAuditId, ownerAccess } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { readBody } from "./validate";
+import { rateLimit } from "./rate-limit";
 import { atLeast, grantRole, highest, inheritedRole, primary } from "./page-access";
 import type { ArtifactAudience, PublicPolicy } from "./policy";
 import type { Env } from "./env";
@@ -81,7 +82,8 @@ export const SHARE_LIMITS = {
 } as const;
 
 /** A SQL expression that fails, aborting the batch it runs in (integer overflow). */
-const ABORT = "abs(-9223372036854775808)";
+/** In a batch guard: raises an integer overflow, which rolls the whole batch back. */
+export const ABORT = "abs(-9223372036854775808)";
 const rankSql = (expression: string) => `(CASE ${expression} WHEN 'viewer' THEN 1 WHEN 'commenter' THEN 2 ELSE 3 END)`;
 
 function grantRoleOf(value: unknown, field: string): GrantRole {
@@ -612,6 +614,9 @@ export async function shareHandler(ctx: Context): Promise<Response> {
   const settings = settingsOf(body);
   const link = linkOf(body);
   const plan = await newPlan(ctx);
+  // Invites through `/share` count like `/invites`; a change without them
+  // (a link off, a grant removed) is never limited.
+  if (invites.length > 0) await rateLimit(ctx.env.RL_INVITE, "RL_INVITE", `person:${ctx.caller.personId}`);
   for (const removal of removals) planRemove(plan, removal.kind, removal.id);
   for (const inviteId of revokes) planRevokeInvite(plan, inviteId);
   for (const change of grants) await planGrant(plan, change.kind, change.id, change.role);

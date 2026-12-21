@@ -40,6 +40,17 @@ export interface Env {
    */
   ARTIFACT_TOKEN_KEY?: string;
   ARTIFACT_TOKEN_KEY_PREV?: string;
+  /** Edge rate limits (A12, `src/rate-limit.ts`). Unset, nothing is limited. */
+  RL_PRESIGN?: RateLimit;
+  RL_PUBLISH?: RateLimit;
+  RL_INVITE?: RateLimit;
+  RL_TOKEN_MINT?: RateLimit;
+  /** Artifact usage events (A12, `src/artifact-events.ts`). Unset, nothing is written. */
+  ARTIFACTS_AE?: AnalyticsEngineDataset;
+  /** The environment name on each event: `dev`, `staging` or `production`. */
+  ARTIFACTS_ENV?: string;
+  /** Operator triage of personal artifact reports (A12). Unset, `/v1/ops/*` answers 404. */
+  ABUSE_REVIEWER_SECRET?: string;
   /**
    * Base64 of at least 32 random bytes (`wrangler secret put PAGE_TOKEN_KEY`):
    * signs page tokens for cloud sandbox agents (A6). Unset, minting answers

@@ -490,6 +490,16 @@ pub fn dispatch(
             let p: wire::GetEarlierEntriesParams = decode(method, params)?;
             reply(api::get_earlier_entries(core, &p.session_id, &p.before_entry_id, p.limit))
         }
+        MethodName::GetSessionHistory => {
+            let p: wire::GetSessionHistoryParams = decode(method, params)?;
+            reply(api::get_session_history(
+                core,
+                &p.session_id,
+                p.cursor.as_deref(),
+                p.max_entries,
+                p.max_bytes,
+            ))
+        }
         MethodName::GetContextBreakdown => {
             let p: wire::GetContextBreakdownParams = decode(method, params)?;
             reply(api::get_context_breakdown(core, &p.session_id))

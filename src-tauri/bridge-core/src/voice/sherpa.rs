@@ -2035,15 +2035,23 @@ transcribe_status transcribe_stream_get_text(const struct transcribe_session *s,
     #[test]
     fn real_helper_backs_off_offline_partial_stride_instead_of_stopping_after_slow_decode(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some(helper) = resolve_helper() else {
-            return Ok(());
-        };
         let dir = tempfile::tempdir()?;
         let mock_c = dir.path().join("mock_transcribe.c");
         let mock_dylib = dir.path().join("libtranscribe.dylib");
         let fake_model = dir.path().join("fake.gguf");
         fs::write(&fake_model, b"fake")?;
         let helper_inc = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../voice-helper");
+        // Build the helper from source rather than trusting `binaries/`: the
+        // Tauri build script stages an `exit 1` placeholder there on a fresh
+        // checkout (CI), and that placeholder answers every start Unavailable.
+        let helper = dir.path().join("bridge-voice-helper");
+        let built = std::process::Command::new("cc")
+            .args(["-std=c11", "-O2", "-I", helper_inc.to_str().ok_or("inc path")?])
+            .arg(helper_inc.join("main.c"))
+            .arg("-o")
+            .arg(&helper)
+            .status()?;
+        assert!(built.success(), "cc failed to build the voice helper");
         fs::write(&mock_c, MOCK_SLOW_TRANSCRIBE_C)?;
         let status = std::process::Command::new("cc")
             .args([

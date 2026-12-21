@@ -4,9 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { bridgeApi } from "./api";
-import { FIRST_PAGE_ENTRIES } from "./forestCache";
 import { PREFETCH_INTENT_MS } from "./components/BridgeSidebar";
-import type { BridgeState, Session, SessionEntry, SessionForestSnapshot } from "./types";
+import type { BridgeState, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage } from "./types";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -39,12 +38,30 @@ function forest(sessionId: string, from: number, to: number, total: number): Ses
   } as SessionForestSnapshot;
 }
 
-/** A 2,000-event chat: the daemon pages its newest entries, and its full
- * window is the newest 900. */
+/** A 2,000-event chat. History pages are cut from its newest end; the
+ * details read (`limit: 1`) carries its newest entry. */
 const TOTAL = 2000;
-const FULL_FROM = TOTAL - 900 + 1;
-let releaseFull: Array<() => void>;
 let forestCalls: Array<[string, number | undefined]>;
+let historyCalls: Array<[string, string | undefined]>;
+/** Held details reads (the ones that wait on Git), released by the test. */
+let heldDetails: Array<() => void>;
+let holdDetails: boolean;
+/** Held history reads by chat, released by the test. */
+let heldHistory: Map<string, Array<() => void>>;
+let holdHistory: Set<string>;
+let failHistory: Set<string>;
+/** Chats whose daemon has no history pages, and chats whose snapshot fails too. */
+let noHistory: Set<string>;
+let failForest: Set<string>;
+/** How long every chat's active branch is now; a test grows it. */
+let total: number;
+
+function historyPage(id: string, cursor: string | undefined, maxEntries = 300): SessionHistoryPage {
+  const before = cursor ? Number(cursor.slice(2)) : total + 1;
+  const from = Math.max(1, before - maxEntries);
+  const page = forest(id, from, before - 1, total);
+  return { sessionId: id, head: forest(id, 1, total, total).head, revision: `r-${id}`, entries: page.entries, olderCursor: from > 1 ? `c-${from}` : null, trimmedPayloads: 0 };
+}
 
 async function settle(ms = 20) {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
@@ -63,15 +80,35 @@ beforeEach(async () => {
   });
   const state: BridgeState = { projects: [], workspaces: [], sessions: [chat("Alpha"), chat("Beta")], events: [] };
   vi.spyOn(bridgeApi, "state").mockImplementation(async () => state);
-  vi.spyOn(bridgeApi, "sessionForestDigest").mockImplementation(async id => `digest-${id}`);
+  vi.spyOn(bridgeApi, "sessionForestDigest").mockImplementation(async id => `digest-${id}-${total}`);
   vi.spyOn(bridgeApi, "pendingWorkerAdoptions").mockResolvedValue([]);
-  releaseFull = [];
   forestCalls = [];
+  historyCalls = [];
+  heldDetails = [];
+  holdDetails = false;
+  heldHistory = new Map();
+  holdHistory = new Set();
+  failHistory = new Set();
+  noHistory = new Set();
+  failForest = new Set();
+  total = TOTAL;
   vi.spyOn(bridgeApi, "sessionForest").mockImplementation((id, options = {}) => {
     forestCalls.push([id, options.limit]);
-    if (options.limit !== undefined) return Promise.resolve(forest(id, TOTAL - options.limit + 1, TOTAL, TOTAL));
-    // The full window is held until the test lets it go.
-    return new Promise(resolve => { releaseFull.push(() => resolve(forest(id, FULL_FROM, TOTAL, TOTAL))); });
+    if (failForest.has(id)) return Promise.reject(new Error("database is locked"));
+    const value = forest(id, total - (options.limit ?? 900) + 1, total, total);
+    if (!holdDetails) return Promise.resolve(value);
+    // Git on this chat's repository is stuck until the test lets it go.
+    return new Promise(resolve => { heldDetails.push(() => resolve(value)); });
+  });
+  vi.spyOn(bridgeApi, "sessionHistory").mockImplementation((id, options = {}) => {
+    historyCalls.push([id, options.cursor]);
+    if (noHistory.has(id)) return Promise.reject(new Error("Method not found: sessions/get_session_history"));
+    if (failHistory.has(id)) { failHistory.delete(id); return Promise.reject(new Error("database is locked")); }
+    const page = historyPage(id, options.cursor, options.maxEntries);
+    if (!holdHistory.has(id)) return Promise.resolve(page);
+    return new Promise(resolve => {
+      heldHistory.set(id, [...heldHistory.get(id) ?? [], () => resolve(page)]);
+    });
   });
   container = document.createElement("div");
   document.body.append(container);
@@ -90,86 +127,175 @@ afterEach(async () => {
 
 const row = (name: string) => [...container.querySelectorAll<HTMLButtonElement>("button[data-tip]")].find(button => (button.dataset.tip ?? "").startsWith(`${name} —`));
 const windowNotice = () => [...container.querySelectorAll('[role="status"]')].find(node => node.textContent?.includes("Showing the most recent"));
+const skeleton = () => container.querySelector('[aria-label="Loading conversation"]');
+const release = async (id: string) => {
+  const waiting = heldHistory.get(id) ?? [];
+  heldHistory.delete(id);
+  await act(async () => waiting.forEach(resolve => resolve()));
+  await settle();
+};
 
-it("paints a long chat's newest page first, then fetches its full window right behind it", async () => {
+it("paints a chat's newest turns from its history while its details still wait on Git", async () => {
+  holdDetails = true;
   expect(row("Alpha")).toBeTruthy();
   await act(async () => row("Alpha")!.click());
   await settle();
-  // The page went first; the full window is already on its way, not left to
-  // the next poll three seconds later.
-  expect(forestCalls.filter(([id]) => id === "Alpha")).toEqual([["Alpha", FIRST_PAGE_ENTRIES], ["Alpha", undefined]]);
+  // History is the paint: it went out at once and nothing waited on the
+  // digest, the details read or adoptions.
+  expect(historyCalls.filter(([id]) => id === "Alpha")).toEqual([["Alpha", undefined]]);
   expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
-  // A first page is not a window onto the chat: no "most recent 160" notice.
+  expect(skeleton()).toBeNull();
   expect(windowNotice()).toBeUndefined();
+  // The details read is out, behind the digest, asking for one entry.
+  expect(forestCalls.filter(([id]) => id === "Alpha")).toEqual([["Alpha", 1]]);
 
-  await act(async () => releaseFull.forEach(release => release()));
+  await act(async () => heldDetails.forEach(resolve => resolve()));
   await settle();
   expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
-  // A window onto a longer chat pages the rest in as the reader scrolls up,
-  // so it no longer says the rest is not rendered.
-  expect(windowNotice()).toBeUndefined();
+  // The full snapshot is never read on the open path.
+  expect(forestCalls.some(([id, limit]) => id === "Alpha" && limit === undefined)).toBe(false);
 });
 
-it("scrolls a long chat past its full window, a page at a time, to its first message", async () => {
-  const pages: Array<[string, string, number | undefined]> = [];
-  vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(async (id, beforeEntryId, limit = 400) => {
-    pages.push([id, beforeEntryId, limit]);
-    const before = Number(beforeEntryId.split("-")[1]);
-    const from = Math.max(1, before - limit);
-    const { entries } = forest(id, from, before - 1, TOTAL);
-    return { entries, hasMore: from > 1, trimmedPayloads: 0 };
-  });
+it("scrolls a long chat back through its history, a page at a time by cursor, to its first message", async () => {
+  vi.spyOn(bridgeApi, "earlierEntries").mockRejectedValue(new Error("history pages carry cursors"));
   await act(async () => row("Alpha")!.click());
   await settle();
-  await act(async () => releaseFull.forEach(release => release()));
   const first = () => container.querySelector('[data-entry-id="Alpha-1"]');
   const placeholder = () => container.querySelector('[aria-label="Loading earlier messages"]');
   for (let waited = 0; waited < 900 && (!first() || placeholder()); waited += 1) await settle(50);
   // jsdom has no layout, so the reader always measures at the top: each page
   // is asked for once the rows before it are mounted, until the root.
-  expect(pages).toEqual([["Alpha", `Alpha-${FULL_FROM}`, 400], ["Alpha", "Alpha-701", 400], ["Alpha", "Alpha-301", 400]]);
+  expect(historyCalls.filter(([id, cursor]) => id === "Alpha" && cursor)).toEqual([
+    ["Alpha", "c-1841"], ["Alpha", "c-1441"], ["Alpha", "c-1041"], ["Alpha", "c-641"], ["Alpha", "c-241"],
+  ]);
+  expect(bridgeApi.earlierEntries).not.toHaveBeenCalled();
   expect(first()).not.toBeNull();
   expect(container.querySelectorAll('[data-entry-id^="Alpha-"]')).toHaveLength(TOTAL);
   expect(placeholder()).toBeNull();
   expect(windowNotice()).toBeUndefined();
 }, 60_000);
 
-it("reopens an unchanged chat from the cache without reading its snapshot again", async () => {
+it("reopens an unchanged chat from the cache on the selecting commit, without reading it again", async () => {
   await act(async () => row("Alpha")!.click());
-  await settle();
-  await act(async () => releaseFull.forEach(release => release()));
   await settle();
   // Somewhere else, then back.
   await act(async () => row("Beta")!.click());
   await settle();
-  const before = forestCalls.filter(([id]) => id === "Alpha").length;
+  const histories = historyCalls.filter(([id]) => id === "Alpha").length;
+  const details = forestCalls.filter(([id]) => id === "Alpha").length;
+  holdHistory.add("Alpha");
   await act(async () => row("Alpha")!.click());
-  // Painted on the selection commit, before any read resolves.
+  // Painted on the selection commit, before any read resolves: no skeleton,
+  // no greeting, and nothing of the chat just left.
   expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
+  expect(container.textContent).not.toContain(`Beta message ${TOTAL}`);
+  expect(skeleton()).toBeNull();
   await settle();
-  // The digest matched the cached one, so no snapshot was read at all.
-  expect(forestCalls.filter(([id]) => id === "Alpha").length).toBe(before);
+  // The digest matched the cached one, so neither history nor details were read.
+  expect(historyCalls.filter(([id]) => id === "Alpha").length).toBe(histories);
+  expect(forestCalls.filter(([id]) => id === "Alpha").length).toBe(details);
   expect(bridgeApi.pendingWorkerAdoptions).toHaveBeenCalledWith("Alpha");
 });
 
-it("warms a chat the pointer rests on, so the click paints from memory", async () => {
+it("drops a reply for a chat the reader already left", async () => {
+  holdHistory.add("Alpha");
+  holdHistory.add("Beta");
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  await act(async () => row("Beta")!.click());
+  await settle();
+  // Alpha's history lands after the reader moved to Beta: it must not draw.
+  await release("Alpha");
+  expect(container.textContent).not.toContain(`Alpha message ${TOTAL}`);
+  await release("Beta");
+  expect(container.textContent).toContain(`Beta message ${TOTAL}`);
+  expect(container.textContent).not.toContain(`Alpha message ${TOTAL}`);
+  // And back to Alpha: its own read, drawn as soon as it lands.
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  await release("Alpha");
+  expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
+  expect(container.textContent).not.toContain(`Beta message ${TOTAL}`);
+});
+
+it("falls back to the snapshot at once when a history read fails", async () => {
+  failHistory.add("Alpha");
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
+  expect(skeleton()).toBeNull();
+  expect(forestCalls).toContainEqual(["Alpha", 160]);
+});
+
+it("opens chats on a daemon from before history pages, from the snapshot", async () => {
+  noHistory.add("Alpha");
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
+  // The harness's chats are not in the mock daemon, so its settings read
+  // raises its own toast; only the transcript's failure panel matters here.
+  expect(container.textContent).not.toContain("Couldn't load this conversation");
+  // Later polls keep working the same way, with the snapshot as the history.
+  total = TOTAL + 2;
+  for (let waited = 0; waited < 100 && !container.textContent?.includes(`Alpha message ${total}`); waited += 1) await settle(50);
+  expect(container.textContent).toContain(`Alpha message ${total}`);
+}, 20_000);
+
+it("says when a chat cannot be loaded instead of leaving the skeleton up, and Try again reads it again", async () => {
+  noHistory.add("Alpha");
+  failForest.add("Alpha");
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  const alert = () => [...container.querySelectorAll('[role="alert"]')].find(node => node.textContent?.includes("Couldn't load this conversation"));
+  expect(alert()).toBeTruthy();
+  expect(skeleton()).toBeNull();
+
+  noHistory.delete("Alpha");
+  failForest.delete("Alpha");
+  const retry = [...alert()!.querySelectorAll("button")].find(button => button.textContent === "Try again")!;
+  const histories = historyCalls.filter(([id]) => id === "Alpha").length;
+  await act(async () => retry.click());
+  await settle();
+  // At once, not on the next poll.
+  expect(historyCalls.filter(([id]) => id === "Alpha").length).toBe(histories + 1);
+  expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
+  expect(alert()).toBeUndefined();
+});
+
+it("draws a refresh's new turns while its details still wait on Git", async () => {
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
+  holdDetails = true;
+  total = TOTAL + 2;
+  for (let waited = 0; waited < 100 && !container.textContent?.includes(`Alpha message ${total}`); waited += 1) await settle(50);
+  expect(container.textContent).toContain(`Alpha message ${total}`);
+  // The details read that started with it is still out.
+  expect(heldDetails.length).toBeGreaterThan(0);
+  await act(async () => heldDetails.forEach(resolve => resolve()));
+  await settle();
+}, 20_000);
+
+it("warms a chat the pointer rests on from its history, so the click paints from memory", async () => {
   await act(async () => row("Alpha")!.click());
   await settle();
   const beta = row("Beta")!;
   // A pointer passing straight over the row reads nothing.
   await act(async () => { beta.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })); beta.dispatchEvent(new MouseEvent("pointerout", { bubbles: true })); });
   await settle(PREFETCH_INTENT_MS + 30);
-  expect(forestCalls.some(([id]) => id === "Beta")).toBe(false);
+  expect(historyCalls.some(([id]) => id === "Beta")).toBe(false);
 
-  // A resting pointer reads the newest page.
+  // A resting pointer reads the newest turns, and nothing that touches Git.
   await act(async () => { beta.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })); });
   await settle(PREFETCH_INTENT_MS + 30);
-  expect(forestCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", FIRST_PAGE_ENTRIES]]);
+  expect(historyCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", undefined]]);
+  expect(forestCalls.some(([id]) => id === "Beta")).toBe(false);
 
   await act(async () => beta.click());
-  // On screen at once, from the warmed page.
+  // On screen at once, from the warmed history.
   expect(container.textContent).toContain(`Beta message ${TOTAL}`);
+  expect(skeleton()).toBeNull();
   await settle();
-  // No second page: the full window is all that is left to read.
-  expect(forestCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", FIRST_PAGE_ENTRIES], ["Beta", undefined]]);
+  // The open read its details once, never the full snapshot.
+  expect(forestCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", 1]]);
 });

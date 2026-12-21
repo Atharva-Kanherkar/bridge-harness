@@ -1705,6 +1705,21 @@ async fn get_earlier_entries(
 }
 
 #[tauri::command]
+async fn get_session_history(
+    session_id: String,
+    cursor: Option<String>,
+    max_entries: Option<u32>,
+    max_bytes: Option<u32>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::model::SessionHistoryPage, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Chat history", move || {
+        api::get_session_history(&core, &session_id, cursor.as_deref(), max_entries, max_bytes)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn get_session_forest_digest(
     session_id: String,
     state: State<'_, Arc<BridgeCore>>,
@@ -5797,6 +5812,7 @@ pub fn run() -> i32 {
             get_session_forest,
             get_session_forest_digest,
             get_earlier_entries,
+            get_session_history,
             get_context_breakdown,
             get_context_breakdown_digest,
             get_context_windows,

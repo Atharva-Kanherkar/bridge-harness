@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 143;
+const LATEST_SCHEMA_VERSION: i64 = 147;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +56,8 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     // Incognito chats a crash or a kill left behind go before a migration
     // backup can copy them. A store from before incognito chats has none.
     crate::incognito::sweep(&connection, path);
+    // So do the team-rules files of every chat of that run (incognito ones too).
+    crate::taste::commit_hook::sweep(path);
     let migration_backup = run_migrations(&mut connection, path)?;
     if path != Path::new(":memory:") {
         prune_migration_backups_and_report(path, migration_backup.as_deref());
@@ -176,8 +178,12 @@ pub fn open_telemetry(path: &Path) -> Result<Connection, BridgeError> {
         std::fs::create_dir_all(parent)?;
     }
     let connection = Connection::open(path)?;
+    // `auto_vacuum` only takes on a file with no tables yet, so it comes
+    // first. A file made before this keeps mode 0 until the maintenance
+    // thread rebuilds it (`convert_telemetry_to_incremental_vacuum`).
     connection.execute_batch(
-        "PRAGMA journal_mode=WAL;
+        "PRAGMA auto_vacuum=INCREMENTAL;
+         PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
          PRAGMA busy_timeout=50;
          CREATE TABLE IF NOT EXISTS telemetry_spans (
@@ -272,6 +278,49 @@ pub fn prune_telemetry(db: &Connection, cutoff: &str, batch: usize) -> Result<us
         Some(rowid) => Ok(db.execute("DELETE FROM telemetry_spans WHERE rowid<=?1", params![rowid])?),
         None => Ok(0),
     }
+}
+
+/// Rebuild a telemetry file that was created with `auto_vacuum = NONE` so
+/// that pruned pages can be handed back. Without it the file never shrinks:
+/// deleted spans only join the free list. Returns whether a rebuild ran.
+///
+/// `VACUUM` copies every live page, so this belongs on a background thread,
+/// never on the boot path. The WAL it fills is truncated afterwards.
+pub fn convert_telemetry_to_incremental_vacuum(db: &Connection) -> Result<bool, BridgeError> {
+    let mode: i64 = db.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))?;
+    if mode == 2 {
+        return Ok(false);
+    }
+    db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
+    checkpoint_truncate(db)?;
+    Ok(true)
+}
+
+/// Hand back at most `pages` free pages of an incremental-vacuum telemetry
+/// file. Returns how many pages it freed and how many free pages are left.
+/// Frees nothing on a file still in `auto_vacuum = NONE`.
+pub fn telemetry_incremental_vacuum(
+    db: &Connection,
+    pages: u32,
+) -> Result<(i64, i64), BridgeError> {
+    let before: i64 = db.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+    {
+        // Each step of this pragma frees one page; walk it to the end.
+        let mut statement = db.prepare(&format!("PRAGMA incremental_vacuum({pages})"))?;
+        let mut rows = statement.query([])?;
+        while rows.next()?.is_some() {}
+    }
+    let after: i64 = db.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+    Ok((before - after, after))
+}
+
+/// Fold the WAL back into the file and cut it to zero bytes, so space freed
+/// by a vacuum leaves the disk instead of moving into the WAL.
+pub fn checkpoint_truncate(db: &Connection) -> Result<(), BridgeError> {
+    let mut statement = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    let mut rows = statement.query([])?;
+    while rows.next()?.is_some() {}
+    Ok(())
 }
 
 pub fn export_history_snapshot(
@@ -1086,6 +1135,25 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
                 crate::apps::published::install_store(&transaction)?;
                 crate::apps::artifact_open::install_store(&transaction)?;
             }
+            // Worker launches used to queue an `integration` outbox row that
+            // nothing ever delivered. Drop the ones already written.
+            144 => migration_144_drop_unread_worker_spawned_outbox(&transaction)?,
+            // The usage scan reads each source's first and last observation
+            // time on every save; without this it read every observation of
+            // the source to find them.
+            145 => transaction.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_agent_usage_observations_source_time
+                 ON agent_usage_observations(source_id, occurred_at);",
+            )?,
+            // Which team rules each chat was reminded of at a turn's start,
+            // so each is sent again once per chat (#1483). See
+            // `taste::rule_reminders`.
+            146 => crate::taste::rule_reminders::install_store(&transaction)?,
+            // Claude's limits were off until the person found the toggle, and
+            // any tab click in the native menu saved that default, so Claude
+            // users saw an empty usage card. Turn it on once; the person can
+            // still turn it off. See `menu_bar`.
+            147 => migration_147_collect_claude_limits(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -1099,6 +1167,15 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
         transaction.commit()?;
     }
     Ok(migration_backup)
+}
+
+fn migration_147_collect_claude_limits(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute(
+        "UPDATE configuration_entries SET payload = json_set(payload, '$.claudeEnabled', json('true'))
+         WHERE kind = 'menu_bar' AND id = 'default' AND json_valid(payload)",
+        [],
+    )?;
+    Ok(())
 }
 
 /// The hidden kinds `idx_sessions_app_visible` is built over. A literal, not
@@ -1123,6 +1200,16 @@ fn migration_115_sessions_visibility_indexes(
              WHERE archived_at IS NULL
                AND coalesce(kind, 'direct') NOT IN ({MIGRATION_115_HIDDEN_KINDS_SQL});"
     ))?;
+    Ok(())
+}
+
+fn migration_144_drop_unread_worker_spawned_outbox(
+    transaction: &Transaction<'_>,
+) -> Result<(), BridgeError> {
+    transaction.execute(
+        "DELETE FROM durable_outbox WHERE destination='integration' AND event_type='worker.spawned'",
+        [],
+    )?;
     Ok(())
 }
 
@@ -2059,12 +2146,19 @@ fn backup_database(connection: &Connection, path: &Path) -> Result<PathBuf, Brid
     let suffix = Utc::now().format(MIGRATION_BACKUP_TIMESTAMP_FORMAT);
     let backup = path.with_file_name(format!("{file_name}.backup-{suffix}"));
     let pending = path.with_file_name(format!("{file_name}.backup-{suffix}.pending"));
-    if let Err(error) = connection.execute("VACUUM INTO ?1", params![pending.to_string_lossy()]) {
+    // `VACUUM INTO` journals its target; a copy cut short leaves that
+    // journal beside the partial file, so both go.
+    let journal = path.with_file_name(format!("{file_name}.backup-{suffix}.pending-journal"));
+    let discard = || {
         let _ = std::fs::remove_file(&pending);
+        let _ = std::fs::remove_file(&journal);
+    };
+    if let Err(error) = connection.execute("VACUUM INTO ?1", params![pending.to_string_lossy()]) {
+        discard();
         return Err(error.into());
     }
     if let Err(error) = std::fs::rename(&pending, &backup) {
-        let _ = std::fs::remove_file(&pending);
+        discard();
         return Err(error.into());
     }
     Ok(backup)
@@ -2125,7 +2219,12 @@ fn prune_migration_backups(
         let Some(suffix) = name.strip_prefix(&prefix) else {
             continue;
         };
-        if let Some(timestamp) = suffix.strip_suffix(".pending") {
+        // A backup the process was killed during leaves its staging copy and
+        // that copy's journal; both are debris once no backup is running.
+        let staging = suffix
+            .strip_suffix(".pending")
+            .or_else(|| suffix.strip_suffix(".pending-journal"));
+        if let Some(timestamp) = staging {
             if chrono::NaiveDateTime::parse_from_str(timestamp, MIGRATION_BACKUP_TIMESTAMP_FORMAT)
                 .is_ok()
             {
@@ -4741,6 +4840,232 @@ pub fn session_entries_before(
     Ok(EarlierEntries { entries, has_more, trimmed_payloads })
 }
 
+/// Default, floor and ceiling for one `sessions/get_session_history` page.
+pub const HISTORY_PAGE_DEFAULT_ENTRIES: usize =
+    bridge_protocol::messages::DEFAULT_SESSION_HISTORY_ENTRIES as usize;
+pub const HISTORY_PAGE_MAX_ENTRIES: usize =
+    bridge_protocol::messages::MAX_SESSION_HISTORY_ENTRIES as usize;
+pub const HISTORY_PAGE_DEFAULT_BYTES: usize =
+    bridge_protocol::messages::DEFAULT_SESSION_HISTORY_BYTES as usize;
+pub const HISTORY_PAGE_MIN_BYTES: usize =
+    bridge_protocol::messages::MIN_SESSION_HISTORY_BYTES as usize;
+pub const HISTORY_PAGE_MAX_BYTES: usize =
+    bridge_protocol::messages::MAX_SESSION_HISTORY_BYTES as usize;
+
+/// One page of a chat's history: whole turns of one branch, oldest first.
+#[derive(Debug, Clone)]
+pub struct HistoryPage {
+    pub entries: Vec<SessionEntry>,
+    /// The oldest entry returned still has a parent: one more page exists.
+    pub has_more: bool,
+    pub trimmed_payloads: i64,
+}
+
+/// Whether a page may start at `entries[index]` without cutting a turn.
+///
+/// A turn opens with `turn.started` and the user's message right after it.
+/// Either is a clean seam: `turn.started` draws no row, so a page that starts
+/// at the message only leaves that marker to the older page.
+fn opens_turn(entries: &[SessionEntry], index: usize) -> bool {
+    match entries[index].kind.as_str() {
+        "turn.started" => true,
+        "user.message" => index == 0 || entries[index - 1].kind != "turn.started",
+        _ => false,
+    }
+}
+
+/// The newest whole turns of the active branch, or of the branch above
+/// `before_entry_id`, within `max_entries` rows and `max_bytes` of stored
+/// payload.
+///
+/// This is the first thing a chat paints from, so it reads entries and
+/// nothing else: no Git, no workspace rows, no worker state. Payloads arrive
+/// as stored. Only an entry that alone is larger than the byte budget has its
+/// strings shortened, down the same ladder the snapshot uses, so a page always
+/// carries at least the newest entry. When the ladder is not enough, the entry
+/// collapses to its scalar fields, so a page never passes `max_bytes`. Pasted
+/// images are the one exception: they are never cut (a cut image is gone on
+/// every reload), so an entry carrying them may pass the budget, never
+/// [`HISTORY_PAGE_MAX_BYTES`].
+///
+/// When the limits cut the walk inside a turn, the partial turn is left to the
+/// older page and this one starts at the next turn boundary: a page seam never
+/// splits a run of tool calls. A single turn larger than the limits is the one
+/// exception; then the page carries its newest part.
+pub fn session_history_page(
+    db: &Connection,
+    session_id: &str,
+    before_entry_id: Option<&str>,
+    max_entries: usize,
+    max_bytes: usize,
+) -> Result<HistoryPage, BridgeError> {
+    let max_entries = max_entries.clamp(1, HISTORY_PAGE_MAX_ENTRIES);
+    let max_bytes = max_bytes.clamp(HISTORY_PAGE_MIN_BYTES, HISTORY_PAGE_MAX_BYTES);
+    let walk = if before_entry_id.is_some() { BOUNDED_EARLIER_BRANCH_CTE } else { BOUNDED_ACTIVE_BRANCH_CTE };
+    let sql = format!(
+        "{walk}
+         SELECT entry.id,entry.session_id,entry.parent_entry_id,entry.sequence,entry.semantic_schema_version,entry.kind,entry.payload,entry.provider_event_id,entry.context_visibility,entry.token_estimate,entry.created_at
+         FROM active_branch branch
+         JOIN session_entries entry ON entry.id=branch.id
+         WHERE entry.session_id=?1
+         ORDER BY branch.sequence DESC LIMIT ?2"
+    );
+    let mut statement = db.prepare_cached(&sql)?;
+    let mut rows = match before_entry_id {
+        Some(entry_id) => statement.query(params![session_id, max_entries as i64, entry_id])?,
+        None => statement.query(params![session_id, max_entries as i64])?,
+    };
+    // Newest first, each with whether its payload had to be shortened.
+    let mut newest_first: Vec<(SessionEntry, bool)> = Vec::new();
+    let mut bytes = 0usize;
+    let mut cut = false;
+    while let Some(row) = rows.next()? {
+        let raw: String = row.get(6)?;
+        if !newest_first.is_empty() && bytes + raw.len() > max_bytes {
+            cut = true;
+            break;
+        }
+        let mut payload = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+        let mut size = raw.len();
+        let mut trimmed = false;
+        if size > max_bytes {
+            // Pasted images are never cut (a cut image is gone on every
+            // reload): an entry fits when the rest of it does, up to the
+            // ceiling. The ladder leaves image bytes alone, so count them once.
+            let images = image_bytes(&payload);
+            let fits = |size: usize| {
+                size <= max_bytes || (size.saturating_sub(images) <= max_bytes && size <= HISTORY_PAGE_MAX_BYTES)
+            };
+            if !fits(size) {
+                for &cap in &SNAPSHOT_STRING_CAPS {
+                    trimmed |= trim_snapshot_strings(&mut payload, cap);
+                    size = payload.to_string().len();
+                    if fits(size) {
+                        break;
+                    }
+                }
+            }
+            // The ladder only shortens long strings. A payload of many small
+            // values is still too big after it, and collapses.
+            if !fits(size) {
+                payload = collapse_history_payload(&payload, raw.len(), max_bytes);
+                size = payload.to_string().len();
+                trimmed = true;
+            }
+        }
+        bytes += size;
+        let entry = SessionEntry {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            parent_entry_id: row.get(2)?,
+            sequence: row.get(3)?,
+            semantic_schema_version: row.get(4)?,
+            kind: row.get(5)?,
+            payload,
+            provider_event_id: row.get(7)?,
+            context_visibility: row.get(8)?,
+            token_estimate: row.get(9)?,
+            created_at: row.get(10)?,
+        };
+        newest_first.push((entry, trimmed));
+    }
+    drop(rows);
+    cut |= newest_first.len() == max_entries;
+    newest_first.reverse();
+    let (mut entries, mut trimmed): (Vec<SessionEntry>, Vec<bool>) = newest_first.into_iter().unzip();
+    let reaches_root = entries.first().is_none_or(|oldest| oldest.parent_entry_id.is_none());
+    if cut && !reaches_root && !opens_turn(&entries, 0) {
+        if let Some(start) = (1..entries.len()).find(|&index| opens_turn(&entries, index)) {
+            entries.drain(..start);
+            trimmed.drain(..start);
+        }
+    }
+    let has_more = entries.first().is_some_and(|oldest| oldest.parent_entry_id.is_some());
+    let trimmed_payloads = trimmed.iter().filter(|&&was| was).count() as i64;
+    Ok(HistoryPage { entries, has_more, trimmed_payloads })
+}
+
+/// Bytes of pasted image data in `value`: the strings the trim ladder never
+/// cuts.
+fn image_bytes(value: &serde_json::Value) -> usize {
+    fn walk(value: &serde_json::Value, key: Option<&str>) -> usize {
+        match value {
+            serde_json::Value::String(text) if !is_trimmable(key, text) => text.len(),
+            serde_json::Value::Array(items) => items.iter().map(|item| walk(item, None)).sum(),
+            serde_json::Value::Object(fields) => fields.iter().map(|(name, field)| walk(field, Some(name))).sum(),
+            _ => 0,
+        }
+    }
+    walk(value, None)
+}
+
+/// What is left of a history entry the trim ladder could not bring under its
+/// page's budget: a payload of many small values (a long list of paths, a
+/// wide object) rather than a few long strings. Its scalar fields survive, two
+/// objects deep, while they fit in half the budget, so the transcript still
+/// knows what the entry was; arrays and the rest are left out, and
+/// `omittedBytes` says how much was stored.
+fn collapse_history_payload(payload: &serde_json::Value, stored_bytes: usize, max_bytes: usize) -> serde_json::Value {
+    type Fields = serde_json::Map<String, serde_json::Value>;
+    fn keep(fields: &Fields, depth: usize, room: &mut usize) -> Fields {
+        let mut kept = Fields::new();
+        for (name, field) in fields {
+            // Quotes, colon, comma and, for an object, its braces.
+            let overhead = name.len() + 6;
+            if overhead > *room {
+                continue;
+            }
+            match field {
+                serde_json::Value::Object(inner) if depth > 0 => {
+                    *room -= overhead;
+                    let inner = keep(inner, depth - 1, room);
+                    kept.insert(name.clone(), serde_json::Value::Object(inner));
+                }
+                serde_json::Value::Object(_) | serde_json::Value::Array(_) => {}
+                scalar => {
+                    let cost = overhead + scalar.to_string().len();
+                    if cost <= *room {
+                        *room -= cost;
+                        kept.insert(name.clone(), scalar.clone());
+                    }
+                }
+            }
+        }
+        kept
+    }
+    let mut room = max_bytes / 2;
+    let mut kept = match payload {
+        serde_json::Value::Object(fields) => keep(fields, 1, &mut room),
+        _ => Fields::new(),
+    };
+    kept.insert("omittedBytes".to_owned(), serde_json::Value::from(stored_bytes));
+    serde_json::Value::Object(kept)
+}
+
+/// Whether `entry_id` is an entry of `session_id`.
+pub fn session_entry_exists(db: &Connection, session_id: &str, entry_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1 AND id=?2)",
+        params![session_id, entry_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// A token that changes whenever a chat's entries or its head change, and on
+/// nothing else: Git, workers and usage leave it alone, so a client can tell
+/// "the history moved" apart from "the chat's surroundings moved". Errors for
+/// an unknown session, as the snapshot does.
+pub fn session_history_revision(db: &Connection, session_id: &str) -> Result<String, BridgeError> {
+    Ok(db.query_row(
+        "SELECT 'h1:'||COALESCE((SELECT MAX(sequence) FROM session_entries WHERE session_id=?1),0)
+            ||':'||COALESCE((SELECT active_entry_id FROM session_heads WHERE session_id=?1),'')
+            ||':'||COALESCE((SELECT updated_at FROM session_heads WHERE session_id=?1),'')
+         FROM sessions WHERE id=?1",
+        params![session_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The length of the active branch, given a bounded walk that returned
 /// `walked` of at most `limit` rows.
 ///
@@ -5683,6 +6008,98 @@ mod tests {
         assert_eq!(prune_telemetry(&telemetry, cutoff, 10).unwrap(), 3, "stops at the first span still kept");
         assert_eq!(remaining(&telemetry), ["new"]);
         assert_eq!(prune_telemetry(&telemetry, cutoff, 10).unwrap(), 0);
+    }
+
+    fn telemetry_spans_for_test(count: usize, at: &str) -> Vec<TelemetrySpan> {
+        (0..count)
+            .map(|index| TelemetrySpan {
+                span_id: format!("span-{at}-{index}"),
+                trace_id: "trace".into(),
+                name: "frame".into(),
+                attributes: "x".repeat(2_000),
+                started_at: at.into(),
+                ended_at: at.into(),
+            })
+            .collect()
+    }
+
+    fn pragma_i64(db: &Connection, name: &str) -> i64 {
+        db.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_new_telemetry_database_is_incremental_vacuum() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = open_telemetry(&dir.path().join("telemetry.db")).unwrap();
+        assert_eq!(pragma_i64(&telemetry, "auto_vacuum"), 2);
+        drop(telemetry);
+        let reopened = open_telemetry(&dir.path().join("telemetry.db")).unwrap();
+        assert_eq!(pragma_i64(&reopened, "auto_vacuum"), 2, "the mode is stored in the file");
+    }
+
+    #[test]
+    fn an_old_telemetry_database_is_converted_and_keeps_its_spans() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("telemetry.db");
+        {
+            // The file as Bridge used to make it: no auto_vacuum pragma.
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE telemetry_spans (span_id TEXT PRIMARY KEY,trace_id TEXT NOT NULL,parent_span_id TEXT,name TEXT NOT NULL,attributes TEXT NOT NULL,started_at TEXT NOT NULL,ended_at TEXT);",
+            )
+            .unwrap();
+            assert_eq!(pragma_i64(&old, "auto_vacuum"), 0);
+        }
+        let telemetry = open_telemetry(&path).unwrap();
+        assert_eq!(pragma_i64(&telemetry, "auto_vacuum"), 0, "opening alone never rebuilds the file");
+        append_telemetry_batch(&telemetry, &telemetry_spans_for_test(400, "2026-01-01T00:00:00+00:00")).unwrap();
+        append_telemetry_batch(&telemetry, &telemetry_spans_for_test(50, "2026-11-01T00:00:00+00:00")).unwrap();
+        prune_telemetry(&telemetry, "2026-06-01T00:00:00+00:00", 1_000).unwrap();
+        let (freed, remaining) = telemetry_incremental_vacuum(&telemetry, 100).unwrap();
+        assert_eq!(freed, 0, "a mode 0 file cannot hand pages back");
+        assert!(remaining > 0);
+
+        assert!(convert_telemetry_to_incremental_vacuum(&telemetry).unwrap());
+        assert_eq!(pragma_i64(&telemetry, "auto_vacuum"), 2);
+        assert_eq!(pragma_i64(&telemetry, "freelist_count"), 0, "the rebuild drops the free pages");
+        let kept: i64 = telemetry.query_row("SELECT COUNT(*) FROM telemetry_spans", [], |row| row.get(0)).unwrap();
+        assert_eq!(kept, 50, "every span survives the rebuild");
+        assert!(!convert_telemetry_to_incremental_vacuum(&telemetry).unwrap(), "the rebuild runs once");
+    }
+
+    #[test]
+    fn pruning_gives_the_space_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("telemetry.db");
+        let telemetry = open_telemetry(&path).unwrap();
+        append_telemetry_batch(&telemetry, &telemetry_spans_for_test(3_000, "2026-01-01T00:00:00+00:00")).unwrap();
+        append_telemetry_batch(&telemetry, &telemetry_spans_for_test(10, "2026-11-01T00:00:00+00:00")).unwrap();
+        checkpoint_truncate(&telemetry).unwrap();
+        let full_pages = pragma_i64(&telemetry, "page_count");
+        let full_bytes = std::fs::metadata(&path).unwrap().len();
+
+        assert_eq!(prune_telemetry(&telemetry, "2026-06-01T00:00:00+00:00", 5_000).unwrap(), 3_000);
+        let free = pragma_i64(&telemetry, "freelist_count");
+        assert!(free > 1_000, "the delete leaves the pages on the free list: {free}");
+        let mut steps = 0;
+        loop {
+            let (freed, remaining) = telemetry_incremental_vacuum(&telemetry, 100).unwrap();
+            assert!(freed <= 100, "one step frees at most its page budget");
+            steps += 1;
+            if remaining == 0 {
+                break;
+            }
+            assert!(freed > 0);
+        }
+        assert!(steps > 1, "the free list is handed back in steps");
+        checkpoint_truncate(&telemetry).unwrap();
+        let pages = pragma_i64(&telemetry, "page_count");
+        let bytes = std::fs::metadata(&path).unwrap().len();
+        assert!(pages * 10 < full_pages, "{pages} pages left of {full_pages}");
+        assert!(bytes * 10 < full_bytes, "{bytes} bytes left of {full_bytes}");
+        let kept: i64 = telemetry.query_row("SELECT COUNT(*) FROM telemetry_spans", [], |row| row.get(0)).unwrap();
+        assert_eq!(kept, 10);
     }
 
     #[test]
@@ -7334,6 +7751,34 @@ mod tests {
     }
 
     #[test]
+    fn the_migration_drops_integration_rows_and_keeps_parent_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "DELETE FROM schema_version WHERE version>=144;
+             INSERT INTO durable_outbox(id,destination,event_type,payload,idempotency_key,status,next_attempt_at,created_at) VALUES
+                 ('spawned-1','integration','worker.spawned','{}','worker-spawn:a','pending','now','now'),
+                 ('spawned-2','integration','worker.spawned','{}','worker-spawn:b','delivered','now','now'),
+                 ('result-1','parent','worker.result','{}','worker-result:a','pending','now','now'),
+                 ('other-1','integration','something.else','{}','other:a','pending','now','now');",
+        )
+        .unwrap();
+        drop(db);
+
+        let db = open(&path).unwrap();
+        let mut ids = db
+            .prepare("SELECT id FROM durable_outbox ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        ids.sort();
+        assert_eq!(ids, vec!["other-1".to_owned(), "result-1".to_owned()]);
+    }
+
+    #[test]
     fn migration_45_compacts_historical_bodies_and_keeps_old_writers_compatible() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bridge.db");
@@ -7603,6 +8048,50 @@ mod tests {
         assert_eq!(outcome.removed_files, 1);
         assert!(recoverable.exists(), "the structurally readable rollback survives");
         assert!(!truncated.exists(), "a header-only newer file cannot displace it");
+    }
+
+    #[test]
+    fn a_migration_backup_leaves_no_journal_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch("DELETE FROM schema_version WHERE version>=144;").unwrap();
+        drop(db);
+
+        drop(open(&path).unwrap());
+
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(backup_paths(dir.path()).len(), 1, "the upgrade took its backup: {names:?}");
+        assert!(
+            names.iter().all(|name| !name.ends_with("-journal") || name == "bridge.db-journal"),
+            "nothing of the backup's is left beside it: {names:?}"
+        );
+    }
+
+    #[test]
+    fn the_backup_prune_removes_stray_journals_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        drop(open(&path).unwrap());
+        let stray = dir.path().join("bridge.db.backup-20260101T000000000000000Z.pending-journal");
+        let malformed = dir.path().join("bridge.db.backup-not-a-timestamp.pending-journal");
+        let other_database = dir.path().join("other.db.backup-20260101T000000000000000Z.pending-journal");
+        let live_journal = dir.path().join("bridge.db-journal");
+        for file in [&stray, &malformed, &other_database, &live_journal] {
+            std::fs::write(file, [0_u8; 1024]).unwrap();
+        }
+
+        let outcome = prune_migration_backups(&path, None).unwrap();
+
+        assert_eq!(outcome.removed_files, 1);
+        assert!(!stray.exists(), "a journal a backup left behind is reclaimed");
+        assert!(malformed.exists(), "only exact Bridge backup names are reclaimed");
+        assert!(other_database.exists());
+        assert!(live_journal.exists(), "the live database's own journal is never touched");
     }
 
     #[test]
@@ -9253,6 +9742,223 @@ mod tests {
         assert!(!page.has_more);
     }
 
+    /// One turn of a coding chat as the store holds it: the turn marker, the
+    /// prompt, `calls` tool calls that each start and finish, and the reply.
+    fn turn(db: &Connection, parent: Option<&str>, index: usize, calls: usize) -> Vec<SessionEntry> {
+        let mut parent = parent.map(str::to_owned);
+        let mut kinds = vec![("turn.started", format!("turn {index}")), ("user.message", format!("ask {index}"))];
+        for call in 0..calls {
+            kinds.push(("command.started", format!("run {index}.{call}")));
+            kinds.push(("command.completed", format!("ran {index}.{call}")));
+        }
+        kinds.push(("assistant.message", format!("reply {index}")));
+        kinds
+            .into_iter()
+            .map(|(kind, text)| {
+                let entry = append_session_entry(db, "s", parent.as_deref(), kind, &json!({"text": text}), None, "eligible", Some(1)).unwrap();
+                parent = Some(entry.id.clone());
+                entry
+            })
+            .collect()
+    }
+
+    fn turns(db: &Connection, count: usize, calls: usize) -> Vec<SessionEntry> {
+        let mut all: Vec<SessionEntry> = Vec::new();
+        for index in 0..count {
+            let parent = all.last().map(|entry| entry.id.clone());
+            all.extend(turn(db, parent.as_deref(), index, calls));
+        }
+        all
+    }
+
+    #[test]
+    fn a_history_page_holds_whole_turns_and_pages_back_to_the_root_exactly_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        // Ten turns of nine entries each: 90 entries.
+        let all = turns(&db, 10, 3);
+
+        let newest = session_history_page(&db, "s", None, 20, HISTORY_PAGE_MAX_BYTES).unwrap();
+        // Twenty newest would reach two entries into turn 7. Those two leave
+        // with the rest of their turn, so the page opens on turn 8.
+        assert_eq!(newest.entries.len(), 18);
+        assert_eq!(newest.entries[0].kind, "turn.started");
+        assert_eq!(newest.entries[0].payload["text"], "turn 8");
+        assert_eq!(newest.entries.last().unwrap().id, all.last().unwrap().id);
+        assert!(newest.has_more);
+
+        let mut held: Vec<i64> = newest.entries.iter().map(|entry| entry.sequence).collect();
+        let mut oldest = newest.entries[0].id.clone();
+        let mut pages = 1;
+        loop {
+            let page = session_history_page(&db, "s", Some(&oldest), 20, HISTORY_PAGE_MAX_BYTES).unwrap();
+            assert!(!page.entries.is_empty(), "a page with more before it is never empty");
+            assert_eq!(page.entries.last().unwrap().id, all.iter().find(|entry| entry.id == oldest).unwrap().parent_entry_id.clone().unwrap());
+            assert!(
+                page.entries[0].kind == "turn.started",
+                "every page opens a turn, got {}",
+                page.entries[0].kind,
+            );
+            let mut sequences: Vec<i64> = page.entries.iter().map(|entry| entry.sequence).collect();
+            sequences.append(&mut held);
+            held = sequences;
+            oldest = page.entries[0].id.clone();
+            pages += 1;
+            if !page.has_more {
+                break;
+            }
+        }
+        assert_eq!(held, (1..=90).collect::<Vec<_>>(), "every entry once, in order, no gap");
+        assert_eq!(pages, 5);
+    }
+
+    #[test]
+    fn a_turn_larger_than_the_page_still_shows_its_newest_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let all = turns(&db, 1, 40);
+
+        let page = session_history_page(&db, "s", None, 10, HISTORY_PAGE_MAX_BYTES).unwrap();
+        assert_eq!(page.entries.len(), 10, "no turn boundary inside: keep the newest part");
+        assert_eq!(page.entries.last().unwrap().id, all.last().unwrap().id);
+        assert!(page.has_more);
+    }
+
+    #[test]
+    fn a_history_page_stops_at_its_byte_budget_and_trims_only_an_entry_larger_than_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let medium = "m".repeat(40 * 1024);
+        let mut parent: Option<String> = None;
+        for _ in 0..4 {
+            let entry = append_session_entry(&db, "s", parent.as_deref(), "assistant.message", &json!({"text": medium}), None, "eligible", Some(1)).unwrap();
+            parent = Some(entry.id);
+        }
+        let page = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MIN_BYTES).unwrap();
+        assert_eq!(page.entries.len(), 1, "a second 40 KiB entry would pass the 64 KiB budget");
+        assert_eq!(page.trimmed_payloads, 0);
+        assert_eq!(page.entries[0].payload["text"].as_str().unwrap().len(), medium.len(), "an entry that fits arrives as stored");
+
+        let huge = "h".repeat(300 * 1024);
+        append_session_entry(&db, "s", parent.as_deref(), "assistant.message", &json!({"text": huge}), None, "eligible", Some(1)).unwrap();
+        let page = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MIN_BYTES).unwrap();
+        // The newest entry always arrives, shortened to fit; whatever room
+        // that leaves may still hold an older entry whole.
+        let newest = page.entries.last().unwrap();
+        assert!(newest.payload["text"].as_str().unwrap().contains("more bytes not shown"));
+        assert_eq!(page.trimmed_payloads, 1);
+        let total: usize = page.entries.iter().map(|entry| entry.payload.to_string().len()).sum();
+        assert!(total <= HISTORY_PAGE_MIN_BYTES, "{total} bytes in a {HISTORY_PAGE_MIN_BYTES}-byte page");
+        assert!(page.entries.len() <= 2);
+
+        let roomy = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MAX_BYTES).unwrap();
+        assert_eq!(roomy.entries.len(), 5);
+        assert_eq!(roomy.trimmed_payloads, 0);
+    }
+
+    #[test]
+    fn a_history_page_holds_its_byte_budget_when_an_entry_is_many_small_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        // No string is long enough for the trim ladder to shorten: 20,000
+        // short paths, about 900 KiB.
+        let paths: Vec<String> = (0..20_000).map(|index| format!("src/generated/module_{index:05}/index.ts")).collect();
+        let stored = json!({"text": "Listed the files.", "data": {"name": "list_files", "paths": paths}});
+        append_session_entry(&db, "s", None, "assistant.message", &stored, None, "eligible", Some(1)).unwrap();
+
+        let page = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MIN_BYTES).unwrap();
+        assert_eq!(page.entries.len(), 1, "the newest entry always arrives");
+        assert_eq!(page.trimmed_payloads, 1);
+        let payload = &page.entries[0].payload;
+        let size = payload.to_string().len();
+        assert!(size <= HISTORY_PAGE_MIN_BYTES, "{size} bytes in a {HISTORY_PAGE_MIN_BYTES}-byte page");
+        assert_eq!(payload["text"], "Listed the files.", "small fields survive the collapse");
+        assert_eq!(payload["data"]["name"], "list_files");
+        assert!(payload["data"].get("paths").is_none());
+        assert!(payload["omittedBytes"].as_u64().unwrap() > HISTORY_PAGE_MIN_BYTES as u64);
+    }
+
+    #[test]
+    fn a_pasted_image_is_never_cut_to_fit_a_history_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let image = format!("data:image/png;base64,{}", "a".repeat(200 * 1024));
+        let words = "w".repeat(8 * 1024);
+        let stored = json!({
+            "text": words,
+            "data": {"attachments": [{"mediaType": "image/png", "dataUri": image.clone()}]},
+        });
+        let first = append_session_entry(&db, "s", None, "user.message", &stored, None, "eligible", Some(1)).unwrap();
+        let reply = append_session_entry(&db, "s", Some(&first.id), "assistant.message", &json!({"text": "older"}), None, "eligible", Some(1)).unwrap();
+        append_session_entry(&db, "s", Some(&reply.id), "user.message", &stored, None, "eligible", Some(1)).unwrap();
+
+        let page = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MIN_BYTES).unwrap();
+        let entry = page.entries.last().unwrap();
+        assert_eq!(entry.payload["data"]["attachments"][0]["dataUri"], json!(image), "a reload must keep the image");
+        assert_eq!(entry.payload["text"], json!(words), "the rest fits, so nothing is cut");
+        assert_eq!(page.trimmed_payloads, 0);
+        assert_eq!(page.entries.len(), 1, "an entry past the budget leaves no room for another");
+    }
+
+    #[test]
+    fn history_pages_follow_their_own_branch_never_a_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let trunk = chain(&db, None, 3, "trunk");
+        let active = chain(&db, Some(&trunk[2].id), 3, "active");
+        let sibling = chain(&db, Some(&trunk[1].id), 5, "sibling");
+        db.execute("UPDATE session_heads SET active_entry_id=?1 WHERE session_id='s'", params![active[2].id]).unwrap();
+
+        let newest = session_history_page(&db, "s", None, 100, HISTORY_PAGE_MAX_BYTES).unwrap();
+        assert_eq!(texts(&newest.entries), ["trunk 0", "trunk 1", "trunk 2", "active 0", "active 1", "active 2"]);
+        assert!(!newest.has_more);
+
+        // A cursor issued on the sibling before a rewind still pages the sibling.
+        let from_sibling = session_history_page(&db, "s", Some(&sibling[3].id), 100, HISTORY_PAGE_MAX_BYTES).unwrap();
+        assert_eq!(texts(&from_sibling.entries), ["trunk 0", "trunk 1", "sibling 0", "sibling 1", "sibling 2"]);
+        assert!(!from_sibling.has_more);
+    }
+
+    #[test]
+    fn a_history_page_clamps_its_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        chain(&db, None, 4, "entry");
+        let zero = session_history_page(&db, "s", None, 0, 0).unwrap();
+        assert_eq!(texts(&zero.entries), ["entry 3"], "zero asks for the smallest page, not none");
+        let huge = session_history_page(&db, "s", None, usize::MAX, usize::MAX).unwrap();
+        assert_eq!(huge.entries.len(), 4);
+        assert!(!huge.has_more);
+    }
+
+    #[test]
+    fn the_history_revision_moves_with_entries_and_the_head_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("bridge.db")).unwrap();
+        seed_workspace(&db);
+        let empty = session_history_revision(&db, "s").unwrap();
+        let entries = chain(&db, None, 3, "entry");
+        let grown = session_history_revision(&db, "s").unwrap();
+        assert_ne!(empty, grown);
+        event(&db, "worker", "worker.heartbeat", "w", "a busy workspace").unwrap();
+        db.execute("UPDATE sessions SET status='ready' WHERE id='s'", []).unwrap();
+        assert_eq!(session_history_revision(&db, "s").unwrap(), grown, "workspace and status changes leave history alone");
+        db.execute(
+            "UPDATE session_heads SET active_entry_id=?1, updated_at='later' WHERE session_id='s'",
+            params![entries[1].id],
+        )
+        .unwrap();
+        assert_ne!(session_history_revision(&db, "s").unwrap(), grown, "a rewind moves it");
+        assert!(session_history_revision(&db, "no-such-session").is_err());
+    }
+
     #[test]
     fn the_snapshot_window_trims_no_harder_than_the_budget_requires() {
         const STRING_BYTES: usize = 80 * 1024;
@@ -10239,6 +10945,58 @@ mod tests {
         assert_eq!(title, "Old task");
         assert!(date.is_none());
         assert!(crate::work::board(&db).unwrap().tasks.is_empty());
+    }
+
+    #[test]
+    fn migration_147_turns_on_claude_limits_in_a_saved_menu_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        // A menu saved with the old default (any tab click saved it), with
+        // choices of the person's own that must survive.
+        db.execute_batch(
+            r#"INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at)
+                VALUES('menu_bar','default','{"schemaVersion":1,"enabled":false,"codexEnabled":false,"claudeEnabled":false,"cursorEnabled":true,"selectedProvider":"cursor","displayMode":"used","quotaWindow":"weekly","showAccount":false,"showTokens":true,"showCost":true,"refreshSeconds":900}','now','now');
+               INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at)
+                VALUES('usage_overview','claude','{"usage":null,"error":null}','now','now');
+               DELETE FROM schema_version WHERE version>=147;"#,
+        )
+        .unwrap();
+        drop(db);
+
+        let db = open(&path).unwrap();
+        let settings = crate::menu_bar::load(&db).unwrap();
+        assert!(settings.claude_enabled);
+        assert!(!settings.enabled && !settings.codex_enabled && settings.cursor_enabled);
+        assert_eq!(settings.refresh_seconds, 900);
+        assert_eq!(settings.selected_provider, bridge_protocol::messages::MenuBarProvider::Cursor);
+        // Only the menu row changes.
+        let other: String = db
+            .query_row("SELECT payload FROM configuration_entries WHERE kind='usage_overview' AND id='claude'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(other, r#"{"usage":null,"error":null}"#);
+        // Once: turning Claude off afterwards stays off.
+        let mut off = settings.clone();
+        off.claude_enabled = false;
+        crate::menu_bar::save(&db, &off).unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        assert!(!crate::menu_bar::load(&db).unwrap().claude_enabled);
+    }
+
+    #[test]
+    fn migration_147_leaves_a_menu_that_was_never_saved_on_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch("DELETE FROM schema_version WHERE version>=147;").unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        let rows: i64 = db
+            .query_row("SELECT COUNT(*) FROM configuration_entries WHERE kind='menu_bar'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        assert!(crate::menu_bar::load(&db).unwrap().claude_enabled);
     }
 
     #[test]

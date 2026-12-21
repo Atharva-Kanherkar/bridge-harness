@@ -189,6 +189,25 @@ fn publish_native(presentation: &Presentation) {
     let _ = bytes;
 }
 
+/// Whether this pass reads providers. The in-app usage card shows the same
+/// cache and nothing else refreshes it, so hiding the menu bar icon
+/// (`settings.enabled`) must not stop collection; only turning every provider
+/// off, or the manual interval, does.
+fn refresh_due(
+    settings: &MenuBarSettings,
+    previous: &MenuBarSettings,
+    work: Work,
+    last_refresh: Option<Instant>,
+) -> bool {
+    let collecting = MenuBarProvider::ALL.into_iter().any(|p| settings.provider_enabled(p));
+    let interval = settings.refresh_seconds;
+    let due = interval > 0 && last_refresh.is_none_or(|t| t.elapsed().as_secs() >= interval);
+    let newly_enabled = MenuBarProvider::ALL
+        .into_iter()
+        .any(|p| settings.provider_enabled(p) && !previous.provider_enabled(p));
+    collecting && (matches!(work, Work::Refresh) || due || (newly_enabled && interval > 0))
+}
+
 /// Called after selecting the backend, on AppKit's main thread. The old meter
 /// remains an internal escape hatch until supported-OS parity is complete.
 pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, String> {
@@ -305,22 +324,8 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
                             let _ = handle.emit("bridge-menu-bar-settings-changed", ());
                         }
                     }
-                    let enabled = settings_error.is_none()
-                        && (presentation.settings.enabled || matches!(next, Work::Refresh))
-                        && MenuBarProvider::ALL
-                            .into_iter()
-                            .any(|p| presentation.settings.provider_enabled(p));
-                    let interval = presentation.settings.refresh_seconds;
-                    let due = interval > 0
-                        && last_refresh.is_none_or(|t| t.elapsed().as_secs() >= interval);
-                    let newly_enabled = MenuBarProvider::ALL.into_iter().any(|p| {
-                        presentation.settings.provider_enabled(p)
-                            && !previous_settings.provider_enabled(p)
-                    });
-                    let should_refresh = enabled
-                        && (matches!(next, Work::Refresh)
-                            || due
-                            || (newly_enabled && interval > 0));
+                    let should_refresh = settings_error.is_none()
+                        && refresh_due(&presentation.settings, &previous_settings, next, last_refresh);
                     if should_refresh {
                         // Paint the retained snapshot before credential/network work.
                         // A slow provider must not leave the first menu empty.
@@ -414,6 +419,29 @@ pub fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiding_the_menu_bar_icon_keeps_the_usage_card_collecting() {
+        let mut settings = MenuBarSettings { enabled: false, ..MenuBarSettings::default() };
+        let previous = settings.clone();
+        // The first pass after launch reads at once, icon or not.
+        assert!(refresh_due(&settings, &previous, Work::SettingsChanged, None));
+        assert!(refresh_due(&settings, &previous, Work::Snapshot, Some(Instant::now() - Duration::from_secs(301))));
+        assert!(!refresh_due(&settings, &previous, Work::Snapshot, Some(Instant::now())));
+        // Manual interval: only Refresh reads.
+        settings.refresh_seconds = 0;
+        assert!(!refresh_due(&settings, &previous, Work::Snapshot, None));
+        assert!(refresh_due(&settings, &previous, Work::Refresh, Some(Instant::now())));
+        // Every provider off: nothing to read, even on Refresh.
+        settings.refresh_seconds = 300;
+        settings.codex_enabled = false;
+        settings.claude_enabled = false;
+        assert!(!refresh_due(&settings, &previous, Work::Refresh, None));
+        // Turning one on reads it at once.
+        let off = settings.clone();
+        settings.cursor_enabled = true;
+        assert!(refresh_due(&settings, &off, Work::SettingsChanged, Some(Instant::now())));
+    }
 
     /// The Swift tests decode this same fixture, so both sides agree on the
     /// unread counts' wire names.

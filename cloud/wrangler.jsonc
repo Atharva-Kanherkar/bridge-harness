@@ -53,6 +53,14 @@
     // Notes sync and published artifacts (src/page-room.ts, docs/artifacts.md D2).
     { "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-dev" }
   ],
+  // Edge rate limits (src/rate-limit.ts). Local and test limits are high so
+  // bulk suites run; staging and production carry the real numbers.
+  "ratelimits": [
+    { "name": "RL_PRESIGN", "namespace_id": "9201", "simple": { "limit": 100000, "period": 60 } },
+    { "name": "RL_PUBLISH", "namespace_id": "9202", "simple": { "limit": 100000, "period": 60 } },
+    { "name": "RL_INVITE", "namespace_id": "9203", "simple": { "limit": 100000, "period": 60 } },
+    { "name": "RL_TOKEN_MINT", "namespace_id": "9204", "simple": { "limit": 100000, "period": 60 } }
+  ],
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["OwnerStore"] },
     { "tag": "v2", "new_sqlite_classes": ["CompanionHub"] },
@@ -82,8 +90,11 @@
         "API_ORIGIN": "https://bridge-cloud-staging.agentclash.dev",
         "ADMIN_ORIGIN": "https://bridge-admin-staging.agentclash.dev",
         "PAGES_ORIGIN": "https://bridge-pages-staging.agentclash.dev",
-        "PAGES_BUCKET_NAME": "bridge-pages-staging"
+        "PAGES_BUCKET_NAME": "bridge-pages-staging",
+        "ARTIFACTS_ENV": "staging"
       },
+      // Artifact usage events (A12, src/artifact-events.ts); the dataset is made on first write.
+      "analytics_engine_datasets": [{ "binding": "ARTIFACTS_AE", "dataset": "bridge_artifacts_staging" }],
       // bridge-pages' revocation queue (A4). Deploy bridge-pages first.
       "services": [{ "binding": "PAGES_PURGE", "service": "bridge-pages-staging" }],
       "d1_databases": [
@@ -103,6 +114,12 @@
           { "name": "OWNER_CATALOG", "class_name": "OwnerCatalog" }
         ]
       },
+      "ratelimits": [
+        { "name": "RL_PRESIGN", "namespace_id": "1201", "simple": { "limit": 60, "period": 60 } },
+        { "name": "RL_PUBLISH", "namespace_id": "1202", "simple": { "limit": 10, "period": 60 } },
+        { "name": "RL_INVITE", "namespace_id": "1203", "simple": { "limit": 20, "period": 60 } },
+        { "name": "RL_TOKEN_MINT", "namespace_id": "1204", "simple": { "limit": 30, "period": 60 } }
+      ],
       "r2_buckets": [
         { "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-staging" },
         { "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-staging" }
@@ -128,8 +145,11 @@
         "API_ORIGIN": "https://bridge-cloud.agentclash.dev",
         "ADMIN_ORIGIN": "https://bridge-admin.agentclash.dev",
         "PAGES_ORIGIN": "https://bridge-pages.agentclash.dev",
-        "PAGES_BUCKET_NAME": "bridge-pages-production"
+        "PAGES_BUCKET_NAME": "bridge-pages-production",
+        "ARTIFACTS_ENV": "production"
       },
+      // Artifact usage events (A12, src/artifact-events.ts); the dataset is made on first write.
+      "analytics_engine_datasets": [{ "binding": "ARTIFACTS_AE", "dataset": "bridge_artifacts_production" }],
       // bridge-pages' revocation queue (A4). Deploy bridge-pages first.
       "services": [{ "binding": "PAGES_PURGE", "service": "bridge-pages-production" }],
       "d1_databases": [
@@ -149,6 +169,12 @@
           { "name": "OWNER_CATALOG", "class_name": "OwnerCatalog" }
         ]
       },
+      "ratelimits": [
+        { "name": "RL_PRESIGN", "namespace_id": "2201", "simple": { "limit": 60, "period": 60 } },
+        { "name": "RL_PUBLISH", "namespace_id": "2202", "simple": { "limit": 10, "period": 60 } },
+        { "name": "RL_INVITE", "namespace_id": "2203", "simple": { "limit": 20, "period": 60 } },
+        { "name": "RL_TOKEN_MINT", "namespace_id": "2204", "simple": { "limit": 30, "period": 60 } }
+      ],
       "r2_buckets": [
         { "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-production" },
         { "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-production" }

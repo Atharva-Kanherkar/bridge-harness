@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 import { bridgeApi } from "../api";
 import { agentUnavailableKind } from "../agentAvailability";
 import { agentAvailabilitySentence, friendlyError } from "../errors";
-import type { ProviderUsageOverviews, UsageOverviewSnapshot, UsageQuotaWindow } from "../protocol/generated/protocol";
+import type { MenuBarSettings, ProviderUsageOverviews, UsageOverviewSnapshot, UsageQuotaWindow } from "../protocol/generated/protocol";
 import type { AdapterDescriptor } from "../types";
 import { formatReset, type UsageProvider } from "../usage";
 import { HarnessMark, harnessChartDot } from "./harnessMarks";
@@ -201,6 +201,40 @@ function unavailableText(provider: UsageProvider, adapter?: AdapterDescriptor): 
     : `${label} is unavailable. Check it in Settings → Coding agents.`;
 }
 
+/** Each provider's limits switch in the menu bar settings. Bridge reads only
+ *  the providers whose switch is on, for this card and the menu bar alike. */
+const LIMITS_SWITCH = {
+  codex: "codexEnabled",
+  claude: "claudeEnabled",
+  cursor: "cursorEnabled",
+  opencode: "opencodeEnabled",
+  antigravity: "antigravityEnabled",
+} as const satisfies Record<UsageProvider, keyof MenuBarSettings>;
+
+/** What turning a provider's limits on starts, said before the person does. */
+export const LIMITS_SOURCE: Record<UsageProvider, string> = {
+  codex: "Turn them on to read them through Codex.",
+  claude: "Turn them on to read them through Claude Code.",
+  cursor: "Turn them on to read them with your Cursor desktop sign-in.",
+  opencode: "Turn them on to read them with your OpenCode Go key.",
+  antigravity: "Turn them on to run the official agy usage, at most every 15 minutes.",
+};
+
+/** Whether `provider`'s limits are switched off. Unknown settings never
+ *  claim off, so a failed settings read leaves the card as it was. */
+export function limitsOff(settings: MenuBarSettings | null | undefined, provider: UsageProvider): boolean {
+  return settings != null && !settings[LIMITS_SWITCH[provider]];
+}
+
+/** A provider whose limits are off says so, with the switch in the card:
+ *  an empty row that only said "No quota reported yet" hid why. */
+function LimitsOff({ provider, busy, onTurnOn }: { provider: UsageProvider; busy: boolean; onTurnOn?: (provider: UsageProvider) => void }) {
+  return <div className="mt-1 flex items-start gap-2">
+    <p className="min-w-0 flex-1 text-caption leading-relaxed text-muted-foreground">Limits are off. {LIMITS_SOURCE[provider]}</p>
+    {onTurnOn && <Button variant="outline" size="2xs" onClick={() => onTurnOn(provider)} disabled={busy} loading={busy}>Turn on</Button>}
+  </div>;
+}
+
 /** A provider's read failure, with Refresh beside it so the fix the message
  *  asks for never means leaving the card. */
 function ProviderError({ message, refreshing, onRefresh }: { message: string; refreshing: boolean; onRefresh?: () => void }) {
@@ -212,7 +246,7 @@ function ProviderError({ message, refreshing, onRefresh }: { message: string; re
   </div>;
 }
 
-function ProviderSection({ snapshot, adapter, nowSeconds, refreshing, onSignIn, onRefresh }: { snapshot: UsageOverviewSnapshot; adapter?: AdapterDescriptor; nowSeconds: number; refreshing: boolean; onSignIn?: (provider: UsageProvider) => void; onRefresh?: () => void }) {
+function ProviderSection({ snapshot, adapter, nowSeconds, refreshing, onSignIn, onRefresh, off = false, turningOn = false, onTurnOn }: { snapshot: UsageOverviewSnapshot; adapter?: AdapterDescriptor; nowSeconds: number; refreshing: boolean; onSignIn?: (provider: UsageProvider) => void; onRefresh?: () => void; off?: boolean; turningOn?: boolean; onTurnOn?: (provider: UsageProvider) => void }) {
   const provider = snapshot.provider as UsageProvider;
   const fresh = snapshotFresh(snapshot, nowSeconds);
   // The adapter speaks for the user's own login only; an extra account's
@@ -220,6 +254,9 @@ function ProviderSection({ snapshot, adapter, nowSeconds, refreshing, onSignIn, 
   const isAccount = !!snapshot.accountId;
   const state = isAccount ? "normal" : adapterState(adapter);
   const error = (state === "unavailable" && adapter && cannotStart(adapter) ? agentAvailabilitySentence(adapter.unavailableReason ?? "") : undefined) ?? snapshot.error;
+  // The switch covers the own login only; an agent that cannot run needs
+  // repair first, so its unavailable text stays.
+  const switchedOff = off && !isAccount && state !== "unavailable";
   const meta = [snapshot.account, snapshot.plan].filter((value): value is string => !!value).join(" · ");
   const title = snapshotTitle(snapshot);
   return <section aria-label={`${title} usage`} data-account={snapshot.accountId ?? undefined} className="border-b border-border py-2.5 last:border-0">
@@ -232,8 +269,9 @@ function ProviderSection({ snapshot, adapter, nowSeconds, refreshing, onSignIn, 
           : meta}
       </span>
     </div>
-    {snapshot.windows.map(window => <WindowRow key={window.id} provider={provider} window={window} fresh={fresh} nowSeconds={nowSeconds} />)}
-    {error ? <ProviderError message={friendlyError(error, "Couldn't read this account's usage.")} refreshing={refreshing} onRefresh={onRefresh} />
+    {!switchedOff && snapshot.windows.map(window => <WindowRow key={window.id} provider={provider} window={window} fresh={fresh} nowSeconds={nowSeconds} />)}
+    {switchedOff ? <LimitsOff provider={provider} busy={turningOn} onTurnOn={onTurnOn} />
+      : error ? <ProviderError message={friendlyError(error, "Couldn't read this account's usage.")} refreshing={refreshing} onRefresh={onRefresh} />
       : !snapshot.windows.length && <p className="mt-1 text-caption leading-relaxed text-muted-foreground">{state === "unavailable" ? unavailableText(provider, adapter) : "No quota reported yet."}</p>}
     {!isAccount && <UsageResetRow snapshot={snapshot} onUpdated={onRefresh} compact />}
   </section>;
@@ -257,9 +295,14 @@ export interface UsageDotProps {
   /** Sits in the sidebar's bottom rail: the card portals onto the document
    *  and opens upward from the trigger, clear of the sidebar's clipping. */
   rail?: boolean;
+  /** The menu bar settings, for each provider's limits switch. */
+  limitSettings?: MenuBarSettings | null;
+  /** The provider whose limits are being turned on. */
+  turningOn?: UsageProvider | null;
+  onTurnOn?: (provider: UsageProvider) => void;
 }
 
-export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing = false, onRefresh, onOpenUsage, onSignIn, compact = false, error = null, nowMs, rail = false }: UsageDotProps) {
+export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing = false, onRefresh, onOpenUsage, onSignIn, compact = false, error = null, nowMs, rail = false, limitSettings, turningOn = null, onTurnOn }: UsageDotProps) {
   const [open, setOpen] = useState(false);
   const clock = useMeterClock();
   // The timer ages idle readings. A newly pushed snapshot can arrive between
@@ -368,7 +411,8 @@ export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing
         <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-1">
           {error && <p role="alert" className="my-2 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2 text-caption leading-relaxed text-destructive">{error}</p>}
           {overviews == null && !error && <SkeletonRows label="Loading usage" rows={2} framed={false} density="flush" />}
-          {snapshots.map(snapshot => <ProviderSection key={snapshotKey(snapshot)} snapshot={snapshot} adapter={adapterFor(snapshot.provider)} nowSeconds={now} refreshing={refreshing} onSignIn={onSignIn} onRefresh={onRefresh} />)}
+          {snapshots.map(snapshot => <ProviderSection key={snapshotKey(snapshot)} snapshot={snapshot} adapter={adapterFor(snapshot.provider)} nowSeconds={now} refreshing={refreshing} onSignIn={onSignIn} onRefresh={onRefresh}
+            off={limitsOff(limitSettings, snapshot.provider as UsageProvider)} turningOn={turningOn === snapshot.provider} onTurnOn={onTurnOn} />)}
           {overviews != null && snapshots.length === 0 && <p className="py-5 text-center text-caption text-muted-foreground">No providers report usage yet.</p>}
         </div>
       </div>
@@ -427,9 +471,40 @@ export function useProviderUsageOverviews(): { overviews: ProviderUsageOverviews
   return { overviews, refreshing, refresh, error };
 }
 
+/** The menu bar's per-provider limits switches, kept current, and a way to
+ *  turn one on from the card. `onTurnedOn` runs after the switch is saved. */
+export function useLimitSwitches(onTurnedOn: () => void): { settings: MenuBarSettings | null; turningOn: UsageProvider | null; turnOn: (provider: UsageProvider) => void; error: string | null } {
+  const [settings, setSettings] = useState<MenuBarSettings | null>(null);
+  const [turningOn, setTurningOn] = useState<UsageProvider | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    let off: (() => void) | undefined;
+    // A failed read leaves settings unknown, and unknown never claims off.
+    const load = () => void bridgeApi.getMenuBarSettings().then(value => { if (active.current) setSettings(value); }).catch(() => undefined);
+    load();
+    void bridgeApi.onMenuBarSettingsChanged(load).then(fn => { if (active.current) off = fn; else fn(); }).catch(() => undefined);
+    return () => { active.current = false; off?.(); };
+  }, []);
+  const turnOn = useCallback((provider: UsageProvider) => {
+    setTurningOn(provider);
+    setError(null);
+    // Saved over the latest settings, never over a copy this card read earlier.
+    bridgeApi.getMenuBarSettings()
+      .then(current => bridgeApi.saveMenuBarSettings({ ...current, [LIMITS_SWITCH[provider]]: true }))
+      .then(saved => { if (!active.current) return; setSettings(saved); onTurnedOn(); })
+      .catch(value => { if (active.current) setError(friendlyError(value, `Couldn't turn on ${harnessLabel(provider)} limits.`)); })
+      .finally(() => { if (active.current) setTurningOn(null); });
+  }, [onTurnedOn]);
+  return { settings, turningOn, turnOn, error };
+}
+
 /** The dot as the composer mounts it: live data, refresh wired, worker and
  *  chat composers alike. */
 export function ChatUsageDot({ adapters, onOpenUsage, onSignIn, compact = true, rail = false }: { adapters?: AdapterDescriptor[]; onOpenUsage?: () => void; onSignIn?: (provider: UsageProvider) => void; compact?: boolean; rail?: boolean }) {
   const { overviews, refreshing, refresh, error } = useProviderUsageOverviews();
-  return <UsageDot overviews={overviews} adapters={adapters} refreshing={refreshing} onRefresh={refresh} onOpenUsage={onOpenUsage} onSignIn={onSignIn} compact={compact && !rail} rail={rail} error={error} />;
+  const switches = useLimitSwitches(refresh);
+  return <UsageDot overviews={overviews} adapters={adapters} refreshing={refreshing} onRefresh={refresh} onOpenUsage={onOpenUsage} onSignIn={onSignIn} compact={compact && !rail} rail={rail} error={error ?? switches.error}
+    limitSettings={switches.settings} turningOn={switches.turningOn} onTurnOn={switches.turnOn} />;
 }

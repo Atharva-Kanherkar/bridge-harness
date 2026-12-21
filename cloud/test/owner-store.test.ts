@@ -96,3 +96,70 @@ describe("OwnerStore", () => {
     expect(await stub.pull(0, 500)).toEqual({ gone: true });
   });
 });
+
+describe("OwnerStore for shared skills", () => {
+  it("leaves excluded collections out of a pull and moves the cursor past them", async () => {
+    const stub = store("own_pull_exclude");
+    await stub.push(WRITER, [
+      change({ id: "a" }),
+      change({ collection: "skill", id: "s1", payload: { slug: "one" } }),
+      change({ collection: "skill", id: "s2", payload: { slug: "two" } }),
+      change({ id: "b" }),
+      change({ collection: "skill", id: "s3", payload: { slug: "three" } }),
+    ]);
+    const all = await stub.pull(0, 500, ["skill"]);
+    if ("gone" in all) throw new Error("wiped");
+    expect(all.records.map((r) => r.id)).toEqual(["a", "b"]);
+    const one = await stub.pull(0, 1, ["skill"]);
+    if ("gone" in one) throw new Error("wiped");
+    expect([one.records.map((r) => r.id), one.has_more]).toEqual([["a"], true]);
+    const two = await stub.pull(one.next_after, 1, ["skill"]);
+    if ("gone" in two) throw new Error("wiped");
+    expect([two.records.map((r) => r.id), two.has_more]).toEqual([["b"], false]);
+    const everything = await stub.pull(0, 500);
+    if ("gone" in everything) throw new Error("wiped");
+    expect(everything.records).toHaveLength(5);
+  });
+
+  it("summarizes live records without their payloads, newest first", async () => {
+    const stub = store("own_summaries");
+    await stub.push(WRITER, [
+      change({ collection: "skill", id: "s1", payload: { name: "One", harnesses: ["claude"], files: [{ path: "SKILL.md", text: "x" }, { path: "é.md", text: "naïve" }] } }),
+      change({ collection: "skill", id: "s2", payload: { name: "Two", files: "not a list" } }),
+      change({ collection: "skill", id: "s3", payload: { name: "Three" } }),
+      change({ id: "other" }),
+    ]);
+    await stub.push(WRITER, [change({ collection: "skill", id: "s3", base_rev: 1, deleted: true, payload: null })]);
+    const rows = await stub.summaries("skill", ["name", "harnesses"], ["files"], ["files"]);
+    if (!Array.isArray(rows)) throw new Error("wiped");
+    expect(rows.map((row) => [row.id, row.fields.name, row.fields.harnesses, row.lengths.files, row.text_bytes.files])).toEqual([
+      ["s2", "Two", null, 0, 0],
+      // "x" is one byte and "naïve" six: the text's UTF-8 bytes, not the paths or the JSON around them.
+      ["s1", "One", '["claude"]', 2, 7],
+    ]);
+    expect(rows[1]?.bytes).toBe(new TextEncoder().encode(JSON.stringify({ name: "One", harnesses: ["claude"], files: [{ path: "SKILL.md", text: "x" }, { path: "é.md", text: "naïve" }] })).byteLength);
+    await runInDurableObject(stub, (instance: OwnerStore) => {
+      expect(() => instance.summaries("skill", ["name') FROM records --"])).toThrow(/not a payload field/);
+      expect(() => instance.summaries("skill", [], [], ["files') FROM records --"])).toThrow(/not a payload field/);
+    });
+  });
+
+  it("checks a unique field and a live cap in the write's own transaction", async () => {
+    const stub = store("own_guard");
+    const guarded = { ...WRITER, guard: { unique: "slug", maxLive: 2 } };
+    const first = await stub.push(guarded, [change({ collection: "skill", id: "s1", payload: { slug: "a" } })]);
+    expect(applied(first)).toHaveLength(1);
+    const clash = await stub.push(guarded, [change({ collection: "skill", id: "s2", payload: { slug: "a" } })]);
+    expect((clash as ChangeResult[])[0]).toMatchObject({ status: "refused", reason: "duplicate" });
+    // A record keeps its own slug on update.
+    expect(applied(await stub.push(guarded, [change({ collection: "skill", id: "s1", base_rev: 1, payload: { slug: "a", v: 2 } })]))).toHaveLength(1);
+    expect(applied(await stub.push(guarded, [change({ collection: "skill", id: "s2", payload: { slug: "b" } })]))).toHaveLength(1);
+    const full = await stub.push(guarded, [change({ collection: "skill", id: "s3", payload: { slug: "c" } })]);
+    expect((full as ChangeResult[])[0]).toMatchObject({ status: "refused", reason: "limit_reached" });
+    // An update of a live record never counts as one more.
+    expect(applied(await stub.push(guarded, [change({ collection: "skill", id: "s2", base_rev: 1, payload: { slug: "b", v: 2 } })]))).toHaveLength(1);
+    // A removed record frees its slug and its place.
+    await stub.push(WRITER, [change({ collection: "skill", id: "s1", base_rev: 2, deleted: true, payload: null })]);
+    expect(applied(await stub.push(guarded, [change({ collection: "skill", id: "s4", payload: { slug: "a" } })]))).toHaveLength(1);
+  });
+});

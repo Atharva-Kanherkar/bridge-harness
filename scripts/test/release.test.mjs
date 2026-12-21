@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, cpSync, chmodSync, readdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, cpSync, chmodSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,7 +117,8 @@ test("sidecar staging invalidates changed locks and keeps the last complete tree
   cpSync(join(root, "scripts/prepare-claude-sidecar.sh"), script);
   const src = join(dir, "sidecar/claude-agent");
   mkdirSync(src, { recursive: true });
-  for (const name of readdirSync(join(root, "sidecar/claude-agent")).filter((name) => name.endsWith(".mjs"))) cpSync(join(root, "sidecar/claude-agent", name), join(src, name));
+  for (const name of readdirSync(join(root, "sidecar/claude-agent")).filter((name) => name.endsWith(".mjs") || name.endsWith(".sh"))) cpSync(join(root, "sidecar/claude-agent", name), join(src, name));
+  cpSync(join(root, "sidecar/claude-agent/opencode-plugin"), join(src, "opencode-plugin"), { recursive: true });
   const originalIndex = readFileSync(join(src, "index.mjs"), "utf8");
   const fakeSdk = join(dir, "fake-sdk.mjs");
   writeFileSync(fakeSdk, "export function query() { return { supportedModels: async () => [], close() {} }; }\n");
@@ -144,6 +145,8 @@ if (args[0] === "ci") {
     const loaded = spawnSync(process.execPath, [join(dest, "index.mjs"), JSON.stringify({ catalog: true })], { env: { ...env, BRIDGE_CLAUDE_SDK_ENTRY: fakeSdk }, encoding: "utf8" });
     assert.equal(loaded.status, 0, loaded.stderr);
     assert.deepEqual(JSON.parse(loaded.stdout), { type: "model_catalog", models: [] });
+    // The commit check's files: Codex's shell gate and OpenCode's plugin package.
+    for (const name of ["commit-check.sh", "opencode-plugin/index.mjs", "opencode-plugin/package.json"]) assert.ok(existsSync(join(dest, name)), `${name} is staged`);
   };
   loadStagedSidecar();
   // An existing staging tree from before this dependency was introduced must

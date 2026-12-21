@@ -443,9 +443,19 @@ comments (A8), storage (A9) and live WebSockets (A13) go through same-origin
   for live references before a batched delete.
 - Admin takedown sets `takedown_at` and blocks the owner from republishing
   until an org admin clears it.
-- Offboarding a managed person transfers their shared personal artifacts to
-  the team or organization in O(1) rows, copying only referenced assets to the
-  new owner prefix. A guest's personal owner is never touched.
+- Offboarding (`cloud/src/offboard-artifacts.ts`, run by the WorkOS webhook
+  before any wipe, again on a repeated delivery) moves a managed person's
+  pages shared with exactly one team to that team, and those shared with the
+  organization or several teams to the organization's owner. It copies only
+  the images the page uses (published ones and `assets/<hash>.` names in its
+  text) to the new owner prefix, moves usage without a quota check, and
+  writes `artifact.transfer`. Their pages shared with neither go to the bin.
+  Everyone who leaves (WorkOS, console removal, or leave) loses their person
+  grants and open invites (sent by them or waiting for their verified email)
+  on the organization's pages. A guest's own pages stay theirs; only shares
+  with the organization or its teams go. Every change is bounded by the
+  event's time and settled from its audit rows, so a replay finishes a failed
+  run and never removes anything made after a re-add.
 
 ## IDs and times
 
@@ -749,11 +759,179 @@ them; Notes shows the rail beside a synced page and nothing on others.
 | `PAGE_TOKEN_KEY` (+ `_PREV`, by `kid`) | `bridge-cloud` | Signs A6 scoped `page_tok` tokens |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | `bridge-pages` (A12) | Bot gate on abuse reports |
 | `ABUSE_REVIEWER_SECRET` | `bridge-cloud` (A12) | Operator triage for personal-account reports |
+| `ARTIFACTS_AE` (`bridge_artifacts_<env>`), `ARTIFACTS_ENV` | `bridge-cloud`, `bridge-pages` (A12) | Usage events for the cost report; unset, nothing is written |
 | WorkOS redirect URIs | AuthKit dashboard | `https://bridge-pages-staging.agentclash.dev/auth/callback`, `https://bridge-pages.agentclash.dev/auth/callback` |
 | `/p/*` query strip | `bridge-pages` zone, or the Worker fallback in R2 | Keeps `?utm_source` and `?fbclid` from splitting the cache |
 | `bridge-sandbox-<env>` + apex domain | Separate Worker (A9) | Serves the interactive block relay. Staging deploys to workers.dev; production is not deployed until it has an apex domain |
 | `HOST_ORIGINS` | `bridge-sandbox` (A9, a var in `sandbox/wrangler.jsonc`) | The viewer origins that may frame the relay and send it a block; anything else is ignored |
 | `SANDBOX_ORIGIN` | `bridge-pages` (A9, set by the deploy job from the sandbox's URL) | The relay origin the viewer frames, added to its `frame-src`. Unset or not `https`, HTML blocks render as a notice |
+
+## Limits, abuse and cost (A12)
+
+This is the launch gate for public links (#1468). Turn public links on for
+outside people only after every check below passes on staging and the cost
+report is pasted on the issue.
+
+### Quotas
+
+Every quota is one conditional SQL statement in D1 (`cloud/src/quotas.ts`).
+Never read the count first and write after it, because parallel requests
+would both pass the read. A refusal is `402 quota_exceeded`, or `429` for
+pending uploads, with `{ resource, limit, used, message }`.
+
+| Owner | Shared pages | Stored bytes (bundles + images) | Pending image uploads |
+| --- | ---: | ---: | ---: |
+| Person | 200 | 512 MiB | 50 |
+| Organization | 2,000 | 5 GiB | 50 |
+
+A row in `owner_quotas` overrides one column for one owner. A null column
+keeps the default.
+
+### Rate limits
+
+| Binding | Worker | Key | Limit |
+| --- | --- | --- | --- |
+| `RL_PRESIGN` | bridge-cloud | owner | 60 a minute |
+| `RL_PUBLISH` | bridge-cloud | artifact | 10 a minute |
+| `RL_INVITE` | bridge-cloud | person | 20 a minute |
+| `RL_TOKEN_MINT` | bridge-cloud, and bridge-pages' full private check | person | 30 a minute |
+| `RL_AUTH` | bridge-pages | IP (IPv6 by /64) | 30 a minute |
+| `RL_PUBLIC_MISS` | bridge-pages | IP, cache misses only | 120 a minute |
+| `RL_REPORT` | bridge-pages | IP and artifact | 5 a minute |
+
+These are Workers Rate Limiting bindings. They are approximate, counted per
+Cloudflare machine, and they lag. Measured on staging in December 2026:
+
+- A limit of 10 refused at call 12, and a limit of 30 at call 32.
+- At 120 a minute, a flood of 1,000 requests in 3.8 s was first refused
+  somewhere between request 377 and 777.
+- Steady traffic at 300 a minute never tripped it.
+
+`RL_TOKEN_MINT` also meters the full private check, which runs only when the
+reader has no valid ticket. A staging load run showed why. One signed-in
+client that dropped its ticket sent 100 private requests a second, each
+running the full D1 check of about 4 queries. Staging D1 answered `D1 DB is
+overloaded`, and 15% of requests failed. That database also serves sync and
+telemetry.
+
+So treat the limits as speed bumps. For a hard ceiling on a hostile IP, add a
+WAF rate-limiting rule on the zone. The database quotas above are exact and
+stay the real brake on storage.
+
+### Abuse reports
+
+The Report link on a public page opens `/p/<token>/report`, which carries a
+Turnstile check. Setup per environment:
+
+1. In Cloudflare Turnstile, create a widget for the pages host (Managed
+   mode).
+2. Set `TURNSTILE_SITE_KEY` as a var and `TURNSTILE_SECRET_KEY` as a secret
+   on bridge-pages. Optionally set `REPORT_IP_SALT`. Without it, the reporter
+   hash is keyed with `VIEWER_TICKET_KEY`.
+3. Set `ABUSE_REVIEWER_SECRET` (at least 32 characters) on bridge-cloud, and
+   triage with `scripts/cloud-abuse-triage.mjs`.
+
+Org reports go to that organization's console (A11).
+
+Staging may use Cloudflare's test keys:
+
+- site key `1x00000000000000000000AA`;
+- secret `1x0000000000000000000000000000000AA`, which always passes;
+- secret `2x0000000000000000000000000000000AA`, which always fails.
+
+### Spending alerts and the Durable Object caveat
+
+- In the Cloudflare dashboard, under Billing, Notifications, set usage
+  notifications at **50%** and **80%** of the monthly budget for Workers,
+  Durable Objects, D1 and R2 on the production account.
+- A Durable Objects spending limit is account-wide. When it trips, Cloudflare
+  pauses new requests to **every** Durable Object class in the account, not
+  just artifacts: `OwnerStore`, `CompanionHub`, `OrgTelemetry`, `PageRoom`,
+  `OwnerCatalog` and `PurgeQueue`. Sync, the companion app and telemetry stop
+  with it.
+  - Keep staging and production on separate Cloudflare accounts where
+    possible, so a staging load test cannot pause production.
+  - Set any hard cap well above the normal baseline.
+- The everyday brakes are elsewhere:
+  - the exact per-owner quotas;
+  - `s-maxage=30` caching of public pages, so a viral link is served from
+    cache;
+  - `PurgeQueue` batching purges;
+  - rooms that sleep. `cloud/test/hibernation-guard.test.ts` fails CI if a
+    room, the owner catalog or the purge queue keeps a timer, accepts a
+    socket outside the hibernation API, or leaves an alarm set once idle.
+
+### Measuring cost
+
+The `ARTIFACTS_AE` Analytics Engine dataset (`bridge_artifacts_<env>`)
+records one point per event, and only where Worker code runs:
+
+- `public_cache_miss`
+- `private_view`
+- `private_ticket_mint`
+- `report_submit`
+- `bundle_publish`
+- `asset_commit`
+- `ws_connect`
+- `snapshot_compact`
+
+A public page served from Workers Cache never runs our code, so it leaves no
+event. Cached hits still bill as Workers requests (R1), so the report counts
+them from zone analytics.
+
+```bash
+CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
+  node scripts/cloud-cost-report.mjs --env production --days 7
+```
+
+The token needs Account Analytics read and Zone Analytics read. The report
+prints:
+
+- edge requests to `/p/` by cache status;
+- the events above, with the ticket reuse rate and the public origin ratio;
+- the top 20 owners by uploaded bytes;
+- usage and estimated USD for Workers, Durable Objects, D1 and R2.
+
+Prices are list prices before allowances, so the total is an upper bound.
+Every price is a flag.
+
+### Load proof
+
+```bash
+node scripts/cloud-load.mjs public --url https://bridge-pages-staging.agentclash.dev \
+  --token <public token> --rate 1000 --seconds 300 --settle 240 \
+  --script bridge-pages-staging --cloud-script bridge-cloud-staging --d1 <staging D1 id>
+node scripts/cloud-load.mjs private --url ... --artifact <art_id> --cookie-file <file>
+```
+
+The script refuses any host without a `staging` label, and always refuses
+production. `--mix` picks the traffic.
+
+- **`clean`** sends only the bare URL: the viral case. It must be over 99%
+  `HIT`.
+- **`both`** sends half the requests with random `utm_source`, `fbclid` and
+  `ref` query strings.
+  - The Worker answers those with one 301 to the bare path (R2). From a
+    single client they turn to 429 once `RL_PUBLIC_MISS` catches up.
+  - That limit also catches the same client's clean requests when the
+    30-second cache entry expires. The refill is a miss, so it meets the
+    client's own exhausted limit and gets a 429 (never cached) until the
+    window passes. Other readers refill the entry normally, because the
+    limit is per IP.
+  - So in `both`, a clean request passes when it is a `HIT` or that 429.
+
+With Cloudflare credentials, the script also reads the window's Worker CPU
+quantiles, Durable Object requests and D1 reads from GraphQL.
+
+Measured on the staging preview Workers on 2026-12-19, from one client:
+
+| Run | Result |
+| --- | --- |
+| Clean, 1,000/s for 300 s | 299,990 of 299,991 `HIT` (one client-side network error); p50 16.6 ms, p99 28.7 ms; the Worker ran 11 times in the window, about one refill every 30 s; 0 Durable Object requests |
+| Both, 1,000/s for 300 s | Junk half: 13,709 × 301 then 135,588 × 429; no 5xx; Worker CPU p95 659 us |
+| Private with a ticket, 100/s for 60 s | 5,999 × 200; p50 22.4 ms; Worker CPU p95 1.37 ms; D1 at background level |
+| Private without a ticket, 100/s for 60 s | With no per-person limit on the full check: 888 × 500 (`D1 DB is overloaded`). With a 120-a-minute limit (`RL_TOKEN_MINT` is stricter, at 30): 0 × 500, 5,078 × 429, D1 read queries down from 26,533 to 4,642 |
+| 60 idle sockets on one room for 180 s, "ping" every 15 s | 720 of 720 pongs; the room was billed 0 s active for the two minutes of the hold |
 
 ## Out of scope for the epic
 

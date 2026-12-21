@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { REVEAL_MS, useSmoothDictation, useSmoothText } from "./smoothText";
+import { MAX_REVEAL_MS, REVEAL_MS, useSmoothDictation, useSmoothText } from "./smoothText";
 
 function Probe({ text, streaming }: { text: string; streaming: boolean }) {
   return <p>{useSmoothText(text, streaming)}</p>;
@@ -39,6 +39,23 @@ describe("useSmoothText", () => {
     expect("Hello, streaming world".startsWith(midway)).toBe(true);
     await frames(REVEAL_MS + 16);
     expect(host.textContent).toBe("Hello, streaming world");
+    await act(async () => root.unmount());
+  });
+
+  it("spreads a big burst that arrives seconds after the last one instead of dropping it in at once", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const opening = "Channel curvature shifts flow outward.";
+    const burst = `${opening} ${"Secondary circulation carries sediment across the bed. ".repeat(4)}`.trimEnd();
+    await act(async () => root.render(<Probe text={opening} streaming />));
+    await frames(3_000);
+    await act(async () => root.render(<Probe text={burst} streaming />));
+    await frames(REVEAL_MS + 16);
+    const early = host.textContent ?? "";
+    expect(early.length).toBeGreaterThan(opening.length);
+    expect(early.length).toBeLessThan(burst.length);
+    await frames(MAX_REVEAL_MS);
+    expect(host.textContent).toBe(burst);
     await act(async () => root.unmount());
   });
 

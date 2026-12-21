@@ -30,6 +30,15 @@
   // markers (/m/*). Its props mark a call internal; the cache keys on props,
   // so outside requests can neither read nor fill marker entries.
   "services": [{ "binding": "SELF", "service": "bridge-pages-dev", "props": { "internal": true } }],
+  // Edge rate limits (../src/rate-limit.ts): per IP for sign-in and cache
+  // misses, per person for invites and access requests from the web.
+  "ratelimits": [
+    { "name": "RL_AUTH", "namespace_id": "9211", "simple": { "limit": 100000, "period": 60 } },
+    { "name": "RL_PUBLIC_MISS", "namespace_id": "9212", "simple": { "limit": 100000, "period": 60 } },
+    { "name": "RL_INVITE", "namespace_id": "9213", "simple": { "limit": 100000, "period": 60 } },
+    { "name": "RL_TOKEN_MINT", "namespace_id": "9214", "simple": { "limit": 100000, "period": 60 } },
+    { "name": "RL_REPORT", "namespace_id": "9215", "simple": { "limit": 100000, "period": 60 } }
+  ],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PurgeQueue"] }],
   "env": {
     "staging": {
@@ -37,9 +46,18 @@
       "workers_dev": false,
       "preview_urls": false,
       "routes": [{ "pattern": "bridge-pages-staging.agentclash.dev", "custom_domain": true }],
-      "vars": { "PAGES_ORIGIN": "https://bridge-pages-staging.agentclash.dev", "WORKOS_CLIENT_ID": "client_01M8G5755TG899Y2HVX4JZYZG2" },
+      "vars": { "PAGES_ORIGIN": "https://bridge-pages-staging.agentclash.dev", "WORKOS_CLIENT_ID": "client_01M8G5755TG899Y2HVX4JZYZG2", "ARTIFACTS_ENV": "staging" },
+      // Artifact usage events (A12, src/artifact-events.ts); the dataset is made on first write.
+      "analytics_engine_datasets": [{ "binding": "ARTIFACTS_AE", "dataset": "bridge_artifacts_staging" }],
       "d1_databases": [
         { "binding": "DB", "database_name": "bridge-cloud-staging", "database_id": "845a2dab-a164-44bb-9816-4a3c6f158779", "migrations_dir": "../migrations" }
+      ],
+      "ratelimits": [
+        { "name": "RL_AUTH", "namespace_id": "1211", "simple": { "limit": 30, "period": 60 } },
+        { "name": "RL_PUBLIC_MISS", "namespace_id": "1212", "simple": { "limit": 120, "period": 60 } },
+        { "name": "RL_INVITE", "namespace_id": "1213", "simple": { "limit": 20, "period": 60 } },
+        { "name": "RL_TOKEN_MINT", "namespace_id": "1214", "simple": { "limit": 30, "period": 60 } },
+        { "name": "RL_REPORT", "namespace_id": "1215", "simple": { "limit": 5, "period": 60 } }
       ],
       "r2_buckets": [{ "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-staging" }],
       // PAGE_ROOM: bridge-cloud's page rooms, for comments on /a/ (A8).
@@ -56,9 +74,18 @@
       "workers_dev": false,
       "preview_urls": false,
       "routes": [{ "pattern": "bridge-pages.agentclash.dev", "custom_domain": true }],
-      "vars": { "PAGES_ORIGIN": "https://bridge-pages.agentclash.dev", "WORKOS_CLIENT_ID": "client_01M8G5755TG899Y2HVX4JZYZG2" },
+      "vars": { "PAGES_ORIGIN": "https://bridge-pages.agentclash.dev", "WORKOS_CLIENT_ID": "client_01M8G5755TG899Y2HVX4JZYZG2", "ARTIFACTS_ENV": "production" },
+      // Artifact usage events (A12, src/artifact-events.ts); the dataset is made on first write.
+      "analytics_engine_datasets": [{ "binding": "ARTIFACTS_AE", "dataset": "bridge_artifacts_production" }],
       "d1_databases": [
         { "binding": "DB", "database_name": "bridge-cloud-production", "database_id": "2637acc5-c8ab-4daf-961a-9f8b1d2e5d2a", "migrations_dir": "../migrations" }
+      ],
+      "ratelimits": [
+        { "name": "RL_AUTH", "namespace_id": "2211", "simple": { "limit": 30, "period": 60 } },
+        { "name": "RL_PUBLIC_MISS", "namespace_id": "2212", "simple": { "limit": 120, "period": 60 } },
+        { "name": "RL_INVITE", "namespace_id": "2213", "simple": { "limit": 20, "period": 60 } },
+        { "name": "RL_TOKEN_MINT", "namespace_id": "2214", "simple": { "limit": 30, "period": 60 } },
+        { "name": "RL_REPORT", "namespace_id": "2215", "simple": { "limit": 5, "period": 60 } }
       ],
       "r2_buckets": [{ "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-production" }],
       // PAGE_ROOM: bridge-cloud's page rooms, for comments on /a/ (A8).

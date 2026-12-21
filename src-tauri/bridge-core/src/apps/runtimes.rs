@@ -28,6 +28,9 @@ pub const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// At most this many warm runtimes at once. A new one evicts the least
 /// recently used idle runtime; when every runtime is busy it is refused.
 pub const MAX_RUNTIMES: usize = 8;
+/// Backoff before the single retry when a fresh provider home races on its
+/// internal state database during initialization.
+const LAUNCH_RETRY_BACKOFF: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Key {
@@ -189,8 +192,14 @@ fn start(key: &Key, launch: &Launcher, slot: &Slot) -> Result<Warm, BridgeError>
     // its state database, and the loser exits during initialization.
     let Launched { runtime, mut reader } = match launch(key) {
         Ok(launched) => launched,
-        Err(_) => {
-            std::thread::sleep(Duration::from_millis(400));
+        Err(error) => {
+            eprintln!(
+                "bridge: app runtime launch failed for {}:{} ({error}); retrying once after {}ms",
+                key.harness,
+                key.server,
+                LAUNCH_RETRY_BACKOFF.as_millis()
+            );
+            std::thread::sleep(LAUNCH_RETRY_BACKOFF);
             launch(key)?
         }
     };
@@ -618,5 +627,33 @@ mod tests {
         assert_eq!(stopped.load(Ordering::SeqCst), 1, "an idle runtime is stopped");
         request_with(&k, &json!({"kind":"inventory","server":"x"}), launch.as_ref()).unwrap();
         assert_eq!(launches.load(Ordering::SeqCst), 2, "the next call starts a new one");
+    }
+
+    #[test]
+    fn start_retries_once_when_first_launch_fails() {
+        let _turn = serial();
+        let k = key(None);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let stopped = Arc::new(AtomicUsize::new(0));
+        let attempts_c = attempts.clone();
+        let stopped_c = stopped.clone();
+        let flaky: Box<Launcher> = Box::new(move |key: &Key| {
+            if attempts_c.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(BridgeError::Invalid("transient init race".into()));
+            }
+            let (tx, rx) = mpsc::channel();
+            Ok(Launched {
+                runtime: Box::new(Fake {
+                    out: Mutex::new(Some(tx)),
+                    label: format!("{}:{}", key.harness, key.account.clone().unwrap_or_default()),
+                    stopped: stopped_c.clone(),
+                }),
+                reader: Box::new(BufReader::new(Pipe(rx, Vec::new()))),
+            })
+        });
+        let reply = request_with(&k, &json!({"kind":"inventory","server":k.server}), flaky.as_ref()).unwrap();
+        assert_eq!(reply["via"], "codex:");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2, "failed once, succeeded on retry");
+        retire(&k);
     }
 }

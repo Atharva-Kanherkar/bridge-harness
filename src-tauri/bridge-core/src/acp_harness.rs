@@ -527,7 +527,7 @@ impl AdapterRuntime for AcpHarnessRuntime {
         events
             .send(encode_event(&started))
             .map_err(|_| self.closed())?;
-        let text = crate::adapters::folded_message(
+        let blocks = crate::adapters::folded_prompt(
             self.pending_instructions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
             context,
             text,
@@ -537,7 +537,7 @@ impl AdapterRuntime for AcpHarnessRuntime {
         thread::Builder::new()
             .name(self.identity.thread_name("turn"))
             .spawn(move || {
-                if let Err(error) = session.prompt_with_images(&text, &images) {
+                if let Err(error) = session.prompt_blocks(&blocks, &images) {
                     let reason = redact(&error.to_string());
                     let event = crate::acp_events::runtime_failed_event(error.code(), &reason);
                     drop(events.send(encode_event(&event)));

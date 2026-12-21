@@ -156,6 +156,9 @@ pub struct OpenCodeRuntime {
     /// nothing, so its session is deleted from OpenCode's store when the
     /// process stops.
     discard_on_stop: bool,
+    /// The chat's team rules for Bridge's commit plugin, when a 1.x chat
+    /// loads it (`taste::commit_hook`).
+    commit_rules: Option<crate::taste::commit_hook::RulesFile>,
 }
 
 pub struct StartedOpenCode {
@@ -320,10 +323,53 @@ fn apply_chat_config(
     bridge_server: Option<&crate::mcp_apps::ServerLaunch>,
     existing: Option<&str>,
     tools: Option<&ToolLaunch>,
+    commit_plugin: Option<&str>,
 ) {
-    if let Some(config) = chat_config_content(bridge_server, existing, tools) {
+    let content = chat_config_content(bridge_server, existing, tools);
+    let content = match commit_plugin {
+        Some(plugin) => with_plugin(content, existing, plugin),
+        None => content,
+    };
+    if let Some(config) = content {
         command.env("OPENCODE_CONFIG_CONTENT", config);
     }
+}
+
+/// The session's inline config with one more plugin. A config that does not
+/// parse, or whose `plugin` is not a list, is left as it is, without it.
+fn with_plugin(content: Option<String>, existing: Option<&str>, plugin: &str) -> Option<String> {
+    let mut config = match content.as_deref().or(existing) {
+        None => json!({}),
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(config) if config.is_object() => config,
+            _ => return content,
+        },
+    };
+    let Some(object) = config.as_object_mut() else { return content };
+    let Some(list) = object.entry("plugin").or_insert_with(|| json!([])).as_array_mut() else { return content };
+    if !list.iter().any(|entry| entry.as_str() == Some(plugin)) {
+        list.push(json!(plugin));
+    }
+    Some(config.to_string())
+}
+
+/// The team-rule commit plugin and rules file of a launch. A 1.x chat whose
+/// rules file was prepared at launch loads the plugin; 2.x loads no plugin
+/// from inline config, so its prepared file goes.
+fn commit_plugin(
+    request: &StartRequest<'_>,
+    kind: &SessionKind<'_>,
+    api: ServerApi,
+) -> Option<(String, crate::taste::commit_hook::RulesFile)> {
+    let chat = matches!(kind, SessionKind::Chat) && request.interactive && request.read_only_sandbox.is_none();
+    if !chat {
+        return None;
+    }
+    if api != ServerApi::V1 {
+        crate::taste::commit_hook::discard_prepared(request.session_id);
+        return None;
+    }
+    crate::taste::commit_hook::opencode_plugin(request.session_id)
 }
 
 fn launch(
@@ -380,7 +426,17 @@ fn launch(
     let bridge_server = matches!(kind, SessionKind::Chat)
         .then(|| crate::mcp_apps::server_for(request.session_id, request.interactive, request.write_mode, request.read_only_sandbox, request.briefing))
         .flatten();
-    apply_chat_config(&mut command, bridge_server.as_ref(), std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref(), tools);
+    let commit_rules = commit_plugin(&request, &kind, api);
+    apply_chat_config(
+        &mut command,
+        bridge_server.as_ref(),
+        std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref(),
+        tools,
+        commit_rules.as_ref().map(|(plugin, _)| plugin.as_str()),
+    );
+    if let Some((_, file)) = &commit_rules {
+        command.env(crate::taste::commit_hook::RULES_ENV, file.path());
+    }
     if matches!(kind, SessionKind::Reviewer) {
         apply_reviewer_isolation(&mut command, std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref());
     }
@@ -606,6 +662,7 @@ fn launch(
             stopped: false,
             queue_metrics,
             discard_on_stop: crate::incognito::launch_is_incognito(request.session_id),
+            commit_rules: commit_rules.map(|(_, file)| file),
         },
         reader: ChannelReader::new(receiver),
         startup_messages,
@@ -1845,10 +1902,21 @@ impl OpenCodeRuntime {
         if let Some(client) = self.client.take() {
             drop_client_safely(client);
         }
+        if let Some(file) = &self.commit_rules {
+            file.remove();
+        }
     }
 }
 
 impl AdapterRuntime for OpenCodeRuntime {
+    /// Written for Bridge's commit plugin (`opencode-plugin/index.mjs`),
+    /// which reads it on each shell command. Nothing to do without it.
+    fn set_commit_rules(&self, rules: &[Value]) -> Result<(), BridgeError> {
+        match &self.commit_rules {
+            Some(file) => file.write(rules),
+            None => Ok(()),
+        }
+    }
     /// One configured server's connection status, from the 2.x MCP list.
     /// OpenCode exposes no tool list, so `tools` is absent.
     fn mcp_status(&self, server: &str) -> Result<Value, BridgeError> {
@@ -4479,7 +4547,7 @@ mod tests {
     /// the command sets nothing, so the server inherits the value as is.
     fn config_env(bridge_server: Option<&crate::mcp_apps::ServerLaunch>, existing: Option<&str>, tools: Option<&ToolLaunch>) -> Option<String> {
         let mut command = Command::new("/opt/fake/bin/opencode");
-        apply_chat_config(&mut command, bridge_server, existing, tools);
+        apply_chat_config(&mut command, bridge_server, existing, tools, None);
         let set: Vec<Option<String>> = command
             .get_envs()
             .filter(|(key, _)| *key == "OPENCODE_CONFIG_CONTENT")
@@ -4616,6 +4684,28 @@ mod model_variant_tests {
     #[test]
     fn opencode_workers_do_not() {
         assert_eq!(chat_config_content(None, Some(r#"{"theme":"system"}"#), None), None);
+    }
+
+    #[test]
+    fn a_chat_with_the_commit_plugin_keeps_the_rest_of_its_config() {
+        let plugin = "file:///Apps/Bridge.app/sidecar/opencode-plugin/index.mjs";
+        let added = |content: Option<&str>, existing: Option<&str>| -> Option<Value> {
+            with_plugin(content.map(str::to_owned), existing, plugin).map(|text| serde_json::from_str(&text).unwrap())
+        };
+        assert_eq!(added(None, None), Some(json!({"plugin": [plugin]})), "a session with no inline config gets one");
+        assert_eq!(
+            added(None, Some(r#"{"theme":"system","plugin":["mine"]}"#)),
+            Some(json!({"theme": "system", "plugin": ["mine", plugin]})),
+            "the person's inline config and plugins stay",
+        );
+        assert_eq!(
+            added(Some(r#"{"mcp":{"bridge":{}},"plugin":["mine"]}"#), Some(r#"{"plugin":["mine"]}"#)),
+            Some(json!({"mcp": {"bridge": {}}, "plugin": ["mine", plugin]})),
+            "the merged content wins over the inherited one",
+        );
+        assert_eq!(added(None, Some(&format!(r#"{{"plugin":["{plugin}"]}}"#))), Some(json!({"plugin": [plugin]})), "added once");
+        assert_eq!(with_plugin(None, Some("{not json"), plugin), None, "an inherited value that does not parse stays inherited");
+        assert_eq!(with_plugin(Some(r#"{"plugin":"one"}"#.into()), None, plugin).as_deref(), Some(r#"{"plugin":"one"}"#));
     }
 
 }

@@ -3394,6 +3394,20 @@ pub fn get_earlier_entries(
     core.earlier_session_entries(session_id, before_entry_id, limit)
 }
 
+/// One page of a chat's history and nothing else: the newest whole turns
+/// without `cursor`, the turns just older than a previous page with one. Runs
+/// no Git and reads no workspace rows, so a chat's first page never waits on
+/// a large repository. `sessions/get_session_forest` still carries the rest.
+pub fn get_session_history(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    cursor: Option<&str>,
+    max_entries: Option<u32>,
+    max_bytes: Option<u32>,
+) -> Result<crate::model::SessionHistoryPage, BridgeError> {
+    core.session_history(session_id, cursor, max_entries, max_bytes)
+}
+
 /// Replay durable session events after a cursor — the recovery half of the
 /// notify-then-replay event contract.
 pub fn replay_session_events(
@@ -6592,7 +6606,16 @@ pub fn list_slash_commands(
         })
         .transpose()?
         .unwrap_or((None, None));
-    let catalog = slash::list_commands_for_project(&available_adapter_ids(core), project.as_deref());
+    let advertised = session_harness
+        .as_deref()
+        .map(|harness| slash::advertised_commands(&core.db.lock().unwrap(), session_id, harness))
+        .unwrap_or_default();
+    let catalog = slash::list_commands_for_session(
+        &available_adapter_ids(core),
+        project.as_deref(),
+        session_harness.as_deref(),
+        &advertised,
+    );
     Ok(filter_catalog_for_session_harness(catalog, session_harness.as_deref()))
 }
 
@@ -6658,7 +6681,8 @@ pub fn resolve_slash_command(
         listed.insert(session_harness.clone());
     }
     let project = cwd.as_deref().map(Path::new);
-    let catalog = slash::list_commands_for_project(&listed, project);
+    let advertised = slash::advertised_commands(&core.db.lock().unwrap(), Some(session_id), &session_harness);
+    let catalog = slash::list_commands_for_session(&listed, project, Some(&session_harness), &advertised);
     let matches: Vec<_> = catalog
         .iter()
         .filter(|command| command.name.eq_ignore_ascii_case(name))
@@ -11581,6 +11605,111 @@ mod tests {
             crate::BridgeError::Invalid(_) => {}
             other => panic!("expected Invalid, got {other:?}"),
         }
+    }
+
+    /// A repository chat with `entries` single-entry turns, its workspace on
+    /// a real Git checkout under `scratch`.
+    #[cfg(unix)]
+    fn repository_chat(scratch: &std::path::Path, entries: usize) -> (std::sync::Arc<crate::runtime::BridgeCore>, std::path::PathBuf) {
+        let core = std::sync::Arc::new(crate::runtime::BridgeCore::for_tests(scratch));
+        let repo = scratch.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "bridge-test@example.invalid"],
+            &["config", "user.name", "Bridge Test"],
+            &["config", "commit.gpgsign", "false"],
+            &["commit", "-q", "--allow-empty", "-m", "base"],
+        ] {
+            let output = std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        let db = core.db.lock().unwrap();
+        db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo',?1,'now')", rusqlite::params![repo.to_string_lossy()]).unwrap();
+        db.execute(
+            "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','main',?1,'ready','now')",
+            rusqlite::params![repo.to_string_lossy()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth) VALUES('s','w','codex','Chat','ready','reported',0)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth) VALUES('other','w','codex','Other','ready','reported',0)",
+            [],
+        )
+        .unwrap();
+        let mut parent: Option<String> = None;
+        for index in 0..entries {
+            let kind = if index % 2 == 0 { "user.message" } else { "assistant.message" };
+            let entry = crate::store::append_session_entry(&db, "s", parent.as_deref(), kind, &serde_json::json!({"text": format!("message {index}")}), None, "eligible", Some(1)).unwrap();
+            parent = Some(entry.id);
+        }
+        crate::store::append_session_entry(&db, "other", None, "user.message", &serde_json::json!({"text": "elsewhere"}), None, "eligible", Some(1)).unwrap();
+        drop(db);
+        (core, repo)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn chat_history_answers_while_git_on_the_chats_repository_is_stuck() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (core, repo) = repository_chat(scratch.path(), 12);
+        let wrapper_dir = tempfile::tempdir().unwrap();
+        let (script, entered, release) = crate::git::test_overrides::write_gated_git_wrapper(wrapper_dir.path(), "history", "status");
+        let _override = crate::git::test_overrides::install(&repo, Some(script), None);
+
+        // The full snapshot reads Git, and Git is now stuck on `status`.
+        let forest_core = core.clone();
+        let forest = std::thread::spawn(move || super::get_session_forest(&forest_core, "s", Some(4)));
+        crate::git::test_overrides::wait_for_marker(&entered, std::time::Duration::from_secs(20));
+
+        // The history page does not wait for it.
+        let started = std::time::Instant::now();
+        let page = super::get_session_history(&core, "s", None, None, None).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "history waited {:?}", started.elapsed());
+        assert_eq!(page.entries.len(), 12);
+        assert_eq!(page.entries.last().unwrap().payload["text"], "message 11");
+        assert_eq!(page.head.as_ref().and_then(|head| head.active_entry_id.clone()), Some(page.entries.last().unwrap().id.clone()));
+        assert!(page.older_cursor.is_none(), "the whole chat fits one page");
+        assert!(!forest.is_finished(), "the snapshot is still waiting on Git");
+
+        release.release();
+        let snapshot = forest.join().unwrap().unwrap();
+        assert_ne!(snapshot.repository_divergence.status, "", "the snapshot still verifies the repository");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn chat_history_pages_back_by_cursor_and_refuses_cursors_it_did_not_issue() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (core, _repo) = repository_chat(scratch.path(), 7);
+        let newest = super::get_session_history(&core, "s", None, Some(3), None).unwrap();
+        // user.message opens each turn: the newest three are message 4 (user),
+        // 5 and 6.
+        let texts = |page: &crate::model::SessionHistoryPage| page.entries.iter().map(|entry| entry.payload["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(texts(&newest), ["message 4", "message 5", "message 6"]);
+        let cursor = newest.older_cursor.clone().expect("more history above");
+        assert!(cursor.starts_with("h1."), "{cursor}");
+        let older = super::get_session_history(&core, "s", Some(&cursor), Some(3), None).unwrap();
+        assert_eq!(texts(&older), ["message 2", "message 3"], "the partial turn above waits for the next page");
+        assert_eq!(older.revision, newest.revision, "reading never moves the revision");
+        let oldest = super::get_session_history(&core, "s", older.older_cursor.as_deref(), Some(3), None).unwrap();
+        assert_eq!(texts(&oldest), ["message 0", "message 1"]);
+        assert!(oldest.older_cursor.is_none());
+
+        for bad in ["", "h1.", "h1.!!!", "h2.ZS0x", "not-a-cursor"] {
+            let error = super::get_session_history(&core, "s", Some(bad), None, None).unwrap_err();
+            assert!(matches!(error, crate::BridgeError::Invalid(_)), "{bad}: {error:?}");
+        }
+        // A real cursor for another chat's entry is still not this chat's.
+        let other = super::get_session_history(&core, "other", None, None, None).unwrap();
+        let foreign = crate::sessions::encode_history_cursor(&other.entries[0].id);
+        let error = super::get_session_history(&core, "s", Some(&foreign), None, None).unwrap_err();
+        assert!(matches!(error, crate::BridgeError::Invalid(_)), "{error:?}");
+        assert!(super::get_session_history(&core, "no-such-chat", None, None, None).is_err());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 use super::common::{HarnessId, JsSafeI64, JsSafeU64};
-use super::forest::{SessionEntry, SessionForestSnapshot};
+use super::forest::{SessionEntry, SessionForestSnapshot, SessionHead};
 use super::state::{BridgeState, Session};
 
 pub const DEFAULT_REPLAY_EVENT_LIMIT: u32 = 500;
@@ -115,6 +115,57 @@ pub struct GetEarlierEntriesResult {
     /// Whether the oldest entry returned still has a parent: one more page.
     pub has_more: bool,
     /// How many payloads were shortened to fit the frame, as in a snapshot.
+    pub trimmed_payloads: JsSafeI64,
+}
+
+/// Defaults and limits for one `sessions/get_session_history` page.
+pub const DEFAULT_SESSION_HISTORY_ENTRIES: u32 = 300;
+pub const MAX_SESSION_HISTORY_ENTRIES: u32 = 1_500;
+pub const DEFAULT_SESSION_HISTORY_BYTES: u32 = 2 * 1024 * 1024;
+pub const MIN_SESSION_HISTORY_BYTES: u32 = 64 * 1024;
+pub const MAX_SESSION_HISTORY_BYTES: u32 = 24 * 1024 * 1024;
+
+/// A chat's history a page at a time, and nothing else.
+///
+/// The first thing a chat paints from. Without `cursor` it is the newest
+/// whole turns of the active branch; with one, the turns just older than the
+/// page that returned it, on that page's own branch. The daemon runs no Git
+/// and reads no workspace, worker or usage rows for it: those ride in
+/// `sessions/get_session_forest`, which a client loads beside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetSessionHistoryParams {
+    pub session_id: String,
+    /// `olderCursor` from a previous page. Omitted means the newest page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// The most entries the page carries, clamped to 1..=1500. Omitted means 300.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_entries: Option<u32>,
+    /// The most stored payload bytes the page carries, clamped to
+    /// 64 KiB..=24 MiB. Omitted means 2 MiB. A single entry larger than this
+    /// still arrives, with its long strings shortened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GetSessionHistoryResult {
+    pub session_id: String,
+    pub head: Option<SessionHead>,
+    /// Changes whenever the chat's entries or head change, and only then.
+    /// Opaque: compare for equality.
+    pub revision: String,
+    /// Whole turns, oldest first. A page starts at a turn boundary unless one
+    /// turn alone is larger than the limits.
+    pub entries: Vec<SessionEntry>,
+    /// Pass back as `cursor` for the page just older than this one. Absent
+    /// when this page reaches the start of its branch. Opaque.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_cursor: Option<String>,
+    /// How many payloads were shortened because one entry alone exceeded
+    /// `maxBytes`.
     pub trimmed_payloads: JsSafeI64,
 }
 

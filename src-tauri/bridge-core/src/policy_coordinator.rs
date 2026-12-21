@@ -834,6 +834,30 @@ mod tests {
         assert_eq!(SessionForest::new(&db).active_branch("parent").unwrap().iter().filter(|entry| entry.kind == "approval.requested").count(), 1);
     }
 
+    #[test]
+    fn reserving_a_worker_writes_no_integration_outbox_row() {
+        use crate::live_turn::{reserve_worker_launch_outcome, resolve_policy_delegation_approval, WorkerReservationOutcome};
+        let workspace = tempfile::tempdir().unwrap();
+        let db = database(workspace.path());
+        db.execute("UPDATE sessions SET active_turn_id='turn-a' WHERE id='parent'", []).unwrap();
+        let outcome = reserve_worker_launch_outcome(&db, "parent", "turn-a", &request(&["testing/**"]), "model", true, None).unwrap();
+        let outcome = match outcome {
+            WorkerReservationOutcome::AwaitingApproval(_) => {
+                let approval = SessionForest::new(&db).active_branch("parent").unwrap().pop().unwrap();
+                let resolved = resolve_policy_delegation_approval(&db, "parent", approval.sequence, "accept", &approval.payload).unwrap();
+                reserve_worker_launch_outcome(&db, "parent", &resolved.turn_id, &resolved.request, "model", true, None).unwrap()
+            }
+            other => other,
+        };
+        assert!(matches!(outcome, WorkerReservationOutcome::Reserved(_)));
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM sessions WHERE parent_session_id='parent'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM durable_outbox WHERE destination='integration'", [], |row| row.get::<_, i64>(0)).unwrap(),
+            0,
+            "nothing delivers integration rows, so a launch must not queue one"
+        );
+    }
+
     /// A writer that names no paths is how a harness without a read-only
     /// sandbox (OpenCode) gets launched, by the orchestrator and by the PR
     /// reviewer alike. Accepting that card used to authorize nothing, so the
