@@ -1,5 +1,6 @@
 import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
 import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
@@ -16,6 +17,7 @@ import { failedTurn } from "../failedTurn";
 import { foldRepeatedFailures, readProviderFailure } from "../providerFailure";
 import { looksLikeDiff } from "./highlight";
 import { useTranscriptWindow } from "./transcriptWindow";
+import { DEFAULT_ROW_GAP, blockExtents, initialWindow, lastTranscriptViewport, noteTranscriptLayout, planWindow, rowHeights, transcriptLayoutSeen, windowParts, type WindowRange } from "./transcriptVirtual";
 import { PatchView } from "./DiffView";
 import { CopyButton, FileLinkContext, Markdown, MentionText, parseFileRef, useCopy, type FileLinks } from "./Markdown";
 import { ReplyQuoteCard } from "./ReplyContext";
@@ -136,11 +138,15 @@ const WELL = "block select-text rounded-md border border-border bg-code px-2.5 p
 /// so a row present on the first render appears without animating and only the
 /// rows that actually arrive later rise in — switching sessions must not replay
 /// the whole history.
-function TranscriptRow({ tone = "quiet", className, id, entryId, rowKey, instant = false, children }: {
+function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, rowKey, instant = false, children }: {
   tone?: "quiet" | "alert";
   className?: string;
   id?: string;
   entryId?: string;
+  /** The entry a reader on this row is reading, for a row that is not one
+   *  entry (a group): history retention keeps from it. Not an owner, so
+   *  selection actions never attribute the row's text to it. */
+  anchorEntryId?: string;
   /** The row's transcript key: what a remembered reading position points at. */
   rowKey?: string;
   /** Mount in place without an entrance animation: the row was already part of
@@ -157,6 +163,7 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, rowKey, instant
     <motion.div
       id={id}
       data-entry-id={entryId}
+      data-anchor-entry={anchorEntryId}
       data-row-key={rowKey}
       className={className}
       initial={instant ? false : { opacity: 0, y: alert ? 12 : 6 }}
@@ -1106,7 +1113,12 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // render would turn a reader scrolling up mid-stream into a full mount of
   // the whole history, which is the stall this window exists to avoid.
   const rememberedAway = useMemo(() => readPositions.get(transcriptKey)?.pinned === false, [transcriptKey]);
-  const fullTranscript = !!highlightEntryId || rememberedAway;
+  // With real layout only the blocks near the reader mount (`TranscriptBlocks`),
+  // so the whole held history can be the scroll height from the first commit:
+  // nothing hydrates in idle slices, and nothing far away is ever drawn.
+  const [virtualized, setVirtualized] = useState(transcriptLayoutSeen);
+  const markVirtualized = useCallback(() => setVirtualized(true), []);
+  const fullTranscript = !!highlightEntryId || rememberedAway || virtualized;
   const { start: windowStart, instantBefore } = useTranscriptWindow(
     shownItems.length,
     transcriptKey,
@@ -1431,7 +1443,9 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><ViewStateChat.Provider value={session?.id}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} live={turnActive} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
     // a tile is narrow at any viewport width, so compact padding cannot key off `sm:`.
     density === "compact" ? "overflow-x-hidden px-3 pb-6 pt-3" : "px-4 py-5 pb-16 sm:px-8 sm:py-6", besideOverview && OVERVIEW_INSET)}>
-    <div data-conversation-content className="mx-auto flex w-full min-w-0 max-w-conversation flex-col gap-5">
+    {/* `data-rows` and `data-head-key` say what the transcript holds whether or
+        not every row is mounted: the chat-switch bench reads them. */}
+    <div data-conversation-content data-rows={rows.length} data-head-key={shownItems[0]?.key} className="mx-auto flex w-full min-w-0 max-w-conversation flex-col gap-5">
       {olderHidden > 0 && !earlier && <div role="status" className={NOTICE}>
         Showing the most recent {entryWindow!.returned.toLocaleString()} of {entryWindow!.total.toLocaleString()} events in this chat. {olderHidden.toLocaleString()} earlier {olderHidden === 1 ? "event is" : "events are"} kept in history but not rendered here.
       </div>}
@@ -1469,7 +1483,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
           removals (a resolved optimistic bubble, the working shimmer) still
           get their exit. */}
       {/* oxlint-disable-next-line react/refs -- `blocks` and `entrance` come from identity caches kept in refs on purpose */}
-      {blocks.map(block => <TranscriptBlockRows key={`${presenceKey}:${block.key}`} rows={block.rows} common={rowCommonProps} entrance={entrance}/>)}
+      <TranscriptBlocks chatKey={transcriptKey} presenceKey={presenceKey} density={density} blocks={blocks} common={rowCommonProps} entrance={entrance} highlightEntryId={highlightEntryId} onLayout={markVirtualized}/>
       <MarkDrawn mark={markDrawn}/>
       {/* Optimistic sends live outside AnimatePresence so the moment the durable
           user row arrives they hand off in one commit with no fading ghost below
@@ -1594,6 +1608,14 @@ interface ReadPosition { top: number; pinned: boolean; anchor?: { key: string; o
 const readPositions = new Map<string, ReadPosition>();
 const READ_POSITION_LIMIT = 64;
 
+/** The row on screen to hold, and the scroll offset it was read at. */
+type ViewAnchor = { anchor: NonNullable<ReadPosition["anchor"]>; top: number };
+
+function readView(el: HTMLElement): ViewAnchor | null {
+  const anchor = readingAnchor(el);
+  return anchor ? { anchor, top: el.scrollTop } : null;
+}
+
 /// The first row whose bottom is below the viewport's top: what the reader is
 /// reading. Rows are in document order, so a binary search reads a handful of
 /// rectangles however long the transcript is.
@@ -1611,10 +1633,17 @@ function readingAnchor(el: HTMLElement): ReadPosition["anchor"] {
     else high = middle;
   }
   const row = rows[low]!;
+  // Only a row on screen: over a spacer, the nearest mounted row can be
+  // screens away, and holding it would hold nothing the reader sees.
+  const rect = row.getBoundingClientRect();
+  if (rect.bottom <= top || rect.top >= box.bottom) return undefined;
   const key = row.dataset.rowKey;
   // The entry the row starts with, so history retention keeps it.
-  const entryId = row.dataset.entryId ?? row.querySelector<HTMLElement>("[data-entry-id]")?.dataset.entryId;
-  return key ? { key, offset: row.getBoundingClientRect().top - top, entryId } : undefined;
+  // A row with none (a live row) names the next entry below it on the page.
+  const named = (item: HTMLElement) => item.dataset.entryId ?? item.dataset.anchorEntry;
+  let entryId = named(row) ?? row.querySelector<HTMLElement>("[data-entry-id]")?.dataset.entryId;
+  for (let next = low + 1; !entryId && next < rows.length; next += 1) entryId = named(rows[next]!);
+  return key ? { key, offset: rect.top - top, entryId } : undefined;
 }
 
 /// Where a remembered anchor row now sits, as a scroll offset; undefined when
@@ -1659,9 +1688,37 @@ function scrollInstantly(el: HTMLElement, top: number): number {
   return target;
 }
 
+/// What the transcript's scroller lets the rows inside it do: the window of
+/// mounted blocks reads the scroller, holds the reader's row when it changes
+/// what is mounted above them, and brings a jumped-to entry on screen.
+interface ScrollerHandle {
+  /** The scroller, once it is attached. */
+  element(): HTMLDivElement | null;
+  /** Put the first row on screen back where it was before the layout above it
+   *  moved. False when there is no row to hold (no layout, nothing drawn). */
+  holdView(): boolean;
+  /** How far the first row on screen has moved down since it was read, in
+   *  pixels; undefined when there is no row to hold or the reader is following
+   *  the newest message. */
+  drift(): number | undefined;
+  /** Stop holding the row read last: the reader asked for somewhere else. */
+  release(): void;
+  /** Bring a row to the middle of the viewport at once. */
+  reveal(row: HTMLElement): void;
+  /** Called after every scroll the transcript makes itself. */
+  subscribe(listener: () => void): () => void;
+}
+const ScrollerContext = createContext<ScrollerHandle | null>(null);
+
 function ScrollFollow({ sessionKey, populated, signature, live = false, windowStart, total, headKey, compensate, onNearTop, className, children }: { sessionKey: string; populated: boolean; signature: string; /** True while a turn is actively running so ResizeObserver keeps re-pinning past SETTLE_MS. */ live?: boolean; windowStart: number; total: number; /** The first row's key, mounted or not: when it changes while rows only grew, history arrived above. */ headKey?: string; compensate: boolean; /** The reader is within a few screens of the top: fetch what is above. */ onNearTop?: () => void; className?: string; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const pinned = useRef(true);
+  // The first row on screen and where its top sat, read at the last scroll,
+  // ours or the reader's. WebKit has no scroll anchoring: whenever the layout
+  // above it moves (a block mounting at its real height, an image decoding, a
+  // resize), this row is put back before the frame paints.
+  const viewAnchor = useRef<ViewAnchor | null>(null);
+  const placedListeners = useRef(new Set<() => void>());
   // The chat this instance's state describes, and whether that chat has had its
   // opening placement yet. A switch invalidates both: nothing the previous chat
   // taught this container applies to the next one.
@@ -1702,8 +1759,61 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     placedTop.current = target;
     // Following the newest message again: no row up the chat needs keeping.
     if (pin && chatViewState.get(sessionKey, READING_FROM) !== undefined) chatViewState.set(sessionKey, READING_FROM, undefined);
+    viewAnchor.current = readView(el);
+    for (const listener of placedListeners.current) listener();
     return target;
   }, [sessionKey]);
+
+  /// The row on screen read again, after rows mounted under the viewport. A
+  /// scroll that landed over a spacer remembered no row; the one that mounted
+  /// there is what the reader reads now, so it is what history retention keeps.
+  const reread = useCallback((el: HTMLDivElement) => {
+    const view = readView(el);
+    viewAnchor.current = view;
+    if (!view || pinned.current) return;
+    rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: false, anchor: view.anchor });
+    chatViewState.set(sessionKey, READING_FROM, view.anchor.entryId);
+  }, [sessionKey]);
+
+  /// The view held across a layout change above it. Our own scroll, like any
+  /// placement, so the `scroll` event it raises does not read as the reader's.
+  const holdView = useCallback((): boolean => {
+    const el = ref.current;
+    if (!el || trackedFor.current !== sessionKey) return false;
+    const view = viewAnchor.current;
+    // Nothing was on screen to hold (the viewport was over a spacer), or the
+    // viewport moved since the row was read: a scroll whose event has not
+    // arrived yet (WebKit delivers a programmatic scroll's event late). That
+    // move is the reader's; hold whatever is on screen now from here on.
+    if (!view || Math.abs(el.scrollTop - view.top) > 1) {
+      reread(el);
+      return false;
+    }
+    const top = anchorTop(el, view.anchor);
+    if (top === undefined) {
+      reread(el);
+      return false;
+    }
+    if (Math.abs(top - el.scrollTop) <= 1) return true;
+    const target = scrollInstantly(el, top);
+    placedTop.current = target;
+    // Clamped at an end: the row could not go back all the way, so the view
+    // is held from where it now is.
+    viewAnchor.current = Math.abs(target - top) > 1 ? readView(el) : { anchor: view.anchor, top: target };
+    return true;
+  }, [sessionKey, reread]);
+
+  const drift = useCallback((): number | undefined => {
+    const el = ref.current;
+    const view = viewAnchor.current;
+    if (!el || !view || pinned.current || trackedFor.current !== sessionKey) return undefined;
+    // Moved since it was read: the reader's scroll, nothing to put back.
+    if (Math.abs(el.scrollTop - view.top) > 1) return undefined;
+    const top = anchorTop(el, view.anchor);
+    return top === undefined ? undefined : top - el.scrollTop;
+  }, [sessionKey]);
+
+  const release = useCallback(() => { viewAnchor.current = null; }, []);
 
   /// The opening placement: the last-read position when this chat has one, the
   /// latest message otherwise.
@@ -1746,6 +1856,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
       pinned.current = true;
       placedTop.current = null;
       previousFrame.current = null;
+      viewAnchor.current = null;
       setAway(false);
     }
     if (populated && !landed.current) land(el);
@@ -1772,6 +1883,10 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
       if (anchor) heldAnchor.current = { anchor, until: Date.now() + SETTLE_MS };
       return;
     }
+    // With layout to read, the row on screen is held wherever the rows above
+    // it went, whatever moved them. The height sums below are for when there
+    // is no row to hold.
+    if (holdView()) return;
     // A shrink changes the branch; it is not history arriving above a reader.
     // A full mount is a jump to a row, not hydration.
     const hydrated = compensate && total >= previous.total && windowStart < previous.windowStart;
@@ -1818,17 +1933,24 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
       if (!pinned.current) {
         // Rows above the reader finished leaving: hold their row again.
         const held = heldAnchor.current;
-        if (!held || Date.now() > held.until) return;
-        const top = anchorTop(el, held.anchor);
-        if (top !== undefined && Math.abs(top - el.scrollTop) > 1) place(el, top, false);
+        if (held && Date.now() <= held.until) {
+          const top = anchorTop(el, held.anchor);
+          if (top !== undefined && Math.abs(top - el.scrollTop) > 1) place(el, top, false);
+          return;
+        }
+        // Anything else that moved above the reader: an image decoding, a
+        // block of rows mounting at its real height, a narrower window.
+        holdView();
         return;
       }
-      if (!liveRef.current && Date.now() > settleUntil.current) return;
+      // Growth the reader caused at the bottom stays where they put it; growth
+      // above them still must not push them off the bottom.
+      if (!liveRef.current && Date.now() > settleUntil.current) { holdView(); return; }
       place(el, el.scrollHeight, true);
     });
     observer.observe(el.firstElementChild ?? el);
     return () => observer.disconnect();
-  }, [place, sessionKey]);
+  }, [place, holdView, sessionKey]);
 
   // The reader may already be up there when the next page becomes askable:
   // parked on the placeholder while rows hydrated, or in a chat too short to
@@ -1852,6 +1974,28 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     chatViewState.set(sessionKey, READING_FROM, undefined);
   }, [place, sessionKey]);
 
+  // A jump to an entry (search, a reply card) whose row was not mounted: it is
+  // centred at once, so the smooth scroll the caller asks for next has nowhere
+  // to go and never crosses rows that are still blank.
+  const reveal = useCallback((row: HTMLElement) => {
+    const el = ref.current;
+    if (!el) return;
+    const rect = row.getBoundingClientRect();
+    const top = el.scrollTop + rect.top - el.getBoundingClientRect().top - Math.max(0, (el.clientHeight - rect.height) / 2);
+    const pin = top >= el.scrollHeight - el.clientHeight - PIN_SLACK;
+    heldAnchor.current = null;
+    const target = place(el, top, pin);
+    const anchor = pin ? undefined : viewAnchor.current?.anchor;
+    rememberReadPosition(sessionKey, { top: target, pinned: pin, anchor });
+    chatViewState.set(sessionKey, READING_FROM, anchor?.entryId);
+  }, [place, sessionKey]);
+
+  const subscribe = useCallback((listener: () => void) => {
+    placedListeners.current.add(listener);
+    return () => { placedListeners.current.delete(listener); };
+  }, []);
+  const handle = useMemo<ScrollerHandle>(() => ({ element: () => ref.current, holdView, drift, release, reveal, subscribe }), [holdView, drift, release, reveal, subscribe]);
+
   return <><div ref={attach} className={className} onScroll={event => {
     const el = event.currentTarget;
     const placed = placedTop.current;
@@ -1862,11 +2006,13 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     heldAnchor.current = null;
     pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < PIN_SLACK;
     setAway(!pinned.current);
-    const anchor = pinned.current ? undefined : readingAnchor(el);
+    const reading = readingAnchor(el);
+    viewAnchor.current = reading ? { anchor: reading, top: el.scrollTop } : null;
+    const anchor = pinned.current ? undefined : reading;
     rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: pinned.current, anchor });
     chatViewState.set(sessionKey, READING_FROM, anchor?.entryId);
     askAbove(el);
-  }}>{children}</div>
+  }}><ScrollerContext.Provider value={handle}>{children}</ScrollerContext.Provider></div>
   {/* A sibling of the scroller, not a child: it holds still while the
       transcript moves, and clears the host's 2rem bottom fade. */}
   <AnimatePresence>
@@ -2215,6 +2361,411 @@ const TranscriptBlockRows = memo(function TranscriptBlockRows({ rows, common, en
   </AnimatePresence>;
 }, (previous, next) => previous.rows === next.rows && previous.common === next.common);
 
+/** The blocks the window mounts, by key, and whether it runs to the newest block. */
+type MountedWindow = { chat: string; keys: readonly string[]; toEnd: boolean };
+/** The rows the reader is using: focus, and the two ends of a selection. */
+type InUse = { focus?: string; selection?: readonly [string, string] };
+
+function sameInUse(left: InUse, right: InUse): boolean {
+  return left.focus === right.focus && left.selection?.[0] === right.selection?.[0] && left.selection?.[1] === right.selection?.[1];
+}
+
+/** The first of the transcript's own children: the spacer on top, or the first row. */
+const TRANSCRIPT_LEAD = ":scope > [data-transcript-spacer], :scope > [data-row-key]";
+/** How long after the last scroll event the reader counts as at rest. */
+const SCROLL_IDLE_MS = 150;
+/** How long after a scroll the transcript's height may not drop. */
+const FLOOR_MS = 600;
+
+/** Whether a row draws, or holds, the entry with this id. */
+function rowHoldsEntry(entry: Rendered, entryId: string): boolean {
+  return entry.kind === "item" ? entry.item.entryId === entryId : entry.items.some(item => item.entryId === entryId);
+}
+
+/**
+ * The transcript's blocks, with only those near the reader mounted.
+ *
+ * Without real layout (jsdom, a pane hidden from the start) every block
+ * mounts, exactly as before. Once a row has measured, the blocks that meet the
+ * viewport and an overscan around it mount, and each run of the others is a
+ * spacer as tall as its rows were (or, never seen, the chat's average row).
+ * A block that leaves unmounts whole, so its rows go at once with no exit
+ * animation, and one the window mounts (back, or for the first time) mounts
+ * without an entrance: only a block that arrives in the chat rises in.
+ *
+ * What the reader is using never unmounts: the block with keyboard focus, the
+ * blocks a selection spans, and the entry a jump is going to. Every change to
+ * what is mounted above the reader is followed, before paint, by the scroller
+ * putting the row on screen back where it was.
+ */
+const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, density, blocks, common, entrance, highlightEntryId, onLayout }: {
+  /** The chat the rows belong to: the key the scroller remembers it by. */
+  chatKey: string;
+  /** The prefix of every block's React key. */
+  presenceKey: string;
+  density: "comfortable" | "compact";
+  blocks: TranscriptBlock<RowView>[];
+  common: RowCommon;
+  entrance: boolean;
+  highlightEntryId?: string | null;
+  /** The transcript has real layout: the whole held history can be the scroll height. */
+  onLayout?: () => void;
+}) {
+  const scroller = useContext(ScrollerContext);
+  const [virtual, setVirtual] = useState(transcriptLayoutSeen);
+  const heights = useMemo(() => rowHeights(`${chatKey}:${density}`), [chatKey, density]);
+  const [mountedWindow, setMountedWindow] = useState<MountedWindow | null>(null);
+  const [inUse, setInUse] = useState<InUse>({});
+  const [gap, setGap] = useState(DEFAULT_ROW_GAP);
+
+  const extents = blockExtents(blocks, block => block.rows.map(row => row.entry.key), heights);
+  const blockAt = useMemo(() => new Map(blocks.map((block, index) => [block.key, index])), [blocks]);
+  const rowBlock = useMemo(() => {
+    const map = new Map<string, number>();
+    blocks.forEach((block, index) => { for (const row of block.rows) map.set(row.entry.key, index); });
+    return map;
+  }, [blocks]);
+  const target = useMemo(() => {
+    if (!highlightEntryId) return -1;
+    return blocks.findIndex(block => block.rows.some(row => rowHoldsEntry(row.entry, highlightEntryId)));
+  }, [blocks, highlightEntryId]);
+
+  // The window this render draws: the one the last scroll chose, followed to
+  // wherever its blocks are now; the opening one before any scroll has.
+  let range: WindowRange;
+  if (!virtual) range = { first: 0, last: blocks.length - 1 };
+  else {
+    let first = -1;
+    let last = -1;
+    if (mountedWindow?.chat === chatKey) {
+      for (const key of mountedWindow.keys) {
+        const index = blockAt.get(key);
+        if (index === undefined) continue;
+        if (first < 0 || index < first) first = index;
+        if (index > last) last = index;
+      }
+      if (first >= 0 && mountedWindow.toEnd) last = blocks.length - 1;
+    }
+    if (first >= 0) range = { first, last };
+    else {
+      const remembered = readPositions.get(chatKey);
+      const around = remembered && !remembered.pinned && remembered.anchor ? rowBlock.get(remembered.anchor.key) : undefined;
+      range = initialWindow(extents, lastTranscriptViewport(), around);
+    }
+  }
+  const kept = new Set<number>();
+  if (target >= 0) kept.add(target);
+  const focused = inUse.focus === undefined ? undefined : rowBlock.get(inUse.focus);
+  // The blocks either side of focus too: Tab and Shift+Tab move into a
+  // neighbour, which must be mounted before the key moves focus.
+  if (focused !== undefined) for (const index of [focused - 1, focused, focused + 1]) if (index >= 0 && index < blocks.length) kept.add(index);
+  let selected: WindowRange | null = null;
+  if (inUse.selection) {
+    const from = rowBlock.get(inUse.selection[0]);
+    const to = rowBlock.get(inUse.selection[1]);
+    if (from !== undefined || to !== undefined) selected = { first: Math.min(from ?? to!, to ?? from!), last: Math.max(from ?? to!, to ?? from!) };
+  }
+  const mounted = (index: number) => (index >= range.first && index <= range.last) || kept.has(index) || (!!selected && index >= selected.first && index <= selected.last);
+  const parts = windowParts(blocks.length, mounted, extents, gap);
+  // The spacer on top, at its rows' heights.
+  const topSpacer = parts[0]?.kind === "spacer" ? parts[0].height : 0;
+
+  // How much taller (or, negative, shorter) the spacer on top is drawn than its
+  // rows add up to: what it absorbed while the reader scrolled. Zero at rest.
+  const topAdjust = useRef({ chat: chatKey, value: 0 });
+  const lastScroll = useRef(-Infinity);
+
+  // What the callbacks below read: the latest render, not the one that made them.
+  const latest = useRef({ blocks, extents, range, virtual, chatKey, heights, gap, topSpacer });
+  useIsomorphicLayoutEffect(() => { latest.current = { blocks, extents, range, virtual, chatKey, heights, gap, topSpacer }; });
+
+  // Cut a new window when the viewport has moved past the current one. In a
+  // frame callback, so a fling does it at most once a frame; drawn before that
+  // frame paints, so the reader never sees a spacer where rows belong.
+  const refresh = useCallback((sync: boolean) => {
+    const now = latest.current;
+    const el = scroller?.element();
+    const content = el?.firstElementChild;
+    if (!now.virtual || !el || !content || !el.clientHeight || !now.blocks.length) return;
+    noteTranscriptLayout(el.clientHeight);
+    const lead = content.querySelector<HTMLElement>(TRANSCRIPT_LEAD);
+    const box = el.getBoundingClientRect();
+    const origin = lead ? lead.getBoundingClientRect().top - box.top + el.scrollTop : 0;
+    // Where the viewport is in the heights the window plans with. A spacer on
+    // top that absorbed a move is drawn at another height than its rows add
+    // up to: inside it, scale; below it, shift.
+    const drawn = lead?.hasAttribute("data-transcript-spacer") ? lead.getBoundingClientRect().height : 0;
+    const planned = lead?.hasAttribute("data-transcript-spacer") ? now.topSpacer : 0;
+    const offset = el.scrollTop - origin;
+    const at = Math.abs(drawn - planned) <= 1 ? offset : offset < drawn && drawn > 0 ? offset * planned / drawn : offset + planned - drawn;
+    let next = planWindow(now.extents, 0, at, el.clientHeight, now.range);
+    // While the spacer on top holds a move it absorbed, its first block stays
+    // in it: mounting that block would hand the move to the scroll offset in
+    // the middle of a scroll. It mounts once the scrolling stops.
+    if (next.first === 0 && next.last > 0 && topAdjust.current.value && performance.now() - lastScroll.current < SCROLL_IDLE_MS) next = { first: 1, last: next.last };
+    if (next.first === now.range.first && next.last === now.range.last) return;
+    // The page may not get shorter while the window swaps. React removes the
+    // blocks that leave before it inserts the ones that arrive, and a layout
+    // read in between (an unmounting row's cleanup) sees only the spacer on
+    // top: WebKit clamps the scroll offset to that height at once, and a
+    // reader who had just jumped down lands back up the chat. Chromium defers
+    // the clamp to the next frame. Settling the commit lifts the floor.
+    if (content instanceof HTMLElement) content.style.minHeight = `${content.getBoundingClientRect().height}px`;
+    const update = () => setMountedWindow({
+      chat: now.chatKey,
+      keys: now.blocks.slice(next.first, next.last + 1).map(block => block.key),
+      toEnd: next.last >= now.blocks.length - 1,
+    });
+    if (sync) flushSync(update);
+    else update();
+  }, [scroller]);
+  const frame = useRef(0);
+  const schedule = useCallback(() => {
+    if (frame.current || typeof requestAnimationFrame === "undefined") return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      refresh(true);
+    });
+  }, [refresh]);
+  useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); }, []);
+
+  // Rows measured once per block object: an unchanged block keeps its object
+  // (`keepStableBlocks`), and later growth arrives through the observer.
+  const measured = useRef(new WeakSet<TranscriptBlock<RowView>>());
+  const observer = useRef<ResizeObserver | null>(null);
+  const observed = useRef(new Set<Element>());
+  const seen = useRef<{ chat: string; keys: Set<string> }>({ chat: chatKey, keys: new Set() });
+  const contiguous = useRef<WindowRange | null>(null);
+  const revealed = useRef<string | null>(null);
+
+  /** The mounted rows by key, and every row of a newly drawn block measured. */
+  const measure = (el: HTMLElement, content: HTMLElement): Map<string, HTMLElement> => {
+    const rows = new Map<string, HTMLElement>();
+    for (const child of content.children) {
+      const key = (child as HTMLElement).dataset?.rowKey;
+      if (key) rows.set(key, child as HTMLElement);
+    }
+    const rowGap = Number.parseFloat(getComputedStyle(content).rowGap);
+    const step = Number.isFinite(rowGap) ? rowGap : gap;
+    if (step !== gap) setGap(step);
+    for (const part of parts) {
+      if (part.kind !== "block") continue;
+      const block = blocks[part.index]!;
+      if (measured.current.has(block)) continue;
+      measured.current.add(block);
+      for (const row of block.rows) {
+        const element = rows.get(row.entry.key);
+        heights.set(row.entry.key, element ? element.getBoundingClientRect().height + step : 0);
+      }
+    }
+    noteTranscriptLayout(el.clientHeight);
+    return rows;
+  };
+
+  // The first real layout: rows that measure, in a scroller that has a height.
+  // In the frame after a commit, so the scroller is attached and the opening
+  // frame has painted; until then every row stays mounted, which is all jsdom
+  // ever sees. A later commit retires the frame this one asked for.
+  useEffect(() => {
+    if (virtual || typeof ResizeObserver === "undefined" || typeof requestAnimationFrame === "undefined") return;
+    let live = true;
+    const handle = requestAnimationFrame(() => {
+      const el = scroller?.element();
+      const content = el?.firstElementChild;
+      if (!live || !el || !el.clientHeight || !(content instanceof HTMLElement)) return;
+      const sample = content.querySelector<HTMLElement>(":scope > [data-row-key]");
+      if (!sample?.getBoundingClientRect().height) return;
+      measure(el, content);
+      setVirtual(true);
+    });
+    return () => {
+      live = false;
+      cancelAnimationFrame(handle);
+    };
+  });
+
+  /** After a commit: measure and observe what mounted, hold the reader's row,
+   *  centre a jump, and look again at the window. False before the scroller is
+   *  attached (a transcript's first commit attaches it after this runs). */
+  const settle = (): boolean => {
+    const el = scroller?.element();
+    const content = el?.firstElementChild;
+    if (!el || !(content instanceof HTMLElement)) return false;
+    content.style.minHeight = "";
+    const rows = measure(el, content);
+    if (!observer.current) {
+      observer.current = new ResizeObserver(entries => {
+        const now = latest.current;
+        let moved = false;
+        for (const entry of entries) {
+          const element = entry.target as HTMLElement;
+          const key = element.dataset.rowKey;
+          if (!key || !element.isConnected) continue;
+          const height = (entry.borderBoxSize?.[0]?.blockSize ?? element.getBoundingClientRect().height) + now.gap;
+          if (now.heights.get(key) === height) continue;
+          now.heights.set(key, height);
+          moved = true;
+        }
+        if (!moved) return;
+        // A row above the reader changed height while the transcript's total
+        // did not (another row made up for it, or the height floor held it):
+        // the scroller's own observer sees nothing, so hold the row here.
+        scroller?.holdView();
+        schedule();
+      });
+    }
+    for (const element of observed.current) {
+      if (element.isConnected) continue;
+      observer.current.unobserve(element);
+      observed.current.delete(element);
+    }
+    for (const element of rows.values()) {
+      if (observed.current.has(element)) continue;
+      observer.current.observe(element);
+      observed.current.add(element);
+    }
+    // What mounted or unmounted above the reader moved their row: put it back.
+    // While they scroll, by resizing the spacer on top, which leaves the scroll
+    // offset alone: writing it would stop a smooth scroll in flight (the Home
+    // key, a page key, a jump). At rest, by moving the offset; the spacer goes
+    // back to its rows' heights once the scrolling stops.
+    const lead = content.querySelector<HTMLElement>(TRANSCRIPT_LEAD);
+    const spacerOnTop = !!lead?.hasAttribute("data-transcript-spacer");
+    if (!spacerOnTop || topAdjust.current.chat !== chatKey) topAdjust.current = { chat: chatKey, value: 0 };
+    const moved = scroller?.drift();
+    if (lead && spacerOnTop && moved !== undefined && Math.abs(moved) > 1 && performance.now() - lastScroll.current < SCROLL_IDLE_MS) {
+      const height = lead.getBoundingClientRect().height;
+      const next = Math.max(0, height - moved);
+      lead.style.height = `${next}px`;
+      topAdjust.current = { chat: chatKey, value: topAdjust.current.value + next - height };
+    }
+    scroller?.holdView();
+    // A jump to an entry the window did not hold: centre it now.
+    if (!highlightEntryId) revealed.current = null;
+    else if (revealed.current !== highlightEntryId) {
+      revealed.current = highlightEntryId;
+      const before = contiguous.current;
+      const outside = !before || target < before.first || target > before.last;
+      const row = target >= 0 && outside ? document.getElementById(`forest-entry-${highlightEntryId}`) : null;
+      if (row && content.contains(row)) scroller?.reveal(row);
+    }
+    contiguous.current = range;
+    schedule();
+    return true;
+  };
+
+  const unsettled = useRef(false);
+  useIsomorphicLayoutEffect(() => {
+    if (seen.current.chat !== chatKey) seen.current = { chat: chatKey, keys: new Set() };
+    // Every block in the chat, mounted or not: a block the window mounts as
+    // the reader scrolls was already there, so it mounts without an entrance:
+    // history the reader scrolls to does not rise in as if it just arrived.
+    for (const block of blocks) seen.current.keys.add(block.key);
+    if (virtual) unsettled.current = !settle();
+  });
+  // The commit that attached the scroller: settle once it is there.
+  useEffect(() => {
+    if (!unsettled.current) return;
+    unsettled.current = !settle();
+  });
+  useEffect(() => () => observer.current?.disconnect(), []);
+
+  // Once the page has real layout, the chat can hold its whole history as
+  // scroll height; after the first paint, so the opening frame stays small.
+  useEffect(() => { if (virtual) onLayout?.(); }, [virtual, onLayout]);
+
+  useEffect(() => {
+    const el = scroller?.element();
+    if (!virtual || !el || !scroller) return;
+    let idle = 0;
+    let lift = 0;
+    // At rest: the spacer on top back to its rows' heights, and the reader's
+    // row held by the offset instead.
+    // At the top edge the reader asked for the top: they get the chat's first
+    // rows, not the row they passed on the way.
+    const rest = () => {
+      const adjust = topAdjust.current;
+      if (!adjust.value) return;
+      topAdjust.current = { chat: adjust.chat, value: 0 };
+      const lead = el.firstElementChild?.querySelector<HTMLElement>(TRANSCRIPT_LEAD);
+      if (lead?.hasAttribute("data-transcript-spacer")) lead.style.height = `${latest.current.topSpacer}px`;
+      if (el.scrollTop <= 1) scroller.release();
+      else scroller.holdView();
+      refresh(true);
+    };
+    const onMove = () => {
+      lastScroll.current = performance.now();
+      schedule();
+      window.clearTimeout(idle);
+      idle = window.setTimeout(rest, SCROLL_IDLE_MS);
+    };
+    const onScroll = () => {
+      // The floor `refresh` sets, from the scroll on: what a scroll sets off
+      // in the chat (history retention trimming rows above a reader who came
+      // down to the newest message) commits through the same swap.
+      const content = el.firstElementChild;
+      if (content instanceof HTMLElement && !content.style.minHeight) content.style.minHeight = `${content.getBoundingClientRect().height}px`;
+      // Lifted a while after the scrolling stops, when no commit has: a group
+      // that closes must not leave blank space under the last row.
+      window.clearTimeout(lift);
+      lift = window.setTimeout(() => { if (content instanceof HTMLElement) content.style.minHeight = ""; }, FLOOR_MS);
+      onMove();
+    };
+    // The opening placement may have scrolled before this listened.
+    schedule();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onMove);
+    const unsubscribe = scroller.subscribe(() => refresh(false));
+    const rowOf = (node: Node | null | undefined): string | undefined => {
+      const element = node instanceof Element ? node : node?.parentElement;
+      const row = element?.closest<HTMLElement>("[data-row-key]");
+      return row && el.contains(row) ? row.dataset.rowKey : undefined;
+    };
+    const onFocusIn = (event: FocusEvent) => setInUse(previous => {
+      const next = { ...previous, focus: rowOf(event.target as Node) };
+      return sameInUse(previous, next) ? previous : next;
+    });
+    const onFocusOut = (event: FocusEvent) => setInUse(previous => {
+      const next = { ...previous, focus: rowOf(event.relatedTarget as Node | null) };
+      return sameInUse(previous, next) ? previous : next;
+    });
+    const onSelection = () => {
+      const selection = document.getSelection();
+      if (!selection || selection.isCollapsed) { setInUse(previous => previous.selection ? { ...previous, selection: undefined } : previous); return; }
+      const from = rowOf(selection.anchorNode);
+      const to = rowOf(selection.focusNode);
+      setInUse(previous => {
+        const next = { ...previous, selection: from || to ? [from ?? to!, to ?? from!] as const : undefined };
+        return sameInUse(previous, next) ? previous : next;
+      });
+    };
+    el.addEventListener("focusin", onFocusIn);
+    el.addEventListener("focusout", onFocusOut);
+    document.addEventListener("selectionchange", onSelection);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onMove);
+      el.removeEventListener("focusin", onFocusIn);
+      el.removeEventListener("focusout", onFocusOut);
+      document.removeEventListener("selectionchange", onSelection);
+      window.clearTimeout(idle);
+      window.clearTimeout(lift);
+      unsubscribe();
+    };
+  }, [virtual, scroller, schedule, refresh]);
+
+  /* oxlint-disable react/refs -- `seen` only decides a block's entrance, which its first render alone reads; `topAdjust` mirrors a height settle already drew */
+  return <>{parts.map(part => part.kind === "spacer"
+    ? <div key={`spacer:${blocks[part.from]!.key}`} aria-hidden="true" data-transcript-spacer="" className="shrink-0" style={{ height: Math.max(0, part.height + (part.from === 0 && topAdjust.current.chat === chatKey ? topAdjust.current.value : 0)) }}/>
+    : <TranscriptBlockRows
+      key={`${presenceKey}:${blocks[part.index]!.key}`}
+      rows={blocks[part.index]!.rows}
+      common={common}
+      entrance={entrance && !seen.current.keys.has(blocks[part.index]!.key)}
+    />)}</>;
+  /* oxlint-enable react/refs */
+});
+
 /** Calls `mark` after each commit that drew the rows. */
 function MarkDrawn({ mark }: { mark: () => void }) {
   useEffect(mark);
@@ -2241,12 +2792,14 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
     : null;
   // An absorbed worker row can still be its turn's last row; the turn's end
   // (changes card and turn line) keeps its place instead of vanishing with it.
-  if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant} rowKey={entry.key}>{trailingEnd}</TranscriptRow> : null;
-  if (entry.kind === "group") return <TranscriptRow instant={instant} rowKey={entry.key}>
+  if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.item.entryId}>{trailingEnd}</TranscriptRow> : null;
+  // A group names its first entry for retention: a collapsed group draws
+  // none of its own.
+  if (entry.kind === "group") return <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.items.find(item => item.entryId)?.entryId}>
     <ActivityGroup items={entry.items} turnActive={itemProps.turnActive} openRun={itemProps.openRun} autoExpandEditActivity={itemProps.autoExpandEditActivity}/>
     {trailingEnd}
   </TranscriptRow>;
-  if (entry.kind === "raw-group") return <TranscriptRow instant={instant} rowKey={entry.key}><RawEventGroup items={entry.items}/></TranscriptRow>;
+  if (entry.kind === "raw-group") return <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.items.find(item => item.entryId)?.entryId}><RawEventGroup items={entry.items}/></TranscriptRow>;
   return <TranscriptRow
     instant={instant}
     rowKey={entry.key}

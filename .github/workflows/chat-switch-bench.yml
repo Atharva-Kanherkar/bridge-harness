@@ -6,6 +6,16 @@ name: Chat switch bench
 
 on:
   workflow_dispatch:
+    inputs:
+      webview_only:
+        description: Build this branch only and run the real-browser checks, not the base against head bench
+        type: boolean
+        default: false
+      webview_side:
+        description: With webview_only, the frontend the checks run against (base runs the merge base's frontend on this branch's daemon)
+        type: choice
+        options: [head, base]
+        default: head
   pull_request:
     paths:
       - 'src/App.tsx'
@@ -15,6 +25,8 @@ on:
       - 'src/earlierHistory.ts'
       - 'src/chatViewState.ts'
       - 'src/components/AgentConversation.tsx'
+      - 'src/components/transcriptVirtual.ts'
+      - 'src/transcript/blocks.ts'
       - 'src-tauri/bridge-core/src/store.rs'
       - 'src-tauri/bridge-core/src/sessions.rs'
       - 'src-tauri/bridged/src/dispatch.rs'
@@ -91,6 +103,12 @@ jobs:
             sha256sum "$RUNNER_TEMP/bridged-$side" | tee -a "$REPORT_DIR/revisions.txt"
           }
           build head "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/src-tauri/target"
+          if [ "${{ inputs.webview_only }}" = "true" ]; then
+            if [ "${{ inputs.webview_side }}" = "base" ]; then
+              (cd "$BASE_DIR" && bun install --frozen-lockfile && bunx vite build --outDir "$RUNNER_TEMP/dist-base" --emptyOutDir)
+            fi
+            exit 0
+          fi
           build base "$BASE_DIR" "$RUNNER_TEMP/target-base"
           if cmp -s "$RUNNER_TEMP/bridged-head" "$RUNNER_TEMP/bridged-base"; then
             echo "::error::base and head daemons are byte-identical"; exit 1
@@ -100,6 +118,7 @@ jobs:
         run: node scripts/bench/chat-switch/seed.mjs --bridged "$RUNNER_TEMP/bridged-head" --out "$RUNNER_TEMP/fixture" --log "$REPORT_DIR/seed-bridged.log"
 
       - name: Measure base and head, interleaved
+        if: ${{ !inputs.webview_only }}
         shell: bash
         run: |
           chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
@@ -118,6 +137,32 @@ jobs:
           node scripts/bench/chat-switch/report.mjs "$REPORT_DIR" | tee "$REPORT_DIR/summary.md"
           cat "$REPORT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
+      # Playwright's own image: its engines need an OS that release supports,
+      # which the runner's can outrun. The checks drive them over its socket.
+      - name: Start browser engines
+        run: |
+          version=$(node -p "require('./node_modules/playwright/package.json').version")
+          docker run -d --name engines --network host --init --ipc=host "mcr.microsoft.com/playwright:v$version-noble" \
+            /bin/sh -c "npx -y playwright@$version run-server --port 3123 --host 127.0.0.1"
+          for attempt in $(seq 1 90); do
+            docker logs engines 2>&1 | grep -q "Listening on" && break
+            sleep 2
+          done
+          docker logs engines 2>&1 | tail -5
+
+      # The head build only: the long transcript in Chromium and in WebKit,
+      # the engine of the macOS app's webview.
+      - name: Check the long transcript in real browsers
+        shell: bash
+        run: |
+          status=0
+          node scripts/bench/chat-switch/webview.mjs --bridged "$RUNNER_TEMP/bridged-head" --dist "$RUNNER_TEMP/dist-${{ inputs.webview_side || 'head' }}" \
+            --fixture "$RUNNER_TEMP/fixture" --connect ws://127.0.0.1:3123/ \
+            --artifacts "$REPORT_DIR/webview" --out "$REPORT_DIR/webview.json" || status=$?
+          node scripts/bench/chat-switch/webview.mjs --report "$REPORT_DIR/webview.json" | tee "$REPORT_DIR/webview.md"
+          cat "$REPORT_DIR/webview.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
@@ -129,4 +174,5 @@ jobs:
             ${{ runner.temp }}/chat-switch/**/*.txt
             ${{ runner.temp }}/chat-switch/**/*.png
             ${{ runner.temp }}/chat-switch/**/*.log
+            ${{ runner.temp }}/dist-head/assets/index-*.js
           if-no-files-found: warn
