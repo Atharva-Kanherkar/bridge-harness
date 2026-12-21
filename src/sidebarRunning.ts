@@ -1,5 +1,6 @@
 import { isToolItem, reduceConversation, toolCallDisplay } from "./conversation";
 import { isToolLive, type ToolCallDisplay } from "./transcript/toolCall";
+import { createLiveReducer, type LiveReducer } from "./transcript/incremental";
 import { readWireKind } from "./transcript/wire";
 import type { AgentEvent, Session } from "./types";
 import { byRecency, type LiveAgents } from "./components/sidebarChats";
@@ -60,12 +61,28 @@ export function backgroundLabel(count: number): string {
   return `${count} ${count === 1 ? "task" : "tasks"} in background`;
 }
 
+/**
+ * One live reducer per chat with a turn in flight. Every batch, from any chat,
+ * reads every running chat's action again; kept per chat, a chat whose turn
+ * did not move folds nothing, and one that did folds only its new frames.
+ * A chat's reducer goes when its turn ends.
+ */
+const actionReducers = new Map<string, LiveReducer>();
+
+function reducerFor(chatId: string): LiveReducer {
+  let reducer = actionReducers.get(chatId);
+  if (!reducer) actionReducers.set(chatId, reducer = createLiveReducer());
+  return reducer;
+}
+
 /** Every chat with a turn, a worker or a background task in flight, the newest run first. */
 export function runningChats({ chats, liveAgents, sessions, sending, events = [], seen, now }: RunningInput): RunningChat[] {
   const byId = sessions ? new Map(sessions.map(session => [session.id, session])) : undefined;
   const rows: RunningChat[] = [];
+  const turning = new Set<string>();
   for (const chat of chats) {
     const turn = turnInFlight(chat, sending?.has(chat.id) ?? false);
+    if (turn) turning.add(chat.id);
     const live = liveAgents?.get(chat.id) ?? [];
     const background = chat.backgroundTasks ?? 0;
     if (!turn && live.length === 0 && background === 0) continue;
@@ -83,9 +100,10 @@ export function runningChats({ chats, liveAgents, sessions, sending, events = []
       background,
       workersWaiting: workers.filter(worker => worker.status === "waiting").length,
       needsYou: chat.status === "waiting",
-      action: turn ? liveAction(own) : null,
+      action: turn ? liveAction(own, reducerFor(chat.id)) : null,
     });
   }
+  for (const chatId of actionReducers.keys()) if (!turning.has(chatId)) actionReducers.delete(chatId);
   return rows.sort((a, b) => b.since - a.since || byRecency(a.chat, b.chat) || a.chat.id.localeCompare(b.chat.id));
 }
 
@@ -164,9 +182,9 @@ export function actionLabel(call: ToolCallDisplay): string {
 }
 
 /** The newest call still running in a turn that is in flight. */
-export function liveAction(events: readonly AgentEvent[]): string | null {
+export function liveAction(events: readonly AgentEvent[], reducer?: LiveReducer): string | null {
   if (!events.length) return null;
-  const items = reduceConversation([...events]);
+  const items = reducer ? reducer.reduce(events) : reduceConversation([...events]);
   for (let index = items.length - 1; index >= 0; index--) {
     const item = items[index];
     if (!isToolItem(item)) continue;
