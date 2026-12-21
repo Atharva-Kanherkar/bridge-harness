@@ -452,7 +452,7 @@ describe("anyone who leaves", () => {
     for (let i = 0; i < 3; i += 1) pages.push(await artifact(org.teamAdmin, org.teamA));
     for (const page of pages) await grant(page.id, "person", ben.sub, org.teamAdmin.sub);
     const invites = [];
-    for (let i = 0; i < 120; i += 1) invites.push(await invite(pages[i % 3]!.id, ben.sub));
+    for (let i = 0; i < 120; i += 1) invites.push(await invite(pages[i % 3]?.id ?? "", ben.sub));
 
     await leave(org, ben);
 
@@ -539,8 +539,8 @@ describe("a failed first run", () => {
     const failing = {
       ...env,
       PAGES_BUCKET: {
-        get: (key: string) => bucket.get(key),
-        head: (key: string) => bucket.head(key),
+        get: (name: string) => bucket.get(name),
+        head: (name: string) => bucket.head(name),
         put: async () => {
           throw new Error("r2 down");
         },
@@ -561,28 +561,28 @@ describe("a failed first run", () => {
   });
 });
 
-describe("a move racing other changes", () => {
-  /** An env whose first R2 put runs `during` first, like a change landing mid-move. */
-  function racing(during: () => Promise<void>): Env {
-    const bucket = env.PAGES_BUCKET;
-    let fired = false;
-    return {
-      ...env,
-      PAGES_BUCKET: {
-        get: (key: string) => bucket.get(key),
-        head: (key: string) => bucket.head(key),
-        delete: (key: string) => bucket.delete(key),
-        put: async (key: string, value: ReadableStream, options?: R2PutOptions) => {
-          if (!fired) {
-            fired = true;
-            await during();
-          }
-          return bucket.put(key, value, options);
-        },
+/** An env whose first R2 put runs `during` first, like a change landing mid-move. */
+function racing(during: () => Promise<void>): Env {
+  const bucket = env.PAGES_BUCKET;
+  let fired = false;
+  return {
+    ...env,
+    PAGES_BUCKET: {
+      get: (name: string) => bucket.get(name),
+      head: (name: string) => bucket.head(name),
+      delete: (name: string) => bucket.delete(name),
+      put: async (name: string, value: ReadableStream, options?: R2PutOptions) => {
+        if (!fired) {
+          fired = true;
+          await during();
+        }
+        return bucket.put(name, value, options);
       },
-    } as unknown as Env;
-  }
+    },
+  } as unknown as Env;
+}
 
+describe("a move racing other changes", () => {
   it("copies an image a teammate published mid-move before flipping the owner", async () => {
     const org = await fixture.organization();
     const ana = await employee(org);
