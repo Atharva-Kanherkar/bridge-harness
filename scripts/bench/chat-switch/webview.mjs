@@ -5,6 +5,7 @@
 // the page:
 //
 //   bounded     rows in the page stay a small number as the chat holds more
+//   smooth      a smooth scroll to the top is not cut short on the way
 //   resize      resizing the window keeps the reader's row where it was
 //   expand      opening and closing an activity group keeps its toggle still
 //   jump        a search hit far from the reader is brought on screen
@@ -14,7 +15,7 @@
 //
 //   node scripts/bench/chat-switch/webview.mjs --bridged <bridged> --dist <vite dist>
 //       --fixture <dir from seed.mjs> --out <results.json> [--artifacts <dir>]
-//       [--browsers chromium,webkit] [--rows 600]
+//       [--browsers chromium,webkit] [--rows 600] [--connect ws://127.0.0.1:3123/]
 //   node scripts/bench/chat-switch/webview.mjs --report <results.json>
 //
 // Exits non-zero when a check fails.
@@ -74,6 +75,10 @@ const outPath = resolve(flag("--out", "webview.json"));
 const artifacts = resolve(flag("--artifacts", join(tmpdir(), "chat-webview")));
 const browsers = String(flag("--browsers", "chromium,webkit")).split(",").filter(Boolean);
 const ROWS = Number(flag("--rows", 600));
+// A Playwright browser server to drive instead of launching browsers here: the
+// runner's OS can be newer than the Playwright release supports, so CI runs
+// the engines in Playwright's own container and connects to them.
+const CONNECT = flag("--connect");
 const fixture = JSON.parse(readFileSync(join(fixtureDir, "fixture.json"), "utf8"));
 
 const APP_PORT = 5600 + Math.floor(Math.random() * 200);
@@ -94,10 +99,10 @@ function rowTop(key) {
 async function park(fraction) {
   const bench = window.__bench;
   const el = bench.scroller();
-  el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * fraction);
+  bench.to(el, Math.round((el.scrollHeight - el.clientHeight) * fraction));
   await bench.frames(2);
   await new Promise(done => setTimeout(done, 400));
-  el.scrollTop += 1;
+  bench.to(el, el.scrollTop + 1);
   await new Promise(done => setTimeout(done, 600));
   const row = bench.firstVisible(el);
   return row ? { key: row.dataset.rowKey, scrollHeight: el.scrollHeight } : null;
@@ -105,10 +110,10 @@ async function park(fraction) {
 
 async function toBottom() {
   const el = window.__bench.scroller();
-  el.scrollTop = el.scrollHeight;
+  window.__bench.to(el, el.scrollHeight);
   await window.__bench.frames(2);
   await new Promise(done => setTimeout(done, 800));
-  el.scrollTop = el.scrollHeight;
+  window.__bench.to(el, el.scrollHeight);
   await new Promise(done => setTimeout(done, 400));
   return el.scrollHeight - el.scrollTop - el.clientHeight;
 }
@@ -141,7 +146,7 @@ async function checkBrowser(kind, playwright) {
   const daemonPort = 4600 + Math.floor(Math.random() * 200);
   const log = openSync(join(artifacts, `${kind}-bridged.log`), "w");
   const daemon = await startDaemon({ bridged, root, dataDir, listen: `127.0.0.1:${daemonPort}`, allowedOrigin: APP_ORIGIN, log, handshake: false });
-  const browser = await playwright[kind].launch();
+  const browser = CONNECT ? await playwright[kind].connect(CONNECT, { timeout: 120_000 }) : await playwright[kind].launch();
   result.version = browser.version();
   let stopWriter = null;
   try {
@@ -190,6 +195,30 @@ async function checkBrowser(kind, playwright) {
     result.metrics.scroll = { ...loaded, ...sweep };
     check("bounded", loaded.held >= ROWS * 0.8 && loaded.mountedAtRest <= BOUND && sweep.mountedMax <= BOUND,
       { held: loaded.held, inPageAtRest: loaded.mountedAtRest, mostInPage: sweep.mountedMax, bound: BOUND });
+
+    // smooth: a smooth scroll to the top from halfway down (the Home key, a
+    // scroll the app animates) reaches the top, or at least the screens near
+    // it where older history is fetched; a page landing there can stop it.
+    await page.evaluate(park, 0.5);
+    const smooth = await page.evaluate(async () => {
+      const el = window.__bench.scroller();
+      const from = el.scrollTop;
+      let lowest = from;
+      let last = -1;
+      let still = 0;
+      el.scrollTo({ top: 0, behavior: "smooth" });
+      const until = performance.now() + 5000;
+      while (performance.now() < until && still < 20) {
+        await new Promise(done => requestAnimationFrame(done));
+        lowest = Math.min(lowest, el.scrollTop);
+        still = Math.abs(el.scrollTop - last) < 0.5 ? still + 1 : 0;
+        last = el.scrollTop;
+      }
+      return { fromPx: Math.round(from), lowestPx: Math.round(lowest), screen: el.clientHeight };
+    });
+    check("smooth", smooth.fromPx > smooth.screen * 6 && smooth.lowestPx <= smooth.screen * 3,
+      { fromPx: smooth.fromPx, lowestPx: smooth.lowestPx, reachedTop: smooth.lowestPx <= 1 });
+    await sleep(1500);
 
     // resize: narrower, then back, with the reader halfway down.
     const parked = await page.evaluate(park, 0.5);

@@ -90,6 +90,11 @@ window.__bench = {
       if (document.body.textContent.includes(marker)) found();
     });
   },
+  /** Scroll at once. The transcript's scroller scrolls smoothly by default,
+   *  which would turn every step here into an animation. */
+  to(el, top) {
+    el.scrollTo({ top, behavior: 'instant' });
+  },
   /** The transcript's scroller: the nearest scrolling ancestor of a row. */
   scroller() {
     const row = document.querySelector('[data-row-key]');
@@ -134,7 +139,7 @@ window.__bench = {
     let pages = 0;
     while (this.held() < target) {
       const before = this.held();
-      el.scrollTop = 0;
+      this.to(el, 0);
       const until = performance.now() + pageTimeoutMs;
       while (performance.now() < until && this.held() <= before) await new Promise(done => setTimeout(done, 100));
       if (this.held() <= before) break;
@@ -152,7 +157,7 @@ window.__bench = {
     if (!el) return { error: 'no rows' };
     // Four screens down: below the point where nearing the top asks for the
     // next older page, so no page lands during the sweep.
-    el.scrollTop = el.clientHeight * 4;
+    this.to(el, el.clientHeight * 4);
     await this.frames(3);
     await new Promise(done => setTimeout(done, 400));
     const box = el.getBoundingClientRect();
@@ -175,10 +180,10 @@ window.__bench = {
         left -= 1;
         const bottom = el.scrollTop >= el.scrollHeight - el.clientHeight - 1;
         if (!left || bottom) { resolve(); return; }
-        el.scrollTop += step;
+        this.to(el, el.scrollTop + step);
         requestAnimationFrame(tick);
       };
-      el.scrollTop += step;
+      this.to(el, el.scrollTop + step);
       requestAnimationFrame(tick);
     });
     durations.shift();
@@ -195,16 +200,16 @@ window.__bench = {
     const rowsOpened = this.held();
     for (let page = 0; page < pages; page += 1) {
       const before = this.held();
-      el.scrollTop = 0;
+      this.to(el, 0);
       const until = performance.now() + 8000;
       while (performance.now() < until && this.held() <= before) await new Promise(done => setTimeout(done, 100));
       if (this.held() <= before) break;
       await new Promise(done => setTimeout(done, 300));
     }
-    el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * 0.6);
+    this.to(el, Math.round((el.scrollHeight - el.clientHeight) * 0.6));
     await this.frames(2);
     await new Promise(done => setTimeout(done, 300));
-    el.scrollTop += 1;
+    this.to(el, el.scrollTop + 1);
     await new Promise(done => setTimeout(done, 400));
     const target = this.firstVisible(el);
     if (!target) return { error: 'no row on screen after parking' };
