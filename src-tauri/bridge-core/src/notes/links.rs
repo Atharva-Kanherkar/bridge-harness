@@ -352,11 +352,23 @@ pub(crate) fn sync_page_links(db: &Connection, id: &str) -> Result<(), BridgeErr
 pub(crate) fn sync_fts(db: &Connection, id: &str) -> Result<(), BridgeError> {
     db.execute("INSERT OR IGNORE INTO pages_fts_map(page_id) VALUES(?1)", [id])?;
     db.execute("DELETE FROM pages_fts WHERE rowid=(SELECT fts_rowid FROM pages_fts_map WHERE page_id=?1)", [id])?;
-    db.execute(
-        "INSERT INTO pages_fts(rowid, page_id, space_id, title, body, tags) SELECT m.fts_rowid, p.id, p.space_id, p.title, p.body, p.tags
-         FROM pages p JOIN pages_fts_map m ON m.page_id=p.id WHERE p.id=?1 AND p.deleted_at IS NULL",
-        [id],
+    index_bodies(db, Some(id))
+}
+
+/// Search rows for one live page, or every live page: an HTML block is
+/// indexed as the words it shows, never its markup, style or script.
+fn index_bodies(db: &Connection, id: Option<&str>) -> Result<(), BridgeError> {
+    let mut stmt = db.prepare(
+        "SELECT m.fts_rowid, p.id, p.space_id, p.title, p.body, p.tags FROM pages p JOIN pages_fts_map m ON m.page_id=p.id
+         WHERE (?1 IS NULL OR p.id=?1) AND p.deleted_at IS NULL",
     )?;
+    let rows = stmt
+        .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut insert = db.prepare("INSERT INTO pages_fts(rowid, page_id, space_id, title, body, tags) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")?;
+    for (rowid, page, space, title, body, tags) in rows {
+        insert.execute(rusqlite::params![rowid, page, space, title, super::markdown::visible_text(&body), tags])?;
+    }
     Ok(())
 }
 
@@ -364,11 +376,7 @@ pub(crate) fn sync_fts(db: &Connection, id: &str) -> Result<(), BridgeError> {
 /// every page's edges, then one resolution per space.
 pub(crate) fn backfill(db: &Connection) -> Result<(), BridgeError> {
     db.execute("INSERT OR IGNORE INTO pages_fts_map(page_id) SELECT id FROM pages", [])?;
-    db.execute(
-        "INSERT INTO pages_fts(rowid, page_id, space_id, title, body, tags) SELECT m.fts_rowid, p.id, p.space_id, p.title, p.body, p.tags
-         FROM pages p JOIN pages_fts_map m ON m.page_id=p.id WHERE p.deleted_at IS NULL",
-        [],
-    )?;
+    index_bodies(db, None)?;
     let ids: Vec<String> = {
         let mut stmt = db.prepare("SELECT id FROM pages ORDER BY id")?;
         let ids = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;

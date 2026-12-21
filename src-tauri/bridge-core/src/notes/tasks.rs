@@ -45,7 +45,8 @@ pub fn prompt(body: &str, projects: &[ProjectChoice], existing: &[Note]) -> Stri
     prompt.push_str(&serde_json::to_string(&existing).expect("task strings serialize"));
     prompt.push_str("\n</existingTasks>\n");
     prompt.push_str("<page>\n");
-    prompt.push_str(&body.chars().take(MAX_BODY_CHARS).collect::<String>());
+    // An HTML block reads as the words it shows, not its markup.
+    prompt.push_str(&super::markdown::visible_text(body).chars().take(MAX_BODY_CHARS).collect::<String>());
     prompt.push_str("\n</page>\n");
     prompt
 }
