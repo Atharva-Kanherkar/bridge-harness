@@ -27,11 +27,31 @@ function write(name: string, on: boolean, local: Storage | null) {
   }
 }
 
+/** Blocks of each content key running in this window. A marker for one of
+ *  them is its own, not one left by a freeze: the same block shown twice, or
+ *  remounted in place before the old frame's cleanup, must not pause itself. */
+const live = new Map<string, number>();
+
 export function blockGuard(key: string, local: Storage | null = safeLocalStorage()) {
   return {
     /** The block was running when Bridge last stopped without unmounting it. */
-    wasRunning: () => read(RUNNING + key, local),
-    markRunning: () => write(RUNNING + key, true, local),
+    wasRunning: () => !live.has(key) && read(RUNNING + key, local),
+    markRunning: () => {
+      live.set(key, (live.get(key) ?? 0) + 1);
+      write(RUNNING + key, true, local);
+    },
+    /** This frame answered: no freeze to remember, whatever else still runs. */
+    answered: () => write(RUNNING + key, false, local),
+    /** This frame is gone; the marker goes once no other copy runs. */
+    stopped: () => {
+      const left = (live.get(key) ?? 1) - 1;
+      if (left > 0) live.set(key, left);
+      else {
+        live.delete(key);
+        write(RUNNING + key, false, local);
+      }
+    },
+    /** The reader chose to run it again. */
     clearRunning: () => write(RUNNING + key, false, local),
     okayed: () => read(RUN_OK + key, local),
     okay: () => write(RUN_OK + key, true, local),

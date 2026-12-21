@@ -254,7 +254,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
     channel.port1.onmessage = event => {
       const pong = event.data as { bridge?: unknown; method?: unknown } | null;
       if (pong && pong.bridge === 1 && pong.method === "host.pong") {
-        if (pinged) guard.clearRunning();
+        if (pinged) guard.answered();
         return;
       }
       if (isJsonRpc(event.data)) {
@@ -306,7 +306,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
       live = false;
       clearTimeout(pingTimer);
       // Unmounted, so Bridge was still responding.
-      guard.clearRunning();
+      guard.stopped();
       window.removeEventListener("message", onReady);
       clearTimeout(timer);
       channel.port1.onmessage = null;
