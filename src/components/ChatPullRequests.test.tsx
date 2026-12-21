@@ -59,6 +59,40 @@ describe("useChatPullRequests", () => {
     return <p>{prs.map(value => value.number).join(",")}</p>;
   }
 
+  function Status({ id, snapshot }: { id: string; snapshot?: SessionPullRequest[] }) {
+    const { prs } = useChatPullRequests(id, "w1", snapshot);
+    return <p>{prs.map(value => value.number + " " + value.state).join(",")}</p>;
+  }
+
+  it("shows snapshots arriving during refresh and lets the live result win", async () => {
+    let finish!: (value: { pullRequests: SessionPullRequest[] }) => void;
+    const read = vi.spyOn(bridgeApi, "githubSessionPrs").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    act(() => root.render(<Status id="a" />));
+    act(() => root.render(<Status id="a" snapshot={[pr()]} />));
+    expect(host.textContent).toBe("12 open");
+    await act(async () => finish({ pullRequests: [pr({ state: "merged" })] }));
+    expect(host.textContent).toBe("12 merged");
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches immediately and ignores late responses from earlier visits", async () => {
+    let finish!: (value: { pullRequests: SessionPullRequest[] }) => void;
+    const read = vi.spyOn(bridgeApi, "githubSessionPrs")
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ pullRequests: [] })
+      .mockRejectedValue(new Error("offline"));
+    act(() => root.render(<Status id="a" snapshot={[pr()]} />));
+    act(() => root.render(<Status id="b" snapshot={[pr({ number: 42 })]} />));
+    expect(host.textContent).toBe("42 open");
+    expect(read).toHaveBeenCalledWith("b", true);
+    await flush();
+    expect(host.textContent).toBe("");
+    act(() => root.render(<Status id="a" snapshot={[pr({ state: "merged" })]} />));
+    await flush();
+    await act(async () => finish({ pullRequests: [pr()] }));
+    expect(host.textContent).toBe("12 merged");
+  });
+
   it("reads per session and keeps chats isolated", async () => {
     const read = vi.spyOn(bridgeApi, "githubSessionPrs").mockImplementation(async sessionId => ({ pullRequests: sessionId === "a" ? [pr()] : [] }));
     act(() => root.render(<Probe sessionId="a" />));
