@@ -47,6 +47,7 @@ interface Answer {
   skill: Meta;
   skills: Meta[];
   removed?: boolean;
+  disabled?: boolean;
   error?: string;
   detail?: string;
 }
