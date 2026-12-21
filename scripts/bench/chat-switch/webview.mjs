@@ -120,15 +120,43 @@ async function toBottom() {
     trace.push([Math.round(performance.now() - t0), Math.round(el.scrollTop), gap()]);
     if (watching) requestAnimationFrame(tick);
   };
-  window.__bench.to(el, el.scrollHeight);
-  requestAnimationFrame(tick);
-  await new Promise(done => setTimeout(done, 800));
-  window.__bench.to(el, el.scrollHeight);
-  await new Promise(done => setTimeout(done, 400));
-  watching = false;
+  // Every script write to the scroller on the way, with where it came from:
+  // a move back that no script made is the engine's own.
+  const writes = [];
+  const at = () => Math.round(performance.now() - t0);
+  const from = () => (new Error().stack || "").split("\n").slice(2, 6).map(line => line.trim().slice(-90)).join(" < ");
+  const proto = Element.prototype;
+  const scrollTo = proto.scrollTo;
+  const intoView = proto.scrollIntoView;
+  const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+  proto.scrollTo = function (...args) {
+    if (this === el) writes.push([at(), "scrollTo", Math.round(args[0]?.top ?? args[1] ?? -1), from()]);
+    return scrollTo.apply(this, args);
+  };
+  proto.scrollIntoView = function (...args) {
+    writes.push([at(), "scrollIntoView", this.closest?.("[data-row-key]")?.dataset.rowKey ?? this.tagName, from()]);
+    return intoView.apply(this, args);
+  };
+  Object.defineProperty(el, "scrollTop", {
+    configurable: true,
+    get() { return top.get.call(this); },
+    set(value) { writes.push([at(), "scrollTop", Math.round(value), from()]); top.set.call(this, value); },
+  });
+  try {
+    window.__bench.to(el, el.scrollHeight);
+    requestAnimationFrame(tick);
+    await new Promise(done => setTimeout(done, 800));
+    window.__bench.to(el, el.scrollHeight);
+    await new Promise(done => setTimeout(done, 400));
+  } finally {
+    watching = false;
+    proto.scrollTo = scrollTo;
+    proto.scrollIntoView = intoView;
+    delete el.scrollTop;
+  }
   // Every point where the offset changed, so the trace stays short.
   const moves = trace.filter((point, index) => index === 0 || point[1] !== trace[index - 1][1]).slice(0, 24);
-  return { gapPx: gap(), moves };
+  return { gapPx: gap(), moves, writes: writes.slice(0, 16) };
 }
 
 /** The row holding `marker`, and whether it is on screen. */
@@ -367,7 +395,7 @@ async function checkBrowser(kind, playwright) {
         const away = await page.evaluate(toBottom);
         await sleep(600);
         const kept = await page.evaluate(() => ({ connected: window.__focused.isConnected, active: document.activeElement === window.__focused }));
-        check("focus", kept.connected && kept.active && away.gapPx <= 2, { row: focused.row, ...kept, scrolledAwayGapPx: away.gapPx, ...(away.gapPx > 2 ? { moves: away.moves } : {}) });
+        check("focus", kept.connected && kept.active && away.gapPx <= 2, { row: focused.row, ...kept, scrolledAwayGapPx: away.gapPx, ...(away.gapPx > 2 ? { moves: away.moves, writes: away.writes } : {}) });
         await page.evaluate(() => window.__focused?.blur());
       }
     });
@@ -439,7 +467,7 @@ async function checkBrowser(kind, playwright) {
         };
       });
       check("pinned", start.gapPx <= 2 && end.gapPx <= 2 && end.newestStreamed && end.newestOnScreen && during.mostInPage <= BOUND,
-        { startGapPx: start.gapPx, ...end, ...during, ...(start.gapPx > 2 ? { moves: start.moves } : {}) });
+        { startGapPx: start.gapPx, ...end, ...during, ...(start.gapPx > 2 ? { moves: start.moves, writes: start.writes } : {}) });
     });
   } catch (error) {
     result.error = String(error?.stack ?? error).slice(0, 2000);

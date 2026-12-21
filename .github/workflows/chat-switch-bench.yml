@@ -164,4 +164,5 @@ jobs:
             ${{ runner.temp }}/chat-switch/**/*.txt
             ${{ runner.temp }}/chat-switch/**/*.png
             ${{ runner.temp }}/chat-switch/**/*.log
+            ${{ runner.temp }}/dist-head/assets/index-*.js
           if-no-files-found: warn
