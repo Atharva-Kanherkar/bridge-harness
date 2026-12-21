@@ -406,8 +406,20 @@ export async function removeSkillHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await sharedOwner(ctx);
   const id = skillIdOf(ctx);
-  const current = await load(ctx.env, access.owner.id, id);
-  mayChange(ctx, access, current.payload);
-  await write(ctx, access, id, null, current.rev, "skill.remove", auditDetail(id, current.payload));
-  return json(200, { removed: true, id });
+  // A remove names no rev, so a change that lands between the read and the
+  // write is read again: removed meanwhile answers 404, changed meanwhile is
+  // removed at its new rev, checked again against who may remove it.
+  for (let attempt = 1; ; attempt += 1) {
+    const current = await load(ctx.env, access.owner.id, id);
+    mayChange(ctx, access, current.payload);
+    try {
+      await write(ctx, access, id, null, current.rev, "skill.remove", auditDetail(id, current.payload));
+      return json(200, { removed: true, id });
+    } catch (error) {
+      if (!(error instanceof HttpError && error.code === "stale") || attempt >= REMOVE_ATTEMPTS) throw error;
+    }
+  }
 }
+
+/** How many times a remove reads again after losing a race. */
+const REMOVE_ATTEMPTS = 3;

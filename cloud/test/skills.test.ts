@@ -168,6 +168,22 @@ describe("who may do what with a shared skill", () => {
     expect((await list(tess, org.teamA)).body.skills).toEqual([]);
   });
 
+  it("removes a skill once when removes race each other or an update, and never answers stale", async () => {
+    const { org, tess } = await world();
+    for (let round = 0; round < 6; round += 1) {
+      const made = (await publish(tess, org.teamA, skill({ slug: `race-${round}` }))).body.skill;
+      const answers = await Promise.all([
+        remove(tess, org.teamA, made.id),
+        remove(org.teamAdmin, org.teamA, made.id),
+        update(tess, org.teamA, made.id, { ...skill({ slug: `race-${round}`, name: "changed" }), base_rev: 1 }),
+      ]);
+      const removes = answers.slice(0, 2).map((answer) => answer.status);
+      expect(removes.toSorted(), JSON.stringify(answers.map((answer) => answer.body))).toEqual([200, 404]);
+      expect([200, 404, 409]).toContain(answers[2]?.status);
+      expect((await read(tess, org.teamA, made.id)).status).toBe(404);
+    }
+  });
+
   it("gives every applied update its own version when updates race", async () => {
     const { org, tess } = await world();
     const made = (await publish(tess, org.teamA, skill())).body.skill;
