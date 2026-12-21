@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { decodeUpdate, mergeUpdates } from "yjs";
+import { applyUpdate, decodeUpdate, Doc, mergeUpdates } from "yjs";
 import { recordEvent } from "./artifact-events";
 import { iso, sha256Hex, updateIdOf } from "./bytes";
 import { getDevice, sessionRevoked } from "./directory";
@@ -248,6 +248,8 @@ export interface RemovedVersion {
 }
 
 const ACTIVE_SNAPSHOT = "SELECT * FROM snapshots WHERE superseded_at IS NULL ORDER BY upto_seq DESC LIMIT 1";
+/** An image a page names, as the Mac writes it: `assets/<16 hex>.<ext>`. */
+const IMAGE_REF = /assets\/([0-9a-f]{16})\./g;
 
 /** The live lane's limits (A7). */
 export const LIVE_LIMITS = {
@@ -831,6 +833,67 @@ export class PageRoom extends DurableObject<Env> {
   /** Open live sockets, for the Worker's room cap and for tests. */
   liveCount(): number {
     return this.ctx.getWebSockets().length;
+  }
+
+  // ---------------------------------------------------------------- owner transfer (A11)
+
+  /**
+   * What this page counts against its owner: the active snapshot and every
+   * stored version. A transfer moves exactly these bytes. Null when
+   * `ownerId` is not the room's owner.
+   */
+  ownerUsage(ownerId: string): { snapshot_bytes: number; bundle_bytes: number } | null {
+    if (this.meta("owner_id") !== ownerId) return null;
+    const snapshot = this.ctx.storage.sql.exec<SnapshotMeta>(ACTIVE_SNAPSHOT).toArray()[0];
+    const versions = this.ctx.storage.sql.exec<{ bytes: number | null }>("SELECT sum(size_bytes) AS bytes FROM versions").toArray()[0];
+    return { snapshot_bytes: snapshot?.size_bytes ?? 0, bundle_bytes: versions?.bytes ?? 0 };
+  }
+
+  /**
+   * The short image hashes (`assets/<16 hex>.<ext>`) the page's current text
+   * names, so a transfer copies the images a teammate's Mac will ask for,
+   * published or not. Null when `ownerId` is not the room's owner.
+   */
+  async imageRefs(ownerId: string): Promise<string[] | null> {
+    if (this.meta("owner_id") !== ownerId) return null;
+    const parts: Uint8Array[] = [];
+    const snapshot = this.ctx.storage.sql.exec<SnapshotMeta>(ACTIVE_SNAPSHOT).toArray()[0];
+    if (snapshot) {
+      const object = await this.env.PAGES_BUCKET.get(snapshot.r2_key);
+      if (!object) throw new Error("snapshot missing");
+      parts.push(new Uint8Array(await object.arrayBuffer()));
+    }
+    for (const row of this.ctx.storage.sql.exec<{ bytes: ArrayBuffer }>("SELECT bytes FROM updates ORDER BY seq")) {
+      parts.push(new Uint8Array(row.bytes));
+    }
+    if (parts.length === 0) return [];
+    const doc = new Doc();
+    try {
+      applyUpdate(doc, mergeUpdates(parts));
+      const found = new Set<string>();
+      for (const name of doc.share.keys()) {
+        for (const match of doc.getText(name).toString().matchAll(IMAGE_REF)) {
+          if (match[1]) found.add(match[1]);
+        }
+      }
+      return [...found].sort();
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  /**
+   * Hand the page from `from` to `to`, when its owner leaves the organization.
+   * Repeating it is harmless. The new owner's feed learns the page at once,
+   * so its Macs pull it; sockets opened under the old owner close on the
+   * Worker's recheck. False when the room names neither owner.
+   */
+  async transferOwner(from: string, to: string): Promise<boolean> {
+    const owner = this.meta("owner_id");
+    if (owner !== from && owner !== to) return false;
+    if (owner === from) this.setMeta("owner_id", to);
+    await this.flushCatalog(Date.now());
+    return true;
   }
 
   // ---------------------------------------------------------------- comments (A8)

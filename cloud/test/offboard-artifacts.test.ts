@@ -1,0 +1,277 @@
+/**
+ * A11 part 4: shared pages when someone leaves an organization. A managed
+ * employee's shared pages move to the team or the organization, unshared ones
+ * go to the bin, a guest keeps theirs, and a repeated delivery changes nothing
+ * more. Checks from `testing/feat-artifacts.md` (A11 part 4 test plan).
+ */
+import { env } from "cloudflare:workers";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { room } from "../src/artifacts";
+import { assetKey } from "../src/assets-presign";
+import { sha256Hex } from "../src/bytes";
+import { callJson, FakeWorkOS, makeKey, type SignedIn, type SigningKey } from "./helpers";
+import { join, now, orgFixture, type Org, type Person } from "./org-fixture";
+import { newPageId, Page, pushPage, wireUpdate } from "./pages-fixture";
+import { deliver, eventId, WorkosDirectoryFake } from "./workos-fake";
+
+let key: SigningKey;
+const fixture = orgFixture(() => key);
+
+beforeAll(async () => {
+  key = await makeKey("offboard-artifacts-key");
+});
+
+beforeEach(() => {
+  const workos = new FakeWorkOS();
+  workos.publish("client_test_primary", key);
+  workos.install();
+  new WorkosDirectoryFake().install(workos);
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+const send = <T = Record<string, unknown>>(who: SignedIn, path: string, method: string, body?: unknown) =>
+  callJson<T>(path, { method, token: who.token, device: who.device, body });
+
+async function workosId(org: Org): Promise<string> {
+  const row = await env.DB.prepare("SELECT workos_organization_id FROM organizations WHERE id = ?1")
+    .bind(org.id)
+    .first<{ workos_organization_id: string }>();
+  if (!row?.workos_organization_id) throw new Error("no workos organization");
+  return row.workos_organization_id;
+}
+
+/** Someone the organization manages, their own space inside it, in team A. */
+async function employee(org: Org): Promise<Person> {
+  const who = await fixture.person("employee");
+  const answer = await deliver("organization_membership.created", {
+    object: "organization_membership",
+    id: fixture.next("om"),
+    user_id: who.sub,
+    organization_id: await workosId(org),
+    status: "active",
+    directory_managed: true,
+  });
+  expect(answer.status).toBe(200);
+  const own = await env.DB.prepare("SELECT org_id FROM owners WHERE id = ?1").bind(who.ownerId).first<{ org_id: string }>();
+  expect(own?.org_id).toBe(org.id);
+  await join(org, who, org.teamA);
+  return who;
+}
+
+/** A guest: in the organization, their own space outside it. */
+async function guest(org: Org): Promise<Person> {
+  const who = await fixture.person("guest");
+  await join(org, who, org.ownerId);
+  return who;
+}
+
+/** Leaves through AuthKit. Returns the event id, for a replay. */
+async function leave(org: Org, who: Person, id = eventId()) {
+  const answer = await deliver(
+    "organization_membership.deleted",
+    { id: fixture.next("om"), user_id: who.sub, organization_id: await workosId(org), status: "active" },
+    { id },
+  );
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+  return id;
+}
+
+/** A page with an artifact in `ownerId`, its text naming `text`. */
+async function artifact(who: SignedIn, ownerId: string, text = "# Plan"): Promise<{ id: string; pageId: string }> {
+  const pageId = newPageId();
+  expect((await pushPage(who, pageId, ownerId, [await wireUpdate(new Page().type(text))])).status).toBe(200);
+  const made = await send<{ artifact: { id: string } }>(who, `/v1/pages/${pageId}/artifact`, "POST");
+  expect(made.status, JSON.stringify(made.body)).toBe(201);
+  return { id: made.body.artifact.id, pageId };
+}
+
+async function grant(artifactId: string, kind: "person" | "team" | "organization", principal: string, by: string) {
+  await env.DB.prepare(
+    "INSERT INTO artifact_grants (artifact_id, principal_kind, principal_id, role, granted_by, granted_at) VALUES (?1, ?2, ?3, 'viewer', ?4, ?5)",
+  )
+    .bind(artifactId, kind, principal, by, now())
+    .run();
+}
+
+/** A committed image of `ownerId`, in D1 and R2. */
+async function image(ownerId: string, by: string, label: string): Promise<{ sha: string; size: number }> {
+  const bytes = new TextEncoder().encode(`image ${label} ${Math.random()}`);
+  const sha = await sha256Hex(bytes);
+  await env.PAGES_BUCKET.put(assetKey(ownerId, sha), bytes);
+  await env.DB.prepare(
+    "INSERT INTO owner_assets (owner_id, sha256, mime, size_bytes, status, uploaded_by, expires_at, created_at) VALUES (?1, ?2, 'image/png', ?3, 'committed', ?4, NULL, ?5)",
+  )
+    .bind(ownerId, sha, bytes.length, by, now())
+    .run();
+  return { sha, size: bytes.length };
+}
+
+async function row(id: string) {
+  return env.DB.prepare("SELECT owner_id, deleted_at, grant_epoch FROM artifacts WHERE id = ?1")
+    .bind(id)
+    .first<{ owner_id: string; deleted_at: string | null; grant_epoch: number }>();
+}
+
+async function audits(id: string, action: string) {
+  const { results } = await env.DB.prepare("SELECT detail FROM audit_events WHERE target_id = ?1 AND action = ?2")
+    .bind(id, action)
+    .all<{ detail: string }>();
+  return results.map((result) => JSON.parse(result.detail) as Record<string, unknown>);
+}
+
+async function usage(ownerId: string) {
+  return env.DB.prepare("SELECT artifact_count, asset_bytes FROM owner_usage WHERE owner_id = ?1")
+    .bind(ownerId)
+    .first<{ artifact_count: number; asset_bytes: number }>();
+}
+
+describe("a managed employee leaves", () => {
+  it("moves a page shared with one team to that team, with its images and usage", async () => {
+    const org = await fixture.organization();
+    const ana = await employee(org);
+    const named = await image(ana.ownerId, ana.sub, "named");
+    const published = await image(ana.ownerId, ana.sub, "published");
+    const unused = await image(ana.ownerId, ana.sub, "unused");
+    const { id, pageId } = await artifact(ana, ana.ownerId, `# Plan ![chart](assets/${named.sha.slice(0, 16)}.png)`);
+    await env.DB.prepare("INSERT INTO artifact_assets (artifact_id, sha256, owner_id, ref_count) VALUES (?1, ?2, ?3, 1)")
+      .bind(id, published.sha, ana.ownerId)
+      .run();
+    await grant(id, "team", org.teamA, ana.sub);
+    const teamBefore = (await usage(org.teamA))?.artifact_count ?? 0;
+    const epoch = (await row(id))?.grant_epoch ?? 0;
+
+    await leave(org, ana);
+
+    const after = await row(id);
+    expect(after?.owner_id).toBe(org.teamA);
+    expect(after?.deleted_at).toBeNull();
+    expect(after?.grant_epoch).toBeGreaterThan(epoch);
+    expect((await env.DB.prepare("SELECT owner_id FROM cloud_pages WHERE page_id = ?1").bind(pageId).first())?.owner_id).toBe(org.teamA);
+    expect(await room(env, pageId).ownerUsage(org.teamA)).not.toBeNull();
+    expect(await room(env, pageId).ownerUsage(ana.ownerId)).toBeNull();
+    for (const kept of [named, published]) {
+      expect(await env.PAGES_BUCKET.head(assetKey(org.teamA, kept.sha)), kept.sha).not.toBeNull();
+      expect(
+        await env.DB.prepare("SELECT status FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2").bind(org.teamA, kept.sha).first(),
+      ).toEqual({ status: "committed" });
+    }
+    expect(await env.PAGES_BUCKET.head(assetKey(org.teamA, unused.sha))).toBeNull();
+    expect(
+      (await env.DB.prepare("SELECT owner_id FROM artifact_assets WHERE artifact_id = ?1").bind(id).first())?.owner_id,
+    ).toBe(org.teamA);
+    expect((await usage(org.teamA))?.artifact_count).toBe(teamBefore + 1);
+    expect((await usage(org.teamA))?.asset_bytes).toBeGreaterThanOrEqual(named.size + published.size);
+    expect((await usage(ana.ownerId))?.artifact_count ?? 0).toBe(0);
+    const moved = await audits(id, "artifact.transfer");
+    expect(moved).toHaveLength(1);
+    expect(moved[0]).toMatchObject({ from_owner_id: ana.ownerId, to_owner_id: org.teamA, person_id: ana.sub, page_id: pageId });
+  });
+
+  it("moves a page shared with the organization, or with two teams, to the organization's owner", async () => {
+    const org = await fixture.organization();
+    const ana = await employee(org);
+    const toOrg = await artifact(ana, ana.ownerId);
+    await grant(toOrg.id, "organization", org.id, ana.sub);
+    const twoTeams = await artifact(ana, ana.ownerId);
+    await grant(twoTeams.id, "team", org.teamA, ana.sub);
+    await grant(twoTeams.id, "team", org.teamB, ana.sub);
+
+    await leave(org, ana);
+
+    const orgOwner = org.ownerId;
+    expect((await row(toOrg.id))?.owner_id).toBe(orgOwner);
+    expect((await row(twoTeams.id))?.owner_id).toBe(orgOwner);
+    expect(await room(env, twoTeams.pageId).ownerUsage(orgOwner)).not.toBeNull();
+  });
+
+  it("puts a page shared with neither a team nor the organization in the bin", async () => {
+    const org = await fixture.organization();
+    const ana = await employee(org);
+    const stranger = await fixture.person("stranger");
+    const { id } = await artifact(ana, ana.ownerId);
+    await grant(id, "person", stranger.sub, ana.sub);
+
+    await leave(org, ana);
+
+    const after = await row(id);
+    expect(after?.owner_id).toBe(ana.ownerId);
+    expect(after?.deleted_at).not.toBeNull();
+    expect(await audits(id, "artifact.delete")).toEqual([{ source: "offboard", person_id: ana.sub }]);
+    expect(await audits(id, "artifact.transfer")).toEqual([]);
+  });
+
+  it("changes nothing more when the same event arrives again", async () => {
+    const org = await fixture.organization();
+    const ana = await employee(org);
+    const { id } = await artifact(ana, ana.ownerId);
+    await grant(id, "team", org.teamA, ana.sub);
+    const event = await leave(org, ana);
+    const epoch = (await row(id))?.grant_epoch;
+    const count = (await usage(org.teamA))?.artifact_count;
+
+    const again = await deliver(
+      "organization_membership.deleted",
+      { id: fixture.next("om"), user_id: ana.sub, organization_id: await workosId(org), status: "active" },
+      { id: event },
+    );
+
+    expect(again).toEqual({ status: 200, body: { received: true, duplicate: true } });
+    expect((await row(id))?.grant_epoch).toBe(epoch);
+    expect((await usage(org.teamA))?.artifact_count).toBe(count);
+    expect(await audits(id, "artifact.transfer")).toHaveLength(1);
+  });
+});
+
+describe("anyone who leaves", () => {
+  it("loses their person grants and their open invites on the organization's pages", async () => {
+    const org = await fixture.organization();
+    const ben = await guest(org);
+    const team = await artifact(org.teamAdmin, org.teamA);
+    await grant(team.id, "person", ben.sub, org.teamAdmin.sub);
+    const inviteId = fixture.next("inv");
+    await env.DB.prepare(
+      `INSERT INTO artifact_email_invites (id, artifact_id, email_lower, role, token_hash, invited_by, expires_at, created_at)
+       VALUES (?1, ?2, 'friend@example.test', 'viewer', ?3, ?4, ?5, ?6)`,
+    )
+      .bind(inviteId, team.id, fixture.next("hash"), ben.sub, new Date(Date.now() + 86_400_000).toISOString(), now())
+      .run();
+    const epoch = (await row(team.id))?.grant_epoch ?? 0;
+
+    await leave(org, ben);
+
+    expect(
+      await env.DB.prepare("SELECT 1 FROM artifact_grants WHERE artifact_id = ?1 AND principal_id = ?2").bind(team.id, ben.sub).first(),
+    ).toBeNull();
+    expect((await row(team.id))?.grant_epoch).toBeGreaterThan(epoch);
+    expect((await row(team.id))?.owner_id).toBe(org.teamA);
+    expect(
+      (await env.DB.prepare("SELECT revoked_at FROM artifact_email_invites WHERE id = ?1").bind(inviteId).first())?.revoked_at,
+    ).not.toBeNull();
+    expect(await audits(team.id, "artifact.unshare")).toHaveLength(1);
+    expect(await audits(team.id, "artifact.invite_revoke")).toHaveLength(1);
+  });
+});
+
+describe("a guest leaves", () => {
+  it("keeps their own page and drops only the share with the organization", async () => {
+    const org = await fixture.organization();
+    const ben = await guest(org);
+    const friend = await fixture.person("friend");
+    const { id } = await artifact(ben, ben.ownerId);
+    await grant(id, "organization", org.id, ben.sub);
+    await grant(id, "team", org.teamA, ben.sub);
+    await grant(id, "person", friend.sub, ben.sub);
+
+    await leave(org, ben);
+
+    const after = await row(id);
+    expect(after?.owner_id).toBe(ben.ownerId);
+    expect(after?.deleted_at).toBeNull();
+    const { results } = await env.DB.prepare("SELECT principal_kind, principal_id FROM artifact_grants WHERE artifact_id = ?1")
+      .bind(id)
+      .all();
+    expect(results).toEqual([{ principal_kind: "person", principal_id: friend.sub }]);
+    expect(await audits(id, "artifact.transfer")).toEqual([]);
+  });
+});
