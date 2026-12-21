@@ -105,6 +105,26 @@ impl RulesFile {
     }
 }
 
+/// Remove every file a past run left in the rules directory beside the store
+/// at `database`: rules files, what their hooks paused for, locks, half
+/// written files. Their harness processes ended with that run, and a crash
+/// skips the cleanup at stop, which would leave an incognito chat's id and
+/// rule text on disk. Runs when the store opens, with the incognito sweep.
+pub(crate) fn sweep(database: &Path) {
+    if database == Path::new(":memory:") {
+        return;
+    }
+    let Some(directory) = database.parent().map(directory_under) else { return };
+    let Ok(entries) = std::fs::read_dir(&directory) else { return };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| !kind.is_dir()) {
+            if let Err(error) = remove_quietly(&entry.path()) {
+                crate::diagnostics::record(&format!("bridge: team rules file {} left from the last run not removed: {error}", entry.path().display()));
+            }
+        }
+    }
+}
+
 fn remove_quietly(path: &Path) -> Result<(), BridgeError> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
@@ -312,6 +332,29 @@ mod tests {
         let file = RulesFile::under(&dir, "chat").unwrap();
         prepare(&file, Err(BridgeError::Invalid("broken".into())));
         assert!(!file.path().exists(), "a read error launches without the hook");
+    }
+
+    #[test]
+    fn reopening_the_store_after_a_crash_removes_what_the_last_run_left() {
+        let data = tempfile::tempdir().unwrap();
+        let database = data.path().join("bridge.db");
+        drop(crate::store::open(&database).unwrap());
+        let dir = data.path().join("commit-rules");
+        let file = RulesFile::under(&dir, "incognito-chat").unwrap();
+        file.write(&[json!({"id": "pbk_a", "line": "[pbk_a] team rule: Prefer: secret", "globs": ["src/**"]})]).unwrap();
+        let left = ["incognito-chat.json.paused", "incognito-chat.json.lock", "other.json.tmp", "team-rules-seen"];
+        for name in left {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("kept")).unwrap();
+        // A crash: no `remove`, the process is simply gone.
+        drop(file);
+
+        drop(crate::store::open(&database).unwrap());
+        let remaining: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(remaining, ["kept"], "every file goes, a folder is left alone");
+        sweep(Path::new(":memory:"));
+        sweep(&data.path().join("nowhere").join("bridge.db"));
     }
 
     #[test]

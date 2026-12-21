@@ -56,6 +56,8 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     // Incognito chats a crash or a kill left behind go before a migration
     // backup can copy them. A store from before incognito chats has none.
     crate::incognito::sweep(&connection, path);
+    // So do the team-rules files of every chat of that run (incognito ones too).
+    crate::taste::commit_hook::sweep(path);
     let migration_backup = run_migrations(&mut connection, path)?;
     if path != Path::new(":memory:") {
         prune_migration_backups_and_report(path, migration_backup.as_deref());
