@@ -205,14 +205,14 @@ describe("SkillMarketplace shared skills under review", () => {
   it("does not show one team's error on another", async () => {
     signedIn();
     vi.spyOn(bridgeApi, "listSharedSkills").mockImplementation(async ownerId => {
-      if (ownerId === "own_team_eng") throw new Error("Bridge Cloud could not answer (500). Try again in a moment.");
+      if (ownerId === "own_team_eng") throw new Error("You are not a member of that team or organization.");
       return mockListSharedSkills(ownerId);
     });
     await mount();
     await scope("Team");
-    expect(text()).toContain("could not answer");
+    expect(text()).toContain("You are not a member");
     await scope("Org");
-    expect(text()).not.toContain("could not answer");
+    expect(text()).not.toContain("You are not a member");
     expect(text()).toContain("Incident write-up");
   });
 
