@@ -8,7 +8,7 @@ import * as externalLinks from "../../externalLinks";
 import { mockPublishArtifact, mockRevokeShared, mockUnpublishArtifact, resetArtifactsMock } from "../../artifactsMock";
 import { mockCreatePage, mockReadPage, resetMockNotes } from "../../notesMock";
 import type { ArtifactReading, ArtifactsChangedPayload } from "../../types";
-import { readingParts, SHARED_FOCUS_MIN_MS, SHARED_LIST_PAGES, SHARED_REFRESH_MS, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./SharedPages";
+import { forgetReaderOrgs, fromOutside, readingParts, SHARED_FOCUS_MIN_MS, SHARED_LIST_PAGES, SHARED_REFRESH_MS, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./SharedPages";
 
 // Excalidraw needs a real canvas; mirror NoteEditor.test.tsx to test the block around it.
 vi.mock("./editor/drawingCanvas", () => ({
@@ -26,6 +26,7 @@ beforeEach(() => {
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); }, removeItem: (key: string) => { store.delete(key); } } });
   resetMockNotes();
   resetArtifactsMock();
+  forgetReaderOrgs();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -172,6 +173,32 @@ describe("reader", () => {
     await read(ROADMAP, { publicLink: true });
     expect(host.querySelector("[data-interactive-block]")).toBeNull();
     expect(host.querySelector("iframe")?.getAttribute("sandbox")).toBe("");
+  });
+
+  it("pauses an HTML block from outside the reader's organization until they run it, once per content (A15)", async () => {
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, artifact: { ...base.artifact, orgId: "org_elsewhere" }, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    expect(host.querySelector("[data-interactive-block=calc]")?.getAttribute("data-paused")).toBe("outside");
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).toBeNull();
+    await click("Show source");
+    expect(host.querySelector("[data-block-source]")?.textContent).toBe("<button>+1</button>");
+    await click("Run");
+    expect(host.querySelector("[data-interactive-block=calc] iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
+    act(() => root.unmount());
+    root = createRoot(host);
+    await read();
+    await settle();
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
+  });
+
+  it("counts a page as outside when it has no organization or one the reader is not in, never their own (A15)", () => {
+    const orgs = new Set(["org_acme"]);
+    expect(fromOutside({ orgId: "org_acme", viewerRole: "viewer" }, orgs)).toBe(false);
+    expect(fromOutside({ orgId: "org_other", viewerRole: "editor" }, orgs)).toBe(true);
+    expect(fromOutside({ orgId: null, viewerRole: "viewer" }, orgs)).toBe(true);
+    expect(fromOutside({ orgId: null, viewerRole: "owner" }, orgs)).toBe(false);
   });
 
   it("shows the page read-only with its role, tables and images", async () => {

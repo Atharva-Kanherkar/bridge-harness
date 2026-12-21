@@ -237,6 +237,7 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   const [state, setState] = useState<ReaderState>({ kind: "loading" });
   const stateKind = useLatest(state.kind);
   const isolated = useIsolatedPreviews();
+  const orgs = useReaderOrgs();
   const [copying, setCopying] = useState(false);
   const sheet = useRef<HTMLDivElement>(null);
   const ticket = useRef(0);
@@ -332,7 +333,8 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   // A public link reaches no room, so its blocks stay static here.
   // Asked before a shared write: whoever may make one, except the owner.
   const asks = artifact.viewerRole === "commenter" || artifact.viewerRole === "editor" || (artifact.viewerRole === "viewer" && artifact.allowViewerSharedStorage);
-  const blocks = isolated && !publicLink ? { pageId: artifact.pageId, asks } : null;
+  // Blocks wait until the reader's organizations are known.
+  const blocks = isolated && !publicLink && orgs !== null ? { pageId: artifact.pageId, asks, outside: fromOutside(artifact, orgs) } : null;
   const parts = readingParts(reading.markdown, blocks !== null);
   return <div ref={sheet} className="relative">
     <NoteOutline area={sheet} />
@@ -370,14 +372,48 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   </div>;
 }
 
-type ReadingBlocks = { pageId: string; asks: boolean } | null;
+type ReadingBlocks = { pageId: string; asks: boolean; outside: boolean } | null;
+
+let readerOrgs: Promise<Set<string>> | null = null;
+
+/** The organizations the reader belongs to, from their cloud owners; asked
+ *  once per window. Null until known. A failed read counts as none, so a
+ *  page's blocks open paused rather than run unchecked. */
+export function useReaderOrgs(): Set<string> | null {
+  const [orgs, setOrgs] = useState<Set<string> | null>(null);
+  useEffect(() => {
+    let current = true;
+    readerOrgs ??= bridgeApi.listCloudOwners().then(
+      ({ owners }) => new Set(owners.flatMap(owner => (owner.orgId ? [owner.orgId] : []))),
+      () => {
+        readerOrgs = null;
+        return new Set<string>();
+      },
+    );
+    void readerOrgs.then(next => { if (current) setOrgs(next); });
+    return () => { current = false; };
+  }, []);
+  return orgs;
+}
+
+/** For tests: ask for the reader's organizations again. */
+export function forgetReaderOrgs() {
+  readerOrgs = null;
+}
+
+/** Whether a shared page comes from outside the reader's organization (A15):
+ *  its HTML blocks then open paused until the reader runs them. */
+export function fromOutside(artifact: Pick<Artifact, "orgId" | "viewerRole">, orgs: ReadonlySet<string>): boolean {
+  if (artifact.viewerRole === "owner") return false;
+  return !artifact.orgId || !orgs.has(artifact.orgId);
+}
 
 /** An HTML block of a shared page, its state in the page's room. Readers who
  *  may not write `shared` get the room's refusal, not a prompt. */
 function ReadingHtml({ html, blockId, blocks }: { html: string; blockId: string; blocks: NonNullable<ReadingBlocks> }) {
   const dark = useDarkTheme();
   return <div className="font-sans">
-    <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} />
+    <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} outside={blocks.outside} />
   </div>;
 }
 
