@@ -1,0 +1,380 @@
+#!/usr/bin/env node
+// The long-chat transcript in real browser engines: Chromium, and WebKit (the
+// engine of the macOS app's webview), against a real daemon on the bench
+// fixture. Checks what a reader relies on while most of a long chat is not in
+// the page:
+//
+//   bounded     rows in the page stay a small number as the chat holds more
+//   resize      resizing the window keeps the reader's row where it was
+//   expand      opening and closing an activity group keeps its toggle still
+//   jump        a search hit far from the reader is brought on screen
+//   focus       a focused control keeps focus after scrolling far away
+//   selection   selected text stays selected after scrolling far away
+//   pinned      a reader at the bottom stays there while replies stream in
+//
+//   node scripts/bench/chat-switch/webview.mjs --bridged <bridged> --dist <vite dist>
+//       --fixture <dir from seed.mjs> --out <results.json> [--artifacts <dir>]
+//       [--browsers chromium,webkit] [--rows 600]
+//   node scripts/bench/chat-switch/webview.mjs --report <results.json>
+//
+// Exits non-zero when a check fails.
+
+import { cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { PAGE_SCRIPT, serve, startWriter } from "./page.mjs";
+import { startDaemon, stopDaemon } from "./rpc.mjs";
+
+const argv = process.argv.slice(2);
+const flag = (name, fallback) => {
+  const at = argv.indexOf(name);
+  return at >= 0 ? argv[at + 1] : fallback;
+};
+
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+/** Rows the page may hold at once, whatever the chat holds. */
+const BOUND = 200;
+
+// ---------------------------------------------------------------------------
+// Report: the results as a Markdown summary.
+
+function report(path) {
+  const runs = JSON.parse(readFileSync(path, "utf8"));
+  const lines = ["## Long transcript in real browsers", ""];
+  for (const run of runs) {
+    lines.push(`### ${run.browser} ${run.version ?? ""}`.trim(), "");
+    if (run.error) lines.push(`Run failed: \`${run.error}\``, "");
+    const scroll = run.metrics?.scroll;
+    if (scroll) {
+      lines.push("| Rows held | Rows in page at rest | Most rows in page while scrolling | DOM nodes at rest | Frame p50 | Frame p95 | Frame max | Long frames | Blank frames |");
+      lines.push("|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+      lines.push(`| ${scroll.held} | ${scroll.mountedAtRest} | ${scroll.mountedMax} | ${scroll.nodesAtRest} | ${scroll.frameP50} ms | ${scroll.frameP95} ms | ${scroll.frameMax} ms | ${scroll.longFrames} of ${scroll.frames} | ${scroll.blankFrames} |`, "");
+    }
+    lines.push("| Check | Result | Detail |", "|---|---|---|");
+    for (const check of run.checks ?? []) {
+      const { name, pass, ...detail } = check;
+      lines.push(`| ${name} | ${pass ? "pass" : "**fail**"} | ${Object.entries(detail).map(([key, value]) => `${key} ${JSON.stringify(value)}`).join(", ")} |`);
+    }
+    if (run.errors?.length) lines.push("", `Page errors: ${run.errors.length}`, "", ...run.errors.slice(0, 5).map(error => `- \`${String(error).slice(0, 300)}\``));
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+if (flag("--report")) {
+  console.log(report(resolve(flag("--report"))));
+  process.exit(0);
+}
+
+const bridged = resolve(flag("--bridged"));
+const dist = resolve(flag("--dist"));
+const fixtureDir = resolve(flag("--fixture"));
+const outPath = resolve(flag("--out", "webview.json"));
+const artifacts = resolve(flag("--artifacts", join(tmpdir(), "chat-webview")));
+const browsers = String(flag("--browsers", "chromium,webkit")).split(",").filter(Boolean);
+const ROWS = Number(flag("--rows", 600));
+const fixture = JSON.parse(readFileSync(join(fixtureDir, "fixture.json"), "utf8"));
+
+const APP_PORT = 5600 + Math.floor(Math.random() * 200);
+const APP_ORIGIN = `http://127.0.0.1:${APP_PORT}`;
+
+// ---------------------------------------------------------------------------
+// In-page reads, on top of the bench instrumentation.
+
+/** Where row `key` sits below the top of the transcript, in pixels. */
+function rowTop(key) {
+  const el = window.__bench.scroller();
+  const row = [...document.querySelectorAll("[data-row-key]")].find(item => item.dataset.rowKey === key);
+  return row && el ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+}
+
+/** Park `fraction` of the way down and nudge by a pixel the way a reader
+ *  scrolls, so the transcript records the row on top. */
+async function park(fraction) {
+  const bench = window.__bench;
+  const el = bench.scroller();
+  el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * fraction);
+  await bench.frames(2);
+  await new Promise(done => setTimeout(done, 400));
+  el.scrollTop += 1;
+  await new Promise(done => setTimeout(done, 600));
+  const row = bench.firstVisible(el);
+  return row ? { key: row.dataset.rowKey, scrollHeight: el.scrollHeight } : null;
+}
+
+async function toBottom() {
+  const el = window.__bench.scroller();
+  el.scrollTop = el.scrollHeight;
+  await window.__bench.frames(2);
+  await new Promise(done => setTimeout(done, 800));
+  el.scrollTop = el.scrollHeight;
+  await new Promise(done => setTimeout(done, 400));
+  return el.scrollHeight - el.scrollTop - el.clientHeight;
+}
+
+/** The row holding `marker`, and whether it is on screen. */
+function markerRow(marker) {
+  const el = window.__bench.scroller();
+  const row = [...el.querySelectorAll("[data-row-key]")].find(item => (item.textContent || "").includes(marker) && !item.querySelector("[data-row-key]"));
+  if (!row) return { mounted: false, onScreen: false };
+  const box = el.getBoundingClientRect();
+  const rect = row.getBoundingClientRect();
+  return { mounted: true, onScreen: rect.top < box.top + box.height * 0.75 && rect.bottom > box.top + box.height * 0.25, top: Math.round(rect.top - box.top) };
+}
+
+// ---------------------------------------------------------------------------
+
+async function checkBrowser(kind, playwright) {
+  const result = { browser: kind, checks: [], metrics: {}, errors: [] };
+  const check = (name, pass, detail = {}) => {
+    result.checks.push({ name, pass: !!pass, ...detail });
+    console.log(`${kind}: ${pass ? "pass" : "FAIL"} ${name} ${JSON.stringify(detail)}`);
+  };
+  const work = mkdtempSync(join(tmpdir(), "csw-"));
+  const root = join(work, "root");
+  const dataDir = join(root, "d");
+  mkdirSync(root, { recursive: true });
+  cpSync(join(fixtureDir, "data"), dataDir, { recursive: true });
+  cpSync(join(fixtureDir, "bin"), join(root, "bin"), { recursive: true, verbatimSymlinks: true });
+  for (const stale of ["bridged.sock", "daemon.token", "daemon.lock", "bridged.pid"]) rmSync(join(dataDir, stale), { force: true });
+  const daemonPort = 4600 + Math.floor(Math.random() * 200);
+  const log = openSync(join(artifacts, `${kind}-bridged.log`), "w");
+  const daemon = await startDaemon({ bridged, root, dataDir, listen: `127.0.0.1:${daemonPort}`, allowedOrigin: APP_ORIGIN, log, handshake: false });
+  const browser = await playwright[kind].launch();
+  result.version = browser.version();
+  let stopWriter = null;
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+    await context.addInitScript({ content: PAGE_SCRIPT });
+    const page = await context.newPage();
+    page.on("pageerror", error => result.errors.push(String(error?.stack ?? error)));
+    const shot = async (name) => {
+      for (const scheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await sleep(400);
+        await page.screenshot({ path: join(artifacts, `${kind}-${name}-${scheme}.png`) });
+      }
+      await page.emulateMedia({ colorScheme: "light" });
+    };
+
+    const token = readFileSync(join(dataDir, "daemon.token"), "utf8").trim();
+    await page.goto(`${APP_ORIGIN}/#bridge-daemon=${encodeURIComponent(`ws://127.0.0.1:${daemonPort}`)}&bridge-token=${encodeURIComponent(token)}`);
+    const started = Date.now();
+    let rows = [];
+    while (Date.now() - started < 60_000) {
+      rows = await page.evaluate(() => window.__bench?.rows() ?? []);
+      if (rows.length >= Object.keys(fixture.sessions).length - 1) break;
+      await page.evaluate(() => {
+        const labels = ["Use recommended defaults", "Skip", "Not now", "Continue", "Get started", "Close"];
+        const button = [...document.querySelectorAll("button")].find(item => labels.includes((item.textContent || "").trim()));
+        if (button) button.click();
+      });
+      await sleep(500);
+    }
+    if (!rows.length) throw new Error("the sidebar never listed the fixture chats");
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (await page.evaluate(() => !!window.__bench.row("long"))) break;
+      await page.evaluate(() => window.__bench.more());
+      await sleep(300);
+    }
+    await page.evaluate(() => window.__bench.click("long"));
+    await page.waitForFunction(() => document.body.textContent.includes("[[bench:long:last]]"), undefined, { timeout: 30_000 });
+    await sleep(1000);
+
+    // bounded: load older pages until the chat holds ROWS rows, then sweep
+    // down through it fast.
+    const loaded = await page.evaluate(target => window.__bench.loadUntil(target), ROWS);
+    if (loaded?.error) throw new Error(loaded.error);
+    const sweep = await page.evaluate(([count, step]) => window.__bench.sweep(count, step), [120, 90]);
+    result.metrics.scroll = { ...loaded, ...sweep };
+    check("bounded", loaded.held >= ROWS * 0.8 && loaded.mountedAtRest <= BOUND && sweep.mountedMax <= BOUND,
+      { held: loaded.held, inPageAtRest: loaded.mountedAtRest, mostInPage: sweep.mountedMax, bound: BOUND });
+
+    // resize: narrower, then back, with the reader halfway down.
+    const parked = await page.evaluate(park, 0.5);
+    const before = await page.evaluate(rowTop, parked.key);
+    await page.setViewportSize({ width: 900, height: 900 });
+    await sleep(1000);
+    const narrow = await page.evaluate(rowTop, parked.key);
+    const narrowHeight = await page.evaluate(() => window.__bench.scroller().scrollHeight);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await sleep(1000);
+    const wide = await page.evaluate(rowTop, parked.key);
+    const shift = value => value === null || before === null ? null : Math.round(Math.abs(value - before) * 10) / 10;
+    check("resize", shift(narrow) !== null && shift(narrow) <= 2 && shift(wide) !== null && shift(wide) <= 2 && narrowHeight !== parked.scrollHeight,
+      { row: parked.key, shiftNarrowPx: shift(narrow), shiftBackPx: shift(wide), reflowed: narrowHeight !== parked.scrollHeight });
+    await shot("scroll");
+
+    // expand: an activity group's toggle in the middle of the screen.
+    const picked = await page.evaluate(() => {
+      const el = window.__bench.scroller();
+      const box = el.getBoundingClientRect();
+      const toggle = [...document.querySelectorAll("[data-activity-group] > button")].find(item => {
+        const rect = item.getBoundingClientRect();
+        return rect.top > box.top + box.height * 0.2 && rect.bottom < box.bottom - box.height * 0.3;
+      });
+      if (!toggle) return null;
+      toggle.setAttribute("data-webview-toggle", "");
+      return { expanded: toggle.getAttribute("aria-expanded") };
+    });
+    if (!picked) check("expand", false, { reason: "no activity group in the middle of the screen" });
+    else {
+      const measure = () => page.evaluate(() => {
+        const toggle = document.querySelector("[data-webview-toggle]");
+        if (!toggle) return null;
+        return { top: toggle.getBoundingClientRect().top, height: toggle.parentElement.getBoundingClientRect().height, expanded: toggle.getAttribute("aria-expanded") };
+      });
+      const start = await measure();
+      await page.click("[data-webview-toggle]");
+      await sleep(900);
+      const opened = await measure();
+      await page.click("[data-webview-toggle]");
+      await sleep(900);
+      const closed = await measure();
+      const moved = state => state ? Math.round(Math.abs(state.top - start.top) * 10) / 10 : null;
+      check("expand", opened && closed && moved(opened) <= 1 && moved(closed) <= 1 && opened.height > start.height,
+        { movedOpenPx: moved(opened), movedClosePx: moved(closed), heightPx: [start.height, opened?.height, closed?.height].map(Math.round) });
+    }
+
+    // jump: from the bottom to a reply halfway up what the chat holds.
+    await page.evaluate(toBottom);
+    const lastTurn = await page.evaluate(() => Number((document.body.textContent.match(/\[\[bench:long:t(\d+)\]\]\s*\[\[bench:long:last\]\]/) || [])[1]));
+    const held = await page.evaluate(() => window.__bench.held());
+    const turn = Math.max(0, lastTurn - Math.floor(held / 6));
+    const marker = `[[bench:long:t${turn}]]`;
+    const away = await page.evaluate(markerRow, marker);
+    await page.click('button[aria-label="Search this chat"]');
+    await page.fill('input[aria-label="Search this chat"]', `t${turn}`);
+    await page.waitForSelector('[data-recall-index="0"]', { timeout: 15_000 });
+    await page.click('[data-recall-index="0"]');
+    let landed = { mounted: false, onScreen: false };
+    for (let wait = 0; wait < 40 && !landed.onScreen; wait += 1) {
+      await sleep(200);
+      landed = await page.evaluate(markerRow, marker);
+    }
+    await sleep(500);
+    const afterJump = await page.evaluate(() => window.__bench.mounted());
+    check("jump", !away.mounted && landed.onScreen && afterJump <= BOUND,
+      { turn, inPageBefore: away.mounted, onScreenAfter: landed.onScreen, rowTopPx: landed.top ?? null, inPageAfter: afterJump });
+    await shot("jump");
+    await page.keyboard.press("Escape");
+    await sleep(300);
+
+    // focus: a control on screen, then scroll to the bottom, far below it.
+    const focused = await page.evaluate(() => {
+      const el = window.__bench.scroller();
+      const box = el.getBoundingClientRect();
+      const onScreen = item => {
+        const rect = item.getBoundingClientRect();
+        return rect.height > 0 && rect.top > box.top && rect.bottom < box.bottom;
+      };
+      const button = [...el.querySelectorAll("[data-activity-group] > button")].find(onScreen) ?? [...el.querySelectorAll("[data-row-key] button")].find(onScreen);
+      if (!button) return null;
+      button.focus();
+      window.__focused = button;
+      return { row: button.closest("[data-row-key]")?.dataset.rowKey, focused: document.activeElement === button };
+    });
+    if (!focused?.focused) check("focus", false, { reason: focused ? "the control did not take focus" : "no control on screen" });
+    else {
+      await page.evaluate(toBottom);
+      await sleep(600);
+      const kept = await page.evaluate(() => ({ connected: window.__focused.isConnected, active: document.activeElement === window.__focused }));
+      check("focus", kept.connected && kept.active, { row: focused.row, ...kept });
+      await page.evaluate(() => window.__focused?.blur());
+    }
+
+    // selection: text in a row at the bottom, then scroll far up.
+    const selected = await page.evaluate(() => {
+      const el = window.__bench.scroller();
+      const box = el.getBoundingClientRect();
+      for (const row of el.querySelectorAll("[data-row-key]")) {
+        const rect = row.getBoundingClientRect();
+        if (rect.top < box.top || rect.bottom > box.bottom) continue;
+        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          if (node.data.trim().length < 24) continue;
+          const range = document.createRange();
+          range.setStart(node, 0);
+          range.setEnd(node, 24);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          window.__selected = node;
+          return { row: row.dataset.rowKey, text: selection.toString() };
+        }
+      }
+      return null;
+    });
+    if (!selected) check("selection", false, { reason: "no text on screen to select" });
+    else {
+      await page.evaluate(park, 0.3);
+      await sleep(600);
+      const kept = await page.evaluate(() => ({ connected: window.__selected.isConnected, text: window.getSelection().toString() }));
+      check("selection", kept.connected && kept.text === selected.text, { row: selected.row, connected: kept.connected, same: kept.text === selected.text });
+      await page.evaluate(() => window.getSelection().removeAllRanges());
+    }
+
+    // pinned: at the bottom while a writer appends replies to this chat.
+    await page.evaluate(toBottom);
+    stopWriter = startWriter(dataDir, fixture.sessions.long);
+    const during = await page.evaluate(ms => new Promise(done => {
+      const el = window.__bench.scroller();
+      const t0 = performance.now();
+      let maxGap = 0;
+      let mostInPage = 0;
+      // After each frame's layout and resize observers: what was painted.
+      const tick = () => requestAnimationFrame(() => setTimeout(() => {
+        maxGap = Math.max(maxGap, el.scrollHeight - el.scrollTop - el.clientHeight);
+        mostInPage = Math.max(mostInPage, window.__bench.mounted());
+        if (performance.now() - t0 < ms) tick();
+        else done({ maxGapPx: Math.round(maxGap), mostInPage });
+      }, 0));
+      tick();
+    }), 6000);
+    stopWriter();
+    stopWriter = null;
+    await sleep(1500);
+    const end = await page.evaluate(() => {
+      const el = window.__bench.scroller();
+      const rows = el.querySelectorAll("[data-row-key]");
+      const last = rows[rows.length - 1];
+      const box = el.getBoundingClientRect();
+      return {
+        gapPx: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight),
+        newestStreamed: !!last && (last.textContent || "").includes("Streaming background line"),
+        newestOnScreen: !!last && last.getBoundingClientRect().bottom <= box.bottom + 2,
+      };
+    });
+    check("pinned", end.gapPx <= 2 && end.newestStreamed && end.newestOnScreen && during.mostInPage <= BOUND, { ...end, ...during });
+  } catch (error) {
+    result.error = String(error?.stack ?? error).slice(0, 2000);
+    console.error(`${kind}: ${result.error}`);
+  } finally {
+    stopWriter?.();
+    await browser.close().catch(() => undefined);
+    await stopDaemon(daemon);
+    rmSync(work, { recursive: true, force: true });
+  }
+  return result;
+}
+
+async function main() {
+  rmSync(artifacts, { recursive: true, force: true });
+  mkdirSync(artifacts, { recursive: true });
+  const playwright = await import("playwright");
+  const server = await serve(dist, APP_PORT);
+  const results = [];
+  try {
+    for (const kind of browsers) results.push(await checkBrowser(kind, playwright));
+  } finally {
+    server.close();
+    writeFileSync(outPath, JSON.stringify(results, null, 2));
+  }
+  const failed = results.some(run => run.error || run.checks.some(item => !item.pass));
+  process.exit(failed ? 1 : 0);
+}
+
+setTimeout(() => { console.error("webview checks timed out"); process.exit(2); }, 25 * 60_000).unref();
+main().catch(error => { console.error(error); process.exit(1); });

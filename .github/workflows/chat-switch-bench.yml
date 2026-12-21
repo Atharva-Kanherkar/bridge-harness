@@ -15,6 +15,8 @@ on:
       - 'src/earlierHistory.ts'
       - 'src/chatViewState.ts'
       - 'src/components/AgentConversation.tsx'
+      - 'src/components/transcriptVirtual.ts'
+      - 'src/transcript/blocks.ts'
       - 'src-tauri/bridge-core/src/store.rs'
       - 'src-tauri/bridge-core/src/sessions.rs'
       - 'src-tauri/bridged/src/dispatch.rs'
@@ -117,6 +119,21 @@ jobs:
           done
           node scripts/bench/chat-switch/report.mjs "$REPORT_DIR" | tee "$REPORT_DIR/summary.md"
           cat "$REPORT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install browser engines
+        run: bunx playwright install --with-deps chromium webkit
+
+      # The head build only: the long transcript in Chromium and in WebKit,
+      # the engine of the macOS app's webview.
+      - name: Check the long transcript in real browsers
+        shell: bash
+        run: |
+          status=0
+          node scripts/bench/chat-switch/webview.mjs --bridged "$RUNNER_TEMP/bridged-head" --dist "$RUNNER_TEMP/dist-head" \
+            --fixture "$RUNNER_TEMP/fixture" --artifacts "$REPORT_DIR/webview" --out "$REPORT_DIR/webview.json" || status=$?
+          node scripts/bench/chat-switch/webview.mjs --report "$REPORT_DIR/webview.json" | tee "$REPORT_DIR/webview.md"
+          cat "$REPORT_DIR/webview.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $status
 
       - name: Upload results
         if: always()
