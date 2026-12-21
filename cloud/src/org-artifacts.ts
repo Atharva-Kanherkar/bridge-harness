@@ -4,6 +4,7 @@ import { enqueuePurge } from "./artifact-tokens";
 import { artifactPrefix, artifactPurgeTags, loadGoverned, releaseStatements, room, type ArtifactRow } from "./artifacts";
 import { iso } from "./bytes";
 import { getOrgAccess, newAuditId, type OrgAccess } from "./directory";
+import type { Env } from "./env";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { ORG_ADMIN_ROLES, requireOrgAdminView } from "./orgs";
 import { primary } from "./page-access";
@@ -120,7 +121,7 @@ function checkOptionalReason(value: unknown): void {
   if (hasControl(reason)) throw badRequest("body.reason: no control characters");
 }
 
-async function runBatched(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {
+export async function runBatched(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {
   for (let i = 0; i < statements.length; i += RELEASE_BATCH_LIMIT) {
     await db.batch(statements.slice(i, i + RELEASE_BATCH_LIMIT));
   }
@@ -307,27 +308,57 @@ export async function orgClearTakedownHandler(ctx: Context): Promise<Response> {
   return json(200, { ok: true });
 }
 
-/** DELETE /v1/organizations/:org_id/artifacts/:id: soft delete; the hourly job hard-deletes after 30 days (A11 part 3). */
-export async function orgDeleteHandler(ctx: Context): Promise<Response> {
-  strictQuery(ctx.url, []);
-  const access = await requireOrgAdminAct(ctx);
-  const artifact = await orgArtifact(ctx, access.org.id);
-  const db = primary(ctx.env);
-  const at = iso(ctx.now);
+export interface SoftDeleteGuard {
+  updatedAt: string;
+  lastPublishedAt: string | null;
+  /** When set, refuse unless the artifact is still private at this ISO timestamp. */
+  expectPrivateAt?: string;
+}
+
+/**
+ * Soft-delete an artifact the way the owner's delete does: link cleared,
+ * epoch bumped, usage down once, preview image queued, purge, live recheck,
+ * versions released, and one audit row. False when it was already gone or the
+ * optional expiry guard no longer holds. The hourly job hard-deletes it after
+ * 30 days. `actorPersonId` is null for Bridge's own jobs.
+ */
+export async function softDeleteArtifact(
+  env: Env,
+  artifact: ArtifactRow,
+  record: { action: "artifact.delete" | "artifact.expire"; actorPersonId: string | null; deviceId: string | null; detail: Record<string, unknown> },
+  now: number,
+  guard?: SoftDeleteGuard,
+): Promise<boolean> {
+  const db = primary(env);
+  const at = iso(now);
   const auditId = newAuditId();
+  const where: string[] = ["id = ?1", "deleted_at IS NULL"];
+  const updateBinds: unknown[] = [artifact.id, at];
+  if (guard) {
+    updateBinds.push(guard.updatedAt, guard.lastPublishedAt);
+    where.push("updated_at = ?3", "last_published_at IS ?4");
+    if (guard.expectPrivateAt !== undefined) {
+      updateBinds.push(guard.expectPrivateAt);
+      where.push(
+        "public_link_role IS NULL",
+        "NOT EXISTS (SELECT 1 FROM artifact_grants g WHERE g.artifact_id = artifacts.id)",
+        "NOT EXISTS (SELECT 1 FROM artifact_email_invites i WHERE i.artifact_id = artifacts.id AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?5)",
+      );
+    }
+  }
   const [deleted] = await db.batch([
     db
       .prepare(
         `UPDATE artifacts SET deleted_at = ?2, public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL, public_token_created_at = NULL,
-           grant_epoch = grant_epoch + 1, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL`,
+           grant_epoch = grant_epoch + 1, updated_at = ?2 WHERE ${where.join(" AND ")}`,
       )
-      .bind(artifact.id, at),
+      .bind(...updateBinds),
     db
       .prepare(
         `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
-         SELECT ?1, ?2, ?3, ?4, 'artifact.delete', 'artifact', ?5, ?6, ?7 WHERE changes() > 0`,
+         SELECT ?1, ?2, ?3, ?4, ?5, 'artifact', ?6, ?7, ?8 WHERE changes() > 0`,
       )
-      .bind(auditId, access.org.id, ctx.caller.personId, ctx.deviceId, artifact.id, JSON.stringify({ actor_role: OVERRIDE, page_id: artifact.page_id }), at),
+      .bind(auditId, artifact.org_id, record.actorPersonId, record.deviceId, record.action, artifact.id, JSON.stringify({ page_id: artifact.page_id, ...record.detail }), at),
     db
       .prepare(
         `UPDATE owner_usage SET artifact_count = max(0, artifact_count - 1), updated_at = ?2
@@ -343,11 +374,26 @@ export async function orgDeleteHandler(ctx: Context): Promise<Response> {
       )
       .bind(artifact.id, at),
   ]);
-  if ((deleted?.meta.changes ?? 0) === 0) throw notFound();
-  await enqueuePurge(ctx.env, artifactPurgeTags(artifact));
-  await recheckLive(ctx.env, artifact.page_id, "artifact_deleted");
-  const removed = await room(ctx.env, artifact.page_id).clearVersions(artifact.owner_id, artifactPrefix(artifact.id));
-  if (removed.length > 0) await runBatched(db, releaseStatements(db, artifact, removed, ctx.now));
+  if ((deleted?.meta.changes ?? 0) === 0) return false;
+  await enqueuePurge(env, artifactPurgeTags(artifact));
+  await recheckLive(env, artifact.page_id, "artifact_deleted");
+  const removed = await room(env, artifact.page_id).clearVersions(artifact.owner_id, artifactPrefix(artifact.id));
+  if (removed.length > 0) await runBatched(db, releaseStatements(db, artifact, removed, now));
+  return true;
+}
+
+/** DELETE /v1/organizations/:org_id/artifacts/:id: soft delete; the hourly job hard-deletes after 30 days. */
+export async function orgDeleteHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAdminAct(ctx);
+  const artifact = await orgArtifact(ctx, access.org.id);
+  const done = await softDeleteArtifact(
+    ctx.env,
+    { ...artifact, org_id: access.org.id },
+    { action: "artifact.delete", actorPersonId: ctx.caller.personId, deviceId: ctx.deviceId, detail: { actor_role: OVERRIDE } },
+    ctx.now,
+  );
+  if (!done) throw notFound();
   return json(200, { ok: true });
 }
 

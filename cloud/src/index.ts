@@ -1,3 +1,4 @@
+import { runArtifactGc } from "./gc";
 import { parseAllowlist, verifyCaller } from "./auth";
 import { CONSOLE_ROUTE, corsOrigin, isConsoleRequest, preflight, serveConsole, withCors } from "./console";
 import { getDevice, sessionRevoked, touchDevice } from "./directory";
@@ -155,8 +156,9 @@ export default {
     return response;
   },
 
-  /** The hourly cron: wake this hour's organizations' telemetry stores (#1436). */
+  /** The hourly cron: wake this hour's organizations' telemetry stores (#1436), and collect artifacts (A11). */
   async scheduled(controller, env, ctx): Promise<void> {
     ctx.waitUntil(wakeTelemetryStores(env, controller.scheduledTime));
+    ctx.waitUntil(runArtifactGc(env, controller.scheduledTime));
   },
 } satisfies ExportedHandler<Env>;

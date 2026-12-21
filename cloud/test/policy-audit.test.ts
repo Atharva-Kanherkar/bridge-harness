@@ -295,6 +295,8 @@ interface PolicyView {
   artifact_people_outside_org: boolean;
   artifact_agent_publish: string;
   artifact_agent_comments: string;
+  artifact_retention_days_private: number | null;
+  artifact_retention_days_shared: number | null;
 }
 
 const DEFAULT_POLICY: PolicyView = {
@@ -314,6 +316,8 @@ const DEFAULT_POLICY: PolicyView = {
   artifact_people_outside_org: false,
   artifact_agent_publish: "ask",
   artifact_agent_comments: "owner_approve",
+  artifact_retention_days_private: null,
+  artifact_retention_days_shared: null,
 };
 
 /** What a `policy.update` row holds: the policy without its telemetry keys. */

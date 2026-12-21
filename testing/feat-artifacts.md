@@ -2176,6 +2176,89 @@ screen only.
 - Screenshots of both tabs and the take-down dialog, dark and light, from the
   console e2e against the a12 preview with a throwaway org.
 
+### A11 part 3 plan (locked before code)
+
+Retention and the hourly garbage collector. Three deviations from the issue,
+each found by reading the code:
+
+1. **No `PageRoom.destroy()` on hard delete.** A PageRoom is the page's own
+   sync store (Yjs updates, snapshots, comments, storage); the artifact is laid
+   over it. Nothing deletes a cloud page today (`cloud_pages.deleted_at` is
+   never set). Destroying the room when an artifact's 30 days run out would
+   erase the owner's synced page. Hard delete removes artifact data only;
+   destroying a room belongs with page deletion, which does not exist yet.
+2. **The drain subtracts no usage.** `releaseStatements` already takes bundle
+   bytes off when it queues a version, and compaction takes snapshot bytes
+   off as it queues the old snapshot. Subtracting again on drain would count
+   twice.
+3. **No orphan-asset collection.** Owner assets are shared by every artifact
+   of the owner and nothing queues them yet; deleting them needs its own
+   reference audit. Abandoned pending uploads are collected.
+
+- **Policy keys** `artifact_retention_days_private` and
+  `artifact_retention_days_shared`: `null` (keep forever, the default) or a
+  whole number from 7 to 3650; anything else is `400`. A stored value out of
+  range reads as `null`. Making either shorter (including from `null` to a
+  number) is the org owner's alone (`403 role_required`), like telemetry
+  retention. They are not artifact access keys, so `policy_epoch` does not
+  move.
+- **`cloud/src/gc.ts` `runArtifactGc(env, now)`**, called from `scheduled`
+  next to the telemetry wake. Five passes, each in its own `try/catch` with a
+  one-line JSON log of its counts:
+  1. **Expire** (at most 500 a tick): live artifacts of an organization with
+     a retention set, classed shared (a grant, an open invite, a public link,
+     or a team or org owner) or private, whose
+     `coalesce(last_published_at, updated_at, created_at)` is older than that
+     class's days. Each is soft-deleted exactly like the admin delete
+     (link cleared, epoch bumped, count down once, purge, live recheck,
+     versions released) with audit `artifact.expire` (actor null, detail
+     `{ class, days }`).
+  2. **Hard delete** (at most 200): artifacts deleted 30 or more days ago.
+     Release any versions still in the room, then delete the row (grants,
+     invites, requests, image refs and reports cascade).
+  3. **Abandoned uploads** (at most 500): `owner_assets` rows still pending
+     after `expires_at`, deleted with `RETURNING`; only the returned keys are
+     deleted from R2.
+  4. **Drain `r2_gc_queue`** (at most 2,000 due rows, `attempts < 10`):
+     a `version` key still named by a live artifact's current or pinned
+     version is dropped from the queue without deleting; an `asset` key is
+     deleted only when no committed `owner_assets` row and no
+     `artifact_assets` row name it. R2 deletes go in batches of 1,000. On an
+     error the rows get `attempts + 1`, `last_error` (300 characters) and
+     `not_before_at` pushed by `1 h * 2^attempts`, capped at 7 days.
+  5. **Usage drift** (100 owners, oldest `updated_at` first): one `UPDATE`
+     sets `artifact_count` to the live count and `asset_bytes` to the
+     committed sum, and logs how many rows moved.
+- **Console**: the Policy screen gets the two retention fields (empty means
+  keep forever), the owner-only rule's error words, and the audit log names
+  Bridge as the actor of `artifact.expire`.
+
+### A11 part 3 test plan (locked before code)
+
+- Policy: both keys default `null`; 7 and 3650 accepted, 6, 3651, 7.5 and a
+  string refused `400`; an admin lengthening is allowed, an admin shortening
+  or setting from `null` is `403`, the owner may; a stored 2 reads `null`.
+- Expire: with private 7 days, a private artifact 8 days old goes, one 6 days
+  old stays, a shared one stays; with shared 30, a team-owned one 31 days old
+  goes; an artifact of an org with no retention never goes; each expiry
+  writes one `artifact.expire` row and drops `artifact_count` once; a second
+  run changes nothing.
+- Hard delete: deleted 31 days ago goes with its grants and reports; deleted
+  29 days ago stays; the room's synced page updates are still there after.
+- Abandoned uploads: an expired pending row and its R2 object go; a
+  committed row with the same hash pattern and an unexpired pending one stay.
+- Drain: a due version key with no live reference is deleted from R2 and the
+  queue; one still current stays in R2 and leaves the queue; a not-yet-due
+  row stays; a failing delete bumps `attempts` and pushes `not_before_at`;
+  owner usage does not change on drain.
+- Drift: a wrong `artifact_count` and `asset_bytes` are corrected.
+- One failing pass does not stop the others.
+- `scheduled` calls the GC.
+- Console: the two fields save `null` when emptied and a number otherwise,
+  and a 403 shows the owner-only words.
+- Staging: a throwaway org with private retention 7 days and artifacts
+  backdated in D1, then the GC run by a cron trigger on the a12 preview.
+
 ## A12: quotas, abuse, cost (#1468)
 
 - Parallel uploads or publishes at `max_artifacts`, `max_total_bytes` or the
