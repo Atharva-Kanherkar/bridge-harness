@@ -419,7 +419,8 @@ describe("policy", () => {
     const org = await organization();
     const write = (headers: Record<string, string>, body: unknown) =>
       callJson<{ policy: Record<string, unknown> }>(`/v1/organizations/${org.id}/policy`, { method: "PATCH", token: org.admin.token, device: org.admin.device, headers, body });
-    for (const bad of [{ "x-bridge-via": "someone-else", "x-bridge-chat": "chat-1" }, { "x-bridge-via": "bridge-org" }, { "x-bridge-via": "bridge-org", "x-bridge-chat": "no spaces" }, { "x-bridge-chat": "chat-1" }]) {
+    const bads: Record<string, string>[] = [{ "x-bridge-via": "someone-else", "x-bridge-chat": "chat-1" }, { "x-bridge-via": "bridge-org" }, { "x-bridge-via": "bridge-org", "x-bridge-chat": "no spaces" }, { "x-bridge-chat": "chat-1" }];
+    for (const bad of bads) {
       expect((await write(bad, { personal_sync: "off" })).status, JSON.stringify(bad)).toBe(400);
     }
     expect((await readLog(org, org.owner, "?action=policy.update")).body.events).toHaveLength(0);

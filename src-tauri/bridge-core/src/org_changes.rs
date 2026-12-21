@@ -462,197 +462,214 @@ struct Plan {
 }
 
 fn plan(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
-    let base = format!("/v1/organizations/{org_id}");
     match tool {
-        "policy_change" => {
-            strict(tool, args, &["changes"])?;
-            let Some(changes) = args.get("changes").and_then(Value::as_object).filter(|changes| !changes.is_empty()) else {
-                return Err((400, "changes is required: an object of policy settings and their new values".into()));
-            };
-            let current = get(cloud, &format!("{base}/policy"))?;
-            let known = current["policy"].as_object().cloned().unwrap_or_default();
-            let mut rows = Vec::new();
-            let mut body = Map::new();
-            for (key, after) in changes {
-                if !known.contains_key(key) {
-                    return Err((400, format!("{key} is not a policy setting. Read the policy with org_overview's organization or ask the person which setting they mean.")));
-                }
-                if &known[key] == after {
-                    continue;
-                }
-                rows.push(row(key.replace('_', " "), shown(&known[key]), shown(after)));
-                body.insert(key.clone(), after.clone());
-            }
-            if body.is_empty() {
-                return Err((409, "The policy already has those values; nothing to change.".into()));
-            }
-            // What the card shows is what approval compares against.
-            let keys: Vec<String> = body.keys().cloned().collect();
-            let seen = Value::Object(keys.iter().map(|key| (key.clone(), known[key].clone())).collect());
-            let check = Check::Policy { keys };
-            Ok(Plan { title: "Change the organization's policy".into(), rows, method: Method::PATCH, path: format!("{base}/policy"), body: Value::Object(body), check, seen })
-        }
-        "team_create" => {
-            strict(tool, args, &["name", "parent", "share_requires_approval"])?;
-            let name = required(args, "name")?;
-            if name.chars().count() > MAX_NAME {
-                return Err((400, format!("name is at most {MAX_NAME} characters")));
-            }
-            let check = Check::TeamName { name: name.to_owned() };
-            let seen = snapshot(cloud, org_id, &check)?;
-            if seen.as_array().is_some_and(|same| !same.is_empty()) {
-                return Err((409, format!("A team called {name:?} already exists.")));
-            }
-            let mut body = json!({"name": name});
-            let mut rows = vec![row("Team", "None", name)];
-            if let Some(parent) = text(args, "parent") {
-                let (id, parent_name) = team(cloud, org_id, parent)?;
-                body["parent_owner_id"] = json!(id);
-                rows.push(row("Inside", "", parent_name));
-            }
-            match args.get("share_requires_approval") {
-                None | Some(Value::Null) => {}
-                Some(Value::Bool(value)) => {
-                    body["share_requires_approval"] = json!(value);
-                    rows.push(row("Sharing needs a team admin", "", shown(&json!(value))));
-                }
-                Some(_) => return Err((400, "share_requires_approval must be true or false".into())),
-            }
-            Ok(Plan { title: format!("Create the team {name}"), rows, method: Method::POST, path: format!("{base}/teams"), body, check, seen })
-        }
-        "team_member_add" => {
-            strict(tool, args, &["team", "person", "role"])?;
-            let (team_id, team_name) = team(cloud, org_id, required(args, "team")?)?;
-            if !owner_id(&team_id) {
-                return Err((400, "That is not a team id.".into()));
-            }
-            let person = person_arg(required(args, "person")?)?.to_owned();
-            let role = match text(args, "role") {
-                None | Some("member") => "member",
-                Some("team_admin") => "team_admin",
-                Some(_) => return Err((400, "role must be member or team_admin".into())),
-            };
-            let check = Check::TeamMember { team_id: team_id.clone(), person: person.clone() };
-            let seen = snapshot(cloud, org_id, &check)?;
-            if seen["readable"] == json!(true) {
-                if seen["inOrg"] != json!(true) {
-                    return Err((400, format!("{person} is not a member of this organization. Invite them first with member_invite.")));
-                }
-                if !seen["role"].is_null() {
-                    return Err((409, format!("{person} is already in {team_name}.")));
-                }
-            }
-            Ok(Plan {
-                title: format!("Add {person} to {team_name}"),
-                rows: vec![row(format!("{person} in {team_name}"), "Not a member", if role == "team_admin" { "Team admin" } else { "Member" })],
-                method: Method::POST,
-                path: format!("{base}/teams/{team_id}/members"),
-                body: json!({"person_id": person, "role": role}),
-                check,
-                seen,
-            })
-        }
-        "member_invite" => {
-            strict(tool, args, &["email", "role", "team", "team_role"])?;
-            let email = required(args, "email")?.to_lowercase();
-            if email.len() > 320 || !email.contains('@') || email.chars().any(char::is_whitespace) {
-                return Err((400, "email must be one address".into()));
-            }
-            let role = match text(args, "role") {
-                None | Some("member") => "member",
-                Some("org_admin") => "org_admin",
-                Some(_) => return Err((400, "role must be member or org_admin".into())),
-            };
-            let check = Check::Invite { email: email.clone() };
-            let seen = snapshot(cloud, org_id, &check)?;
-            if seen["member"] == json!(true) {
-                return Err((409, format!("{email} is already a member of this organization.")));
-            }
-            if seen["invited"] == json!(true) {
-                return Err((409, format!("{email} already has a pending invitation. The person can resend it from the console.")));
-            }
-            let mut body = json!({"email": email, "role": role});
-            let mut rows = vec![row(email.clone(), "Not a member", if role == "org_admin" { "Invited as org admin" } else { "Invited as member" })];
-            if let Some(named) = text(args, "team") {
-                let (team_id, team_name) = team(cloud, org_id, named)?;
-                let team_role = match text(args, "team_role") {
-                    None | Some("member") => "member",
-                    Some("team_admin") => "team_admin",
-                    Some(_) => return Err((400, "team_role must be member or team_admin".into())),
-                };
-                body["team_owner_id"] = json!(team_id);
-                body["team_role"] = json!(team_role);
-                rows.push(row(format!("Team {team_name}"), "", if team_role == "team_admin" { "Team admin" } else { "Member" }));
-            } else if text(args, "team_role").is_some() {
-                return Err((400, "team_role needs team".into()));
-            }
-            Ok(Plan { title: format!("Invite {email}"), rows, method: Method::POST, path: format!("{base}/invitations"), body, check, seen })
-        }
-        "budget_create" => {
-            strict(tool, args, &["target_kind", "target", "month_usd"])?;
-            let kind = required(args, "target_kind")?;
-            let (target, label) = match kind {
-                "org" => (org_id.to_owned(), "the organization".to_owned()),
-                "team" => {
-                    let (id, name) = team(cloud, org_id, required(args, "target")?)?;
-                    (id, format!("team {name}"))
-                }
-                "person" => {
-                    let person = person_arg(required(args, "target")?)?.to_owned();
-                    (person.clone(), person)
-                }
-                _ => return Err((400, "target_kind must be org, team or person".into())),
-            };
-            let usd = args.get("month_usd").and_then(Value::as_f64).ok_or((400, "month_usd is required: dollars a month".to_owned()))?;
-            if !(usd > 0.0 && usd <= MAX_BUDGET_USD) {
-                return Err((400, format!("month_usd must be more than 0 and at most {MAX_BUDGET_USD}")));
-            }
-            let microusd = (usd * 1_000_000.0).round() as i64;
-            let check = Check::Budget { kind: kind.to_owned(), target: target.clone() };
-            let seen = snapshot(cloud, org_id, &check)?;
-            if !seen.is_null() {
-                return Err((409, format!("There is already a budget for {label} of {}. Changing a budget is done in the console.", dollars(&seen))));
-            }
-            Ok(Plan {
-                title: format!("Set a monthly budget for {label}"),
-                rows: vec![row(format!("Budget for {label}"), "No budget", dollars(&json!(microusd)))],
-                method: Method::POST,
-                path: format!("{base}/budgets"),
-                body: json!({"target_kind": kind, "target_id": target, "month_microusd": microusd}),
-                check,
-                seen,
-            })
-        }
-        "decision_approve" => {
-            strict(tool, args, &["decision_id", "comment"])?;
-            let id = required(args, "decision_id")?;
-            if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || id.len() > 64 {
-                return Err((400, "decision_id must be an id from the decisions tool".into()));
-            }
-            let check = Check::Decision { id: id.to_owned() };
-            let seen = snapshot(cloud, org_id, &check)?;
-            if seen.is_null() {
-                return Err((404, format!("No open decision {id}. Read the open ones with the decisions tool.")));
-            }
-            let mut body = json!({});
-            if let Some(comment) = text(args, "comment") {
-                if comment.chars().count() > MAX_COMMENT {
-                    return Err((400, format!("comment is at most {MAX_COMMENT} characters")));
-                }
-                body["comment"] = json!(comment);
-            }
-            let what = [seen["kind"].as_str(), seen["harness"].as_str(), seen["person_id"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(", ");
-            let mut rows = vec![row(format!("Decision {id}"), shown(&seen["status"]), "Approved")];
-            if !what.is_empty() {
-                rows.push(row("For", "", what));
-            }
-            if seen["monthly_microusd"].is_number() {
-                rows.push(row("Price", "", dollars(&seen["monthly_microusd"])));
-            }
-            Ok(Plan { title: format!("Approve decision {id}"), rows, method: Method::POST, path: format!("{base}/decisions/{id}:approve"), body, check, seen })
-        }
+        "policy_change" => plan_policy_change(cloud, org_id, tool, args),
+        "team_create" => plan_team_create(cloud, org_id, tool, args),
+        "team_member_add" => plan_team_member_add(cloud, org_id, tool, args),
+        "member_invite" => plan_member_invite(cloud, org_id, tool, args),
+        "budget_create" => plan_budget_create(cloud, org_id, tool, args),
+        "decision_approve" => plan_decision_approve(cloud, org_id, tool, args),
         _ => Err((404, format!("unknown tool \"{tool}\""))),
     }
+}
+
+fn plan_policy_change(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
+    let base = format!("/v1/organizations/{org_id}");
+    strict(tool, args, &["changes"])?;
+    let Some(changes) = args.get("changes").and_then(Value::as_object).filter(|changes| !changes.is_empty()) else {
+        return Err((400, "changes is required: an object of policy settings and their new values".into()));
+    };
+    let current = get(cloud, &format!("{base}/policy"))?;
+    let known = current["policy"].as_object().cloned().unwrap_or_default();
+    let mut rows = Vec::new();
+    let mut body = Map::new();
+    for (key, after) in changes {
+        if !known.contains_key(key) {
+            return Err((400, format!("{key} is not a policy setting. Read the policy with org_overview's organization or ask the person which setting they mean.")));
+        }
+        if &known[key] == after {
+            continue;
+        }
+        rows.push(row(key.replace('_', " "), shown(&known[key]), shown(after)));
+        body.insert(key.clone(), after.clone());
+    }
+    if body.is_empty() {
+        return Err((409, "The policy already has those values; nothing to change.".into()));
+    }
+    // What the card shows is what approval compares against.
+    let keys: Vec<String> = body.keys().cloned().collect();
+    let seen = Value::Object(keys.iter().map(|key| (key.clone(), known[key].clone())).collect());
+    let check = Check::Policy { keys };
+    Ok(Plan { title: "Change the organization's policy".into(), rows, method: Method::PATCH, path: format!("{base}/policy"), body: Value::Object(body), check, seen })
+}
+
+fn plan_team_create(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
+    let base = format!("/v1/organizations/{org_id}");
+    strict(tool, args, &["name", "parent", "share_requires_approval"])?;
+    let name = required(args, "name")?;
+    if name.chars().count() > MAX_NAME {
+        return Err((400, format!("name is at most {MAX_NAME} characters")));
+    }
+    let check = Check::TeamName { name: name.to_owned() };
+    let seen = snapshot(cloud, org_id, &check)?;
+    if seen.as_array().is_some_and(|same| !same.is_empty()) {
+        return Err((409, format!("A team called {name:?} already exists.")));
+    }
+    let mut body = json!({"name": name});
+    let mut rows = vec![row("Team", "None", name)];
+    if let Some(parent) = text(args, "parent") {
+        let (id, parent_name) = team(cloud, org_id, parent)?;
+        body["parent_owner_id"] = json!(id);
+        rows.push(row("Inside", "", parent_name));
+    }
+    match args.get("share_requires_approval") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(value)) => {
+            body["share_requires_approval"] = json!(value);
+            rows.push(row("Sharing needs a team admin", "", shown(&json!(value))));
+        }
+        Some(_) => return Err((400, "share_requires_approval must be true or false".into())),
+    }
+    Ok(Plan { title: format!("Create the team {name}"), rows, method: Method::POST, path: format!("{base}/teams"), body, check, seen })
+}
+
+fn plan_team_member_add(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
+    let base = format!("/v1/organizations/{org_id}");
+    strict(tool, args, &["team", "person", "role"])?;
+    let (team_id, team_name) = team(cloud, org_id, required(args, "team")?)?;
+    if !owner_id(&team_id) {
+        return Err((400, "That is not a team id.".into()));
+    }
+    let person = person_arg(required(args, "person")?)?.to_owned();
+    let role = match text(args, "role") {
+        None | Some("member") => "member",
+        Some("team_admin") => "team_admin",
+        Some(_) => return Err((400, "role must be member or team_admin".into())),
+    };
+    let check = Check::TeamMember { team_id: team_id.clone(), person: person.clone() };
+    let seen = snapshot(cloud, org_id, &check)?;
+    if seen["readable"] == json!(true) {
+        if seen["inOrg"] != json!(true) {
+            return Err((400, format!("{person} is not a member of this organization. Invite them first with member_invite.")));
+        }
+        if !seen["role"].is_null() {
+            return Err((409, format!("{person} is already in {team_name}.")));
+        }
+    }
+    Ok(Plan {
+        title: format!("Add {person} to {team_name}"),
+        rows: vec![row(format!("{person} in {team_name}"), "Not a member", if role == "team_admin" { "Team admin" } else { "Member" })],
+        method: Method::POST,
+        path: format!("{base}/teams/{team_id}/members"),
+        body: json!({"person_id": person, "role": role}),
+        check,
+        seen,
+    })
+}
+
+fn plan_member_invite(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
+    let base = format!("/v1/organizations/{org_id}");
+    strict(tool, args, &["email", "role", "team", "team_role"])?;
+    let email = required(args, "email")?.to_lowercase();
+    if email.len() > 320 || !email.contains('@') || email.chars().any(char::is_whitespace) {
+        return Err((400, "email must be one address".into()));
+    }
+    let role = match text(args, "role") {
+        None | Some("member") => "member",
+        Some("org_admin") => "org_admin",
+        Some(_) => return Err((400, "role must be member or org_admin".into())),
+    };
+    let check = Check::Invite { email: email.clone() };
+    let seen = snapshot(cloud, org_id, &check)?;
+    if seen["member"] == json!(true) {
+        return Err((409, format!("{email} is already a member of this organization.")));
+    }
+    if seen["invited"] == json!(true) {
+        return Err((409, format!("{email} already has a pending invitation. The person can resend it from the console.")));
+    }
+    let mut body = json!({"email": email, "role": role});
+    let mut rows = vec![row(email.clone(), "Not a member", if role == "org_admin" { "Invited as org admin" } else { "Invited as member" })];
+    if let Some(named) = text(args, "team") {
+        let (team_id, team_name) = team(cloud, org_id, named)?;
+        let team_role = match text(args, "team_role") {
+            None | Some("member") => "member",
+            Some("team_admin") => "team_admin",
+            Some(_) => return Err((400, "team_role must be member or team_admin".into())),
+        };
+        body["team_owner_id"] = json!(team_id);
+        body["team_role"] = json!(team_role);
+        rows.push(row(format!("Team {team_name}"), "", if team_role == "team_admin" { "Team admin" } else { "Member" }));
+    } else if text(args, "team_role").is_some() {
+        return Err((400, "team_role needs team".into()));
+    }
+    Ok(Plan { title: format!("Invite {email}"), rows, method: Method::POST, path: format!("{base}/invitations"), body, check, seen })
+}
+
+fn plan_budget_create(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
+    let base = format!("/v1/organizations/{org_id}");
+    strict(tool, args, &["target_kind", "target", "month_usd"])?;
+    let kind = required(args, "target_kind")?;
+    let (target, label) = match kind {
+        "org" => (org_id.to_owned(), "the organization".to_owned()),
+        "team" => {
+            let (id, name) = team(cloud, org_id, required(args, "target")?)?;
+            (id, format!("team {name}"))
+        }
+        "person" => {
+            let person = person_arg(required(args, "target")?)?.to_owned();
+            (person.clone(), person)
+        }
+        _ => return Err((400, "target_kind must be org, team or person".into())),
+    };
+    let usd = args.get("month_usd").and_then(Value::as_f64).ok_or((400, "month_usd is required: dollars a month".to_owned()))?;
+    if !(usd > 0.0 && usd <= MAX_BUDGET_USD) {
+        return Err((400, format!("month_usd must be more than 0 and at most {MAX_BUDGET_USD}")));
+    }
+    let microusd = (usd * 1_000_000.0).round() as i64;
+    let check = Check::Budget { kind: kind.to_owned(), target: target.clone() };
+    let seen = snapshot(cloud, org_id, &check)?;
+    if !seen.is_null() {
+        return Err((409, format!("There is already a budget for {label} of {}. Changing a budget is done in the console.", dollars(&seen))));
+    }
+    Ok(Plan {
+        title: format!("Set a monthly budget for {label}"),
+        rows: vec![row(format!("Budget for {label}"), "No budget", dollars(&json!(microusd)))],
+        method: Method::POST,
+        path: format!("{base}/budgets"),
+        body: json!({"target_kind": kind, "target_id": target, "month_microusd": microusd}),
+        check,
+        seen,
+    })
+}
+
+fn plan_decision_approve(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
+    let base = format!("/v1/organizations/{org_id}");
+    strict(tool, args, &["decision_id", "comment"])?;
+    let id = required(args, "decision_id")?;
+    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || id.len() > 64 {
+        return Err((400, "decision_id must be an id from the decisions tool".into()));
+    }
+    let check = Check::Decision { id: id.to_owned() };
+    let seen = snapshot(cloud, org_id, &check)?;
+    if seen.is_null() {
+        return Err((404, format!("No open decision {id}. Read the open ones with the decisions tool.")));
+    }
+    let mut body = json!({});
+    if let Some(comment) = text(args, "comment") {
+        if comment.chars().count() > MAX_COMMENT {
+            return Err((400, format!("comment is at most {MAX_COMMENT} characters")));
+        }
+        body["comment"] = json!(comment);
+    }
+    let what = [seen["kind"].as_str(), seen["harness"].as_str(), seen["person_id"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    let mut rows = vec![row(format!("Decision {id}"), shown(&seen["status"]), "Approved")];
+    if !what.is_empty() {
+        rows.push(row("For", "", what));
+    }
+    if seen["monthly_microusd"].is_number() {
+        rows.push(row("Price", "", dollars(&seen["monthly_microusd"])));
+    }
+    Ok(Plan { title: format!("Approve decision {id}"), rows, method: Method::POST, path: format!("{base}/decisions/{id}:approve"), body, check, seen })
 }
 
 /// Run one write tool: a proposal for the person, never a write. Answers an
