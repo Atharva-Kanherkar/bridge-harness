@@ -2502,6 +2502,13 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     // the middle of a scroll. It mounts once the scrolling stops.
     if (next.first === 0 && next.last > 0 && topAdjust.current.value && performance.now() - lastScroll.current < SCROLL_IDLE_MS) next = { first: 1, last: next.last };
     if (next.first === now.range.first && next.last === now.range.last) return;
+    // The page may not get shorter while the window swaps. React removes the
+    // blocks that leave before it inserts the ones that arrive, and a layout
+    // read in between (an unmounting row's cleanup) sees only the spacer on
+    // top: WebKit clamps the scroll offset to that height at once, and a
+    // reader who had just jumped down lands back up the chat. Chromium defers
+    // the clamp to the next frame. Settling the commit lifts the floor.
+    if (content instanceof HTMLElement) content.style.minHeight = `${content.getBoundingClientRect().height}px`;
     const update = () => setMountedWindow({
       chat: now.chatKey,
       keys: now.blocks.slice(next.first, next.last + 1).map(block => block.key),
@@ -2582,6 +2589,7 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     const el = scroller?.element();
     const content = el?.firstElementChild;
     if (!el || !(content instanceof HTMLElement)) return false;
+    content.style.minHeight = "";
     const rows = measure(el, content);
     if (!observer.current) {
       observer.current = new ResizeObserver(entries => {
