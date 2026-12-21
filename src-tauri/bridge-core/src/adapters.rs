@@ -94,6 +94,32 @@ pub fn folded_message(
     parts.join("\n\n")
 }
 
+/// [`folded_message`] as the text blocks of one agent-protocol prompt.
+///
+/// An agent runs a command only when the prompt starts with `/name` (the
+/// Agent Client Protocol's slash command rule), and the preamble folded in
+/// front of the user's words hid every command the person typed. A turn that
+/// opens with `/` therefore keeps the user's words as the first block, exactly
+/// as typed, with Bridge's instructions and context in a second block after
+/// it. Every other turn is the single folded block, unchanged.
+pub fn folded_prompt(
+    pending_instructions: Option<String>,
+    context: TurnContext<'_>,
+    text: &str,
+) -> Vec<String> {
+    if !text.trim_start().starts_with('/') {
+        return vec![folded_message(pending_instructions, context, text)];
+    }
+    let mut preamble = Vec::new();
+    preamble.extend(pending_instructions);
+    preamble.extend(context.entries().map(|entry| entry.value.to_owned()));
+    let mut blocks = vec![text.to_owned()];
+    if !preamble.is_empty() {
+        blocks.push(preamble.join("\n\n"));
+    }
+    blocks
+}
+
 /// What a harness can do with a `/compact` Bridge hands it.
 ///
 /// Three states rather than a bool, because the difference between the two
@@ -4431,6 +4457,27 @@ mod turn_context_tests {
             "<bridge-session-context>frame</bridge-session-context>\n\ncontract\n\nship it"
         );
     }
+    #[test]
+    fn a_leading_slash_command_reaches_the_agent_first_and_unedited() {
+        let context = TurnContext {
+            session: Some("<bridge-session-context>frame</bridge-session-context>"),
+            credentials: None,
+        };
+        assert_eq!(
+            folded_prompt(Some("compiled prompt".into()), context, "/goal ship the release"),
+            [
+                "/goal ship the release".to_owned(),
+                "compiled prompt\n\n<bridge-session-context>frame</bridge-session-context>".to_owned(),
+            ]
+        );
+        assert_eq!(folded_prompt(None, TurnContext::default(), "  /plan"), ["  /plan".to_owned()]);
+        assert_eq!(
+            folded_prompt(Some("compiled prompt".into()), TurnContext::default(), "ship it"),
+            [folded_message(Some("compiled prompt".into()), TurnContext::default(), "ship it")],
+            "a turn that is not a command keeps the single folded block"
+        );
+    }
+
     /// The registry is the one place every provider frame passes, so it is
     /// where an `error` event gets its failure class. The class must survive
     /// the wire as the generated type, not as a hand-built object.

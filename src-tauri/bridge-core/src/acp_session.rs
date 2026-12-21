@@ -863,8 +863,21 @@ impl Shared {
             message.provider_id.clone_from(&incoming_id);
         }
         event.item_id = Some(message.live_identity());
+        let opening = message.text.chars().all(|character| matches!(character, '\n' | '\r'));
         if let Some(text) = event.text.as_deref() {
             message.push(text);
+        }
+        // Antigravity opens every message with blank lines, which drew an
+        // empty bubble before the first word. Only the live frame drops them:
+        // the assembled message keeps the agent's text as sent, so a reload's
+        // replay fingerprints still match what the forest holds.
+        if opening {
+            if let Some(text) = event.text.as_mut() {
+                let trimmed = text.trim_start_matches(['\n', '\r']);
+                if trimmed.len() != text.len() {
+                    *text = trimmed.to_owned();
+                }
+            }
         }
         ended
     }
@@ -1290,10 +1303,16 @@ impl AcpSession {
     }
 
     pub fn prompt_with_images(&self, text: &str, images: &[bridge_protocol::messages::TurnImage]) -> Result<AcpTurnOutcome, AcpError> {
+        self.prompt_blocks(&[text.to_owned()], images)
+    }
+
+    /// One prompt of several text blocks, in order, then any images. See
+    /// [`crate::adapters::folded_prompt`] for why a turn has more than one.
+    pub fn prompt_blocks(&self, texts: &[String], images: &[bridge_protocol::messages::TurnImage]) -> Result<AcpTurnOutcome, AcpError> {
         if !images.is_empty() && !self.capabilities().prompt_images {
             return Err(AcpError::Unsupported { capability: "promptCapabilities.image", method: "session/prompt" });
         }
-        let content = image_prompt(text, images);
+        let content = image_prompt(texts, images);
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.commands
             .unbounded_send(AcpCommand::Prompt {
@@ -1956,8 +1975,11 @@ async fn authenticate_with(
     }
 }
 
-fn image_prompt(text: &str, images: &[bridge_protocol::messages::TurnImage]) -> Vec<ContentBlock> {
-    let mut content = vec![ContentBlock::Text(TextContent::new(text))];
+fn image_prompt(texts: &[String], images: &[bridge_protocol::messages::TurnImage]) -> Vec<ContentBlock> {
+    let mut content: Vec<ContentBlock> = texts
+        .iter()
+        .map(|text| ContentBlock::Text(TextContent::new(text.as_str())))
+        .collect();
     content.extend(images.iter().map(|image| ContentBlock::Image(ImageContent::new(image.base64_data.clone(), image.media_type.clone()))));
     content
 }
@@ -2367,10 +2389,19 @@ mod tests {
             bridge_protocol::messages::TurnImage { media_type: "image/png".into(), base64_data: "cG5n".into() },
             bridge_protocol::messages::TurnImage { media_type: "image/jpeg".into(), base64_data: "anBlZw==".into() },
         ];
-        let payload = serde_json::to_value(image_prompt("describe", &images)).unwrap();
+        let payload = serde_json::to_value(image_prompt(&["describe".to_owned()], &images)).unwrap();
         assert_eq!(payload[0]["text"], "describe");
         assert_eq!(payload[1], json!({"type":"image", "mimeType":"image/png", "data":"cG5n"}));
         assert_eq!(payload[2]["mimeType"], "image/jpeg");
+    }
+
+    #[test]
+    fn a_command_turn_sends_the_command_as_the_first_text_block() {
+        let blocks = ["/goal ship it".to_owned(), "Bridge preamble".to_owned()];
+        let payload = serde_json::to_value(image_prompt(&blocks, &[])).unwrap();
+        assert_eq!(payload[0], json!({"type":"text", "text":"/goal ship it"}));
+        assert_eq!(payload[1], json!({"type":"text", "text":"Bridge preamble"}));
+        assert_eq!(payload.as_array().unwrap().len(), 2);
     }
 
     use agent_client_protocol::{Channel, TransportFrame};
@@ -3168,6 +3199,32 @@ mod tests {
             Some("Hi — what would you like to work on in Bridge?")
         );
         assert_eq!(assembled.item_id.as_deref(), Some(streamed_id.as_str()));
+    }
+
+    #[test]
+    fn opening_blank_lines_never_stream_but_the_assembled_reply_keeps_them() {
+        let shared = Arc::new(Shared::default());
+        for chunk in ["\n\n", "\nReading the skill.", "\n\nThen the tests."] {
+            let mut delta = NormalizedEvent::new("message.delta");
+            delta.role = Some("assistant".into());
+            delta.text = Some(chunk.into());
+            shared.publish_event(delta);
+        }
+        let streamed: Vec<Option<String>> = {
+            let mut events = shared.events.lock().expect("acp event queue poisoned");
+            events.drain().into_iter().map(|event| event.text).collect()
+        };
+        assert_eq!(
+            streamed,
+            [Some(String::new()), Some("Reading the skill.".into()), Some("\n\nThen the tests.".into())],
+            "only the blank lines before the first word are dropped from the live stream"
+        );
+        let assembled = shared.take_turn_message("completed").expect("the reply assembled");
+        assert_eq!(
+            assembled.text.as_deref(),
+            Some("\n\n\nReading the skill.\n\nThen the tests."),
+            "the persisted reply is the agent's text as sent, so replay fingerprints still match"
+        );
     }
 
     #[test]
