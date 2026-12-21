@@ -16,6 +16,13 @@ waiting on Git, worker adoptions or workspace metadata.
   `unknown`: no "context predates the current file state" alert, and actions
   that read divergence behave as they do for `unknown` today.
 - Pending worker adoptions load in parallel and never delay the first page.
+- A refresh draws the new history as soon as it lands; the details read, which
+  still checks Git, never holds it back.
+- When the history read fails (a daemon from before history pages, or a read
+  error), the open falls back at once to the snapshot's newest page, details
+  included. When that fails too and nothing is on screen, the transcript says
+  the chat could not be loaded and offers Try again, which reads at once; the
+  poll keeps retrying meanwhile. Never an endless skeleton.
 
 ### Selection commit
 - A chat with a cache entry renders that entry on the commit that selects it,
@@ -41,7 +48,12 @@ waiting on Git, worker adoptions or workspace metadata.
   near-top trigger) and land without moving the row the reader is on.
 - A refresh after the head moved forward merges the new newest page. When it
   does not connect to what is held, it pages back until it does (bounded), so
-  no gap appears.
+  no gap appears. It connects only at the root, at a held entry, or right after
+  the newest held entry before it; a fork from further back replaces.
+- What a chat holds from its own reads stays bounded as it grows: at most 1,500
+  entries (the old snapshot window), trimmed from the top at a turn boundary,
+  or what the reader already scrolled back for when that is more. A poll that
+  brings nothing new keeps the held array without merging or sorting.
 - A rewind resets paging: the chat's cache entry and every cursor it held are
   dropped, and the next read follows the new branch. A refused cursor is
   forgotten and the retry pages by entry id.
@@ -67,6 +79,10 @@ waiting on Git, worker adoptions or workspace metadata.
     just older than the cursor's entry, on that entry's own branch.
   - `maxEntries` defaults to 300, clamps to 1..=1500. `maxBytes` defaults to
     2 MiB, clamps to 64 KiB..=24 MiB.
+  - A page's payload bytes never pass `maxBytes`: an entry the string trim
+    ladder cannot bring under it collapses to its scalar fields plus
+    `omittedBytes`. Pasted images are never cut; an entry carrying them may
+    pass `maxBytes`, never 24 MiB.
   - `revision` changes whenever entries or the head change; it does not move
     on Git, worker or usage changes.
   - No Git process and no workspace query runs for it.
@@ -77,7 +93,8 @@ waiting on Git, worker adoptions or workspace metadata.
 ## Tests
 
 - Rust `store`/`sessions`: newest page is turn aligned and bounded by rows and
-  bytes; an oversized single entry is trimmed, not dropped; cursor paging to
+  bytes; an oversized single entry is trimmed, not dropped; an entry of many
+  small values collapses within the budget; a pasted image stays whole; cursor paging to
   the root has no gap or duplicate; sibling branches never appear; a cursor
   from a rewound branch pages its own ancestry; revision moves on append and
   head move only; a session whose repository Git blocks still answers.
@@ -86,7 +103,9 @@ waiting on Git, worker adoptions or workspace metadata.
 - `protocol_mirror`, `handshake` additive test, Tauri command signature gate.
 - `src/sessionHistory.test.ts`: history drawn before details with divergence
   unknown, details merged without replacing entries, join or replace (never a
-  gap), unchanged arrays kept, the digest trusted only when details and
+  gap), unchanged arrays kept, bounded across 100 growing refreshes, the
+  reader's scrolled-back pages kept, a fork from further back replaced, a
+  snapshot read as a page, the digest trusted only when details and
   history agree, cursor bounds and forgetting, and the mock daemon's turn
   alignment and cursor refusal.
 - `src/earlierHistory.test.tsx`: pages back by cursor, falls back to entry id
@@ -94,8 +113,10 @@ waiting on Git, worker adoptions or workspace metadata.
 - `src/App.openChat.test.tsx`: history first while details wait on Git, no
   full snapshot on the open path; cursor paging to the first message; a cache
   hit on the selecting commit with no skeleton and no read; A/B/A drops the
-  stale reply; a failed read recovers on the next poll; hover warms from
-  history only.
+  stale reply; a failed history read falls back to the snapshot at once; an
+  old daemon opens and refreshes from the snapshot; both failing shows the
+  error with Try again, which reads at once; a refresh draws while details
+  wait on Git; hover warms from history only.
 - `src/chatViewState.test.ts` and `AgentConversation.viewState.test.tsx`:
   expanded and closed groups restored per chat, across a full unmount; LRU
   bounds. Reading anchor and pinned state ride the existing scroll tests
