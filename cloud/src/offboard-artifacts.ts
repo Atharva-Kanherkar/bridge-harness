@@ -222,7 +222,7 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
   const db = primary(env);
   const from = artifact.owner_id;
   const pageRoom = room(env, artifact.page_id);
-  const usage = (await pageRoom.ownerUsage(from)) ?? { snapshot_bytes: 0, bundle_bytes: 0 };
+  const usage = (await pageRoom.ownerUsage(from, artifact.id)) ?? { snapshot_bytes: 0, bundle_bytes: 0 };
   const refs = (await pageRoom.imageRefs(from)) ?? [];
   const { results: images } = await db
     .prepare(

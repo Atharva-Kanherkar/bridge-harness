@@ -4,7 +4,8 @@
  * go to the bin, a guest keeps theirs, and a repeated delivery changes nothing
  * more. Checks from `testing/feat-artifacts.md` (A11 part 4 test plan).
  */
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
+import * as Y from "yjs";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { artifactPurgeTags, room } from "../src/artifacts";
@@ -112,6 +113,29 @@ async function revokedAt(inviteId: string) {
   return (await env.DB.prepare("SELECT revoked_at FROM artifact_email_invites WHERE id = ?1").bind(inviteId).first<{ revoked_at: string | null }>())?.revoked_at ?? null;
 }
 
+/** Publish one version of an artifact, as the app does. */
+async function publish(who: SignedIn, artifactId: string, title: string) {
+  const bytes = new TextEncoder().encode(JSON.stringify({ databases: [], features: [], images: [], markdown: `body ${title}`, schema: 1, title }));
+  const hash = await sha256Hex(bytes);
+  const response = await exports.default.fetch(
+    new Request(`https://cloud.test/v1/artifacts/${artifactId}/versions/${hash}`, {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${who.token}`,
+        "x-bridge-device": who.device,
+        "content-type": "application/json",
+        "x-bridge-room-seq": "1",
+        "x-bridge-title": encodeURIComponent(title),
+      },
+      body: bytes,
+    }),
+  );
+  expect(response.status).toBe(201);
+  const current = await send(who, `/v1/artifacts/${artifactId}/current`, "POST", { hash, mode: "manual", expected_current_version: null });
+  expect(current.status, JSON.stringify(current.body)).toBe(200);
+  return bytes.length;
+}
+
 /** A committed image of `ownerId`, in D1 and R2. */
 async function image(ownerId: string, by: string, label: string): Promise<{ sha: string; size: number }> {
   const bytes = new TextEncoder().encode(`image ${label} ${Math.random()}`);
@@ -166,8 +190,8 @@ describe("a managed employee leaves", () => {
     expect(after?.deleted_at).toBeNull();
     expect(after?.grant_epoch).toBeGreaterThan(epoch);
     expect((await env.DB.prepare("SELECT owner_id FROM cloud_pages WHERE page_id = ?1").bind(pageId).first())?.owner_id).toBe(org.teamA);
-    expect(await room(env, pageId).ownerUsage(org.teamA)).not.toBeNull();
-    expect(await room(env, pageId).ownerUsage(ana.ownerId)).toBeNull();
+    expect(await room(env, pageId).ownerUsage(org.teamA, id)).not.toBeNull();
+    expect(await room(env, pageId).ownerUsage(ana.ownerId, id)).toBeNull();
     for (const kept of [named, published]) {
       expect(await env.PAGES_BUCKET.head(assetKey(org.teamA, kept.sha)), kept.sha).not.toBeNull();
       expect(
@@ -290,6 +314,31 @@ describe("a managed employee leaves", () => {
     expect(await room(env, own.pageId).transferOwner(ana.ownerId, org.teamA, org.id)).toBe(false);
   });
 
+  it("finds images in a note with map roots beside its body, and moves its published bundle bytes", async () => {
+    const org = await fixture.organization();
+    const ana = await employee(org);
+    const pic = await image(ana.ownerId, ana.sub, "pic");
+    const doc = new Y.Doc();
+    doc.getMap("props").set("title", "Plan");
+    doc.getMap("values").set("row", "x");
+    doc.getText("body").insert(0, `# Plan ![p](assets/${pic.sha.slice(0, 16)}.png)`);
+    const pageId = newPageId();
+    expect((await pushPage(ana, pageId, ana.ownerId, [await wireUpdate(Y.encodeStateAsUpdate(doc))])).status).toBe(200);
+    const made = await send<{ artifact: { id: string } }>(ana, `/v1/pages/${pageId}/artifact`, "POST");
+    expect(made.status).toBe(201);
+    const id = made.body.artifact.id;
+    const bundle = await publish(ana, id, "Plan");
+    await grant(id, "team", org.teamA, ana.sub);
+    const before = await env.DB.prepare("SELECT bundle_bytes FROM owner_usage WHERE owner_id = ?1").bind(org.teamA).first<{ bundle_bytes: number }>();
+
+    await leave(org, ana);
+
+    expect((await row(id))?.owner_id).toBe(org.teamA);
+    expect(await env.PAGES_BUCKET.head(assetKey(org.teamA, pic.sha))).not.toBeNull();
+    const after = await env.DB.prepare("SELECT bundle_bytes FROM owner_usage WHERE owner_id = ?1").bind(org.teamA).first<{ bundle_bytes: number }>();
+    expect((after?.bundle_bytes ?? 0) - (before?.bundle_bytes ?? 0)).toBe(bundle);
+  });
+
   it("moves a page shared with the organization, or with two teams, to the organization's owner", async () => {
     const org = await fixture.organization();
     const ana = await employee(org);
@@ -304,7 +353,7 @@ describe("a managed employee leaves", () => {
     const orgOwner = org.ownerId;
     expect((await row(toOrg.id))?.owner_id).toBe(orgOwner);
     expect((await row(twoTeams.id))?.owner_id).toBe(orgOwner);
-    expect(await room(env, twoTeams.pageId).ownerUsage(orgOwner)).not.toBeNull();
+    expect(await room(env, twoTeams.pageId).ownerUsage(orgOwner, twoTeams.id)).not.toBeNull();
   });
 
   it("puts a page shared with neither a team nor the organization in the bin", async () => {
@@ -487,7 +536,7 @@ describe("a failed first run", () => {
 
     expect(tags).toEqual(expect.arrayContaining([...artifactPurgeTags({ id: teamPage.id, public_token_hash: null }), `u:${ana.sub}`]));
     expect((await row(own.id))?.owner_id).toBe(org.teamA);
-    expect(await room(env, own.pageId).ownerUsage(org.teamA)).not.toBeNull();
+    expect(await room(env, own.pageId).ownerUsage(org.teamA, own.id)).not.toBeNull();
     expect(tags).toEqual(expect.arrayContaining(artifactPurgeTags({ id: own.id, public_token_hash: null })));
   });
 });

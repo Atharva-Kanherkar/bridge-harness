@@ -250,6 +250,8 @@ export interface RemovedVersion {
 const ACTIVE_SNAPSHOT = "SELECT * FROM snapshots WHERE superseded_at IS NULL ORDER BY upto_seq DESC LIMIT 1";
 /** An image a page names, as the Mac writes it: `assets/<16 hex>.<ext>`. */
 const IMAGE_REF = /assets\/([0-9a-f]{16})\./g;
+/** Past this much page data, a transfer does not decode the page for image names. */
+const IMAGE_REF_MAX_BYTES = 24 * 1024 * 1024;
 
 /** The live lane's limits (A7). */
 export const LIVE_LIMITS = {
@@ -838,43 +840,49 @@ export class PageRoom extends DurableObject<Env> {
   // ---------------------------------------------------------------- owner transfer (A11)
 
   /**
-   * What this page counts against its owner: the active snapshot and every
-   * stored version. A transfer moves exactly these bytes. Null when
+   * What this page counts against its owner: the active snapshot and the
+   * stored versions of `artifactId` (keys under `artifacts/<id>/`, as
+   * `getVersion` reads them). A transfer moves exactly these bytes. Null when
    * `ownerId` is not the room's owner.
    */
-  ownerUsage(ownerId: string): { snapshot_bytes: number; bundle_bytes: number } | null {
+  ownerUsage(ownerId: string, artifactId: string): { snapshot_bytes: number; bundle_bytes: number } | null {
     if (this.meta("owner_id") !== ownerId) return null;
+    const prefix = `artifacts/${artifactId}/`;
     const snapshot = this.ctx.storage.sql.exec<SnapshotMeta>(ACTIVE_SNAPSHOT).toArray()[0];
-    const versions = this.ctx.storage.sql.exec<{ bytes: number | null }>("SELECT sum(size_bytes) AS bytes FROM versions").toArray()[0];
+    const versions = this.ctx.storage.sql
+      .exec<{ bytes: number | null }>("SELECT sum(size_bytes) AS bytes FROM versions WHERE substr(r2_key, 1, ?) = ?", prefix.length, prefix)
+      .toArray()[0];
     return { snapshot_bytes: snapshot?.size_bytes ?? 0, bundle_bytes: versions?.bytes ?? 0 };
   }
 
   /**
-   * The short image hashes (`assets/<16 hex>.<ext>`) the page's current text
+   * The short image hashes (`assets/<16 hex>.<ext>`) the page's body text
    * names, so a transfer copies the images a teammate's Mac will ask for,
-   * published or not. Null when `ownerId` is not the room's owner.
+   * published or not. Only `Y.Text("body")` is read: the note's other roots
+   * are maps. Chunks are applied one at a time, and a page past
+   * `IMAGE_REF_MAX_BYTES` (or whose snapshot object is gone) answers no
+   * references rather than risk the isolate: its published images still move.
+   * Null when `ownerId` is not the room's owner.
    */
   async imageRefs(ownerId: string): Promise<string[] | null> {
     if (this.meta("owner_id") !== ownerId) return null;
-    const parts: Uint8Array[] = [];
     const snapshot = this.ctx.storage.sql.exec<SnapshotMeta>(ACTIVE_SNAPSHOT).toArray()[0];
-    if (snapshot) {
-      const object = await this.env.PAGES_BUCKET.get(snapshot.r2_key);
-      if (!object) throw new Error("snapshot missing");
-      parts.push(new Uint8Array(await object.arrayBuffer()));
-    }
-    for (const row of this.ctx.storage.sql.exec<{ bytes: ArrayBuffer }>("SELECT bytes FROM updates ORDER BY seq")) {
-      parts.push(new Uint8Array(row.bytes));
-    }
-    if (parts.length === 0) return [];
+    const tail = this.ctx.storage.sql.exec<{ bytes: number | null }>("SELECT sum(length(bytes)) AS bytes FROM updates").toArray()[0];
+    if ((snapshot?.size_bytes ?? 0) + (tail?.bytes ?? 0) > IMAGE_REF_MAX_BYTES) return [];
     const doc = new Doc();
     try {
-      applyUpdate(doc, mergeUpdates(parts));
+      if (snapshot) {
+        const object = await this.env.PAGES_BUCKET.get(snapshot.r2_key);
+        if (!object) return [];
+        applyUpdate(doc, new Uint8Array(await object.arrayBuffer()));
+      }
+      for (const row of this.ctx.storage.sql.exec<{ bytes: ArrayBuffer }>("SELECT bytes FROM updates ORDER BY seq")) {
+        applyUpdate(doc, new Uint8Array(row.bytes));
+      }
+      if (!doc.share.has("body")) return [];
       const found = new Set<string>();
-      for (const name of doc.share.keys()) {
-        for (const match of doc.getText(name).toString().matchAll(IMAGE_REF)) {
-          if (match[1]) found.add(match[1]);
-        }
+      for (const match of doc.getText("body").toString().matchAll(IMAGE_REF)) {
+        if (match[1]) found.add(match[1]);
       }
       return [...found].toSorted();
     } finally {
