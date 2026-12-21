@@ -1,4 +1,5 @@
 import { hubForPerson, type PublicContext } from "./companion";
+import { offboardArtifacts, offboardDetail, parseOffboard, type OffboardTarget } from "./offboard-artifacts";
 import { planEvent, type EventPlan } from "./enterprise";
 import type { Env } from "./env";
 import { badRequest, HttpError, json } from "./http";
@@ -113,7 +114,15 @@ function storeFor(env: Env, ownerId: string) {
  * idempotent, so a repeat delivery runs them again from the audit row and
  * finishes what a failed first try started.
  */
-async function finish(env: Env, wipeOwnerIds: string[], wipePersonIds: string[], now: string): Promise<void> {
+async function finish(
+  env: Env,
+  wipeOwnerIds: string[],
+  wipePersonIds: string[],
+  offboard: OffboardTarget | null,
+  now: string,
+): Promise<void> {
+  // Shared pages first, so a failure leaves the person's owner to retry them.
+  if (offboard) await offboardArtifacts(env, offboard);
   for (const ownerId of wipeOwnerIds) await storeFor(env, ownerId).wipe(now);
   for (const personId of wipePersonIds) await hubForPerson(env, personId).wipe();
 }
@@ -139,7 +148,7 @@ async function finishFromMarker(env: Env, marker: Marker, now: string): Promise<
   } catch {
     return;
   }
-  await finish(env, strings(detail.wipe_owner_ids), strings(detail.wipe_person_ids), now);
+  await finish(env, strings(detail.wipe_owner_ids), strings(detail.wipe_person_ids), parseOffboard(detail.offboard), now);
 }
 
 function markerStatement(env: Env, event: WorkosEvent, plan: EventPlan, now: string): D1PreparedStatement {
@@ -150,6 +159,7 @@ function markerStatement(env: Env, event: WorkosEvent, plan: EventPlan, now: str
   };
   if (plan.wipeOwnerIds?.length) detail.wipe_owner_ids = plan.wipeOwnerIds;
   if (plan.wipePersonIds?.length) detail.wipe_person_ids = plan.wipePersonIds;
+  if (plan.offboard) detail.offboard = offboardDetail(plan.offboard);
   return env.DB.prepare(
     `INSERT INTO audit_events
        (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
@@ -191,6 +201,6 @@ export async function workosWebhook(ctx: PublicContext): Promise<Response> {
     await finishFromMarker(ctx.env, raced, now);
     return json(200, { received: true, duplicate: true });
   }
-  await finish(ctx.env, plan.wipeOwnerIds ?? [], plan.wipePersonIds ?? [], now);
+  await finish(ctx.env, plan.wipeOwnerIds ?? [], plan.wipePersonIds ?? [], plan.offboard ?? null, now);
   return json(200, { received: true });
 }

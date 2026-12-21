@@ -443,9 +443,19 @@ comments (A8), storage (A9) and live WebSockets (A13) go through same-origin
   for live references before a batched delete.
 - Admin takedown sets `takedown_at` and blocks the owner from republishing
   until an org admin clears it.
-- Offboarding a managed person transfers their shared personal artifacts to
-  the team or organization in O(1) rows, copying only referenced assets to the
-  new owner prefix. A guest's personal owner is never touched.
+- Offboarding (`cloud/src/offboard-artifacts.ts`, run by the WorkOS webhook
+  before any wipe, again on a repeated delivery) moves a managed person's
+  pages shared with exactly one team to that team, and those shared with the
+  organization or several teams to the organization's owner. It copies only
+  the images the page uses (published ones and `assets/<hash>.` names in its
+  text) to the new owner prefix, moves usage without a quota check, and
+  writes `artifact.transfer`. Their pages shared with neither go to the bin.
+  Everyone who leaves (WorkOS, console removal, or leave) loses their person
+  grants and open invites (sent by them or waiting for their verified email)
+  on the organization's pages. A guest's own pages stay theirs; only shares
+  with the organization or its teams go. Every change is bounded by the
+  event's time and settled from its audit rows, so a replay finishes a failed
+  run and never removes anything made after a re-add.
 
 ## IDs and times
 

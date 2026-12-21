@@ -2259,6 +2259,75 @@ each found by reading the code:
 - Staging: a throwaway org with private retention 7 days and artifacts
   backdated in D1, then the GC run by a cron trigger on the a12 preview.
 
+### A11 part 4 plan (locked before code)
+
+Plan note: bridge://p/01a2970e-6724-7811-a20f-173e0b99ae7a.
+
+- `cloud/src/offboard-artifacts.ts` runs from the WorkOS webhook's `finish`,
+  before the owner and phone wipes, and again from the event's marker on a
+  repeated delivery (`detail.offboard`). Every step only does what is left.
+- Everyone who leaves: their person grants on the organization's pages go
+  (`artifact.unshare`, epoch bump) and the invites they sent there are revoked
+  (`artifact.invite_revoke`); their open tickets are rechecked.
+- A guest (not managed by this organization) keeps their own pages; only
+  grants to this organization or its teams go.
+- A managed employee's own live pages: shared with exactly one team of the
+  organization and not the organization, they move to that team; shared with
+  the organization or two or more teams, to the organization's owner; shared
+  with neither, soft-deleted (`artifact.delete`, `source: offboard`).
+- A move copies the old owner's committed images the page uses (published
+  ones plus `assets/<16 hex>.` names in the page text) to the new owner in
+  R2, then one D1 batch (guard: still the old owner, not deleted) repoints
+  the artifact, the cloud page and its image rows, moves usage counts and
+  bytes, bumps the epoch, and writes `artifact.transfer`. The new owner's
+  quota is not checked. `PageRoom.transferOwner` then repoints the room and
+  its catalog feed, from the audit rows so a replay finishes it.
+
+### A11 part 4 test plan (locked before code)
+
+- Shared with one team: owner becomes the team in D1 and the room, images
+  readable by the team's owner key, usage moved, one `artifact.transfer`.
+- Shared with the organization, or with two teams: goes to the org owner.
+- Not shared with a team or the organization: soft-deleted with an
+  `artifact.delete` row.
+- A guest's own page: stays theirs; the grant to the organization goes.
+- A person grant and an open invite the leaver sent on an org page go.
+- A repeated delivery of the same event changes nothing more and writes no
+  new transfer rows.
+
+### A11 part 4 review amendments (PR #1669 review, locked before the fixes)
+
+- Manual removal from the organization (`DELETE /v1/owners/:org/members/:person`
+  and `POST /v1/owners/:org/leave`) runs the same offboarding as a guest
+  leaving: person grants, open invites, and shares with the organization or
+  its teams go.
+- Every offboarding change is bounded by the event's time (`offboard.at`):
+  a replay never removes a grant, invite or share made after it.
+- Removal is set-based: one batch per step whatever the count, so no unit
+  is split across D1 transactions. One `artifact.unshare` row per removed
+  grant, naming its real principal.
+- Open invites addressed to the leaver's verified email go too; expired
+  invites and deleted artifacts are left alone.
+- Purges, live rechecks and room moves are driven by this event's audit rows
+  (`org_id`, `at`, indexed), so a replay after a failure finishes them;
+  `purgePeople` runs once access is gone.
+- A move: images are copied by stream and committed under the new owner in
+  chunked batches first (a pending row there is promoted; `asset_bytes` grows
+  only when a row really changed; a queued R2 delete for that key is dropped);
+  then one fixed-size batch flips the owner, guarded by the source still
+  owning it, the destination being live, and every published image being
+  committed under the destination. A failed guard recomputes the destination
+  and retries. `org_id` is set on the artifact, the cloud page and the room.
+- `PageRoom.imageRefs` reads only `Y.Text("body")`, applies chunks one by one
+  and stops past 24 MiB; `ownerUsage` counts only this artifact's versions;
+  `transferOwner` sets `org_id`, cancels open agent dispatches, and flushes
+  the catalog only when it moved the room.
+- Tests: grants and invites past 100 statements, team-only guest share audit,
+  invites to the leaver's email, a replay after a re-grant, a failed first
+  run then a replay, a pending image on the team, a page made before the
+  person was managed, a note with a `Y.Map` root, bundle bytes moving, and
+  manual removal.
+
 ## A12: quotas, abuse, cost (#1468)
 
 - Parallel uploads or publishes at `max_artifacts`, `max_total_bytes` or the
