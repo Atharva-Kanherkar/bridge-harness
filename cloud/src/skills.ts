@@ -360,6 +360,9 @@ function summaryMeta(ownerId: string, row: RecordSummary, authors: Map<string, s
 export async function getSkillHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await sharedOwner(ctx);
+  // An admin reads a skill with sharing off to judge removing it; `disabled`
+  // tells the Mac not to install it.
+  const disabled = policyRefusal(access.policy, access.owner.kind, SKILL_COLLECTION) !== null;
   if (!access.canWrite) policyGate(access);
   const id = skillIdOf(ctx);
   const loaded = await load(ctx.env, access.owner.id, id);
@@ -369,6 +372,7 @@ export async function getSkillHandler(ctx: Context): Promise<Response> {
       ...metaOf(access.owner.id, id, loaded.payload, loaded.rev, loaded.updated_at, author),
       files: loaded.payload.files,
     },
+    disabled,
   });
 }
 

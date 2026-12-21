@@ -357,6 +357,7 @@ describe("the policy switch and the audit", () => {
     const adminView = (await list(org.teamAdmin, org.teamA)).body;
     expect(adminView.skills).toHaveLength(1);
     expect(adminView.disabled).toBe(true);
+    expect((await read(org.teamAdmin, org.teamA, made.id)).body.disabled).toBe(true);
     expect((await remove(tess, org.teamA, made.id)).status).toBe(200);
 
     await setPolicy(org, { collections_allowed: ["settings", "taste_rule", "skill"] });
