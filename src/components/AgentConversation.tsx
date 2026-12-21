@@ -138,11 +138,15 @@ const WELL = "block select-text rounded-md border border-border bg-code px-2.5 p
 /// so a row present on the first render appears without animating and only the
 /// rows that actually arrive later rise in — switching sessions must not replay
 /// the whole history.
-function TranscriptRow({ tone = "quiet", className, id, entryId, rowKey, instant = false, children }: {
+function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, rowKey, instant = false, children }: {
   tone?: "quiet" | "alert";
   className?: string;
   id?: string;
   entryId?: string;
+  /** The entry a reader on this row is reading, for a row that is not one
+   *  entry (a group): history retention keeps from it. Not an owner, so
+   *  selection actions never attribute the row's text to it. */
+  anchorEntryId?: string;
   /** The row's transcript key: what a remembered reading position points at. */
   rowKey?: string;
   /** Mount in place without an entrance animation: the row was already part of
@@ -159,6 +163,7 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, rowKey, instant
     <motion.div
       id={id}
       data-entry-id={entryId}
+      data-anchor-entry={anchorEntryId}
       data-row-key={rowKey}
       className={className}
       initial={instant ? false : { opacity: 0, y: alert ? 12 : 6 }}
@@ -1634,7 +1639,10 @@ function readingAnchor(el: HTMLElement): ReadPosition["anchor"] {
   if (rect.bottom <= top || rect.top >= box.bottom) return undefined;
   const key = row.dataset.rowKey;
   // The entry the row starts with, so history retention keeps it.
-  const entryId = row.dataset.entryId ?? row.querySelector<HTMLElement>("[data-entry-id]")?.dataset.entryId;
+  // A row with none (a live row) names the next entry below it on the page.
+  const named = (item: HTMLElement) => item.dataset.entryId ?? item.dataset.anchorEntry;
+  let entryId = named(row) ?? row.querySelector<HTMLElement>("[data-entry-id]")?.dataset.entryId;
+  for (let next = low + 1; !entryId && next < rows.length; next += 1) entryId = named(rows[next]!);
   return key ? { key, offset: rect.top - top, entryId } : undefined;
 }
 
@@ -2751,12 +2759,14 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
     : null;
   // An absorbed worker row can still be its turn's last row; the turn's end
   // (changes card and turn line) keeps its place instead of vanishing with it.
-  if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant} rowKey={entry.key}>{trailingEnd}</TranscriptRow> : null;
-  if (entry.kind === "group") return <TranscriptRow instant={instant} rowKey={entry.key}>
+  if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.item.entryId}>{trailingEnd}</TranscriptRow> : null;
+  // A group names its first entry for retention: a collapsed group draws
+  // none of its own.
+  if (entry.kind === "group") return <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.items.find(item => item.entryId)?.entryId}>
     <ActivityGroup items={entry.items} turnActive={itemProps.turnActive} openRun={itemProps.openRun} autoExpandEditActivity={itemProps.autoExpandEditActivity}/>
     {trailingEnd}
   </TranscriptRow>;
-  if (entry.kind === "raw-group") return <TranscriptRow instant={instant} rowKey={entry.key}><RawEventGroup items={entry.items}/></TranscriptRow>;
+  if (entry.kind === "raw-group") return <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.items.find(item => item.entryId)?.entryId}><RawEventGroup items={entry.items}/></TranscriptRow>;
   return <TranscriptRow
     instant={instant}
     rowKey={entry.key}
