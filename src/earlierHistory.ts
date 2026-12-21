@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bridgeApi } from "./api";
-import { OLDER_HISTORY_PAGE, type HistoryCursors } from "./sessionHistory";
+import { READING_FROM, chatViewState } from "./chatViewState";
+import { OLDER_HISTORY_PAGE, RETAINED_HISTORY_ENTRIES, bounded, type HistoryCursors } from "./sessionHistory";
 import type { SessionEntry } from "./types";
 
 /**
@@ -35,6 +36,28 @@ export function earlierAnchor(entries: readonly SessionEntry[] | undefined, acti
     current = parent;
   }
   return null;
+}
+
+/** Entries kept above the row the reader is on, so a trim never lands just
+ * over their screen. */
+const READING_MARGIN = 200;
+
+/**
+ * The pages held, bounded like a chat's own reads as the live window slides:
+ * at most RETAINED_HISTORY_ENTRIES while the reader follows the newest
+ * message, and everything from a little above the row they are on while they
+ * read further back. A chat cannot drop the rows on screen or leave a gap, so
+ * only a reader parked far back holds more, and only until they come down.
+ */
+function retained(sessionId: string, entries: SessionEntry[], heldBefore: number): SessionEntry[] {
+  const reading = chatViewState.get<string>(sessionId, READING_FROM);
+  let limit = RETAINED_HISTORY_ENTRIES;
+  if (reading) {
+    const at = entries.findIndex(entry => entry.id === reading);
+    // A row with no entry of its own (a live one): keep what was held.
+    limit = Math.max(limit, at >= 0 ? entries.length - Math.max(0, at - READING_MARGIN) : heldBefore);
+  }
+  return bounded(entries, limit);
 }
 
 /** Does a window join the entries held? Its oldest entry is held, follows one
@@ -82,9 +105,9 @@ function ownEntries(entries: readonly SessionEntry[] | undefined, sessionId: str
  *
  * Nothing is fetched until `load` runs, which the transcript calls as the
  * reader nears the top of what it holds. Once a page is held, every later
- * snapshot is folded into it: the snapshot is always the newest 1,500 entries,
- * so as a live chat grows its window slides forward, and an entry that leaves
- * it must stay held or the branch would break above the window.
+ * window is folded into it: as a live chat grows its window slides forward,
+ * and an entry that leaves it stays held while the reader may still be on it,
+ * then drops with the oldest turns (see `retained`).
  *
  * `ready` says the snapshot is the full window, not a chat's first page, which
  * is still on its way and covers the gap by itself.
@@ -103,7 +126,7 @@ export function useEarlierHistory(sessionId: string | undefined, windowEntries: 
     // a refresh replaced what it showed) starts the held history over: a gap
     // between the two would read as turns that never happened.
     current = joinsHeldEntries(own, current.entries)
-      ? { ...current, entries: mergeEntries(current.entries, own), window: own }
+      ? { ...current, entries: retained(current.sessionId, mergeEntries(current.entries, own), current.entries.length), window: own }
       : { sessionId: current.sessionId, entries: [...own], window: own };
     setHeld(current);
   }

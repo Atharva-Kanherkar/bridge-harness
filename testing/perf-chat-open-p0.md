@@ -50,10 +50,14 @@ waiting on Git, worker adoptions or workspace metadata.
   does not connect to what is held, it pages back until it does (bounded), so
   no gap appears. It connects only at the root, at a held entry, or right after
   the newest held entry before it; a fork from further back replaces.
-- What a chat holds from its own reads stays bounded as it grows: at most 1,500
-  entries (the old snapshot window), trimmed from the top at a turn boundary,
-  or what the reader already scrolled back for when that is more. A poll that
-  brings nothing new keeps the held array without merging or sorting.
+- What a chat holds stays bounded as it grows, its own reads and the pages the
+  reader loaded alike: at most 1,500 entries (the old snapshot window),
+  trimmed from the top at a turn boundary, while the reader follows the newest
+  message. A reader scrolled further back keeps everything from 200 entries
+  above the row they are on, so their screen never loses a row; the bound
+  returns on the next poll once they come down. When turns are trimmed above a
+  reader, the row they are on holds its place. A poll that brings nothing new
+  keeps the held array without merging or sorting.
 - A rewind resets paging: the chat's cache entry and every cursor it held are
   dropped, and the next read follows the new branch. A refused cursor is
   forgotten and the retry pages by entry id.
@@ -109,7 +113,9 @@ waiting on Git, worker adoptions or workspace metadata.
   history agree, cursor bounds and forgetting, and the mock daemon's turn
   alignment and cursor refusal.
 - `src/earlierHistory.test.tsx`: pages back by cursor, falls back to entry id
-  after a refused cursor, starts over from a window that does not join.
+  after a refused cursor, starts over from a window that does not join; after
+  a page is loaded, 100 growing polls hold 1,500 entries; a reader scrolled
+  back keeps their rows, bounded again once they come down.
 - `src/App.openChat.test.tsx`: history first while details wait on Git, no
   full snapshot on the open path; cursor paging to the first message; a cache
   hit on the selecting commit with no skeleton and no read; A/B/A drops the

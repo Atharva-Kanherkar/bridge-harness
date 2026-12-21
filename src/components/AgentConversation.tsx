@@ -70,7 +70,7 @@ import type { EarlierHistory } from "../earlierHistory";
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
-import { chatViewState } from "../chatViewState";
+import { READING_FROM, chatViewState } from "../chatViewState";
 
 /** What the transcript needs to page in history past the snapshot window. */
 export type EarlierHistoryControl = Pick<EarlierHistory, "available" | "loading" | "failed" | "load">;
@@ -1590,7 +1590,7 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
 /// row the reader was on and how far its top sat from the viewport's: rows
 /// that arrive above it while the chat is away (a turn finishing, an earlier
 /// page) move every pixel offset, but not that row.
-interface ReadPosition { top: number; pinned: boolean; anchor?: { key: string; offset: number } }
+interface ReadPosition { top: number; pinned: boolean; anchor?: { key: string; offset: number; entryId?: string } }
 const readPositions = new Map<string, ReadPosition>();
 const READ_POSITION_LIMIT = 64;
 
@@ -1612,7 +1612,9 @@ function readingAnchor(el: HTMLElement): ReadPosition["anchor"] {
   }
   const row = rows[low]!;
   const key = row.dataset.rowKey;
-  return key ? { key, offset: row.getBoundingClientRect().top - top } : undefined;
+  // The entry the row starts with, so history retention keeps it.
+  const entryId = row.dataset.entryId ?? row.querySelector<HTMLElement>("[data-entry-id]")?.dataset.entryId;
+  return key ? { key, offset: row.getBoundingClientRect().top - top, entryId } : undefined;
 }
 
 /// Where a remembered anchor row now sits, as a scroll offset; undefined when
@@ -1753,6 +1755,15 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     const previous = previousFrame.current;
     previousFrame.current = { key: sessionKey, windowStart, total, headKey, height };
     if (!previous || previous.key !== sessionKey || pinned.current) return;
+    // The first row changed: history arrived above the reader, or a long
+    // chat's oldest turns were trimmed. Either way the row they are on holds
+    // its place, when it is drawn and there is layout to read.
+    const anchor = headKey !== previous.headKey ? readPositions.get(sessionKey)?.anchor : undefined;
+    const anchored = anchor ? anchorTop(el, anchor) : undefined;
+    if (anchored !== undefined) {
+      if (Math.abs(anchored - el.scrollTop) > 1) rememberReadPosition(sessionKey, { top: place(el, anchored, false), pinned: false, anchor });
+      return;
+    }
     // A shrink changes the branch; it is not history arriving above a reader.
     // A full mount is a jump to a row, not hydration.
     const hydrated = compensate && total >= previous.total && windowStart < previous.windowStart;
@@ -1827,7 +1838,9 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     if (placed !== null && Math.abs(el.scrollTop - placed) <= 2) return;
     pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < PIN_SLACK;
     setAway(!pinned.current);
-    rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: pinned.current, anchor: pinned.current ? undefined : readingAnchor(el) });
+    const anchor = pinned.current ? undefined : readingAnchor(el);
+    rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: pinned.current, anchor });
+    chatViewState.set(sessionKey, READING_FROM, anchor?.entryId);
     askAbove(el);
   }}>{children}</div>
   {/* A sibling of the scroller, not a child: it holds still while the

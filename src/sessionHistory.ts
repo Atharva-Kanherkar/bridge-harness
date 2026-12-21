@@ -72,7 +72,7 @@ function opensTurn(entries: readonly SessionEntry[], index: number): boolean {
 
 /** At most `limit` entries, the newest, starting at a turn when one opens in
  * the part kept. */
-function bounded(entries: SessionEntry[], limit: number): SessionEntry[] {
+export function bounded(entries: SessionEntry[], limit: number): SessionEntry[] {
   const excess = entries.length - limit;
   if (excess <= 0) return entries;
   let start = excess;

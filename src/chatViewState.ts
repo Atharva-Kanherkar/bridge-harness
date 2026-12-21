@@ -41,3 +41,8 @@ export class ChatViewState {
 }
 
 export const chatViewState = new ChatViewState();
+
+/** Where a chat's transcript records the entry its reader is on while they
+ * are scrolled up (absent while they follow the newest message). History
+ * retention trims the top of a long chat only from well above it. */
+export const READING_FROM = "reading-from";

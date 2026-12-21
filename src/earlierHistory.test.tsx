@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "./api";
 import { selectActiveBranch } from "./conversation";
 import { EARLIER_PAGE_ENTRIES, earlierAnchor, mergeEntries, useEarlierHistory, type EarlierHistory } from "./earlierHistory";
-import { HistoryCursors } from "./sessionHistory";
+import { READING_FROM, chatViewState } from "./chatViewState";
+import { HistoryCursors, RETAINED_HISTORY_ENTRIES } from "./sessionHistory";
 import type { EarlierEntries, SessionEntry } from "./types";
 
 const chain = (sessionId: string, count: number): SessionEntry[] => Array.from({ length: count }, (_, index) => ({
@@ -148,6 +149,52 @@ describe("useEarlierHistory", () => {
       await probe.update({ sessionId: "s", entries: live.slice(end - 300, end), leaf: `s-${end - 1}` });
       expect(branchLength(`s-${end - 1}`)).toBe(end - 300);
     }
+    await probe.unmount();
+  });
+
+  it("holds a bounded history after a page is loaded while the reader follows the newest", async () => {
+    const live = chain("s", 6000);
+    vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(async (_sessionId, before, limit) => pageOf(live, before, limit));
+    const probe = await mount({ sessionId: "s", entries: live.slice(700, 1000), leaf: "s-999" });
+    await load();
+    expect(branchLength("s-999")).toBe(700);
+    // A hundred polls of a chat growing by 40 entries each: the pages held
+    // used to keep every one of them.
+    let end = 1000;
+    for (let poll = 0; poll < 100; poll += 1) {
+      end += 40;
+      await probe.update({ sessionId: "s", entries: live.slice(end - 300, end), leaf: `s-${end - 1}` });
+    }
+    expect(latest.entries).toHaveLength(RETAINED_HISTORY_ENTRIES);
+    expect(latest.entries!.at(-1)!.id).toBe(`s-${end - 1}`);
+    expect(branchLength(`s-${end - 1}`)).toBe(RETAINED_HISTORY_ENTRIES);
+    // Nothing is lost for good: the oldest held entry pages back again.
+    expect(latest.available).toBe(true);
+    await probe.unmount();
+  });
+
+  it("keeps the rows a reader scrolled back to, and bounds them once the reader comes down", async () => {
+    const live = chain("s", 6000);
+    vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(async (_sessionId, before, limit) => pageOf(live, before, limit));
+    const probe = await mount({ sessionId: "s", entries: live.slice(700, 1000), leaf: "s-999" });
+    await load();
+    // The reader is on entry 450, in the page they loaded.
+    chatViewState.set("s", READING_FROM, "s-450");
+    let end = 1000;
+    for (let poll = 0; poll < 50; poll += 1) {
+      end += 40;
+      await probe.update({ sessionId: "s", entries: live.slice(end - 300, end), leaf: `s-${end - 1}` });
+    }
+    // Everything from a little above their row stays, so their screen never
+    // loses a row, and the branch never has a gap.
+    expect(latest.entries![0]!.id).toBe("s-300");
+    expect(branchLength(`s-${end - 1}`)).toBe(end - 300);
+    // Back at the newest message: the next poll trims to the bound.
+    chatViewState.set("s", READING_FROM, undefined);
+    end += 40;
+    await probe.update({ sessionId: "s", entries: live.slice(end - 300, end), leaf: `s-${end - 1}` });
+    expect(latest.entries).toHaveLength(RETAINED_HISTORY_ENTRIES);
+    expect(latest.entries!.at(-1)!.id).toBe(`s-${end - 1}`);
     await probe.unmount();
   });
 
