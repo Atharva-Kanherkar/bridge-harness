@@ -6,9 +6,11 @@
  */
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { room } from "../src/artifacts";
+import { artifactPurgeTags, room } from "../src/artifacts";
 import { assetKey } from "../src/assets-presign";
 import { sha256Hex } from "../src/bytes";
+import type { Env } from "../src/env";
+import { offboardArtifacts } from "../src/offboard-artifacts";
 import { callJson, FakeWorkOS, makeKey, type SignedIn, type SigningKey } from "./helpers";
 import { join, now, orgFixture, type Org, type Person } from "./org-fixture";
 import { newPageId, Page, pushPage, wireUpdate } from "./pages-fixture";
@@ -346,6 +348,42 @@ describe("a repeated delivery", () => {
       .all();
     expect(results).toHaveLength(2);
     expect(await revokedAt(sent)).toBeNull();
+  });
+});
+
+describe("a failed first run", () => {
+  it("is finished by the retry: purges, live rechecks and the room move all happen", async () => {
+    const org = await fixture.organization();
+    const ana = await employee(org);
+    const teamPage = await artifact(org.teamAdmin, org.teamA);
+    await grant(teamPage.id, "person", ana.sub, org.teamAdmin.sub);
+    const pic = await image(ana.ownerId, ana.sub, "pic");
+    const own = await artifact(ana, ana.ownerId, `# Mine ![p](assets/${pic.sha.slice(0, 16)}.png)`);
+    await grant(own.id, "team", org.teamA, ana.sub);
+    const target = { orgId: org.id, personId: ana.sub, managed: true, ownerIds: [ana.ownerId], at: now() };
+    const bucket = env.PAGES_BUCKET;
+    const failing = {
+      ...env,
+      PAGES_BUCKET: {
+        get: (key: string) => bucket.get(key),
+        head: (key: string) => bucket.head(key),
+        put: async () => {
+          throw new Error("r2 down");
+        },
+      },
+    } as unknown as Env;
+
+    await expect(offboardArtifacts(failing, target)).rejects.toThrow("r2 down");
+    expect((await row(own.id))?.owner_id).toBe(ana.ownerId);
+
+    const tags: string[] = [];
+    const recording = { ...env, PAGES_PURGE: { enqueueTags: async (sent: string[]) => void tags.push(...sent) } } as unknown as Env;
+    await offboardArtifacts(recording, target);
+
+    expect(tags).toEqual(expect.arrayContaining([...artifactPurgeTags({ id: teamPage.id, public_token_hash: null }), `u:${ana.sub}`]));
+    expect((await row(own.id))?.owner_id).toBe(org.teamA);
+    expect(await room(env, own.pageId).ownerUsage(org.teamA)).not.toBeNull();
+    expect(tags).toEqual(expect.arrayContaining(artifactPurgeTags({ id: own.id, public_token_hash: null })));
   });
 });
 

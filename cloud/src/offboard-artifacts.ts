@@ -61,16 +61,30 @@ const GOVERNED = "coalesce((SELECT ow.org_id FROM owners ow WHERE ow.id = a.owne
 type Touched = Pick<ArtifactRow, "id" | "page_id" | "public_token_hash">;
 
 export async function offboardArtifacts(env: Env, target: OffboardTarget): Promise<void> {
-  const now = Date.parse(target.at);
-  const touched = new Map<string, Touched>();
-  for (const row of await removeAccess(env, target, now)) touched.set(row.id, row);
-  if (target.managed) {
-    await transferOrDelete(env, target, now);
-  } else {
-    for (const row of await removeGuestShares(env, target, now)) touched.set(row.id, row);
+  await removeAccess(env, target);
+  if (!target.managed) await removeGuestShares(env, target);
+  await settleAccess(env, target);
+  if (target.managed && target.ownerIds.length > 0) {
+    await transferOrDelete(env, target, Date.parse(target.at));
+    await settleTransfers(env, target);
   }
-  await settleTransfers(env, target);
-  for (const artifact of touched.values()) {
+}
+
+/**
+ * Purge and recheck every page this event unshared, from its audit rows
+ * (`audit_events (org_id, at)` is indexed), then the person's tickets. A
+ * retry after a failure anywhere later runs this again.
+ */
+async function settleAccess(env: Env, target: OffboardTarget): Promise<void> {
+  const { results } = await primary(env)
+    .prepare(
+      `SELECT DISTINCT a.id, a.page_id, a.public_token_hash FROM audit_events e JOIN artifacts a ON a.id = e.target_id
+       WHERE e.org_id = ?1 AND e.at = ?2 AND e.action IN ('artifact.unshare', 'artifact.invite_revoke')
+         AND json_extract(e.detail, '$.source') = 'offboard' AND json_extract(e.detail, '$.person_id') = ?3`,
+    )
+    .bind(target.orgId, target.at, target.personId)
+    .all<Touched>();
+  for (const artifact of results) {
     await enqueuePurge(env, artifactPurgeTags(artifact));
     await recheckLive(env, artifact.page_id, "access_ended");
   }
@@ -100,21 +114,13 @@ function unshareStatements(db: D1Database, from: string, target: OffboardTarget,
   ];
 }
 
-async function touchedBy(db: D1Database, from: string, target: OffboardTarget): Promise<Touched[]> {
-  const { results } = await db
-    .prepare(`SELECT DISTINCT a.id, a.page_id, a.public_token_hash ${from}`)
-    .bind(target.personId, target.orgId, target.at)
-    .all<Touched>();
-  return results;
-}
-
 /**
  * Their person grants, and the open invites they sent or that wait for their
  * verified email, on the organization's live pages.
  */
-async function removeAccess(env: Env, target: OffboardTarget, now: number): Promise<Touched[]> {
+async function removeAccess(env: Env, target: OffboardTarget): Promise<void> {
   const db = primary(env);
-  const at = iso(now);
+  const at = target.at;
   const grants = `FROM artifact_grants g JOIN artifacts a ON a.id = g.artifact_id
     WHERE g.principal_kind = 'person' AND g.principal_id = ?1 AND g.granted_at <= ?3
       AND a.deleted_at IS NULL AND ${GOVERNED} = ?2`;
@@ -122,7 +128,6 @@ async function removeAccess(env: Env, target: OffboardTarget, now: number): Prom
     WHERE (i.invited_by = ?1 OR i.email_lower = (SELECT lower(p.verified_email) FROM persons p WHERE p.id = ?1))
       AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.created_at <= ?3 AND i.expires_at > ?3
       AND a.deleted_at IS NULL AND ${GOVERNED} = ?2`;
-  const touched = await touchedBy(db, grants, target);
   await db.batch([
     ...unshareStatements(db, grants, target, at),
     db
@@ -135,14 +140,13 @@ async function removeAccess(env: Env, target: OffboardTarget, now: number): Prom
       .bind(target.personId, target.orgId, at),
     db.prepare(`UPDATE artifact_email_invites SET revoked_at = ?3 WHERE id IN (SELECT i.id ${invites})`).bind(target.personId, target.orgId, at),
   ]);
-  return touched;
 }
 
 /**
  * A guest keeps their own pages. Only what they shared with this
  * organization or its teams goes.
  */
-async function removeGuestShares(env: Env, target: OffboardTarget, now: number): Promise<Touched[]> {
+async function removeGuestShares(env: Env, target: OffboardTarget): Promise<void> {
   const db = primary(env);
   const shares = `FROM artifact_grants g
     JOIN artifacts a ON a.id = g.artifact_id
@@ -151,9 +155,7 @@ async function removeGuestShares(env: Env, target: OffboardTarget, now: number):
     LEFT JOIN owners t ON g.principal_kind = 'team' AND t.id = g.principal_id
     WHERE a.deleted_at IS NULL AND g.granted_at <= ?3
       AND ((g.principal_kind = 'organization' AND g.principal_id = ?2) OR (g.principal_kind = 'team' AND t.org_id = ?2))`;
-  const touched = await touchedBy(db, shares, target);
-  await db.batch(unshareStatements(db, shares, target, iso(now)));
-  return touched;
+  await db.batch(unshareStatements(db, shares, target, target.at));
 }
 
 /** Where a managed employee's page goes: a team shared with alone, else the organization's owner, else nowhere. */
@@ -204,7 +206,7 @@ async function transferOrDelete(env: Env, target: OffboardTarget, now: number): 
 /**
  * Move one page: copy the images it uses to the new owner, then in one batch
  * repoint the artifact, the page and its image rows, move its usage, and
- * write `artifact.transfer`. The room follows in `settleTransfers`.
+ * write `artifact.transfer`. The room follows at once.
  */
 async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow, to: string, now: number): Promise<void> {
   const db = primary(env);
@@ -278,26 +280,37 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
   } catch (error) {
     // Moved or deleted since it was read: nothing left to do here.
     if (!(error instanceof Error && /integer overflow/.test(error.message))) throw error;
+    return;
+  }
+  // The room follows at once, so a later page failing does not leave this one
+  // answering for the old owner until the retry.
+  await settleRoom(env, { ...artifact, owner_id: to }, from, to);
+}
+
+async function settleRoom(env: Env, artifact: Touched, from: string, to: string): Promise<void> {
+  if (await room(env, artifact.page_id).transferOwner(from, to)) {
+    await recheckLive(env, artifact.page_id, "owner_changed");
+    await enqueuePurge(env, artifactPurgeTags(artifact));
   }
 }
 
 /**
- * Point each moved page's room at its new owner, from the transfer audit
- * rows, so a repeated delivery finishes a room a failed first try left.
+ * Point each page this event moved at its new owner, from its audit rows, so
+ * a repeated delivery finishes a room a failed first try left. Scoped to this
+ * event (`org_id`, `at`) and the person's own owners.
  */
 async function settleTransfers(env: Env, target: OffboardTarget): Promise<void> {
   const { results } = await primary(env)
     .prepare(
       `SELECT e.detail, a.id, a.page_id, a.public_token_hash FROM audit_events e JOIN artifacts a ON a.id = e.target_id
-       WHERE e.action = 'artifact.transfer' AND e.org_id = ?1 AND json_extract(e.detail, '$.person_id') = ?2`,
+       WHERE e.org_id = ?1 AND e.at = ?2 AND e.action = 'artifact.transfer' AND a.deleted_at IS NULL
+         AND json_extract(e.detail, '$.person_id') = ?3
+         AND json_extract(e.detail, '$.from_owner_id') IN (SELECT value FROM json_each(?4))`,
     )
-    .bind(target.orgId, target.personId)
+    .bind(target.orgId, target.at, target.personId, JSON.stringify(target.ownerIds))
     .all<Touched & { detail: string }>();
   for (const row of results) {
     const detail = JSON.parse(row.detail) as { from_owner_id?: string; to_owner_id?: string };
-    if (!detail.from_owner_id || !detail.to_owner_id) continue;
-    await room(env, row.page_id).transferOwner(detail.from_owner_id, detail.to_owner_id);
-    await recheckLive(env, row.page_id, "owner_changed");
-    await enqueuePurge(env, artifactPurgeTags(row));
+    if (detail.from_owner_id && detail.to_owner_id) await settleRoom(env, row, detail.from_owner_id, detail.to_owner_id);
   }
 }
