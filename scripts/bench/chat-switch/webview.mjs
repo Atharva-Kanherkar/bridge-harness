@@ -288,8 +288,26 @@ async function checkBrowser(kind, playwright) {
     await step("resize", async () => {
       const parked = await page.evaluate(park, 0.5);
       const before = await page.evaluate(rowTop, parked.key);
+      // Every frame for a second: the row's top, the offset, the spacers.
+      await page.evaluate(key => {
+        const el = window.__bench.scroller();
+        const t0 = performance.now();
+        const trace = window.__resizeTrace = [];
+        let last = "";
+        const tick = () => {
+          const row = [...el.querySelectorAll("[data-row-key]")].find(item => item.dataset.rowKey === key);
+          const spacers = [...(el.firstElementChild?.querySelectorAll(":scope > [data-transcript-spacer]") ?? [])].map(item => Math.round(item.getBoundingClientRect().height)).join("/");
+          const point = [row ? Math.round(row.getBoundingClientRect().top - el.getBoundingClientRect().top) : null, Math.round(el.scrollTop), spacers, el.clientWidth];
+          const text = JSON.stringify(point);
+          if (text !== last && trace.length < 30) trace.push([Math.round(performance.now() - t0), ...point]);
+          last = text;
+          if (performance.now() - t0 < 1200) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }, parked.key);
       await page.setViewportSize({ width: 900, height: 900 });
       await sleep(1000);
+      const narrowTrace = await page.evaluate(() => window.__resizeTrace);
       const narrow = await page.evaluate(rowTop, parked.key);
       const narrowHeight = await page.evaluate(() => window.__bench.scroller().scrollHeight);
       await page.setViewportSize({ width: 1440, height: 900 });
@@ -297,7 +315,7 @@ async function checkBrowser(kind, playwright) {
       const wide = await page.evaluate(rowTop, parked.key);
       const shift = value => value === null || before === null ? null : Math.round(Math.abs(value - before) * 10) / 10;
       check("resize", shift(narrow) !== null && shift(narrow) <= 2 && shift(wide) !== null && shift(wide) <= 2 && narrowHeight !== parked.scrollHeight,
-        { row: parked.key, shiftNarrowPx: shift(narrow), shiftBackPx: shift(wide), reflowed: narrowHeight !== parked.scrollHeight });
+        { row: parked.key, shiftNarrowPx: shift(narrow), shiftBackPx: shift(wide), reflowed: narrowHeight !== parked.scrollHeight, ...(shift(narrow) > 2 ? { before, narrowTrace } : {}) });
       await shot("scroll");
     });
 
