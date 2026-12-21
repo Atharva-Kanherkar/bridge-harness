@@ -434,6 +434,75 @@ describe("a failed first run", () => {
   });
 });
 
+describe("a move racing other changes", () => {
+  /** An env whose first R2 put runs `during` first, like a change landing mid-move. */
+  function racing(during: () => Promise<void>): Env {
+    const bucket = env.PAGES_BUCKET;
+    let fired = false;
+    return {
+      ...env,
+      PAGES_BUCKET: {
+        get: (key: string) => bucket.get(key),
+        head: (key: string) => bucket.head(key),
+        delete: (key: string) => bucket.delete(key),
+        put: async (key: string, value: ReadableStream, options?: R2PutOptions) => {
+          if (!fired) {
+            fired = true;
+            await during();
+          }
+          return bucket.put(key, value, options);
+        },
+      },
+    } as unknown as Env;
+  }
+
+  it("copies an image a teammate published mid-move before flipping the owner", async () => {
+    const org = await fixture.organization();
+    const ana = await employee(org);
+    const first = await image(ana.ownerId, ana.sub, "first");
+    const late = await image(ana.ownerId, ana.sub, "late");
+    const own = await artifact(ana, ana.ownerId, `# Mine ![p](assets/${first.sha.slice(0, 16)}.png)`);
+    await grant(own.id, "team", org.teamA, ana.sub);
+    const target = { orgId: org.id, personId: ana.sub, managed: true, ownerIds: [ana.ownerId], at: now() };
+
+    await offboardArtifacts(
+      racing(async () => {
+        await env.DB.prepare("INSERT INTO artifact_assets (artifact_id, sha256, owner_id, ref_count) VALUES (?1, ?2, ?3, 1)")
+          .bind(own.id, late.sha, ana.ownerId)
+          .run();
+      }),
+      target,
+    );
+
+    expect((await row(own.id))?.owner_id).toBe(org.teamA);
+    for (const pic of [first, late]) {
+      expect(await env.PAGES_BUCKET.head(assetKey(org.teamA, pic.sha)), pic.sha).not.toBeNull();
+    }
+    expect(await audits(own.id, "artifact.transfer")).toHaveLength(1);
+  });
+
+  it("never hands a page to a team deleted mid-move", async () => {
+    const org = await fixture.organization();
+    const ana = await employee(org);
+    const pic = await image(ana.ownerId, ana.sub, "pic");
+    const own = await artifact(ana, ana.ownerId, `# Mine ![p](assets/${pic.sha.slice(0, 16)}.png)`);
+    await grant(own.id, "team", org.teamB, ana.sub);
+    const target = { orgId: org.id, personId: ana.sub, managed: true, ownerIds: [ana.ownerId], at: now() };
+
+    await offboardArtifacts(
+      racing(async () => {
+        await env.DB.prepare("UPDATE owners SET deleted_at = ?2 WHERE id = ?1").bind(org.teamB, now()).run();
+      }),
+      target,
+    );
+
+    const after = await row(own.id);
+    expect(after?.owner_id).not.toBe(org.teamB);
+    expect(after?.deleted_at).not.toBeNull();
+    expect(await audits(own.id, "artifact.transfer")).toEqual([]);
+  });
+});
+
 describe("a guest leaves", () => {
   it("keeps their own page and drops only the share with the organization", async () => {
     const org = await fixture.organization();

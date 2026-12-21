@@ -188,17 +188,27 @@ async function transferOrDelete(env: Env, target: OffboardTarget, now: number): 
     .prepare("SELECT * FROM artifacts WHERE owner_id IN (SELECT value FROM json_each(?1)) AND deleted_at IS NULL ORDER BY id")
     .bind(JSON.stringify(target.ownerIds))
     .all<ArtifactRow>();
-  for (const artifact of results) {
-    const to = await destination(db, artifact.id, target.orgId, orgOwner.id);
-    if (to === null) {
-      await softDeleteArtifact(
-        env,
-        { ...artifact, org_id: target.orgId },
-        { action: "artifact.delete", actorPersonId: null, deviceId: null, detail: { source: "offboard", person_id: target.personId } },
-        now,
-      );
-    } else {
-      await transfer(env, target, artifact, to, now);
+  for (const first of results) {
+    // A failed flip guard (destination deleted, or a teammate published a new
+    // image) picks the destination again from fresh rows.
+    for (let attempt = 0; ; attempt += 1) {
+      const artifact =
+        attempt === 0
+          ? first
+          : await db.prepare("SELECT * FROM artifacts WHERE id = ?1 AND deleted_at IS NULL").bind(first.id).first<ArtifactRow>();
+      if (!artifact || !target.ownerIds.includes(artifact.owner_id)) break;
+      const to = await destination(db, artifact.id, target.orgId, orgOwner.id);
+      if (to === null) {
+        await softDeleteArtifact(
+          env,
+          { ...artifact, org_id: target.orgId },
+          { action: "artifact.delete", actorPersonId: null, deviceId: null, detail: { source: "offboard", person_id: target.personId } },
+          now,
+        );
+        break;
+      }
+      if ((await transfer(env, target, artifact, to, now)) === "done") break;
+      if (attempt >= 2) throw new Error("offboard_transfer_conflict");
     }
   }
 }
@@ -208,7 +218,7 @@ async function transferOrDelete(env: Env, target: OffboardTarget, now: number): 
  * repoint the artifact, the page and its image rows, move its usage, and
  * write `artifact.transfer`. The room follows at once.
  */
-async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow, to: string, now: number): Promise<void> {
+async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow, to: string, now: number): Promise<"done" | "retry"> {
   const db = primary(env);
   const from = artifact.owner_id;
   const pageRoom = room(env, artifact.page_id);
@@ -238,12 +248,29 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
     await env.PAGES_BUCKET.put(assetKey(to, image.sha256), object.body, { httpMetadata: object.httpMetadata });
     copied.push(image);
   }
+  // Published images with no committed source row cannot be copied either.
+  const { results: orphans } = await db
+    .prepare(
+      `SELECT aa.sha256 FROM artifact_assets aa WHERE aa.artifact_id = ?1
+         AND NOT EXISTS (SELECT 1 FROM owner_assets f WHERE f.owner_id = ?2 AND f.sha256 = aa.sha256 AND f.status = 'committed')
+         AND NOT EXISTS (SELECT 1 FROM owner_assets t WHERE t.owner_id = ?3 AND t.sha256 = aa.sha256 AND t.status = 'committed')`,
+    )
+    .bind(artifact.id, from, to)
+    .all<{ sha256: string }>();
+  for (const orphan of orphans) missing.push(orphan.sha256);
   const at = iso(now);
   await commitImages(db, to, copied, at);
   const statements: D1PreparedStatement[] = [
     db
-      .prepare(`SELECT CASE WHEN EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND owner_id = ?2 AND deleted_at IS NULL) THEN 1 ELSE ${ABORT} END`)
-      .bind(artifact.id, from),
+      .prepare(
+        `SELECT CASE WHEN EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND owner_id = ?2 AND deleted_at IS NULL)
+           AND EXISTS (SELECT 1 FROM owners WHERE id = ?3 AND deleted_at IS NULL)
+           AND NOT EXISTS (
+             SELECT 1 FROM artifact_assets aa WHERE aa.artifact_id = ?1 AND aa.sha256 NOT IN (SELECT value FROM json_each(?4))
+               AND NOT EXISTS (SELECT 1 FROM owner_assets t WHERE t.owner_id = ?3 AND t.sha256 = aa.sha256 AND t.status = 'committed'))
+         THEN 1 ELSE ${ABORT} END`,
+      )
+      .bind(artifact.id, from, to, JSON.stringify(missing)),
     db
       .prepare("UPDATE artifact_assets SET owner_id = ?2 WHERE artifact_id = ?1 AND sha256 NOT IN (SELECT value FROM json_each(?3))")
       .bind(artifact.id, to, JSON.stringify(missing)),
@@ -279,13 +306,14 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
   try {
     await db.batch(statements);
   } catch (error) {
-    // Moved or deleted since it was read: nothing left to do here.
+    // The guard failed: moved, deleted, destination gone, or a new image.
     if (!(error instanceof Error && /integer overflow/.test(error.message))) throw error;
-    return;
+    return "retry";
   }
   // The room follows at once, so a later page failing does not leave this one
   // answering for the old owner until the retry.
   await settleRoom(env, { ...artifact, owner_id: to }, from, to);
+  return "done";
 }
 
 /** Image upserts per batch: three statements each, under D1's 100 per batch. */
