@@ -87,7 +87,7 @@ export function runningChats({ chats, liveAgents, sessions, sending, events = []
     const background = chat.backgroundTasks ?? 0;
     if (!turn && live.length === 0 && background === 0) continue;
     const workers = live.map(id => byId?.get(id)).filter((worker): worker is Session => !!worker);
-    const own = turn ? sessionEvents(events, chat.id) : [];
+    const own = turn ? turnFrames(events, chat.id) : [];
     const known = seen?.get(chat.id);
     const since = turn
       ? turnStartedAt(own) ?? known ?? now
@@ -137,15 +137,50 @@ export function formatElapsed(ms: number): string {
 }
 
 /**
+ * The live frames split by session, once per frame list. A session whose frames
+ * did not change keeps the same array as last time, so the reducer and the
+ * turn slice below see the same object and skip their work: a batch from one
+ * chat costs the other running chats one pass over the list, not a fold each.
+ */
+let partitioned: { events: readonly AgentEvent[]; bySession: Map<string, AgentEvent[]> } | undefined;
+
+function bySession(events: readonly AgentEvent[]): Map<string, AgentEvent[]> {
+  if (partitioned?.events === events) return partitioned.bySession;
+  const next = new Map<string, AgentEvent[]>();
+  for (const event of events) {
+    const list = next.get(event.sessionId);
+    if (list) list.push(event);
+    else next.set(event.sessionId, [event]);
+  }
+  const previous = partitioned?.bySession;
+  if (previous) {
+    for (const [sessionId, list] of next) {
+      const held = previous.get(sessionId);
+      if (held && held.length === list.length && held.every((event, index) => event === list[index])) next.set(sessionId, held);
+    }
+  }
+  partitioned = { events, bySession: next };
+  return next;
+}
+
+const NO_EVENTS: AgentEvent[] = [];
+const turnSlices = new WeakMap<AgentEvent[], AgentEvent[]>();
+
+/**
  * One session's frames from its newest turn on. Older turns cannot hold the
  * step in flight, and leaving them out keeps the fold small on a long chat.
+ * The same session array gives the same slice.
  */
-function sessionEvents(events: readonly AgentEvent[], sessionId: string): AgentEvent[] {
-  const own = events.filter(event => event.sessionId === sessionId);
+export function turnFrames(events: readonly AgentEvent[], sessionId: string): AgentEvent[] {
+  const own = bySession(events).get(sessionId) ?? NO_EVENTS;
+  const held = turnSlices.get(own);
+  if (held) return held;
+  let slice = own;
   for (let index = own.length - 1; index >= 0; index--) {
-    if (readWireKind(own[index].kind) === "turn.started") return own.slice(index);
+    if (readWireKind(own[index].kind) === "turn.started") { slice = own.slice(index); break; }
   }
-  return own;
+  turnSlices.set(own, slice);
+  return slice;
 }
 
 /**
