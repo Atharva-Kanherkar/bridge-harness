@@ -252,10 +252,26 @@ describe("freeze guard and pause (A15)", () => {
     const relay = relayPort(post);
     relay.port.postMessage({ bridge: 1, id: 0, method: "host.resize", params: { height: 200 } });
     // The host pings once, a while after the first height.
-    await vi.waitFor(() => expect(relay.replies).toContainEqual({ bridge: 1, type: "ping" }), { timeout: PING_AFTER_MS + 2_000 });
+    await vi.waitFor(() => expect(relay.replies.some(reply => (reply as { type?: string }).type === "ping")).toBe(true), { timeout: PING_AFTER_MS + 2_000 });
+    const ping = relay.replies.find(reply => (reply as { type?: string }).type === "ping") as unknown as { nonce: string };
+    expect(ping.nonce).toMatch(/^[0-9a-f]{32}$/);
     expect(running()).toBe("1");
-    relay.port.postMessage({ bridge: 1, id: 0, method: "host.pong" });
+    relay.port.postMessage({ bridge: 1, id: 0, method: "host.pong", params: { nonce: ping.nonce } });
     await vi.waitFor(() => expect(running()).toBeNull());
+  });
+
+  it("keeps the marker for a pong sent before the ping or with the wrong nonce", async () => {
+    const { iframe, post } = render();
+    ready(iframe.contentWindow);
+    const relay = relayPort(post);
+    // A hostile block answers at once, before any ping, then would loop.
+    relay.port.postMessage({ bridge: 1, id: 0, method: "host.resize", params: { height: 100 } });
+    relay.port.postMessage({ bridge: 1, id: 0, method: "host.pong" });
+    relay.port.postMessage({ bridge: 1, id: 0, method: "host.pong", params: { nonce: "guess" } });
+    await vi.waitFor(() => expect(relay.replies.some(reply => (reply as { type?: string }).type === "ping")).toBe(true), { timeout: PING_AFTER_MS + 2_000 });
+    relay.port.postMessage({ bridge: 1, id: 0, method: "host.pong", params: { nonce: "0".repeat(32) } });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(running()).toBe("1");
   });
 
   it("clears the marker when the block unmounts, since Bridge was still responding", () => {

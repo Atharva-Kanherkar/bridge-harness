@@ -111,6 +111,13 @@ export function forgetHeights() {
  *  answer before its running marker is cleared. */
 export const PING_AFTER_MS = 1_000;
 
+/** A fresh value a block cannot guess before its ping arrives. */
+export function pingNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export const PAUSE_TEXT: Record<PauseReason, string> = {
   froze: "This block was running when Bridge last stopped responding, so it is paused.",
   outside: "This block comes from outside your organization. Run it only if you trust who made it.",
@@ -201,13 +208,18 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
     const guard = blockGuard(guardKey);
     guard.markRunning();
     let pinged = false;
+    // Only a pong that echoes this ping's nonce counts: a block cannot
+    // answer a ping it has not been sent.
+    let pending: string | null = null;
     let pingTimer: ReturnType<typeof setTimeout> | undefined;
     const sized = (next: number) => {
       resize(next);
       if (pinged || !live) return;
       pinged = true;
       pingTimer = setTimeout(() => {
-        if (live) channel.port1.postMessage({ bridge: 1, type: "ping" });
+        if (!live) return;
+        pending = pingNonce();
+        channel.port1.postMessage({ bridge: 1, type: "ping", nonce: pending });
       }, PING_AFTER_MS);
     };
     const hooks: HostHooks = {
@@ -252,9 +264,12 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
       if (live) setFailed(true);
     });
     channel.port1.onmessage = event => {
-      const pong = event.data as { bridge?: unknown; method?: unknown } | null;
+      const pong = event.data as { bridge?: unknown; method?: unknown; params?: { nonce?: unknown } } | null;
       if (pong && pong.bridge === 1 && pong.method === "host.pong") {
-        if (pinged) guard.answered();
+        if (pending !== null && pong.params?.nonce === pending) {
+          pending = null;
+          guard.answered();
+        }
         return;
       }
       if (isJsonRpc(event.data)) {
