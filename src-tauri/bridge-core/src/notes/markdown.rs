@@ -241,10 +241,11 @@ fn shown_text(html: &str) -> String {
     use std::sync::OnceLock;
     static HIDDEN: OnceLock<regex::Regex> = OnceLock::new();
     static TAG: OnceLock<regex::Regex> = OnceLock::new();
-    let hidden = HIDDEN.get_or_init(|| {
-        regex::Regex::new(r"(?is)<!--.*?(?:-->|$)|<(style|script|head|template|svg|noscript)\b[^>]*>.*?(?:</(?:style|script|head|template|svg|noscript)\s*>|$)").expect("valid pattern")
-    });
-    let tag = TAG.get_or_init(|| regex::Regex::new(r"(?s)<[^>]*>?").expect("valid pattern"));
+    let hidden = super::publish::regex(
+        &HIDDEN,
+        r"(?is)<!--.*?(?:-->|$)|<(style|script|head|template|svg|noscript)\b[^>]*>.*?(?:</(?:style|script|head|template|svg|noscript)\s*>|$)",
+    );
+    let tag = super::publish::regex(&TAG, r"(?s)<[^>]*>?");
     let text = hidden.replace_all(html, " ");
     let text = tag.replace_all(&text, " ");
     let text = text.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");

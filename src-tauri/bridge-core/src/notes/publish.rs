@@ -392,7 +392,7 @@ pub fn plain_title(title: &str) -> String {
 }
 
 #[expect(clippy::expect_used, reason = "every pattern is a literal in this file, and a bad one fails its tests")]
-fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+pub(super) fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("publish patterns compile"))
 }
 
