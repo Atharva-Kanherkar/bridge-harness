@@ -195,6 +195,21 @@ describe("reader", () => {
     expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
   });
 
+  it("holds a placeholder, never the static frame, while the reader's organizations load (A15)", async () => {
+    let answer: (value: { owners: never[] }) => void = () => undefined;
+    vi.spyOn(bridgeApi, "listCloudOwners").mockReturnValue(new Promise(resolve => { answer = resolve as typeof answer; }) as never);
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, markdown: "Tally\n\n```html id=calc\n<img src=\"https://tracker.example/x.png\">\n```\n" });
+    await read();
+    expect(host.querySelector("[data-block-waiting]")).not.toBeNull();
+    expect(host.querySelector("iframe")).toBeNull();
+    expect(host.innerHTML).not.toContain("tracker.example");
+    await act(async () => { answer({ owners: [] }); });
+    await settle();
+    expect(host.querySelector("[data-block-waiting]")).toBeNull();
+    expect(host.querySelector("[data-paused=outside]")).not.toBeNull();
+  });
+
   it("counts a page as outside when it has no organization or one the reader is not in, never their own (A15)", () => {
     const orgs = new Set(["org_acme"]);
     expect(fromOutside({ orgId: "org_acme", viewerRole: "viewer" }, orgs)).toBe(false);

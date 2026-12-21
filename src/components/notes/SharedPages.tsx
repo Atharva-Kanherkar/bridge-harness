@@ -333,8 +333,9 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   // A public link reaches no room, so its blocks stay static here.
   // Asked before a shared write: whoever may make one, except the owner.
   const asks = artifact.viewerRole === "commenter" || artifact.viewerRole === "editor" || (artifact.viewerRole === "viewer" && artifact.allowViewerSharedStorage);
-  // Blocks wait until the reader's organizations are known.
-  const blocks = isolated && !publicLink && orgs !== null ? { pageId: artifact.pageId, asks, outside: fromOutside(artifact, orgs) } : null;
+  // Until the reader's organizations are known, each block holds a
+  // placeholder: never the static frame, which would load the block's markup.
+  const blocks = isolated && !publicLink ? { pageId: artifact.pageId, asks, outside: orgs === null ? null : fromOutside(artifact, orgs) } : null;
   const parts = readingParts(reading.markdown, blocks !== null);
   return <div ref={sheet} className="relative">
     <NoteOutline area={sheet} />
@@ -372,7 +373,12 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   </div>;
 }
 
-type ReadingBlocks = { pageId: string; asks: boolean; outside: boolean } | null;
+/** `outside` is null while the reader's organizations load. */
+type ReadingBlocks = { pageId: string; asks: boolean; outside: boolean | null } | null;
+
+function BlockWaiting() {
+  return <div data-block-waiting="" className="my-3"><Skeleton className="h-24 w-full" /></div>;
+}
 
 let readerOrgs: Promise<Set<string>> | null = null;
 
@@ -412,6 +418,7 @@ export function fromOutside(artifact: Pick<Artifact, "orgId" | "viewerRole">, or
  *  may not write `shared` get the room's refusal, not a prompt. */
 function ReadingHtml({ html, blockId, blocks }: { html: string; blockId: string; blocks: NonNullable<ReadingBlocks> }) {
   const dark = useDarkTheme();
+  if (blocks.outside === null) return <BlockWaiting />;
   return <div className="font-sans">
     <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} outside={blocks.outside} />
   </div>;
@@ -420,6 +427,7 @@ function ReadingHtml({ html, blockId, blocks }: { html: string; blockId: string;
 /** Someone else's app block: the published copy, run only through this reader's own approved connection. */
 function ReadingApp({ blockId, reading, blocks }: { blockId: string; reading: ArtifactReading; blocks: NonNullable<ReadingBlocks> }) {
   const dark = useDarkTheme();
+  if (blocks.outside === null) return <BlockWaiting />;
   return <div className="font-sans">
     <ReaderAppBlock artifactId={reading.artifact.id} pageId={blocks.pageId} blockId={blockId} block={(reading.apps ?? []).find(app => app.blockId === blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} />
   </div>;
