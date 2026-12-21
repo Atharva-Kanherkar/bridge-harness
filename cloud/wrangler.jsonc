@@ -90,8 +90,11 @@
         "API_ORIGIN": "https://bridge-cloud-staging.agentclash.dev",
         "ADMIN_ORIGIN": "https://bridge-admin-staging.agentclash.dev",
         "PAGES_ORIGIN": "https://bridge-pages-staging.agentclash.dev",
-        "PAGES_BUCKET_NAME": "bridge-pages-staging"
+        "PAGES_BUCKET_NAME": "bridge-pages-staging",
+        "ARTIFACTS_ENV": "staging"
       },
+      // Artifact usage events (A12, src/artifact-events.ts); the dataset is made on first write.
+      "analytics_engine_datasets": [{ "binding": "ARTIFACTS_AE", "dataset": "bridge_artifacts_staging" }],
       // bridge-pages' revocation queue (A4). Deploy bridge-pages first.
       "services": [{ "binding": "PAGES_PURGE", "service": "bridge-pages-staging" }],
       "d1_databases": [
@@ -142,8 +145,11 @@
         "API_ORIGIN": "https://bridge-cloud.agentclash.dev",
         "ADMIN_ORIGIN": "https://bridge-admin.agentclash.dev",
         "PAGES_ORIGIN": "https://bridge-pages.agentclash.dev",
-        "PAGES_BUCKET_NAME": "bridge-pages-production"
+        "PAGES_BUCKET_NAME": "bridge-pages-production",
+        "ARTIFACTS_ENV": "production"
       },
+      // Artifact usage events (A12, src/artifact-events.ts); the dataset is made on first write.
+      "analytics_engine_datasets": [{ "binding": "ARTIFACTS_AE", "dataset": "bridge_artifacts_production" }],
       // bridge-pages' revocation queue (A4). Deploy bridge-pages first.
       "services": [{ "binding": "PAGES_PURGE", "service": "bridge-pages-production" }],
       "d1_databases": [

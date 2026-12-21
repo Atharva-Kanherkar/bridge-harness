@@ -1,3 +1,4 @@
+import { recordEvent } from "../../src/artifact-events";
 import { tokenHash } from "../../src/artifact-tokens";
 import { CONTENT_HASH, PUBLIC_TOKEN } from "../../src/artifact-ids";
 import { parsePolicy } from "../../src/directory";
@@ -106,6 +107,8 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
       card: { title: cardText(artifact.published_title, 120) || "Untitled", description: cardText(artifact.published_summary, 200), image: artifact.og_image_hash ? ogImage(origin, token, artifact.og_image_hash) : fallbackImage(origin) },
       boot: { mode: "public", title: artifact.published_title, currentVersion: version, sandboxOrigin: sandbox, ...(embed ? { embed: true } : {}) },
     });
+    // This code ran, so the cache missed (a cached page never reaches it).
+    recordEvent(env, "public_cache_miss", { owner: artifact.owner_id, org: artifact.g_org, status: 200, bytesOut: html.length });
     return new Response(request.method === "HEAD" ? null : html, { headers });
   }
   if (kind === "pointer" && file === undefined) {

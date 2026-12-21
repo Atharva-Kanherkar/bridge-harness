@@ -10,6 +10,10 @@ export interface PagesEnv {
   /** Per person: the private gate's full recheck on the primary, which mints a ticket. */
   RL_TOKEN_MINT?: RateLimit;
   RL_REPORT?: RateLimit;
+  /** Artifact usage events (A12, `src/artifact-events.ts`). Unset, nothing is written. */
+  ARTIFACTS_AE?: AnalyticsEngineDataset;
+  /** The environment name on each event: `dev`, `staging` or `production`. */
+  ARTIFACTS_ENV?: string;
   /** Turnstile on the report page (A12). The site key is public; unset secret answers 503. */
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
