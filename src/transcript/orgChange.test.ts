@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { groupItems } from "./grouping";
 import type { ConversationItem } from "./item";
 import { isOrgChangeItem, orgChangeApprovalId } from "./orgChange";
-import { drawnItems, type ToolCallsInChat } from "./toolCallsInChat";
+import { drawnItems } from "./toolCallsInChat";
 
 let sequence = 0;
 const item = (data: Record<string, unknown>, overrides: Partial<ConversationItem> = {}): ConversationItem => {
@@ -42,7 +42,7 @@ describe("organization changes in the transcript", () => {
     const before = item({ type: "tool_use", id: "toolu_0", name: "Bash", input: { command: "ls" }, tool_use_id: "toolu_0", content: "ok" }, { status: "completed" });
     const card = claude(JSON.stringify(waiting));
     const after = item({ type: "tool_use", id: "toolu_2", name: "Bash", input: { command: "pwd" }, tool_use_id: "toolu_2", content: "/" }, { status: "completed" });
-    const modes: ToolCallsInChat[] = ["showAll", "zen", "hideSuccessful", "hideAll"];
+    const modes = ["showAll", "zen", "hideSuccessful", "hideAll"] as const;
 
     for (const mode of modes) {
       const drawn = drawnItems([before, card, after], mode, { liveTurn: null });
