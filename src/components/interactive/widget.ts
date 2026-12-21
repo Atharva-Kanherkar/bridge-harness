@@ -43,8 +43,8 @@ function initialStyle(theme: FrameTheme): string {
  * it from the relay), Bridge's theme, and the client. The block's own markup
  * follows; its own CSS still wins.
  */
-export function widgetDocument(html: string, theme: FrameTheme): string {
-  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}"><meta name="color-scheme" content="light dark">${initialStyle(theme)}<script>${CLIENT_SCRIPT}</script>`;
+export function widgetDocument(html: string, theme: FrameTheme, policy: string = FRAME_POLICY): string {
+  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="color-scheme" content="light dark">${initialStyle(theme)}<script>${CLIENT_SCRIPT}</script>`;
   const doctype = html.match(/^\s*(<!doctype\s+html\s*>)/i)?.[0] ?? "<!doctype html>";
   return `${doctype}${head}${html.replace(/^\s*<!doctype\s+html\s*>/i, "")}`;
 }

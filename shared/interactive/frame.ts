@@ -32,6 +32,21 @@ export const FRAME_POLICY =
   "connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
 
 /**
+ * An HTML block's policy (A15): the relay's, plus scripts from the six
+ * library hosts Claude artifacts allow and styles and fonts from Google
+ * Fonts. Still no fetch, socket, remote image or frame, and a block cannot
+ * navigate itself out because its relay allows no frames. App blocks, which
+ * can reach the reader's connectors, keep `FRAME_POLICY`.
+ */
+export const HTML_POLICY =
+  "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ https://cdn.tailwindcss.com https://code.jquery.com https://unpkg.com https://cdn.plot.ly; " +
+  "style-src 'unsafe-inline' https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com; img-src data: blob:; media-src data: blob:; worker-src blob:; " +
+  "connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+/** The relay path an HTML block uses; an app block uses `/frame/v<n>` itself. */
+export const HTML_FRAME_PATH = `/frame/v${FRAME_VERSION}/html`;
+
+/**
  * The relay's whole behavior. `hosts` are the origins it takes its one init message from.
  * It also keeps its own and the widget frame's `color-scheme` on the host's theme (from
  * init, then each theme message it passes on): a browser paints an opaque backdrop
@@ -72,7 +87,8 @@ export function relayPage(hosts: readonly string[]): string {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><style>${RELAY_STYLE}</style></head><body><script>${relayScript(hosts)}</script></body></html>`;
 }
 
-/** The same relay as a srcdoc document, for Bridge: the policy rides as a meta tag. */
-export function relayDocument(hosts: readonly string[]): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}"><meta name="color-scheme" content="light dark"><style>${RELAY_STYLE}</style></head><body><script>${relayScript(hosts)}</script></body></html>`;
+/** The same relay as a srcdoc document, for Bridge: the policy rides as a meta tag.
+ *  The block's frame inherits it, so an HTML block's relay carries `HTML_POLICY`. */
+export function relayDocument(hosts: readonly string[], policy: string = FRAME_POLICY): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="color-scheme" content="light dark"><style>${RELAY_STYLE}</style></head><body><script>${relayScript(hosts)}</script></body></html>`;
 }
