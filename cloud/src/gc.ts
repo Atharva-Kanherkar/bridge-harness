@@ -9,10 +9,10 @@
 import { artifactPrefix, releaseStatements, room, type ArtifactRow } from "./artifacts";
 import { assetKey } from "./assets-presign";
 import { iso } from "./bytes";
-import type { Env } from "./env";
-import { softDeleteArtifact } from "./org-artifacts";
-import { primary } from "./page-access";
 import { parsePolicy } from "./directory";
+import type { Env } from "./env";
+import { runBatched, softDeleteArtifact } from "./org-artifacts";
+import { primary } from "./page-access";
 import { publicPolicy } from "./policy";
 
 export const GC_LIMITS = {
@@ -30,6 +30,7 @@ const HOUR_MS = 60 * 60 * 1000;
 /** How long a soft-deleted artifact waits before its row goes. */
 export const HARD_DELETE_AFTER_MS = 30 * DAY_MS;
 const MAX_BACKOFF_MS = 7 * DAY_MS;
+const RELEASE_BATCH_LIMIT = 100;
 
 export interface GcReport {
   expired: number;
@@ -76,15 +77,18 @@ const CLOCK_SQL = "coalesce(a.last_published_at, a.updated_at, a.created_at)";
 
 async function expire(env: Env, now: number, report: GcReport): Promise<void> {
   const db = primary(env);
+  const at = iso(now);
   const orgs = await db
     .prepare(
       `SELECT id, policy FROM organizations WHERE deleted_at IS NULL
          AND (json_extract(policy, '$.artifact_retention_days_private') IS NOT NULL
-           OR json_extract(policy, '$.artifact_retention_days_shared') IS NOT NULL)`,
+           OR json_extract(policy, '$.artifact_retention_days_shared') IS NOT NULL)
+       ORDER BY id`,
     )
     .all<{ id: string; policy: string }>();
+  let failed = false;
   for (const org of orgs.results) {
-    if (report.expired >= GC_LIMITS.expire) return;
+    if (report.expired >= GC_LIMITS.expire) break;
     const policy = publicPolicy(parsePolicy(org.policy));
     const privateDays = policy.artifact_retention_days_private;
     const sharedDays = policy.artifact_retention_days_shared;
@@ -104,38 +108,78 @@ async function expire(env: Env, now: number, report: GcReport): Promise<void> {
         sharedDays === null ? null : iso(now - sharedDays * DAY_MS),
         privateDays === null ? null : iso(now - privateDays * DAY_MS),
         GC_LIMITS.expire - report.expired,
-        iso(now),
+        at,
       )
       .all<ArtifactRow & { gc_class: "shared" | "private" }>();
     for (const { gc_class: kind, ...artifact } of due.results) {
       const days = kind === "shared" ? sharedDays : privateDays;
-      const done = await softDeleteArtifact(
-        env,
-        { ...artifact, org_id: org.id },
-        { action: "artifact.expire", actorPersonId: null, deviceId: null, detail: { class: kind, days } },
-        now,
-      );
-      if (done) report.expired += 1;
+      try {
+        const done = await softDeleteArtifact(
+          env,
+          { ...artifact, org_id: org.id },
+          { action: "artifact.expire", actorPersonId: null, deviceId: null, detail: { class: kind, days } },
+          now,
+          {
+            updatedAt: artifact.updated_at,
+            lastPublishedAt: artifact.last_published_at,
+            ...(kind === "private" ? { expectPrivateAt: at } : {}),
+          },
+        );
+        if (done) report.expired += 1;
+      } catch {
+        failed = true;
+      }
     }
   }
+  if (failed) throw new Error("expire_item_failed");
 }
 
 async function hardDelete(env: Env, now: number, report: GcReport): Promise<void> {
   const db = primary(env);
+  const at = iso(now);
   const cutoff = iso(now - HARD_DELETE_AFTER_MS);
+  // Keep rows carrying a takedown: ensureArtifactHandler checks them to keep
+  // a deleted, taken-down page from minting a fresh artifact on the same page.
   const gone = await db
-    .prepare("SELECT * FROM artifacts WHERE deleted_at IS NOT NULL AND deleted_at <= ?1 ORDER BY deleted_at, id LIMIT ?2")
+    .prepare(
+      `SELECT * FROM artifacts
+       WHERE deleted_at IS NOT NULL AND deleted_at <= ?1 AND takedown_at IS NULL
+       ORDER BY deleted_at, id LIMIT ?2`,
+    )
     .bind(cutoff, GC_LIMITS.hardDelete)
     .all<ArtifactRow>();
+  let failed = false;
   for (const artifact of gone.results) {
-    // Anything still in the room for this artifact goes first; the room's page stays.
-    const removed = await room(env, artifact.page_id).clearVersions(artifact.owner_id, artifactPrefix(artifact.id));
-    const results = await db.batch([
-      ...releaseStatements(db, artifact, removed, now),
-      db.prepare("DELETE FROM artifacts WHERE id = ?1 AND deleted_at IS NOT NULL AND deleted_at <= ?2").bind(artifact.id, cutoff),
-    ]);
-    if ((results.at(-1)?.meta.changes ?? 0) > 0) report.hardDeleted += 1;
+    try {
+      // Anything still in the room for this artifact goes first; the room's page stays.
+      const removed = await room(env, artifact.page_id).clearVersions(artifact.owner_id, artifactPrefix(artifact.id));
+      const releases = releaseStatements(db, artifact, removed, now);
+      const tail = [
+        db
+          .prepare(
+            `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+             SELECT 'artifacts/' || id || '/og/' || og_image_hash || '.png', owner_id, 'og', 0, ?3, ?3
+             FROM artifacts WHERE id = ?1 AND deleted_at IS NOT NULL AND deleted_at <= ?2 AND takedown_at IS NULL AND og_image_hash IS NOT NULL
+             ON CONFLICT (r2_key) DO NOTHING`,
+          )
+          .bind(artifact.id, cutoff, at),
+        db
+          .prepare("DELETE FROM artifacts WHERE id = ?1 AND deleted_at IS NOT NULL AND deleted_at <= ?2 AND takedown_at IS NULL")
+          .bind(artifact.id, cutoff),
+      ];
+      let results: D1Result[];
+      if (releases.length <= RELEASE_BATCH_LIMIT) {
+        results = await db.batch([...releases, ...tail]);
+      } else {
+        await runBatched(db, releases);
+        results = await db.batch(tail);
+      }
+      if ((results.at(-1)?.meta.changes ?? 0) > 0) report.hardDeleted += 1;
+    } catch {
+      failed = true;
+    }
   }
+  if (failed) throw new Error("hard_delete_item_failed");
 }
 
 async function abandonedUploads(env: Env, now: number, report: GcReport): Promise<void> {
@@ -145,13 +189,35 @@ async function abandonedUploads(env: Env, now: number, report: GcReport): Promis
     .prepare(
       `DELETE FROM owner_assets WHERE status = 'pending' AND expires_at <= ?1
          AND rowid IN (SELECT rowid FROM owner_assets WHERE status = 'pending' AND expires_at <= ?1 ORDER BY expires_at LIMIT ?2)
-       RETURNING owner_id, sha256`,
+       RETURNING owner_id, sha256, size_bytes`,
     )
     .bind(at, GC_LIMITS.uploads)
-    .all<{ owner_id: string; sha256: string }>();
-  const keys = gone.results.map((row) => assetKey(row.owner_id, row.sha256));
-  for (let i = 0; i < keys.length; i += GC_LIMITS.r2Batch) await env.PAGES_BUCKET.delete(keys.slice(i, i + GC_LIMITS.r2Batch));
-  report.uploads += keys.length;
+    .all<{ owner_id: string; sha256: string; size_bytes: number }>();
+  if (gone.results.length === 0) return;
+  const rows = gone.results.map((row) => ({ ...row, key: assetKey(row.owner_id, row.sha256) }));
+  for (let i = 0; i < rows.length; i += GC_LIMITS.r2Batch) {
+    const chunk = rows.slice(i, i + GC_LIMITS.r2Batch);
+    try {
+      await env.PAGES_BUCKET.delete(chunk.map((row) => row.key));
+      report.uploads += chunk.length;
+    } catch (error) {
+      // The pending rows are already gone from owner_assets: queue every
+      // remaining key for retry so R2 objects are never orphaned on downtime.
+      const remaining = rows.slice(i);
+      const reason = String(error).slice(0, 300);
+      const retryAt = nextTry(0, now);
+      const statements = remaining.map((row) =>
+        db
+          .prepare(
+            `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, attempts, last_error, created_at)
+             VALUES (?1, ?2, 'asset', ?3, ?4, 1, ?5, ?6) ON CONFLICT (r2_key) DO NOTHING`,
+          )
+          .bind(row.key, row.owner_id, row.size_bytes, retryAt, reason, at),
+      );
+      await runBatched(db, statements).catch(() => {});
+      throw error;
+    }
+  }
 }
 
 interface QueueRow {
@@ -177,10 +243,15 @@ async function drain(env: Env, now: number, report: GcReport): Promise<void> {
              WHERE a.id = substr(q.r2_key, 11, instr(substr(q.r2_key, 11), '/') - 1) AND a.deleted_at IS NULL
                AND (q.r2_key = 'artifacts/' || a.id || '/versions/' || a.current_version || '.json'
                  OR q.r2_key = 'artifacts/' || a.id || '/versions/' || a.pinned_version || '.json'))
+           WHEN q.kind = 'og' THEN EXISTS (
+             SELECT 1 FROM artifacts a
+             WHERE a.id = substr(q.r2_key, 11, instr(substr(q.r2_key, 11), '/') - 1) AND a.deleted_at IS NULL
+               AND q.r2_key = 'artifacts/' || a.id || '/og/' || a.og_image_hash || '.png')
            WHEN q.kind = 'asset' THEN EXISTS (
              SELECT 1 FROM owner_assets o
              WHERE o.owner_id = substr(q.r2_key, 8, instr(substr(q.r2_key, 8), '/') - 1)
-               AND o.sha256 = substr(q.r2_key, instr(q.r2_key, '/assets/') + 8) AND o.status = 'committed')
+               AND o.sha256 = substr(q.r2_key, instr(q.r2_key, '/assets/') + 8)
+               AND (o.status = 'committed' OR (o.status = 'pending' AND o.expires_at > ?1)))
            OR EXISTS (
              SELECT 1 FROM artifact_assets r
              WHERE r.owner_id = substr(q.r2_key, 8, instr(substr(q.r2_key, 8), '/') - 1)

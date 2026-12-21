@@ -220,7 +220,8 @@ const PAGE_RETENTION_KEYS = ["artifact_retention_days_private", "artifact_retent
 /** An empty field keeps pages forever; NaN is text that is not a whole number. */
 const pageRetentionValid = (days: number | null) => days === null || (Number.isInteger(days) && days >= PAGE_RETENTION.min && days <= PAGE_RETENTION.max);
 /** Whether `after` deletes sooner than `before`; null keeps forever. */
-export const pageRetentionShorter = (before: number | null, after: number | null) => after !== null && (before === null || after < before);
+export const pageRetentionShorter = (before: number | null, after: number | null) =>
+  after !== null && !Number.isNaN(after) && (before === null || after < before);
 
 const RETENTION = { min: 30, max: 730 };
 const retentionValid = (days: number) => Number.isInteger(days) && days >= RETENTION.min && days <= RETENTION.max;
@@ -255,6 +256,7 @@ export function PolicyScreen({ api, org }: ScreenProps) {
   const showPolicy = (policy: Policy) => {
     setSaved(policy);
     setDraft(policy);
+    setDraftText({});
     setScopeText((policy.telemetry_scope.repositories ?? []).join("\n"));
   };
 

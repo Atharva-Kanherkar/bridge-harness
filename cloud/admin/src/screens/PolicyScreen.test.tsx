@@ -5,7 +5,7 @@ import { ApiError, type Policy } from "../api";
 import type { OrgView } from "../Console";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, render, type } from "../test/harness";
 import { TELEMETRY_LEVELS } from "../telemetry";
-import { changeSentences, PolicyScreen, policyChanges } from "./PolicyScreen";
+import { changeSentences, pageRetentionShorter, PolicyScreen, policyChanges } from "./PolicyScreen";
 import { EXPORT_MAX_DAYS, exportRangeProblem, exportTooLarge } from "./TelemetryData";
 
 const OPEN: Policy = {
@@ -297,6 +297,12 @@ describe("agent telemetry", () => {
     const privateDays = document.querySelector<HTMLInputElement>('[aria-label="Days to keep private pages"]')!;
     await type(privateDays, "365");
     expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(true);
+    expect(pageRetentionShorter(null, Number.NaN)).toBe(false);
+    await type(privateDays, "not a number");
+    expect(privateDays.value).toBe("not a number");
+    await click(byText("Discard"));
+    expect(privateDays.value).toBe("");
+    expect(sharedDays.value).toBe("90");
   });
 
   it("sends the published-pages audiences in a fixed order", async () => {

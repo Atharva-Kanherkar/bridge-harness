@@ -6,6 +6,8 @@ import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/bytes";
 import { GC_LIMITS, nextTry, runArtifactGc } from "../src/gc";
+import { softDeleteArtifact } from "../src/org-artifacts";
+import type { ArtifactRow } from "../src/artifacts";
 import { callJson, FakeWorkOS, makeKey, type SignedIn, type SigningKey } from "./helpers";
 import { orgFixture, type Org } from "./org-fixture";
 import { newPageId, Page, pullPage, pushPage, wireUpdate } from "./pages-fixture";
@@ -177,6 +179,47 @@ describe("expire", () => {
     await runArtifactGc(env, Date.now());
     expect((await row(old.id))?.deleted_at).toBeNull();
   });
+
+  it("skips expiry when a private artifact is republished or shared concurrently", async () => {
+    const org = await fixture.organization();
+    const mine = await managedSpace(org);
+    const republished = await artifactOn(org.member, mine, "Republished");
+    const shared = await artifactOn(org.member, mine, "Shared");
+    await age(republished.id, 10);
+    await age(shared.id, 10);
+    const beforeRepub = (await row(republished.id)) as unknown as ArtifactRow;
+    const beforeShared = (await row(shared.id)) as unknown as ArtifactRow;
+
+    // Simulate a republish landing after expire's SELECT.
+    await env.DB.prepare("UPDATE artifacts SET updated_at = ?2, last_published_at = ?2 WHERE id = ?1")
+      .bind(republished.id, new Date().toISOString())
+      .run();
+    const repubDone = await softDeleteArtifact(
+      env,
+      { ...beforeRepub, org_id: org.id },
+      { action: "artifact.expire", actorPersonId: null, deviceId: null, detail: { class: "private", days: 7 } },
+      Date.now(),
+      { updatedAt: beforeRepub.updated_at, lastPublishedAt: beforeRepub.last_published_at, expectPrivateAt: new Date().toISOString() },
+    );
+    expect(repubDone).toBe(false);
+    expect((await row(republished.id))?.deleted_at).toBeNull();
+
+    // Simulate a direct grant landing after expire's SELECT (promoting private -> shared without updating updated_at).
+    await env.DB.prepare(
+      "INSERT INTO artifact_grants (artifact_id, principal_kind, principal_id, role, granted_by, granted_at) VALUES (?1, 'person', ?2, 'viewer', ?3, ?4)",
+    )
+      .bind(shared.id, org.admin.sub, org.member.sub, new Date().toISOString())
+      .run();
+    const sharedDone = await softDeleteArtifact(
+      env,
+      { ...beforeShared, org_id: org.id },
+      { action: "artifact.expire", actorPersonId: null, deviceId: null, detail: { class: "private", days: 7 } },
+      Date.now(),
+      { updatedAt: beforeShared.updated_at, lastPublishedAt: beforeShared.last_published_at, expectPrivateAt: new Date().toISOString() },
+    );
+    expect(sharedDone).toBe(false);
+    expect((await row(shared.id))?.deleted_at).toBeNull();
+  });
 });
 
 describe("hard delete", () => {
@@ -199,6 +242,56 @@ describe("hard delete", () => {
     const pulled = await pullPage(org.teamAdmin, old.pageId);
     expect(pulled.status).toBe(200);
     expect(pulled.body.head_seq).toBeGreaterThan(0);
+  });
+
+  it("keeps soft-deleted taken-down tombstones so a taken-down page cannot mint a fresh artifact after 30 days", async () => {
+    const org = await fixture.organization();
+    const taken = await artifactOn(org.teamAdmin, org.teamA, "Phishing");
+    const clean = await artifactOn(org.teamAdmin, org.teamA, "Clean");
+    const ogHash = "b".repeat(64);
+    await env.DB.prepare("UPDATE artifacts SET og_image_hash = ?2 WHERE id = ?1").bind(clean.id, ogHash).run();
+    expect((await send(org.admin, `/v1/organizations/${org.id}/artifacts/${taken.id}/takedown`, "POST", { reason: "Phishing" })).status).toBe(200);
+    // Soft-delete both and backdate deleted_at past 30 days.
+    for (const art of [taken, clean]) {
+      expect((await send(org.admin, `/v1/organizations/${org.id}/artifacts/${art.id}`, "DELETE")).status).toBe(200);
+      await env.DB.prepare("UPDATE artifacts SET deleted_at = ?2 WHERE id = ?1").bind(art.id, new Date(Date.now() - 40 * DAY).toISOString()).run();
+    }
+    // Remove clean's OG from r2_gc_queue and place the object in R2 to prove hardDelete queues it and drain deletes it.
+    const cleanOgKey = `artifacts/${clean.id}/og/${ogHash}.png`;
+    await env.PAGES_BUCKET.put(cleanOgKey, "og-bytes");
+    await env.DB.prepare("DELETE FROM r2_gc_queue WHERE r2_key = ?1").bind(cleanOgKey).run();
+    const report = await runArtifactGc(env, Date.now());
+    expect(report.errors).toEqual([]);
+    expect(report.hardDeleted).toBe(1);
+    expect(await row(clean.id)).toBeNull();
+    expect(await env.PAGES_BUCKET.head(cleanOgKey)).toBeNull();
+    expect(await row(taken.id)).not.toBeNull();
+    // Creating a new artifact on the taken-down page is still refused.
+    const remade = await send<{ error?: string }>(org.teamAdmin, `/v1/pages/${taken.pageId}/artifact`, "POST");
+    expect([remade.status, remade.body.error]).toEqual([403, "takedown_active"]);
+  });
+
+  it("continues hard-deleting healthy artifacts when one room throws", async () => {
+    const org = await fixture.organization();
+    const first = await artifactOn(org.teamAdmin, org.teamA, "First");
+    const second = await artifactOn(org.teamAdmin, org.teamA, "Second");
+    for (const [art, days] of [[first, 45], [second, 40]] as const) {
+      expect((await send(org.admin, `/v1/organizations/${org.id}/artifacts/${art.id}`, "DELETE")).status).toBe(200);
+      await env.DB.prepare("UPDATE artifacts SET deleted_at = ?2 WHERE id = ?1").bind(art.id, new Date(Date.now() - days * DAY).toISOString()).run();
+    }
+    const realGet = env.PAGE_ROOM.get.bind(env.PAGE_ROOM);
+    const badId = env.PAGE_ROOM.idFromName(first.pageId).toString();
+    vi.spyOn(env.PAGE_ROOM, "get").mockImplementation((id) => {
+      if (id.toString() === badId) {
+        return { clearVersions: () => Promise.reject(new Error("room down")) } as unknown as ReturnType<typeof realGet>;
+      }
+      return realGet(id);
+    });
+    const report = await runArtifactGc(env, Date.now());
+    expect(report.errors).toContain("hard_delete");
+    expect(report.hardDeleted).toBe(1);
+    expect(await row(first.id)).not.toBeNull();
+    expect(await row(second.id)).toBeNull();
   });
 });
 
@@ -264,6 +357,38 @@ describe("drain", () => {
     expect(after?.bundle_bytes).toBe(before?.bundle_bytes);
   });
 
+  it("keeps live OG images and unexpired pending assets out of R2 deletion, while deleting retired OG images", async () => {
+    const org = await fixture.organization();
+    const live = await artifactOn(org.teamAdmin, org.teamA, "Card");
+    const liveOgHash = "1".repeat(64);
+    const deadOgHash = "2".repeat(64);
+    const pendingSha = "3".repeat(64);
+    await env.DB.prepare("UPDATE artifacts SET og_image_hash = ?2 WHERE id = ?1").bind(live.id, liveOgHash).run();
+    await env.DB.prepare(
+      "INSERT INTO owner_assets (owner_id, sha256, mime, size_bytes, status, uploaded_by, expires_at, created_at) VALUES (?1, ?2, 'image/png', 4, 'pending', ?3, ?4, ?5)",
+    )
+      .bind(org.teamA, pendingSha, org.owner.sub, new Date(Date.now() + DAY).toISOString(), new Date().toISOString())
+      .run();
+    const liveOgKey = `artifacts/${live.id}/og/${liveOgHash}.png`;
+    const deadOgKey = `artifacts/${live.id}/og/${deadOgHash}.png`;
+    const pendingKey = `owners/${org.teamA}/assets/${pendingSha}`;
+    await env.PAGES_BUCKET.put(liveOgKey, "live-og");
+    await env.PAGES_BUCKET.put(deadOgKey, "dead-og");
+    await env.PAGES_BUCKET.put(pendingKey, "pending-img");
+    await queue(liveOgKey, "og", org.teamA, Date.now() - 1000);
+    await queue(deadOgKey, "og", org.teamA, Date.now() - 1000);
+    await queue(pendingKey, "asset", org.teamA, Date.now() - 1000);
+
+    const report = await runArtifactGc(env, Date.now());
+    expect(report.errors).toEqual([]);
+    expect(await env.PAGES_BUCKET.head(liveOgKey)).not.toBeNull();
+    expect(await queued(liveOgKey)).toBeNull();
+    expect(await env.PAGES_BUCKET.head(pendingKey)).not.toBeNull();
+    expect(await queued(pendingKey)).toBeNull();
+    expect(await env.PAGES_BUCKET.head(deadOgKey)).toBeNull();
+    expect(await queued(deadOgKey)).toBeNull();
+  });
+
   it("backs a failing delete off and keeps the row", async () => {
     const org = await fixture.organization();
     const key = `artifacts/art_gone/versions/${"d".repeat(64)}.json`;
@@ -310,14 +435,20 @@ describe("drift and isolation", () => {
     )
       .bind(org.teamA)
       .run();
+    const pendingSha = "9".repeat(64);
+    const pendingKey = `owners/${org.teamA}/assets/${pendingSha}`;
     await env.DB.prepare(
       "INSERT INTO owner_assets (owner_id, sha256, mime, size_bytes, status, uploaded_by, expires_at, created_at) VALUES (?1, ?2, 'image/png', 4, 'pending', ?3, '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z')",
     )
-      .bind(org.teamA, "9".repeat(64), org.owner.sub)
+      .bind(org.teamA, pendingSha, org.owner.sub)
       .run();
     vi.spyOn(env.PAGES_BUCKET, "delete").mockRejectedValue(new Error("r2 down"));
     const report = await runArtifactGc(env, Date.now());
     expect(report.errors).toContain("uploads");
+    // The failed abandoned upload is queued for retry instead of leaking in R2 forever.
+    const retry = await queued(pendingKey);
+    expect(retry?.attempts).toBe(1);
+    expect(retry?.last_error).toContain("r2 down");
     expect((await usage(org.teamA))?.artifact_count).toBe(0);
   });
 

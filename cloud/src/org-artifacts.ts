@@ -121,7 +121,7 @@ function checkOptionalReason(value: unknown): void {
   if (hasControl(reason)) throw badRequest("body.reason: no control characters");
 }
 
-async function runBatched(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {
+export async function runBatched(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {
   for (let i = 0; i < statements.length; i += RELEASE_BATCH_LIMIT) {
     await db.batch(statements.slice(i, i + RELEASE_BATCH_LIMIT));
   }
@@ -308,29 +308,51 @@ export async function orgClearTakedownHandler(ctx: Context): Promise<Response> {
   return json(200, { ok: true });
 }
 
+export interface SoftDeleteGuard {
+  updatedAt: string;
+  lastPublishedAt: string | null;
+  /** When set, refuse unless the artifact is still private at this ISO timestamp. */
+  expectPrivateAt?: string;
+}
+
 /**
  * Soft-delete an artifact the way the owner's delete does: link cleared,
  * epoch bumped, usage down once, preview image queued, purge, live recheck,
- * versions released, and one audit row. False when it was already gone. The
- * hourly job hard-deletes it after 30 days. `actorPersonId` is null for
- * Bridge's own jobs.
+ * versions released, and one audit row. False when it was already gone or the
+ * optional expiry guard no longer holds. The hourly job hard-deletes it after
+ * 30 days. `actorPersonId` is null for Bridge's own jobs.
  */
 export async function softDeleteArtifact(
   env: Env,
   artifact: ArtifactRow,
   record: { action: "artifact.delete" | "artifact.expire"; actorPersonId: string | null; deviceId: string | null; detail: Record<string, unknown> },
   now: number,
+  guard?: SoftDeleteGuard,
 ): Promise<boolean> {
   const db = primary(env);
   const at = iso(now);
   const auditId = newAuditId();
+  const where: string[] = ["id = ?1", "deleted_at IS NULL"];
+  const updateBinds: unknown[] = [artifact.id, at];
+  if (guard) {
+    updateBinds.push(guard.updatedAt, guard.lastPublishedAt);
+    where.push("updated_at = ?3", "last_published_at IS ?4");
+    if (guard.expectPrivateAt !== undefined) {
+      updateBinds.push(guard.expectPrivateAt);
+      where.push(
+        "public_link_role IS NULL",
+        "NOT EXISTS (SELECT 1 FROM artifact_grants g WHERE g.artifact_id = artifacts.id)",
+        "NOT EXISTS (SELECT 1 FROM artifact_email_invites i WHERE i.artifact_id = artifacts.id AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?5)",
+      );
+    }
+  }
   const [deleted] = await db.batch([
     db
       .prepare(
         `UPDATE artifacts SET deleted_at = ?2, public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL, public_token_created_at = NULL,
-           grant_epoch = grant_epoch + 1, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL`,
+           grant_epoch = grant_epoch + 1, updated_at = ?2 WHERE ${where.join(" AND ")}`,
       )
-      .bind(artifact.id, at),
+      .bind(...updateBinds),
     db
       .prepare(
         `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)

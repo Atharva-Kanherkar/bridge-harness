@@ -58,7 +58,7 @@ function storedRetention(raw: unknown): number | null {
 
 /** Whether `after` keeps artifacts for less time than `before`; `null` is forever. */
 export function retentionShortened(before: number | null, after: number | null): boolean {
-  if (after === null) return false;
+  if (after === null || !Number.isFinite(after)) return false;
   return before === null || after < before;
 }
 
