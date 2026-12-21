@@ -5,7 +5,7 @@ import { assetKey } from "./assets-presign";
 import { iso } from "./bytes";
 import { newAuditId } from "./directory";
 import type { Env } from "./env";
-import { runBatched, softDeleteArtifact } from "./org-artifacts";
+import { softDeleteArtifact } from "./org-artifacts";
 import { primary } from "./page-access";
 import { recheckLive } from "./pages";
 
@@ -68,59 +68,59 @@ export async function offboardArtifacts(env: Env, target: OffboardTarget, now: n
   await purgePeople(env, [target.personId]);
 }
 
+/**
+ * Statements that remove every grant `from` selects (alias `g`, binds `?1`
+ * person, `?2` organization): one `artifact.unshare` row per grant naming its
+ * real principal, the epoch bump, the delete. Set-based, so one batch holds
+ * them whatever the count and nothing is split across D1 transactions.
+ */
+function unshareStatements(db: D1Database, from: string, target: OffboardTarget, at: string): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(
+        `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+         SELECT 'aud_' || lower(hex(randomblob(16))), ?2, NULL, NULL, 'artifact.unshare', 'artifact', g.artifact_id,
+           json_object('principal_kind', g.principal_kind, 'principal_id', g.principal_id, 'source', 'offboard', 'person_id', ?1), ?3
+         ${from}`,
+      )
+      .bind(target.personId, target.orgId, at),
+    db
+      .prepare(`UPDATE artifacts SET grant_epoch = grant_epoch + 1, updated_at = ?3 WHERE id IN (SELECT g.artifact_id ${from})`)
+      .bind(target.personId, target.orgId, at),
+    db.prepare(`DELETE FROM artifact_grants WHERE rowid IN (SELECT g.rowid ${from})`).bind(target.personId, target.orgId),
+  ];
+}
+
+async function touchedBy(db: D1Database, from: string, target: OffboardTarget): Promise<Touched[]> {
+  const { results } = await db
+    .prepare(`SELECT DISTINCT a.id, a.page_id, a.public_token_hash ${from}`)
+    .bind(target.personId, target.orgId)
+    .all<Touched>();
+  return results;
+}
+
 /** Their person grants and the invites they sent, on the organization's pages. */
 async function removeAccess(env: Env, target: OffboardTarget, now: number): Promise<Touched[]> {
   const db = primary(env);
   const at = iso(now);
-  const { results: granted } = await db
-    .prepare(
-      `SELECT a.id, a.page_id, a.public_token_hash FROM artifact_grants g JOIN artifacts a ON a.id = g.artifact_id
-       WHERE g.principal_kind = 'person' AND g.principal_id = ?1 AND ${GOVERNED} = ?2`,
-    )
-    .bind(target.personId, target.orgId)
-    .all<Touched>();
-  const { results: invites } = await db
-    .prepare(
-      `SELECT i.id, i.artifact_id FROM artifact_email_invites i JOIN artifacts a ON a.id = i.artifact_id
-       WHERE i.invited_by = ?1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND ${GOVERNED} = ?2`,
-    )
-    .bind(target.personId, target.orgId)
-    .all<{ id: string; artifact_id: string }>();
-  const statements: D1PreparedStatement[] = [];
-  for (const artifact of granted) {
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
-           SELECT ?1, ?2, NULL, NULL, 'artifact.unshare', 'artifact', ?3, ?4, ?5
-           WHERE EXISTS (SELECT 1 FROM artifact_grants WHERE artifact_id = ?3 AND principal_kind = 'person' AND principal_id = ?6)`,
-        )
-        .bind(newAuditId(), target.orgId, artifact.id, JSON.stringify({ principal_kind: "person", principal_id: target.personId, source: "offboard" }), at, target.personId),
-      db
-        .prepare(
-          `UPDATE artifacts SET grant_epoch = grant_epoch + 1, updated_at = ?2
-           WHERE id = ?1 AND EXISTS (SELECT 1 FROM artifact_grants WHERE artifact_id = ?1 AND principal_kind = 'person' AND principal_id = ?3)`,
-        )
-        .bind(artifact.id, at, target.personId),
-      db.prepare("DELETE FROM artifact_grants WHERE artifact_id = ?1 AND principal_kind = 'person' AND principal_id = ?2").bind(artifact.id, target.personId),
-    );
-  }
-  for (const invite of invites) {
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
-           SELECT ?1, ?2, NULL, NULL, 'artifact.invite_revoke', 'artifact', ?3, ?4, ?5
-           WHERE EXISTS (SELECT 1 FROM artifact_email_invites WHERE id = ?6 AND revoked_at IS NULL AND accepted_at IS NULL)`,
-        )
-        .bind(newAuditId(), target.orgId, invite.artifact_id, JSON.stringify({ invite_id: invite.id, source: "offboard" }), at, invite.id),
-      db
-        .prepare("UPDATE artifact_email_invites SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL AND accepted_at IS NULL")
-        .bind(invite.id, at),
-    );
-  }
-  await runBatched(db, statements);
-  return granted;
+  const grants = `FROM artifact_grants g JOIN artifacts a ON a.id = g.artifact_id
+    WHERE g.principal_kind = 'person' AND g.principal_id = ?1 AND ${GOVERNED} = ?2`;
+  const invites = `FROM artifact_email_invites i JOIN artifacts a ON a.id = i.artifact_id
+    WHERE i.invited_by = ?1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND ${GOVERNED} = ?2`;
+  const touched = await touchedBy(db, grants, target);
+  await db.batch([
+    ...unshareStatements(db, grants, target, at),
+    db
+      .prepare(
+        `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+         SELECT 'aud_' || lower(hex(randomblob(16))), ?2, NULL, NULL, 'artifact.invite_revoke', 'artifact', i.artifact_id,
+           json_object('invite_id', i.id, 'source', 'offboard', 'person_id', ?1), ?3
+         ${invites}`,
+      )
+      .bind(target.personId, target.orgId, at),
+    db.prepare(`UPDATE artifact_email_invites SET revoked_at = ?3 WHERE id IN (SELECT i.id ${invites})`).bind(target.personId, target.orgId, at),
+  ]);
+  return touched;
 }
 
 /**
@@ -129,40 +129,16 @@ async function removeAccess(env: Env, target: OffboardTarget, now: number): Prom
  */
 async function removeGuestShares(env: Env, target: OffboardTarget, now: number): Promise<Touched[]> {
   const db = primary(env);
-  const at = iso(now);
-  const { results } = await db
-    .prepare(
-      `SELECT DISTINCT a.id, a.page_id, a.public_token_hash
-       FROM artifacts a
-       JOIN owners own ON own.id = a.owner_id AND own.kind = 'person' AND own.org_id IS NOT ?2
-       JOIN memberships m ON m.owner_id = own.id AND m.person_id = ?1
-       JOIN artifact_grants g ON g.artifact_id = a.id
-       LEFT JOIN owners t ON g.principal_kind = 'team' AND t.id = g.principal_id
-       WHERE a.deleted_at IS NULL
-         AND ((g.principal_kind = 'organization' AND g.principal_id = ?2) OR (g.principal_kind = 'team' AND t.org_id = ?2))`,
-    )
-    .bind(target.personId, target.orgId)
-    .all<Touched>();
-  const statements: D1PreparedStatement[] = [];
-  const orgShares = `artifact_id = ?1 AND ((principal_kind = 'organization' AND principal_id = ?2)
-    OR (principal_kind = 'team' AND principal_id IN (SELECT id FROM owners WHERE kind = 'team' AND org_id = ?2)))`;
-  for (const artifact of results) {
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
-           SELECT ?3, ?2, NULL, NULL, 'artifact.unshare', 'artifact', ?1, ?4, ?5
-           WHERE EXISTS (SELECT 1 FROM artifact_grants WHERE ${orgShares})`,
-        )
-        .bind(artifact.id, target.orgId, newAuditId(), JSON.stringify({ principal_kind: "organization", principal_id: target.orgId, source: "offboard" }), at),
-      db
-        .prepare(`UPDATE artifacts SET grant_epoch = grant_epoch + 1, updated_at = ?3 WHERE id = ?1 AND EXISTS (SELECT 1 FROM artifact_grants WHERE ${orgShares})`)
-        .bind(artifact.id, target.orgId, at),
-      db.prepare(`DELETE FROM artifact_grants WHERE ${orgShares}`).bind(artifact.id, target.orgId),
-    );
-  }
-  await runBatched(db, statements);
-  return results;
+  const shares = `FROM artifact_grants g
+    JOIN artifacts a ON a.id = g.artifact_id
+    JOIN owners own ON own.id = a.owner_id AND own.kind = 'person' AND own.org_id IS NOT ?2
+    JOIN memberships m ON m.owner_id = own.id AND m.person_id = ?1
+    LEFT JOIN owners t ON g.principal_kind = 'team' AND t.id = g.principal_id
+    WHERE a.deleted_at IS NULL
+      AND ((g.principal_kind = 'organization' AND g.principal_id = ?2) OR (g.principal_kind = 'team' AND t.org_id = ?2))`;
+  const touched = await touchedBy(db, shares, target);
+  await db.batch(unshareStatements(db, shares, target, iso(now)));
+  return touched;
 }
 
 /** Where a managed employee's page goes: a team shared with alone, else the organization's owner, else nowhere. */

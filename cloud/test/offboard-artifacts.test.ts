@@ -94,6 +94,21 @@ async function grant(artifactId: string, kind: "person" | "team" | "organization
     .run();
 }
 
+async function invite(artifactId: string, by: string, email = `${fixture.next("friend")}@example.test`, expiresAt = new Date(Date.now() + 86_400_000).toISOString()) {
+  const id = fixture.next("inv");
+  await env.DB.prepare(
+    `INSERT INTO artifact_email_invites (id, artifact_id, email_lower, role, token_hash, invited_by, expires_at, created_at)
+     VALUES (?1, ?2, ?3, 'viewer', ?4, ?5, ?6, ?7)`,
+  )
+    .bind(id, artifactId, email, fixture.next("hash"), by, expiresAt, now())
+    .run();
+  return id;
+}
+
+async function revokedAt(inviteId: string) {
+  return (await env.DB.prepare("SELECT revoked_at FROM artifact_email_invites WHERE id = ?1").bind(inviteId).first<{ revoked_at: string | null }>())?.revoked_at ?? null;
+}
+
 /** A committed image of `ownerId`, in D1 and R2. */
 async function image(ownerId: string, by: string, label: string): Promise<{ sha: string; size: number }> {
   const bytes = new TextEncoder().encode(`image ${label} ${Math.random()}`);
@@ -253,6 +268,33 @@ describe("anyone who leaves", () => {
     expect(await audits(team.id, "artifact.unshare")).toHaveLength(1);
     expect(await audits(team.id, "artifact.invite_revoke")).toHaveLength(1);
   });
+
+  it("removes grants and invites well past one batch of 100 statements, each with its own audit row", async () => {
+    const org = await fixture.organization();
+    const ben = await guest(org);
+    const pages = [];
+    for (let i = 0; i < 3; i += 1) pages.push(await artifact(org.teamAdmin, org.teamA));
+    for (const page of pages) await grant(page.id, "person", ben.sub, org.teamAdmin.sub);
+    const invites = [];
+    for (let i = 0; i < 120; i += 1) invites.push(await invite(pages[i % 3]!.id, ben.sub));
+
+    await leave(org, ben);
+
+    expect(
+      (await env.DB.prepare("SELECT count(*) AS n FROM artifact_grants WHERE principal_id = ?1").bind(ben.sub).first<{ n: number }>())?.n,
+    ).toBe(0);
+    expect(
+      (await env.DB.prepare(
+        "SELECT count(*) AS n FROM artifact_email_invites WHERE invited_by = ?1 AND revoked_at IS NULL",
+      ).bind(ben.sub).first<{ n: number }>())?.n,
+    ).toBe(0);
+    let revokes = 0;
+    for (const page of pages) {
+      expect(await audits(page.id, "artifact.unshare")).toHaveLength(1);
+      revokes += (await audits(page.id, "artifact.invite_revoke")).length;
+    }
+    expect(revokes).toBe(120);
+  });
 });
 
 describe("a guest leaves", () => {
@@ -275,5 +317,18 @@ describe("a guest leaves", () => {
       .all();
     expect(results).toEqual([{ principal_kind: "person", principal_id: friend.sub }]);
     expect(await audits(id, "artifact.transfer")).toEqual([]);
+  });
+
+  it("names the team it unshared in the audit row, not the organization", async () => {
+    const org = await fixture.organization();
+    const ben = await guest(org);
+    const { id } = await artifact(ben, ben.ownerId);
+    await grant(id, "team", org.teamA, ben.sub);
+    await grant(id, "team", org.teamB, ben.sub);
+
+    await leave(org, ben);
+
+    const rows = (await audits(id, "artifact.unshare")).map((detail) => [detail.principal_kind, detail.principal_id]);
+    expect(rows.toSorted()).toEqual([["team", org.teamA], ["team", org.teamB]].toSorted());
   });
 });
