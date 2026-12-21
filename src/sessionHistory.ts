@@ -9,6 +9,11 @@ export const OLDER_HISTORY_PAGE = { maxEntries: 400, maxBytes: 4 * 1024 * 1024 }
 /** How many older pages a refresh reads to reach what it already holds before
  * it gives up and shows the newest page on its own. */
 export const RECONNECT_PAGES = 4;
+/** The most entries a chat keeps from its own reads while it grows: the
+ * window the full snapshot used to carry. Past it the oldest whole turns drop
+ * off the top as new ones arrive, so a live chat left open does not grow
+ * without end. Pages the reader scrolled back for are not trimmed by it. */
+export const RETAINED_HISTORY_ENTRIES = 1500;
 
 /** What a chat's surroundings say before they have been read: nothing yet.
  * Divergence stays unknown until the details read has checked it, so a fast
@@ -32,12 +37,47 @@ function noDetails(sessionId: string): SessionForestSnapshot {
   };
 }
 
-/** Entries by id, the incoming copy winning, ordered by sequence. */
-function mergeEntries(held: readonly SessionEntry[], incoming: readonly SessionEntry[]): SessionEntry[] {
-  const byId = new Map<string, SessionEntry>();
-  for (const entry of held) byId.set(entry.id, entry);
-  for (const entry of incoming) byId.set(entry.id, entry);
-  return [...byId.values()].sort((a, b) => a.sequence - b.sequence);
+/** Where `sequence` sits in entries ordered by sequence: its index, or the
+ * index it would take. */
+function sequenceIndex(entries: readonly SessionEntry[], sequence: number): number {
+  let low = 0;
+  let high = entries.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (entries[middle]!.sequence < sequence) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/** Where newer history starts over the entries held (ordered by sequence),
+ * or -1 when it does not join them. It joins at the root, at an entry held,
+ * or just after the entry held before it: an entry whose parent is held
+ * further back belongs to another branch. */
+function joinIndex(held: readonly SessionEntry[], entries: readonly SessionEntry[]): number {
+  const oldest = entries[0];
+  if (!oldest) return held.length;
+  const at = sequenceIndex(held, oldest.sequence);
+  if (held[at]?.id === oldest.id || !oldest.parentEntryId) return at;
+  return at > 0 && held[at - 1]!.id === oldest.parentEntryId ? at : -1;
+}
+
+/** The same rule the daemon pages by: a turn opens at `turn.started`, or at
+ * a user message that no `turn.started` opened. */
+function opensTurn(entries: readonly SessionEntry[], index: number): boolean {
+  const kind = entries[index]?.kind;
+  if (kind === "turn.started") return true;
+  return kind === "user.message" && (index === 0 || entries[index - 1]?.kind !== "turn.started");
+}
+
+/** At most `limit` entries, the newest, starting at a turn when one opens in
+ * the part kept. */
+function bounded(entries: SessionEntry[], limit: number): SessionEntry[] {
+  const excess = entries.length - limit;
+  if (excess <= 0) return entries;
+  let start = excess;
+  while (start < entries.length && !opensTurn(entries, start)) start += 1;
+  return entries.slice(start < entries.length ? start : excess);
 }
 
 function newestSequence(entries: readonly SessionEntry[]): number {
@@ -65,34 +105,50 @@ export function withDetails(current: SessionForestSnapshot, details: SessionFore
   return { ...details, sessionId: current.sessionId, entries: current.entries, head: current.head, entryWindow: current.entryWindow };
 }
 
-/** Does a page of history join entries already held? It does when it starts
- * at the root, starts at an entry held, or starts just after one. */
-export function joinsHeld(entries: readonly SessionEntry[], held: ReadonlySet<string>): boolean {
-  const oldest = entries[0];
-  if (!oldest) return true;
-  return !oldest.parentEntryId || held.has(oldest.id) || held.has(oldest.parentEntryId);
+/** Does a page of history join entries already held, ordered by sequence? */
+export function joinsHeld(entries: readonly SessionEntry[], held: readonly SessionEntry[]): boolean {
+  return joinIndex(held, entries) >= 0;
 }
 
 /**
  * Fold a newly read stretch of history into what a chat already shows. When it
- * joins, the two are merged, so nothing the reader is looking at drops out as
- * the chat grows. When it does not (the chat ran far ahead while away, or
- * its branch moved), the newest stretch replaces what was held: a gap in the
- * middle would read as a conversation that never happened.
+ * joins, it replaces what it overlaps and extends what was held, so nothing the
+ * reader is looking at drops out as the chat grows. When it does not (the chat
+ * ran far ahead while away, or its branch moved), the newest stretch replaces
+ * what was held: a gap in the middle would read as a conversation that never
+ * happened. Either way the result keeps at most RETAINED_HISTORY_ENTRIES, or
+ * what was already held when the reader had scrolled back further than that.
+ *
+ * A poll that brings nothing new costs a binary search: the held array is kept
+ * as it was, so the transcript is not projected again.
  */
 export function foldHistory(current: SessionForestSnapshot | undefined, sessionId: string, entries: SessionEntry[], head: SessionForestSnapshot["head"], details?: SessionForestSnapshot, trimmedPayloads = 0): SessionForestSnapshot {
   const own = current?.sessionId === sessionId ? current : undefined;
   const base = details ?? own;
-  if (!own?.entries.length) return forestFromHistory(sessionId, entries, head, base, trimmedPayloads);
-  const held = new Set(own.entries.map(entry => entry.id));
-  let next = joinsHeld(entries, held) ? mergeEntries(own.entries, entries) : entries;
-  const last = own.entries[own.entries.length - 1];
-  const nextLast = next[next.length - 1];
-  // Unchanged history keeps its array, so a details-only change does not
-  // re-project the whole conversation.
-  if (next.length === own.entries.length && last?.id === nextLast?.id && last?.sequence === nextLast?.sequence) next = own.entries;
-  const sameHead = own.head?.activeEntryId === head?.activeEntryId && own.head?.updatedAt === head?.updatedAt;
-  return forestFromHistory(sessionId, next, sameHead ? own.head : head, base, trimmedPayloads);
+  const held = own?.entries ?? [];
+  if (!held.length) return forestFromHistory(sessionId, bounded(entries, RETAINED_HISTORY_ENTRIES), head, base, trimmedPayloads);
+  const at = joinIndex(held, entries);
+  const last = held[held.length - 1];
+  const nextLast = entries[entries.length - 1];
+  const unchanged = at >= 0 && held.length - at === entries.length && last?.id === nextLast?.id && last?.sequence === nextLast?.sequence;
+  const next = unchanged ? held
+    : bounded(at >= 0 ? held.slice(0, at).concat(entries) : entries, Math.max(RETAINED_HISTORY_ENTRIES, held.length));
+  const kept = own?.head;
+  const sameHead = kept?.activeEntryId === head?.activeEntryId && kept?.updatedAt === head?.updatedAt;
+  return forestFromHistory(sessionId, next, sameHead ? kept ?? null : head, base, trimmedPayloads);
+}
+
+/** A full snapshot as a history page: what a daemon from before history pages
+ * answers with, its details riding along. */
+export function historyFromSnapshot(snapshot: SessionForestSnapshot): SessionHistoryPage {
+  return {
+    sessionId: snapshot.sessionId,
+    head: snapshot.head,
+    revision: "",
+    entries: snapshot.entries,
+    olderCursor: null,
+    trimmedPayloads: snapshot.entryWindow?.trimmedPayloads ?? 0,
+  };
 }
 
 /** The history and the details describe the same moment: the details read

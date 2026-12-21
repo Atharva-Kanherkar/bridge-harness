@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mockSessionHistory } from "./api";
-import { HistoryCursors, detailsMatchHistory, foldHistory, forestFromHistory, joinsHeld, withDetails } from "./sessionHistory";
+import { HistoryCursors, RETAINED_HISTORY_ENTRIES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, withDetails } from "./sessionHistory";
 import type { SessionEntry, SessionForestSnapshot } from "./types";
 
 const entry = (sessionId: string, sequence: number, kind: string, parent: number | null = sequence - 1): SessionEntry => ({
@@ -81,13 +81,61 @@ describe("foldHistory", () => {
     const mine = chain("s", 1, 3);
     expect(foldHistory(shown, "s", mine, head("s", "s-3")).entries).toBe(mine);
   });
+
+  it("keeps a growing chat bounded across many refreshes, cut at a turn", () => {
+    // A live chat adding a 40-entry turn between polls, each poll reading the
+    // newest 160 entries: 100 polls used to leave 4,000+ entries held.
+    const all = chain("s", 104, 40);
+    let shown = snapshot("s", all.slice(0, 160));
+    for (let poll = 1; poll <= 100; poll += 1) {
+      const end = 160 + poll * 40;
+      shown = foldHistory(shown, "s", all.slice(end - 160, end), head("s", all[end - 1]!.id, `t${poll}`));
+    }
+    expect(shown.entries.length).toBeLessThanOrEqual(RETAINED_HISTORY_ENTRIES);
+    expect(shown.entries.length).toBeGreaterThan(RETAINED_HISTORY_ENTRIES - 40);
+    expect(shown.entries[0]!.kind).toBe("user.message");
+    expect(shown.entries.at(-1)!.id).toBe(all[160 + 100 * 40 - 1]!.id);
+    const sequences = shown.entries.map(item => item.sequence);
+    expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
+    expect(new Set(sequences).size).toBe(sequences.length);
+  });
+
+  it("keeps what the reader scrolled back for, without growing past it", () => {
+    const all = chain("s", 60, 40);
+    const shown = snapshot("s", all.slice(0, 2000));
+    const value = foldHistory(shown, "s", all.slice(1880, 2040), head("s", all[2039]!.id, "t2"));
+    expect(value.entries.length).toBe(2000);
+    expect(value.entries[0]!.id).toBe(all[40]!.id);
+    expect(value.entries.at(-1)!.id).toBe(all[2039]!.id);
+  });
+
+  it("does not join a branch that left the held one further back", () => {
+    const trunk = chain("s", 3, 4);
+    const shown = snapshot("s", trunk);
+    // A fork from entry 6: its first entry follows 6, not the newest held.
+    const fork = [entry("s", 13, "user.message", 6), entry("s", 14, "assistant.message")];
+    const value = foldHistory(shown, "s", fork, head("s", "s-14", "t2"));
+    expect(value.entries.map(item => item.sequence)).toEqual([13, 14]);
+  });
+});
+
+describe("historyFromSnapshot", () => {
+  it("reads a full snapshot as a first page, from a daemon without history pages", () => {
+    const entries = chain("s", 2, 3);
+    const details = { ...snapshot("s", entries), entryWindow: { returned: 6, total: 6, trimmedPayloads: 2 } } as SessionForestSnapshot;
+    const page = historyFromSnapshot(details);
+    expect(page.entries).toBe(entries);
+    expect(page.head?.activeEntryId).toBe("s-6");
+    expect(page.olderCursor).toBeNull();
+    expect(page.trimmedPayloads).toBe(2);
+  });
 });
 
 describe("joinsHeld", () => {
   it("joins at the root, at a held entry, or just after one", () => {
     const all = chain("s", 3, 3);
-    const held = new Set(all.slice(0, 4).map(item => item.id));
-    expect(joinsHeld(all.slice(0, 2), new Set())).toBe(true);
+    const held = all.slice(0, 4);
+    expect(joinsHeld(all.slice(0, 2), [])).toBe(true);
     expect(joinsHeld(all.slice(3), held)).toBe(true);
     expect(joinsHeld(all.slice(4), held)).toBe(true);
     expect(joinsHeld(all.slice(5), held)).toBe(false);

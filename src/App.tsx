@@ -2341,7 +2341,7 @@ function AppContent() {
       cursors.remember(sessionId, page);
       let entries = page.entries;
       let cursor = page.olderCursor ?? undefined;
-      const held = shown?.sessionId === sessionId && shown.entries.length ? new Set(shown.entries.map(entry => entry.id)) : undefined;
+      const held = shown?.sessionId === sessionId && shown.entries.length ? shown.entries : undefined;
       // A chat that ran far ahead since it was drawn: walk back until the new
       // turns join the ones on screen, or show the newest on their own.
       for (let walked = 0; held && cursor && !joinsHeld(entries, held) && walked < RECONNECT_PAGES; walked += 1) {
