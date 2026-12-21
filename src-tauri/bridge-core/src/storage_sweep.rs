@@ -94,12 +94,7 @@ pub fn sweep_hidden_run_folders(db: &DbLock, chats_dir: &Path) -> Result<usize, 
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| is_session_id(name))
         .collect();
-    let query = format!(
-        "SELECT s.id FROM json_each(?1) j JOIN sessions s ON s.id=j.value
-         WHERE s.kind IN ({}) AND s.status IN ({}) AND s.ended_at IS NOT NULL",
-        sql_list(HIDDEN_RUN_KINDS),
-        sql_list(SETTLED_STATUSES),
-    );
+    let query = settled_hidden_runs_query();
     let mut removed = 0;
     for chunk in names.chunks(FOLDER_BATCH) {
         let settled: Vec<String> = {
@@ -117,6 +112,22 @@ pub fn sweep_hidden_run_folders(db: &DbLock, chats_dir: &Path) -> Result<usize, 
         std::thread::sleep(PAUSE);
     }
     Ok(removed)
+}
+
+/// Which of a JSON list of session ids are settled hidden runs.
+///
+/// `JOIN` would let SQLite pick the loop order, and on a real database it
+/// walks every hidden-run session through the `kind` index and rescans the
+/// whole list for each one: 17.8k sessions x 500 names held the database lock
+/// for 1.2 to 2.2 s per batch in a debug build. `CROSS JOIN` keeps the list
+/// outside, so each name is one lookup by session id.
+fn settled_hidden_runs_query() -> String {
+    format!(
+        "SELECT s.id FROM json_each(?1) j CROSS JOIN sessions s ON s.id=j.value
+         WHERE s.kind IN ({}) AND s.status IN ({}) AND s.ended_at IS NOT NULL",
+        sql_list(HIDDEN_RUN_KINDS),
+        sql_list(SETTLED_STATUSES),
+    )
 }
 
 /// A canonical, lowercase, hyphenated UUID: the only shape a session id has.
@@ -266,6 +277,26 @@ mod tests {
         assert_eq!(sweep_hidden_run_folders(&db, &chats).unwrap(), 7);
         assert!(folders.iter().all(|path| !path.exists()));
         assert_eq!(sweep_hidden_run_folders(&db, &chats).unwrap(), 0, "a second pass finds nothing");
+    }
+
+    #[test]
+    fn the_sweep_looks_each_folder_up_by_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db_at(dir.path());
+        let db = db.lock().unwrap();
+        let plan: Vec<String> = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", settled_hidden_runs_query()))
+            .unwrap()
+            .query_map(params!["[]"], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(plan.len(), 2, "{plan:?}");
+        assert!(plan[0].starts_with("SCAN j"), "the folder list is the outer loop: {plan:?}");
+        assert!(
+            plan[1].starts_with("SEARCH s") && plan[1].contains("(id=?)"),
+            "each folder is one session lookup by id: {plan:?}"
+        );
     }
 
     #[test]
