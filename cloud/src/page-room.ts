@@ -884,19 +884,29 @@ export class PageRoom extends DurableObject<Env> {
 
   /**
    * Hand the page from `from` to `to`, when its owner leaves the organization.
-   * Repeating it is harmless. The new owner's feed learns the page at once,
-   * so its Macs pull it; sockets opened under the old owner close on the
-   * Worker's recheck. False when the room names neither owner.
+   * True only when this call moved it: the new owner's feed learns the page at
+   * once, open agent dispatches (whose agent was the leaver's) are canceled,
+   * and sockets opened under the old owner close on the Worker's recheck. A
+   * repeat changes nothing and only finishes a catalog flush a failure left.
    */
   async transferOwner(from: string, to: string, orgId: string): Promise<boolean> {
     const owner = this.meta("owner_id");
-    if (owner !== from && owner !== to) return false;
     if (owner === from) {
-      this.setMeta("owner_id", to);
-      this.setMeta("org_id", orgId);
+      const at = new Date().toISOString();
+      this.ctx.storage.transactionSync(() => {
+        this.setMeta("owner_id", to);
+        this.setMeta("org_id", orgId);
+        this.ctx.storage.sql.exec(
+          `UPDATE agent_dispatches SET status = 'canceled', error_code = 'owner_left', claim_token = NULL, lease_expires_at = NULL, updated_at = ?
+           WHERE status IN ('queued', 'claimed', 'running')`,
+          at,
+        );
+      });
+      await this.flushCatalog(Date.now());
+      return true;
     }
-    await this.flushCatalog(Date.now());
-    return true;
+    if (owner === to && this.meta("dirty_catalog") === "1") await this.flushCatalog(Date.now());
+    return false;
   }
 
   // ---------------------------------------------------------------- comments (A8)

@@ -262,6 +262,34 @@ describe("a managed employee leaves", () => {
     )).toBe(org.id);
   });
 
+  it("cancels open agent dispatches on a moved page, and a repeated move reports nothing moved", async () => {
+    const org = await fixture.organization();
+    const ana = await employee(org);
+    const own = await artifact(ana, ana.ownerId);
+    await grant(own.id, "team", org.teamA, ana.sub);
+    const at = now();
+    await runInDurableObject(room(env, own.pageId), (_instance, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO comments (id, thread_id, body, author_person_id, actor, created_at, updated_at) VALUES ('c1', 'c1', 'ask', ?1, 'person', ?2, ?2)",
+        ana.sub,
+        at,
+      );
+      state.storage.sql.exec(
+        "INSERT INTO agent_dispatches (id, thread_id, comment_id, requested_by_person_id, status, created_at, updated_at) VALUES ('d1', 'c1', 'c1', ?1, 'queued', ?2, ?2), ('d2', 'c1', 'c1', ?1, 'replied', ?2, ?2)",
+        ana.sub,
+        at,
+      );
+    });
+
+    await leave(org, ana);
+
+    const statuses = await runInDurableObject(room(env, own.pageId), (_instance, state) =>
+      state.storage.sql.exec<{ id: string; status: string }>("SELECT id, status FROM agent_dispatches ORDER BY id").toArray(),
+    );
+    expect(statuses).toEqual([{ id: "d1", status: "canceled" }, { id: "d2", status: "replied" }]);
+    expect(await room(env, own.pageId).transferOwner(ana.ownerId, org.teamA, org.id)).toBe(false);
+  });
+
   it("moves a page shared with the organization, or with two teams, to the organization's owner", async () => {
     const org = await fixture.organization();
     const ana = await employee(org);
