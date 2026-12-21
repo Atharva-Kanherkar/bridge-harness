@@ -10,6 +10,8 @@
 //   expand      opening and closing an activity group keeps its toggle still
 //   jump        a search hit far from the reader is brought on screen
 //   focus       a focused control keeps focus after scrolling far away
+//   tab         Tab from the last control drawn moves into the next row drawn
+//   return      a scroll straight into rows not drawn yet is the row reopened
 //   selection   selected text stays selected after scrolling far away
 //   pinned      a reader at the bottom stays there while replies stream in
 //
@@ -398,6 +400,57 @@ async function checkBrowser(kind, playwright) {
         check("focus", kept.connected && kept.active && away.gapPx <= 2, { row: focused.row, ...kept, scrolledAwayGapPx: away.gapPx, ...(away.gapPx > 2 ? { moves: away.moves, writes: away.writes } : {}) });
         await page.evaluate(() => window.__focused?.blur());
       }
+    });
+
+    // tab: focus the last control in the last row drawn above a spacer, then
+    // press Tab. Focus moves to a control in the transcript, never past it.
+    await step("tab", async () => {
+      await page.evaluate(park, 0.3);
+      const start = await page.evaluate(() => {
+        const el = window.__bench.scroller();
+        const spacer = [...el.querySelectorAll("[data-transcript-spacer]")].find(item => item.getBoundingClientRect().top > el.getBoundingClientRect().top);
+        if (!spacer) return null;
+        const rows = [...el.querySelectorAll("[data-row-key]")].filter(row => !row.parentElement.closest("[data-row-key]") && (row.compareDocumentPosition(spacer) & Node.DOCUMENT_POSITION_FOLLOWING));
+        for (const row of rows.reverse()) {
+          const controls = [...row.querySelectorAll("button, a[href], [tabindex]:not([tabindex='-1'])")].filter(item => item.getBoundingClientRect().height > 0);
+          const control = controls.at(-1);
+          if (!control) continue;
+          control.focus();
+          return { row: row.dataset.rowKey, focused: document.activeElement === control };
+        }
+        return null;
+      });
+      if (!start?.focused) { check("tab", false, { reason: start ? "the control did not take focus" : "no control above a spacer" }); return; }
+      await sleep(300);
+      await page.keyboard.press("Tab");
+      await sleep(300);
+      const landed = await page.evaluate(() => {
+        const active = document.activeElement;
+        const el = window.__bench.scroller();
+        return { inTranscript: el.contains(active), row: active?.closest?.("[data-row-key]")?.dataset.rowKey ?? null, label: active?.getAttribute?.("aria-label") ?? active?.tagName };
+      });
+      check("tab", landed.inTranscript && !!landed.row, { from: start.row, to: landed.row, label: landed.label });
+      await page.evaluate(() => document.activeElement?.blur?.());
+    });
+
+    // return: one instant scroll into rows not drawn yet, no further scroll,
+    // then another chat and back. The row on screen is the row reopened.
+    await step("return", async () => {
+      const other = rows.map(tip => tip.slice("Bench ".length).split(" \u2014")[0]).find(name => name !== "long");
+      if (!other) { check("return", false, { reason: "no other chat" }); return; }
+      const read = await page.evaluate(async () => {
+        const bench = window.__bench;
+        const el = bench.scroller();
+        bench.to(el, Math.round((el.scrollHeight - el.clientHeight) * 0.2));
+        await new Promise(done => setTimeout(done, 1200));
+        return bench.firstVisible(el)?.dataset.rowKey ?? null;
+      });
+      await page.evaluate(name => window.__bench.click(name), other);
+      await sleep(1500);
+      await page.evaluate(() => window.__bench.click("long"));
+      await sleep(2000);
+      const back = await page.evaluate(() => window.__bench.firstVisible(window.__bench.scroller())?.dataset.rowKey ?? null);
+      check("return", !!read && back === read, { read, reopened: back });
     });
 
     // selection: text in a row at the bottom, then scroll far up.

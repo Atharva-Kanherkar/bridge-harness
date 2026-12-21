@@ -110,3 +110,8 @@ Against `bridged --listen` and the built app on the bench fixture:
 ## Out of scope
 - Event reduction and streaming work (#1660).
 - Refreshing only changed sessions (#1661), prefetch (#1662), file lists (#1663).
+
+## Review amendments
+
+- A scroll that lands over a spacer remembers no row; once the rows under the viewport mount, the row on screen is remembered (read position and `READING_FROM`), so history retention and reopening keep it. Webview check `return`.
+- The blocks either side of the focused block stay mounted, so Tab and Shift+Tab from the last or first control drawn move into the next row instead of leaving the transcript. Webview check `tab`.

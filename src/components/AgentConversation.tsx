@@ -1756,6 +1756,17 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     return target;
   }, [sessionKey]);
 
+  /// The row on screen read again, after rows mounted under the viewport. A
+  /// scroll that landed over a spacer remembered no row; the one that mounted
+  /// there is what the reader reads now, so it is what history retention keeps.
+  const reread = useCallback((el: HTMLDivElement) => {
+    const view = readView(el);
+    viewAnchor.current = view;
+    if (!view || pinned.current) return;
+    rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: false, anchor: view.anchor });
+    chatViewState.set(sessionKey, READING_FROM, view.anchor.entryId);
+  }, [sessionKey]);
+
   /// The view held across a layout change above it. Our own scroll, like any
   /// placement, so the `scroll` event it raises does not read as the reader's.
   const holdView = useCallback((): boolean => {
@@ -1767,12 +1778,12 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     // arrived yet (WebKit delivers a programmatic scroll's event late). That
     // move is the reader's; hold whatever is on screen now from here on.
     if (!view || Math.abs(el.scrollTop - view.top) > 1) {
-      viewAnchor.current = readView(el);
+      reread(el);
       return false;
     }
     const top = anchorTop(el, view.anchor);
     if (top === undefined) {
-      viewAnchor.current = readView(el);
+      reread(el);
       return false;
     }
     if (Math.abs(top - el.scrollTop) <= 1) return true;
@@ -1782,7 +1793,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     // is held from where it now is.
     viewAnchor.current = Math.abs(target - top) > 1 ? readView(el) : { anchor: view.anchor, top: target };
     return true;
-  }, [sessionKey]);
+  }, [sessionKey, reread]);
 
   const drift = useCallback((): number | undefined => {
     const el = ref.current;
@@ -2434,7 +2445,9 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
   const kept = new Set<number>();
   if (target >= 0) kept.add(target);
   const focused = inUse.focus === undefined ? undefined : rowBlock.get(inUse.focus);
-  if (focused !== undefined) kept.add(focused);
+  // The blocks either side of focus too: Tab and Shift+Tab move into a
+  // neighbour, which must be mounted before the key moves focus.
+  if (focused !== undefined) for (const index of [focused - 1, focused, focused + 1]) if (index >= 0 && index < blocks.length) kept.add(index);
   let selected: WindowRange | null = null;
   if (inUse.selection) {
     const from = rowBlock.get(inUse.selection[0]);
