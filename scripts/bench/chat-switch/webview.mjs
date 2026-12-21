@@ -481,6 +481,9 @@ async function checkBrowser(kind, playwright) {
 
     // selection: text in a row at the bottom, then scroll far up.
     await step("selection", async () => {
+      // Start below where it ends: moving up never trims history, so only the
+      // window can take the selected row away.
+      await page.evaluate(park, 0.7);
       const selected = await page.evaluate(() => {
         const el = window.__bench.scroller();
         const box = el.getBoundingClientRect();

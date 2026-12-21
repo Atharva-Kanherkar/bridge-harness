@@ -2388,7 +2388,8 @@ function rowHoldsEntry(entry: Rendered, entryId: string): boolean {
  * viewport and an overscan around it mount, and each run of the others is a
  * spacer as tall as its rows were (or, never seen, the chat's average row).
  * A block that leaves unmounts whole, so its rows go at once with no exit
- * animation, and one that comes back mounts without an entrance.
+ * animation, and one the window mounts (back, or for the first time) mounts
+ * without an entrance: only a block that arrives in the chat rises in.
  *
  * What the reader is using never unmounts: the block with keyboard focus, the
  * blocks a selection spans, and the entry a jump is going to. Every change to
@@ -2641,7 +2642,10 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
   const unsettled = useRef(false);
   useIsomorphicLayoutEffect(() => {
     if (seen.current.chat !== chatKey) seen.current = { chat: chatKey, keys: new Set() };
-    for (const part of parts) if (part.kind === "block") seen.current.keys.add(blocks[part.index]!.key);
+    // Every block in the chat, mounted or not: a block the window mounts as
+    // the reader scrolls was already there, so it mounts without an entrance:
+    // history the reader scrolls to does not rise in as if it just arrived.
+    for (const block of blocks) seen.current.keys.add(block.key);
     if (virtual) unsettled.current = !settle();
   });
   // The commit that attached the scroller: settle once it is there.
