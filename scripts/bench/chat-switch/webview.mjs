@@ -162,6 +162,16 @@ async function checkBrowser(kind, playwright) {
       }
       await page.emulateMedia({ colorScheme: "light" });
     };
+    // One check: a failure is recorded with a screenshot, and the next check
+    // still runs.
+    const step = async (name, run) => {
+      try {
+        await run();
+      } catch (error) {
+        check(name, false, { error: String(error?.message ?? error).split("\n")[0].slice(0, 300) });
+        await page.screenshot({ path: join(artifacts, `${kind}-${name}-failure.png`) }).catch(() => undefined);
+      }
+    };
 
     const token = readFileSync(join(dataDir, "daemon.token"), "utf8").trim();
     await page.goto(`${APP_ORIGIN}/#bridge-daemon=${encodeURIComponent(`ws://127.0.0.1:${daemonPort}`)}&bridge-token=${encodeURIComponent(token)}`);
@@ -199,184 +209,224 @@ async function checkBrowser(kind, playwright) {
     // smooth: a smooth scroll to the top from halfway down (the Home key, a
     // scroll the app animates) reaches the top, or at least the screens near
     // it where older history is fetched; a page landing there can stop it.
-    await page.evaluate(park, 0.5);
-    const smooth = await page.evaluate(async () => {
-      const el = window.__bench.scroller();
-      const from = el.scrollTop;
-      let lowest = from;
-      let last = -1;
-      let still = 0;
-      el.scrollTo({ top: 0, behavior: "smooth" });
-      const until = performance.now() + 5000;
-      while (performance.now() < until && still < 20) {
-        await new Promise(done => requestAnimationFrame(done));
-        lowest = Math.min(lowest, el.scrollTop);
-        still = Math.abs(el.scrollTop - last) < 0.5 ? still + 1 : 0;
-        last = el.scrollTop;
-      }
-      return { fromPx: Math.round(from), lowestPx: Math.round(lowest), screen: el.clientHeight };
+    await step("smooth", async () => {
+      await page.evaluate(park, 0.5);
+      const smooth = await page.evaluate(async () => {
+        const el = window.__bench.scroller();
+        const from = el.scrollTop;
+        let lowest = from;
+        let last = -1;
+        let still = 0;
+        el.scrollTo({ top: 0, behavior: "smooth" });
+        const until = performance.now() + 5000;
+        while (performance.now() < until && still < 20) {
+          await new Promise(done => requestAnimationFrame(done));
+          lowest = Math.min(lowest, el.scrollTop);
+          still = Math.abs(el.scrollTop - last) < 0.5 ? still + 1 : 0;
+          last = el.scrollTop;
+        }
+        return { fromPx: Math.round(from), lowestPx: Math.round(lowest), screen: el.clientHeight };
+      });
+      check("smooth", smooth.fromPx > smooth.screen * 6 && smooth.lowestPx <= smooth.screen * 3,
+        { fromPx: smooth.fromPx, lowestPx: smooth.lowestPx, reachedTop: smooth.lowestPx <= 1 });
+      await sleep(1500);
     });
-    check("smooth", smooth.fromPx > smooth.screen * 6 && smooth.lowestPx <= smooth.screen * 3,
-      { fromPx: smooth.fromPx, lowestPx: smooth.lowestPx, reachedTop: smooth.lowestPx <= 1 });
-    await sleep(1500);
 
     // resize: narrower, then back, with the reader halfway down.
-    const parked = await page.evaluate(park, 0.5);
-    const before = await page.evaluate(rowTop, parked.key);
-    await page.setViewportSize({ width: 900, height: 900 });
-    await sleep(1000);
-    const narrow = await page.evaluate(rowTop, parked.key);
-    const narrowHeight = await page.evaluate(() => window.__bench.scroller().scrollHeight);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await sleep(1000);
-    const wide = await page.evaluate(rowTop, parked.key);
-    const shift = value => value === null || before === null ? null : Math.round(Math.abs(value - before) * 10) / 10;
-    check("resize", shift(narrow) !== null && shift(narrow) <= 2 && shift(wide) !== null && shift(wide) <= 2 && narrowHeight !== parked.scrollHeight,
-      { row: parked.key, shiftNarrowPx: shift(narrow), shiftBackPx: shift(wide), reflowed: narrowHeight !== parked.scrollHeight });
-    await shot("scroll");
+    await step("resize", async () => {
+      const parked = await page.evaluate(park, 0.5);
+      const before = await page.evaluate(rowTop, parked.key);
+      await page.setViewportSize({ width: 900, height: 900 });
+      await sleep(1000);
+      const narrow = await page.evaluate(rowTop, parked.key);
+      const narrowHeight = await page.evaluate(() => window.__bench.scroller().scrollHeight);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await sleep(1000);
+      const wide = await page.evaluate(rowTop, parked.key);
+      const shift = value => value === null || before === null ? null : Math.round(Math.abs(value - before) * 10) / 10;
+      check("resize", shift(narrow) !== null && shift(narrow) <= 2 && shift(wide) !== null && shift(wide) <= 2 && narrowHeight !== parked.scrollHeight,
+        { row: parked.key, shiftNarrowPx: shift(narrow), shiftBackPx: shift(wide), reflowed: narrowHeight !== parked.scrollHeight });
+      await shot("scroll");
+    });
 
     // expand: an activity group's toggle in the middle of the screen.
-    const picked = await page.evaluate(() => {
-      const el = window.__bench.scroller();
-      const box = el.getBoundingClientRect();
-      const toggle = [...document.querySelectorAll("[data-activity-group] > button")].find(item => {
-        const rect = item.getBoundingClientRect();
-        return rect.top > box.top + box.height * 0.2 && rect.bottom < box.bottom - box.height * 0.3;
-      });
-      if (!toggle) return null;
-      toggle.setAttribute("data-webview-toggle", "");
-      return { expanded: toggle.getAttribute("aria-expanded") };
-    });
-    if (!picked) check("expand", false, { reason: "no activity group in the middle of the screen" });
-    else {
-      const measure = () => page.evaluate(() => {
-        const toggle = document.querySelector("[data-webview-toggle]");
+    await step("expand", async () => {
+      const picked = await page.evaluate(async () => {
+        const bench = window.__bench;
+        const el = bench.scroller();
+        const box = el.getBoundingClientRect();
+        const toggles = () => [...el.querySelectorAll("[data-activity-group] > button")];
+        const inBand = item => {
+          const rect = item.getBoundingClientRect();
+          return rect.top > box.top + box.height * 0.2 && rect.bottom < box.bottom - box.height * 0.3;
+        };
+        let toggle = toggles().find(inBand);
+        if (!toggle) {
+          // None there: the nearest one, scrolled to the middle the way a
+          // reader brings it into view.
+          const middle = box.top + box.height / 2;
+          const distance = item => Math.abs(item.getBoundingClientRect().top - middle);
+          const nearest = toggles().sort((a, b) => distance(a) - distance(b))[0];
+          if (!nearest) return null;
+          bench.to(el, el.scrollTop + nearest.getBoundingClientRect().top - middle);
+          await bench.frames(2);
+          await new Promise(done => setTimeout(done, 400));
+          bench.to(el, el.scrollTop + 1);
+          await new Promise(done => setTimeout(done, 500));
+          toggle = toggles().find(inBand);
+        }
         if (!toggle) return null;
-        return { top: toggle.getBoundingClientRect().top, height: toggle.parentElement.getBoundingClientRect().height, expanded: toggle.getAttribute("aria-expanded") };
+        toggle.setAttribute("data-webview-toggle", "");
+        return { expanded: toggle.getAttribute("aria-expanded") };
       });
-      const start = await measure();
-      await page.click("[data-webview-toggle]");
-      await sleep(900);
-      const opened = await measure();
-      await page.click("[data-webview-toggle]");
-      await sleep(900);
-      const closed = await measure();
-      const moved = state => state ? Math.round(Math.abs(state.top - start.top) * 10) / 10 : null;
-      check("expand", opened && closed && moved(opened) <= 1 && moved(closed) <= 1 && opened.height > start.height,
-        { movedOpenPx: moved(opened), movedClosePx: moved(closed), heightPx: [start.height, opened?.height, closed?.height].map(Math.round) });
-    }
+      if (!picked) check("expand", false, { reason: "no activity group in the middle of the screen" });
+      else {
+        const measure = () => page.evaluate(() => {
+          const toggle = document.querySelector("[data-webview-toggle]");
+          if (!toggle) return null;
+          return { top: toggle.getBoundingClientRect().top, height: toggle.parentElement.getBoundingClientRect().height, expanded: toggle.getAttribute("aria-expanded") };
+        });
+        const start = await measure();
+        await page.click("[data-webview-toggle]");
+        await sleep(900);
+        const opened = await measure();
+        await page.click("[data-webview-toggle]");
+        await sleep(900);
+        const closed = await measure();
+        const moved = state => state ? Math.round(Math.abs(state.top - start.top) * 10) / 10 : null;
+        check("expand", opened && closed && moved(opened) <= 1 && moved(closed) <= 1 && opened.height > start.height,
+          { movedOpenPx: moved(opened), movedClosePx: moved(closed), heightPx: [start.height, opened?.height, closed?.height].map(Math.round) });
+      }
+    });
 
     // jump: from the bottom to a reply halfway up what the chat holds.
-    await page.evaluate(toBottom);
-    const lastTurn = await page.evaluate(() => Number((document.body.textContent.match(/\[\[bench:long:t(\d+)\]\]\s*\[\[bench:long:last\]\]/) || [])[1]));
-    const held = await page.evaluate(() => window.__bench.held());
-    const turn = Math.max(0, lastTurn - Math.floor(held / 6));
-    const marker = `[[bench:long:t${turn}]]`;
-    const away = await page.evaluate(markerRow, marker);
-    await page.click('button[aria-label="Search this chat"]');
-    await page.fill('input[aria-label="Search this chat"]', `t${turn}`);
-    await page.waitForSelector('[data-recall-index="0"]', { timeout: 15_000 });
-    await page.click('[data-recall-index="0"]');
-    let landed = { mounted: false, onScreen: false };
-    for (let wait = 0; wait < 40 && !landed.onScreen; wait += 1) {
-      await sleep(200);
-      landed = await page.evaluate(markerRow, marker);
+    await step("jump", async () => {
+      await page.evaluate(toBottom);
+      const lastTurn = await page.evaluate(() => Number((document.body.textContent.match(/\[\[bench:long:t(\d+)\]\]\s*\[\[bench:long:last\]\]/) || [])[1]));
+      const held = await page.evaluate(() => window.__bench.held());
+      const turn = Math.max(0, lastTurn - Math.floor(held / 6));
+      const marker = `[[bench:long:t${turn}]]`;
+      const away = await page.evaluate(markerRow, marker);
+      await page.click('button[aria-label="Search this chat"]');
+      try {
+        await page.fill('input[aria-label="Search this chat"]', `t${turn}`);
+        await page.waitForSelector('[data-recall-index="0"]', { timeout: 15_000 });
+      } catch (error) {
+        // What the search panel said instead of a match.
+        const said = await page.evaluate(() => document.querySelector('input[aria-label="Search this chat"]')?.closest("label")?.parentElement?.parentElement?.innerText ?? "no search panel");
+        throw new Error(`${String(error?.message ?? error).split("\n")[0]}; panel: ${said.replace(/\s+/g, " ").slice(0, 200)}`);
+      }
+      await page.click('[data-recall-index="0"]');
+      let landed = { mounted: false, onScreen: false };
+      for (let wait = 0; wait < 40 && !landed.onScreen; wait += 1) {
+        await sleep(200);
+        landed = await page.evaluate(markerRow, marker);
+      }
+      await sleep(500);
+      const afterJump = await page.evaluate(() => window.__bench.mounted());
+      check("jump", !away.mounted && landed.onScreen && afterJump <= BOUND,
+        { turn, inPageBefore: away.mounted, onScreenAfter: landed.onScreen, rowTopPx: landed.top ?? null, inPageAfter: afterJump });
+      await shot("jump");
+    });
+
+    if (await page.$('input[aria-label="Search this chat"]')) {
+      await page.keyboard.press("Escape");
+      await sleep(300);
     }
-    await sleep(500);
-    const afterJump = await page.evaluate(() => window.__bench.mounted());
-    check("jump", !away.mounted && landed.onScreen && afterJump <= BOUND,
-      { turn, inPageBefore: away.mounted, onScreenAfter: landed.onScreen, rowTopPx: landed.top ?? null, inPageAfter: afterJump });
-    await shot("jump");
-    await page.keyboard.press("Escape");
-    await sleep(300);
 
     // focus: a control on screen, then scroll to the bottom, far below it.
-    const focused = await page.evaluate(() => {
-      const el = window.__bench.scroller();
-      const box = el.getBoundingClientRect();
-      const onScreen = item => {
-        const rect = item.getBoundingClientRect();
-        return rect.height > 0 && rect.top > box.top && rect.bottom < box.bottom;
-      };
-      const button = [...el.querySelectorAll("[data-activity-group] > button")].find(onScreen) ?? [...el.querySelectorAll("[data-row-key] button")].find(onScreen);
-      if (!button) return null;
-      button.focus();
-      window.__focused = button;
-      return { row: button.closest("[data-row-key]")?.dataset.rowKey, focused: document.activeElement === button };
+    await step("focus", async () => {
+      const focused = await page.evaluate(() => {
+        const el = window.__bench.scroller();
+        const box = el.getBoundingClientRect();
+        const onScreen = item => {
+          const rect = item.getBoundingClientRect();
+          return rect.height > 0 && rect.top > box.top && rect.bottom < box.bottom;
+        };
+        const button = [...el.querySelectorAll("[data-activity-group] > button")].find(onScreen) ?? [...el.querySelectorAll("[data-row-key] button")].find(onScreen);
+        if (!button) return null;
+        button.focus();
+        window.__focused = button;
+        return { row: button.closest("[data-row-key]")?.dataset.rowKey, focused: document.activeElement === button };
+      });
+      if (!focused?.focused) check("focus", false, { reason: focused ? "the control did not take focus" : "no control on screen" });
+      else {
+        await page.evaluate(toBottom);
+        await sleep(600);
+        const kept = await page.evaluate(() => ({ connected: window.__focused.isConnected, active: document.activeElement === window.__focused }));
+        check("focus", kept.connected && kept.active, { row: focused.row, ...kept });
+        await page.evaluate(() => window.__focused?.blur());
+      }
     });
-    if (!focused?.focused) check("focus", false, { reason: focused ? "the control did not take focus" : "no control on screen" });
-    else {
-      await page.evaluate(toBottom);
-      await sleep(600);
-      const kept = await page.evaluate(() => ({ connected: window.__focused.isConnected, active: document.activeElement === window.__focused }));
-      check("focus", kept.connected && kept.active, { row: focused.row, ...kept });
-      await page.evaluate(() => window.__focused?.blur());
-    }
 
     // selection: text in a row at the bottom, then scroll far up.
-    const selected = await page.evaluate(() => {
-      const el = window.__bench.scroller();
-      const box = el.getBoundingClientRect();
-      for (const row of el.querySelectorAll("[data-row-key]")) {
-        const rect = row.getBoundingClientRect();
-        if (rect.top < box.top || rect.bottom > box.bottom) continue;
-        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-        let node;
-        while ((node = walker.nextNode())) {
-          if (node.data.trim().length < 24) continue;
-          const range = document.createRange();
-          range.setStart(node, 0);
-          range.setEnd(node, 24);
-          const selection = window.getSelection();
-          selection.removeAllRanges();
-          selection.addRange(range);
-          window.__selected = node;
-          return { row: row.dataset.rowKey, text: selection.toString() };
+    await step("selection", async () => {
+      const selected = await page.evaluate(() => {
+        const el = window.__bench.scroller();
+        const box = el.getBoundingClientRect();
+        for (const row of el.querySelectorAll("[data-row-key]")) {
+          const rect = row.getBoundingClientRect();
+          if (rect.top < box.top || rect.bottom > box.bottom) continue;
+          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            if (node.data.trim().length < 24) continue;
+            const range = document.createRange();
+            range.setStart(node, 0);
+            range.setEnd(node, 24);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            window.__selected = node;
+            return { row: row.dataset.rowKey, text: selection.toString() };
+          }
         }
+        return null;
+      });
+      if (!selected) check("selection", false, { reason: "no text on screen to select" });
+      else {
+        await page.evaluate(park, 0.3);
+        await sleep(600);
+        const kept = await page.evaluate(() => ({ connected: window.__selected.isConnected, text: window.getSelection().toString() }));
+        check("selection", kept.connected && kept.text === selected.text, { row: selected.row, connected: kept.connected, same: kept.text === selected.text });
+        await page.evaluate(() => window.getSelection().removeAllRanges());
       }
-      return null;
     });
-    if (!selected) check("selection", false, { reason: "no text on screen to select" });
-    else {
-      await page.evaluate(park, 0.3);
-      await sleep(600);
-      const kept = await page.evaluate(() => ({ connected: window.__selected.isConnected, text: window.getSelection().toString() }));
-      check("selection", kept.connected && kept.text === selected.text, { row: selected.row, connected: kept.connected, same: kept.text === selected.text });
-      await page.evaluate(() => window.getSelection().removeAllRanges());
-    }
 
     // pinned: at the bottom while a writer appends replies to this chat.
-    await page.evaluate(toBottom);
-    stopWriter = startWriter(dataDir, fixture.sessions.long);
-    const during = await page.evaluate(ms => new Promise(done => {
-      const el = window.__bench.scroller();
-      const t0 = performance.now();
-      let maxGap = 0;
-      let mostInPage = 0;
-      // After each frame's layout and resize observers: what was painted.
-      const tick = () => requestAnimationFrame(() => setTimeout(() => {
-        maxGap = Math.max(maxGap, el.scrollHeight - el.scrollTop - el.clientHeight);
-        mostInPage = Math.max(mostInPage, window.__bench.mounted());
-        if (performance.now() - t0 < ms) tick();
-        else done({ maxGapPx: Math.round(maxGap), mostInPage });
-      }, 0));
-      tick();
-    }), 6000);
-    stopWriter();
-    stopWriter = null;
-    await sleep(1500);
-    const end = await page.evaluate(() => {
-      const el = window.__bench.scroller();
-      const rows = el.querySelectorAll("[data-row-key]");
-      const last = rows[rows.length - 1];
-      const box = el.getBoundingClientRect();
-      return {
-        gapPx: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight),
-        newestStreamed: !!last && (last.textContent || "").includes("Streaming background line"),
-        newestOnScreen: !!last && last.getBoundingClientRect().bottom <= box.bottom + 2,
-      };
+    await step("pinned", async () => {
+      await page.evaluate(toBottom);
+      stopWriter = startWriter(dataDir, fixture.sessions.long);
+      const during = await page.evaluate(ms => new Promise(done => {
+        const el = window.__bench.scroller();
+        const t0 = performance.now();
+        let maxGap = 0;
+        let mostInPage = 0;
+        // After each frame's layout and resize observers: what was painted.
+        const tick = () => requestAnimationFrame(() => setTimeout(() => {
+          maxGap = Math.max(maxGap, el.scrollHeight - el.scrollTop - el.clientHeight);
+          mostInPage = Math.max(mostInPage, window.__bench.mounted());
+          if (performance.now() - t0 < ms) tick();
+          else done({ maxGapPx: Math.round(maxGap), mostInPage });
+        }, 0));
+        tick();
+      }), 6000);
+      stopWriter();
+      stopWriter = null;
+      await sleep(1500);
+      const end = await page.evaluate(() => {
+        const el = window.__bench.scroller();
+        const rows = el.querySelectorAll("[data-row-key]");
+        const last = rows[rows.length - 1];
+        const box = el.getBoundingClientRect();
+        return {
+          gapPx: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight),
+          newestStreamed: !!last && (last.textContent || "").includes("Streaming background line"),
+          newestOnScreen: !!last && last.getBoundingClientRect().bottom <= box.bottom + 2,
+        };
+      });
+      check("pinned", end.gapPx <= 2 && end.newestStreamed && end.newestOnScreen && during.mostInPage <= BOUND, { ...end, ...during });
     });
-    check("pinned", end.gapPx <= 2 && end.newestStreamed && end.newestOnScreen && during.mostInPage <= BOUND, { ...end, ...during });
   } catch (error) {
     result.error = String(error?.stack ?? error).slice(0, 2000);
     console.error(`${kind}: ${result.error}`);
