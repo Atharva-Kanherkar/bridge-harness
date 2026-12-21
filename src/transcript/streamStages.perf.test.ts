@@ -4,7 +4,10 @@ import { appendAgentEventBatch } from "../agentEvents";
 import { alignTurns, foldHarnessSubagents, foldWorkerDelegations, groupItems, mergeConversationProjections, projectSessionConversation, reduceConversation, type ConversationItem } from "../conversation";
 import { foldRepeatedFailures } from "../providerFailure";
 import type { AgentEvent, SessionEntry } from "../types";
+import { normalizeAgentEvent } from "./codec";
+import { orderTranscript } from "./events";
 import { floodStream } from "./fixtures/codexFlood";
+import { reduceTranscript } from "./reducer";
 import { drawnItems } from "./toolCallsInChat";
 
 /**
@@ -45,6 +48,8 @@ function ms(started: ReturnType<typeof cpuUsage>): number {
 }
 
 /** One batch through the open transcript's derivations, timed per stage. */
+const parts = { normalize: [] as number[], order: [] as number[], foldAndFinish: [] as number[] };
+
 function derive(durable: ConversationItem[], events: AgentEvent[], spent: Record<Stage, number[]>): number {
   let at = cpuUsage();
   const live = reduceConversation(events);
@@ -59,6 +64,14 @@ function derive(durable: ConversationItem[], events: AgentEvent[], spent: Record
   spent.drawn.push(ms(at)); at = cpuUsage();
   const rendered = groupItems(drawn);
   spent.group.push(ms(at));
+  // The reduce stage's parts, measured apart (not in the batch total).
+  at = cpuUsage();
+  const normalized = events.map(normalizeAgentEvent);
+  parts.normalize.push(ms(at)); at = cpuUsage();
+  orderTranscript(normalized);
+  parts.order.push(ms(at)); at = cpuUsage();
+  reduceTranscript(normalized);
+  parts.foldAndFinish.push(ms(at));
   return rendered.length;
 }
 
@@ -75,8 +88,10 @@ function stream(steps: number, historySize: number) {
   const spent = Object.fromEntries(STAGES.map(stage => [stage, [] as number[]])) as Record<Stage, number[]>;
   let events: AgentEvent[] = [];
   let rows = 0;
+  for (const list of Object.values(parts)) list.length = 0;
   // A warm-up pass, so the first batches do not carry the JIT.
   for (let at = 0; at < turn.length; at += BATCH) derive(durable, turn.slice(0, at + BATCH), Object.fromEntries(STAGES.map(stage => [stage, []])) as unknown as Record<Stage, number[]>);
+  for (const list of Object.values(parts)) list.length = 0;
   for (let at = 0; at < turn.length; at += BATCH) {
     events = appendAgentEventBatch(events, turn.slice(at, at + BATCH));
     rows = derive(durable, events, spent);
@@ -87,6 +102,7 @@ function stream(steps: number, historySize: number) {
     batchMs: { p50: round(percentile(total, 0.5)), p95: round(percentile(total, 0.95)), sum: round(total.reduce((a, b) => a + b, 0)) },
     stageP50Ms: Object.fromEntries(STAGES.map(stage => [stage, round(percentile(spent[stage], 0.5))])),
     stageP95Ms: Object.fromEntries(STAGES.map(stage => [stage, round(percentile(spent[stage], 0.95))])),
+    reducePartsP50Ms: Object.fromEntries(Object.entries(parts).map(([part, values]) => [part, round(percentile(values, 0.5))])),
   };
 }
 
