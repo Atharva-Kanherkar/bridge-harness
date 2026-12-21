@@ -6,7 +6,7 @@ import { RowButton } from "@/components/ui/row";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 import Image from "@tiptap/extension-image";
-import CodeBlock from "@tiptap/extension-code-block";
+import { FencedCodeBlock } from "./extensions";
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from "@tiptap/react";
 import { ArrowUpRight, FileText, Info, Lightbulb, MessageSquareWarning, OctagonAlert, Table2, TriangleAlert } from "lucide-react";
 // clsx rather than cn: tailwind-merge does not know the text-ui and
@@ -354,6 +354,6 @@ function blockIdAt(doc: Parameters<typeof editorBlockId>[0], at: number | undefi
   return (typeof at === "number" ? editorBlockId(doc, at) : null) ?? `${kind}-1`;
 }
 
-export const NoteCodeBlock = CodeBlock.extend({
+export const NoteCodeBlock = FencedCodeBlock.extend({
   addNodeView() { return ReactNodeViewRenderer(CodeBlockView); },
 });
