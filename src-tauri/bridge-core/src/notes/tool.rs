@@ -1002,6 +1002,38 @@ mod tests {
     }
 
     #[test]
+    fn chat_tool_tokens_cannot_invoke_org_change_decisions_or_excluded_routes() {
+        let scratch = tempfile::tempdir().unwrap();
+        let core = Arc::new(crate::BridgeCore::for_tests(scratch.path()));
+        {
+            let db = core.db.lock().unwrap();
+            let user = bridge_protocol::messages::AccountUser { id: "user_ada".into(), email: "ada@example.com".into(), name: "Ada".into(), avatar_url: None, organization_id: None };
+            crate::bridge_account::store_user(&db, &user).unwrap();
+            db.execute_batch(
+                "INSERT INTO sessions(id,harness,label,status,kind,title) VALUES('chat','claude','Chat','ready','direct','Asking');
+                 INSERT INTO sync_owners(person_id, owner_id, kind, name, org_id, parent_owner_id, role, workos_organization_id, updated_at)
+                 VALUES('user_ada','own_acme','org','Acme','org_0123456789abcdef0123456789abcdef',NULL,'org_owner',NULL,'2026-12-15T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        for route in [
+            "org/decide_org_change",
+            "org/get_org_change",
+            "decide_org_change",
+            "sync/decide_org_change",
+            "org/telemetry_erase",
+            "org/remove_records",
+            "org/admin_portal",
+            "org/org_rename",
+            "org/org_delete",
+            "org/seat_import",
+        ] {
+            let (status, body) = serve_for(&core, "chat", route, br#"{"id":"ochg_0123456789abcdef0123456789abcdef","decision":"approve"}"#);
+            assert_eq!(status, 404, "{route}: {body}");
+        }
+    }
+
+    #[test]
     fn history_calls_answer_top_level_chats_and_refuse_workers() {
         let scratch = tempfile::tempdir().unwrap();
         let core = crate::BridgeCore::for_tests(scratch.path());

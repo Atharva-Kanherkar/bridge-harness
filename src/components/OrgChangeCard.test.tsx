@@ -89,9 +89,28 @@ describe("OrgChangeCard", () => {
     expect(button("Approve")).toBeUndefined();
   });
 
-  it("shows why a change failed", async () => {
-    vi.spyOn(bridgeApi, "getOrgChange").mockResolvedValue(change({ status: "failed", error: "Bridge Cloud says this person may not make that change." }));
+  it("shows why a change failed, uses a single expired message, renders empty metadata as a dash, and hides actions without a sessionId", async () => {
+    vi.spyOn(bridgeApi, "getOrgChange").mockResolvedValue(change({
+      status: "failed",
+      error: "Bridge Cloud says this person may not make that change.",
+      rows: [{ label: "Comment", before: "", after: "Approved for Q1" }],
+    }));
     await show();
     expect(host.textContent).toContain("Bridge could not make the change. Bridge Cloud says this person may not make that change.");
+    const cells = [...host.querySelectorAll("tbody td")].map(cell => cell.textContent);
+    expect(cells).toEqual(["Comment", "-", "Approved for Q1"]);
+
+    act(() => root.unmount());
+    root = createRoot(host);
+    vi.spyOn(bridgeApi, "getOrgChange").mockResolvedValue(change({ status: "expired", error: "The chat that asked for this has ended. Nothing was sent." }));
+    await show();
+    expect(host.querySelector("[data-org-change-outcome]")?.textContent).toBe("The chat that asked for this has ended. Nothing was sent.");
+
+    act(() => root.unmount());
+    root = createRoot(host);
+    vi.spyOn(bridgeApi, "getOrgChange").mockResolvedValue(change());
+    await show({});
+    expect(button("Approve")).toBeUndefined();
+    expect(button("Decline")).toBeUndefined();
   });
 });

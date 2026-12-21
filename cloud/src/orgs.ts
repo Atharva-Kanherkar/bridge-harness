@@ -223,7 +223,12 @@ export async function reconcileInvitesOnMe(ctx: Context): Promise<void> {
     try {
       const invitation = await readWorkosInvitation(ctx.env, invite.invitation_id, org.workosOrganizationId);
       if (invitation?.state === "revoked") {
-        await dropPendingInvite(db, { orgId: org.orgId, invitationId: invite.invitation_id, action: null }, actorOf(ctx), now);
+        await dropPendingInvite(
+          db,
+          { orgId: org.orgId, invitationId: invite.invitation_id, action: null },
+          { personId: ctx.caller.personId, deviceId: ctx.deviceId },
+          now,
+        );
         return;
       }
       if (invitation?.state !== "accepted" || invitation.accepted_user_id !== personId) return;

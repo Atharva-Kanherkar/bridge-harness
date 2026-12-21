@@ -814,7 +814,7 @@ export async function createOrganization(
         orgId,
         actor.personId,
         actor.deviceId,
-        JSON.stringify({ owner_id: orgOwnerId }),
+        JSON.stringify(stampedDetail({ owner_id: orgOwnerId }, actor)),
         now,
       ),
   ]);
@@ -1104,7 +1104,7 @@ export async function markTeamsDeleted(
         actor.personId,
         actor.deviceId,
         input.teamOwnerId,
-        JSON.stringify({ cascade: input.cascade, deleted_owner_ids: input.deletedOwnerIds }),
+        JSON.stringify(stampedDetail({ cascade: input.cascade, deleted_owner_ids: input.deletedOwnerIds }, actor)),
         now,
       ),
   );
@@ -1327,7 +1327,15 @@ function orgAuditStatement(
          (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
        SELECT ?1, ?2, ?3, ?4, ?5, 'organization', ?2, ?6, ?7 WHERE ${onlyIf}`,
     )
-    .bind(newAuditId(), event.orgId, actor.personId, actor.deviceId, event.action, JSON.stringify(event.detail), now);
+    .bind(
+      newAuditId(),
+      event.orgId,
+      actor.personId,
+      actor.deviceId,
+      event.action,
+      JSON.stringify(stampedDetail(event.detail, actor)),
+      now,
+    );
 }
 
 /**

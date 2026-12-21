@@ -57,9 +57,13 @@ fn org() -> OrgRef {
     OrgRef { org_id: ORG.into(), name: "Acme".into(), role: "org_admin".into() }
 }
 
-fn propose_in(store: &PendingStore, cloud: &mut Fake, session: &str, tool: &str, args: Value) -> (u16, Value) {
+fn admin_scope() -> OrgScope {
+    OrgScope { org_role: "org_admin".into(), admin_teams: HashSet::new() }
+}
+
+fn propose_with_scope(store: &PendingStore, cloud: &mut Fake, scope: &OrgScope, session: &str, tool: &str, args: Value) -> (u16, Value) {
     let person_id = cloud.person_id();
-    match plan(cloud, ORG, tool, &args) {
+    match plan(cloud, ORG, scope, tool, &args) {
         Ok(planned) => offer_plan(
             store,
             &OfferMeta {
@@ -73,6 +77,10 @@ fn propose_in(store: &PendingStore, cloud: &mut Fake, session: &str, tool: &str,
         ),
         Err((status, message)) => (status, json!({"error": message})),
     }
+}
+
+fn propose_in(store: &PendingStore, cloud: &mut Fake, session: &str, tool: &str, args: Value) -> (u16, Value) {
+    propose_with_scope(store, cloud, &admin_scope(), session, tool, args)
 }
 
 fn get_in(store: &PendingStore, person_id: Option<&str>, id: &str) -> Result<wire::OrgChange, crate::BridgeError> {
@@ -579,4 +587,140 @@ fn the_sidecar_lets_every_write_tool_through_to_its_card() {
     let mut expected = vec![crate::playbooks::PROPOSE_TOOL];
     expected.extend(WRITE_TOOLS);
     assert_eq!(listed, expected);
+}
+
+#[test]
+fn policy_validation_rejects_version_bad_values_no_ops_and_owner_only_changes() {
+    let store = PendingStore::default();
+    let full_policy = json!({
+        "policy": {
+            "version": 1,
+            "collections_allowed": null,
+            "telemetry_level": 2,
+            "telemetry_scope": {"repositories": null},
+            "telemetry_retention_days": 180,
+            "telemetry_self_delete": false,
+            "artifacts": "on",
+            "artifact_audiences": ["people", "team", "organization"],
+            "artifact_retention_days_private": null,
+            "artifact_retention_days_shared": 90
+        }
+    });
+    let mut cloud = Fake::default().with(Method::GET, "/policy", 200, full_policy);
+
+    for bad in [
+        json!({"changes": {"version": 2}}),
+        json!({"changes": {"telemetry_level": 9}}),
+        json!({"changes": {"telemetry_level": "high"}}),
+        json!({"changes": {"telemetry_retention_days": 5}}),
+        json!({"changes": {"artifact_audiences": ["everyone"]}}),
+        json!({"changes": {"telemetry_scope": {"repositories": ["bad"]}}}),
+    ] {
+        assert_eq!(propose_in(&store, &mut cloud, "chat-pol", "policy_change", bad.clone()).0, 400, "{bad}");
+    }
+    // Float-vs-int and reordered-array no-ops produce no card.
+    assert_eq!(propose_in(&store, &mut cloud, "chat-pol", "policy_change", json!({"changes": {"telemetry_level": 2.0}})).0, 409);
+    assert_eq!(
+        propose_in(&store, &mut cloud, "chat-pol", "policy_change", json!({"changes": {"artifact_audiences": ["organization", "team", "people"]}})).0,
+        409
+    );
+    // Org admins cannot propose owner-only changes; org owners can.
+    for owner_only in [
+        json!({"changes": {"telemetry_self_delete": true}}),
+        json!({"changes": {"telemetry_retention_days": 90}}),
+        json!({"changes": {"artifact_retention_days_private": 30}}),
+        json!({"changes": {"artifact_retention_days_shared": 30}}),
+    ] {
+        assert_eq!(propose_in(&store, &mut cloud, "chat-pol", "policy_change", owner_only.clone()).0, 403, "{owner_only}");
+    }
+    let owner_scope = OrgScope { org_role: "org_owner".into(), admin_teams: HashSet::new() };
+    let (status, answer) = propose_with_scope(
+        &store,
+        &mut cloud,
+        &owner_scope,
+        "chat-pol",
+        "policy_change",
+        json!({"changes": {"telemetry_self_delete": true, "telemetry_scope": {"repositories": ["Acme/*"]}}}),
+    );
+    assert_eq!(status, 200, "{answer}");
+    let card = get_in(&store, Some(ALICE), &id_of(&answer)).unwrap();
+    assert!(card.rows.contains(&row("telemetry scope", "All repositories", "acme/*")), "{:?}", card.rows);
+}
+
+#[test]
+fn team_scope_directory_limits_and_input_validation_fail_upfront() {
+    let store = PendingStore::default();
+    let dir_team = "own_11111111111111111111111111111111";
+    let child_team = "own_22222222222222222222222222222222";
+    let teams = json!({
+        "teams": [
+            {"id": TEAM, "name": "Platform", "parent_owner_id": "own_00000000000000000000000000000000", "directory_managed": false},
+            {"id": TEAM_2, "name": "Design", "parent_owner_id": "own_00000000000000000000000000000000", "directory_managed": false},
+            {"id": dir_team, "name": "OktaEng", "parent_owner_id": "own_00000000000000000000000000000000", "directory_managed": true},
+            {"id": child_team, "name": "Core", "parent_owner_id": TEAM, "directory_managed": false}
+        ]
+    });
+    let mut cloud = Fake::default()
+        .with(Method::GET, "/teams", 200, teams)
+        .with_path(Method::GET, &format!("/v1/owners/{TEAM}/members"), 200, json!({"members": []}))
+        .with_path(Method::GET, &format!("/v1/owners/{TEAM_2}/members"), 200, json!({"members": []}))
+        .with(Method::GET, "/budgets", 200, json!({"may_create": {"org": true, "team": true, "person": true}, "choices": {"teams": [], "people": []}, "budgets": []}))
+        .with(
+            Method::GET,
+            "/decisions?status=open",
+            200,
+            json!({"decisions": [{"decision_id": "dec_ended", "status": "pending", "kind": "cancel", "harness": "claude", "person_id": "user_bo", "seat": {"seat_id": "seat_1", "plan": "pro", "ended_on": "2026-12-01"}}]}),
+        );
+
+    // Team admin of TEAM cannot add members to sibling TEAM_2 even if its roster is readable.
+    let ta_scope = OrgScope { org_role: "member".into(), admin_teams: HashSet::from([TEAM.to_owned()]) };
+    assert_eq!(propose_with_scope(&store, &mut cloud, &ta_scope, "chat-val", "team_member_add", json!({"team": TEAM_2, "person": "user_bo"})).0, 403);
+    assert_eq!(propose_with_scope(&store, &mut cloud, &ta_scope, "chat-val", "team_member_add", json!({"team": TEAM, "person": "user_bo"})).0, 200);
+    // Directory-managed teams refuse member adds, invites and child team creation.
+    assert_eq!(propose_in(&store, &mut cloud, "chat-val", "team_member_add", json!({"team": dir_team, "person": "user_bo"})).0, 409);
+    assert_eq!(propose_in(&store, &mut cloud, "chat-val", "member_invite", json!({"email": "a@example.org", "team": dir_team})).0, 409);
+    assert_eq!(propose_in(&store, &mut cloud, "chat-val", "team_create", json!({"name": "Sub", "parent": dir_team})).0, 409);
+    // Nesting deeper than one level, control chars, or >100 char team names are rejected.
+    assert_eq!(propose_in(&store, &mut cloud, "chat-val", "team_create", json!({"name": "TooDeep", "parent": child_team})).0, 400);
+    assert_eq!(propose_in(&store, &mut cloud, "chat-val", "team_create", json!({"name": "Bad\nName"})).0, 400);
+    assert_eq!(propose_in(&store, &mut cloud, "chat-val", "team_create", json!({"name": "a".repeat(101)})).0, 400);
+    // Strict email, non-string optional args, sub-cent budget, org target, and ended cancel seat.
+    assert_eq!(propose_in(&store, &mut cloud, "chat-val", "member_invite", json!({"email": "@"})).0, 400);
+    assert_eq!(propose_in(&store, &mut cloud, "chat-val", "member_invite", json!({"email": "a@b"})).0, 400);
+    assert_eq!(propose_in(&store, &mut cloud, "chat-val", "member_invite", json!({"email": "a@example.org", "role": 123})).0, 400);
+    assert_eq!(propose_in(&store, &mut cloud, "chat-val", "budget_create", json!({"target_kind": "org", "month_usd": 0.0000001})).0, 400);
+    assert_eq!(propose_in(&store, &mut cloud, "chat-val", "budget_create", json!({"target_kind": "org", "target": TEAM, "month_usd": 10})).0, 400);
+    assert_eq!(propose_in(&store, &mut cloud, "chat-val", "decision_approve", json!({"decision_id": "dec_ended"})).0, 409);
+}
+
+#[test]
+fn in_flight_guard_recovers_after_panic_and_archived_chat_cannot_propose() {
+    let store = PendingStore::default();
+    let mut cloud = policy(2);
+    let (_, answer) = propose_in(&store, &mut cloud, "chat-panic", "policy_change", json!({"changes": {"telemetry_level": 1}}));
+    let id = id_of(&answer);
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drop(store.decide(&id, true, Context { person_id: Some(ALICE), now: Utc::now() }, |_| true, |_| panic!("simulated boom")));
+    }));
+    assert!(panicked.is_err());
+    // in_flight was cleared on unwind, so declining still succeeds cleanly.
+    assert_eq!(decide_in(&store, &mut cloud, Some(ALICE), &id, false, Utc::now(), true).unwrap().status, "declined");
+
+    // An archived chat cannot create new proposals.
+    let scratch = tempfile::tempdir().unwrap();
+    let core = Arc::new(BridgeCore::for_tests(scratch.path()));
+    {
+        let db = core.db.lock().unwrap();
+        let user = wire::AccountUser { id: ALICE.into(), email: "alice@example.com".into(), name: "Alice".into(), avatar_url: None, organization_id: None };
+        crate::bridge_account::store_user(&db, &user).unwrap();
+        db.execute_batch(
+            "INSERT INTO sessions(id,harness,label,status,kind,title,archived_at) VALUES('archived-chat','claude','Chat','ready','direct','Done','2026-12-20T00:00:00Z');
+             INSERT INTO sync_owners(person_id, owner_id, kind, name, org_id, parent_owner_id, role, workos_organization_id, updated_at)
+             VALUES('user_alice','own_acme','org','Acme','org_0123456789abcdef0123456789abcdef',NULL,'org_admin',NULL,'2026-12-15T00:00:00Z');",
+        )
+        .unwrap();
+    }
+    let (status, body) = propose(&core, &Caller { session_id: "archived-chat", harness: "claude" }, "policy_change", &json!({"changes": {"telemetry_level": 1}}));
+    assert_eq!(status, 409, "{body}");
 }

@@ -20,7 +20,7 @@
 //! - Telemetry erase, record removal, the admin portal, renaming or deleting
 //!   the organization and seat import are never offered to agents.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bridge_protocol::messages as wire;
@@ -42,10 +42,34 @@ const PENDING_CAPACITY: usize = 64;
 /// Proposals one chat may leave waiting at once.
 const PER_CHAT: usize = 5;
 const ID_PREFIX: &str = "ochg_";
-const MAX_NAME: usize = 120;
+const MAX_NAME: usize = 100;
 const MAX_COMMENT: usize = 500;
-/// The largest monthly budget an agent may propose, in dollars.
+/// The smallest and largest monthly budget an agent may propose, in dollars.
+const MIN_BUDGET_USD: f64 = 0.01;
 const MAX_BUDGET_USD: f64 = 1_000_000.0;
+
+/// The 17 policy keys `PATCH /v1/organizations/:org/policy` accepts.
+/// Excludes read-only `version` and internal keys.
+const POLICY_KEYS: [&str; 17] = [
+    "collections_allowed",
+    "about_me_memory",
+    "personal_sync",
+    "share_needs_team_admin",
+    "telemetry_level",
+    "telemetry_scope",
+    "telemetry_member_visibility",
+    "telemetry_content_readers",
+    "telemetry_retention_days",
+    "telemetry_self_delete",
+    "artifacts",
+    "artifact_audiences",
+    "artifact_people_outside_org",
+    "artifact_agent_publish",
+    "artifact_agent_comments",
+    "artifact_retention_days_private",
+    "artifact_retention_days_shared",
+];
+const ARTIFACT_AUDIENCES: [&str; 4] = ["people", "team", "organization", "public_link"];
 
 const NOT_SET_UP: &str = "Bridge Cloud is not set up in this version of Bridge, so the organization cannot be changed.";
 const SIGN_IN: &str = "Sign in to Bridge to change your organization.";
@@ -64,12 +88,57 @@ fn writes_for(db: &rusqlite::Connection, orgs: &[OrgRef], org_id: Option<&str>) 
     let team_admin = crate::cloud_sync::store::list_owners(db, &user.id)
         .unwrap_or_default()
         .iter()
-        .any(|owner| owner.kind == "team" && owner.role == "team_admin" && owner.org_id.as_deref().is_some_and(in_scope));
+        .any(|owner| {
+            owner.kind == "team"
+                && owner.role == "team_admin"
+                && owner.org_id.as_deref().is_some_and(|id| in_scope(id) && orgs.iter().any(|org| org.org_id == id))
+        });
     if team_admin {
         TEAM_ADMIN_TOOLS.to_vec()
     } else {
         Vec::new()
     }
+}
+
+/// What the signed-in person may administer in the target organization,
+/// from the local owner cache.
+#[derive(Debug, Clone)]
+struct OrgScope {
+    org_role: String,
+    admin_teams: HashSet<String>,
+}
+
+impl OrgScope {
+    fn is_org_owner(&self) -> bool {
+        self.org_role == "org_owner"
+    }
+
+    fn is_org_admin(&self) -> bool {
+        matches!(self.org_role.as_str(), "org_owner" | "org_admin")
+    }
+
+    fn can_admin_team(&self, team_id: &str) -> bool {
+        self.is_org_admin() || self.admin_teams.contains(team_id)
+    }
+}
+
+fn scope_for(db: &rusqlite::Connection, org: &OrgRef) -> OrgScope {
+    let admin_teams = crate::bridge_account::stored_user(db)
+        .ok()
+        .flatten()
+        .and_then(|user| crate::cloud_sync::store::list_owners(db, &user.id).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|owner| owner.kind == "team" && owner.role == "team_admin" && owner.org_id.as_deref() == Some(org.org_id.as_str()))
+        .map(|owner| owner.owner_id)
+        .collect();
+    OrgScope { org_role: org.role.clone(), admin_teams }
+}
+
+fn session_open(core: &BridgeCore, session_id: &str) -> bool {
+    core.with_read(|db| {
+        db.query_row("SELECT archived_at IS NULL FROM sessions WHERE id=?1", [session_id], |row| row.get::<_, bool>(0)).unwrap_or(false)
+    })
 }
 
 /// The write tools the signed-in person gets in any of their organizations.
@@ -233,11 +302,13 @@ impl PendingStore {
             entry.in_flight = true;
             entry.clone()
         };
+        let mut guard = InFlightGuard { store: self, id: id.to_owned(), armed: true };
         let mut send = |cloud: &mut dyn OrgCloud| apply_entry(cloud, &entry);
         let outcome = run(&mut send);
         let mut entries = self.lock();
         let stored = entries.get_mut(id).ok_or_else(|| crate::BridgeError::Invalid(GONE.into()))?;
         stored.in_flight = false;
+        guard.armed = false;
         match outcome {
             Ok(status) => {
                 stored.status = status;
@@ -251,6 +322,24 @@ impl PendingStore {
             }
         }
         Ok(to_wire(id, stored))
+    }
+}
+
+/// Clears `in_flight` if `run` unwinds before writing the settled status.
+struct InFlightGuard<'a> {
+    store: &'a PendingStore,
+    id: String,
+    armed: bool,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(entry) = self.store.lock().get_mut(&self.id) {
+            entry.in_flight = false;
+        }
     }
 }
 
@@ -311,7 +400,12 @@ fn to_wire(id: &str, entry: &Pending) -> wire::OrgChange {
 /// A proposal as its card reads it, scoped to the currently signed-in person.
 pub fn get_change(core: &Arc<BridgeCore>, id: &str) -> Result<wire::OrgChange, crate::BridgeError> {
     let person_id = current_person_id(core);
-    global_store().get(id, Context { person_id: person_id.as_deref(), now: Utc::now() })
+    let change = global_store().get(id, Context { person_id: person_id.as_deref(), now: Utc::now() })?;
+    if change.status == "pending" && !session_open(core, &change.session_id) {
+        global_store().expire_for_session(&change.session_id);
+        return global_store().get(id, Context { person_id: person_id.as_deref(), now: Utc::now() });
+    }
+    Ok(change)
 }
 
 /// Expire every pending proposal belonging to `session_id` (for example on archive).
@@ -328,11 +422,7 @@ pub fn clear_on_sign_out() {
 /// card showed and sends the stored request only when nothing moved.
 pub fn decide_change(core: &Arc<BridgeCore>, id: &str, approve: bool) -> Result<wire::OrgChange, crate::BridgeError> {
     let person_id = current_person_id(core);
-    let open = |session_id: &str| {
-        core.with_read(|db| {
-            db.query_row("SELECT archived_at IS NULL FROM sessions WHERE id=?1", [session_id], |row| row.get::<_, bool>(0)).unwrap_or(false)
-        })
-    };
+    let open = |session_id: &str| session_open(core, session_id);
     global_store().decide(id, approve, Context { person_id: person_id.as_deref(), now: Utc::now() }, open, |send| {
         with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| send(cloud)).unwrap_or_else(Err)
     })
@@ -375,23 +465,43 @@ fn get(cloud: &mut dyn OrgCloud, path: &str) -> Result<Value, (u16, String)> {
     if (200..300).contains(&status) {
         Ok(body)
     } else {
-        Err((if status == 404 { 403 } else { 400 }, refusal(status, &body)))
+        let mapped = match status {
+            403 | 404 => 403,
+            429 => 429,
+            500..=599 => 502,
+            _ => 400,
+        };
+        Err((mapped, refusal(status, &body)))
     }
 }
 
-fn team_entries(list: &Value) -> Vec<(String, String)> {
+struct TeamEntry {
+    id: String,
+    name: String,
+    parent_owner_id: Option<String>,
+    directory_managed: bool,
+}
+
+fn team_entries(list: &Value) -> Vec<TeamEntry> {
     list.as_array()
         .into_iter()
         .flatten()
-        .filter_map(|team| Some((team["id"].as_str()?.to_owned(), team["name"].as_str()?.to_owned())))
+        .filter_map(|team| {
+            Some(TeamEntry {
+                id: team["id"].as_str()?.to_owned(),
+                name: team["name"].as_str()?.to_owned(),
+                parent_owner_id: team["parent_owner_id"].as_str().map(str::to_owned),
+                directory_managed: team["directory_managed"].as_bool().unwrap_or(false),
+            })
+        })
         .collect()
 }
 
 fn team_snapshot(list: &Value, id: &str) -> Value {
     team_entries(list)
         .into_iter()
-        .find(|(other_id, _)| other_id == id)
-        .map_or(Value::Null, |(id, name)| json!({"id": id, "name": name}))
+        .find(|team| team.id == id)
+        .map_or(Value::Null, |team| json!({"id": team.id, "name": team.name, "directory_managed": team.directory_managed}))
 }
 
 fn team_name_snapshot(teams: &Value, name: &str, parent_id: Option<&str>) -> Value {
@@ -513,8 +623,15 @@ pub struct Caller<'a> {
     pub harness: &'a str,
 }
 
-fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty())
+fn optional_text<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, (u16, String)> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            Ok((!trimmed.is_empty()).then_some(trimmed))
+        }
+        Some(_) => Err((400, format!("{key} must be a string"))),
+    }
 }
 
 fn strict(tool: &str, args: &Value, allowed: &[&str]) -> Result<(), (u16, String)> {
@@ -526,7 +643,173 @@ fn strict(tool: &str, args: &Value, allowed: &[&str]) -> Result<(), (u16, String
 }
 
 fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, (u16, String)> {
-    text(args, key).ok_or_else(|| (400, format!("{key} is required")))
+    optional_text(args, key)?.ok_or_else(|| (400, format!("{key} is required")))
+}
+
+fn printable(value: &str, max: usize) -> bool {
+    let count = value.chars().count();
+    count > 0 && count <= max && !value.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+fn valid_email(email: &str) -> bool {
+    if !printable(email, 320) || email.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else { return false };
+    if local.is_empty() || local.len() > 128 || domain.contains('@') {
+        return false;
+    }
+    let Some((host, tld)) = domain.rsplit_once('.') else { return false };
+    !host.is_empty() && host.len() <= 190 && !tld.is_empty() && tld.len() <= 63 && !host.starts_with('.') && !host.ends_with('.') && !host.contains("..")
+}
+
+fn whole_i64(value: &Value) -> Option<i64> {
+    if let Some(n) = value.as_i64() {
+        return Some(n);
+    }
+    let f = value.as_f64()?;
+    if f.is_finite() && f.fract() == 0.0 && (i64::MIN as f64..i64::MAX as f64).contains(&f) { Some(f as i64) } else { None }
+}
+
+fn valid_collection(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (2..=32).contains(&bytes.len()) && bytes[0].is_ascii_lowercase() && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+fn valid_repo_glob(glob: &str) -> bool {
+    if glob.contains("**") {
+        return false;
+    }
+    let Some((owner, name)) = glob.split_once('/') else { return false };
+    if name.contains('/') {
+        return false;
+    }
+    [owner, name].iter().all(|side| {
+        (1..=100).contains(&side.len()) && side.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._*-".contains(&b))
+    })
+}
+
+fn normalize_choice(key: &str, value: &Value, allowed: &[&str]) -> Result<Value, (u16, String)> {
+    match value.as_str() {
+        Some(text) if allowed.contains(&text) => Ok(json!(text)),
+        _ => Err((400, format!("{key} must be one of: {}", allowed.join(", ")))),
+    }
+}
+
+fn normalize_bool(key: &str, value: &Value) -> Result<Value, (u16, String)> {
+    value.as_bool().map(Value::Bool).ok_or_else(|| (400, format!("{key} must be true or false")))
+}
+
+fn normalize_int_range(key: &str, value: &Value, min: i64, max: i64, nullable: bool) -> Result<Value, (u16, String)> {
+    if nullable && value.is_null() {
+        return Ok(Value::Null);
+    }
+    match whole_i64(value) {
+        Some(number) if (min..=max).contains(&number) => Ok(json!(number)),
+        _ if nullable => Err((400, format!("{key} must be null or a whole number from {min} to {max}"))),
+        _ => Err((400, format!("{key} must be a whole number from {min} to {max}"))),
+    }
+}
+
+fn normalize_collections(value: &Value) -> Result<Value, (u16, String)> {
+    if value.is_null() {
+        return Ok(Value::Null);
+    }
+    let Some(items) = value.as_array() else { return Err((400, "collections_allowed must be a list of collection names or null".into())) };
+    if items.len() > 32 {
+        return Err((400, "collections_allowed accepts at most 32 collections".into()));
+    }
+    let mut names = Vec::with_capacity(items.len());
+    let mut seen = HashSet::new();
+    for item in items {
+        let Some(name) = item.as_str().filter(|name| valid_collection(name)) else {
+            return Err((400, "collections_allowed entries must be collection names".into()));
+        };
+        if !seen.insert(name) {
+            return Err((400, format!("collections_allowed lists {name} more than once")));
+        }
+        names.push(name.to_owned());
+    }
+    names.sort();
+    Ok(json!(names))
+}
+
+fn normalize_telemetry_scope(value: &Value) -> Result<Value, (u16, String)> {
+    let Some(object) = value.as_object() else { return Err((400, "telemetry_scope must be {\"repositories\": null | string[]}".into())) };
+    if object.len() != 1 || !object.contains_key("repositories") {
+        return Err((400, "telemetry_scope must only contain repositories".into()));
+    }
+    let repos = &object["repositories"];
+    if repos.is_null() {
+        return Ok(json!({"repositories": Value::Null}));
+    }
+    let Some(items) = repos.as_array() else { return Err((400, "telemetry_scope.repositories must be a list or null".into())) };
+    if items.len() > 50 {
+        return Err((400, "telemetry_scope.repositories accepts at most 50 patterns".into()));
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let Some(raw) = item.as_str() else { return Err((400, "telemetry_scope.repositories entries must be strings".into())) };
+        let glob = raw.trim().to_lowercase();
+        if !valid_repo_glob(&glob) {
+            return Err((400, format!("{raw:?} is not an owner/name pattern such as acme/*")));
+        }
+        if !out.contains(&glob) {
+            out.push(glob);
+        }
+    }
+    Ok(json!({"repositories": out}))
+}
+
+fn normalize_audiences(value: &Value) -> Result<Value, (u16, String)> {
+    let Some(items) = value.as_array() else { return Err((400, "artifact_audiences must be a list".into())) };
+    let mut seen = HashSet::new();
+    for item in items {
+        let Some(name) = item.as_str().filter(|name| ARTIFACT_AUDIENCES.contains(name)) else {
+            return Err((400, "artifact_audiences entries must be people, team, organization or public_link".into()));
+        };
+        if !seen.insert(name) {
+            return Err((400, format!("artifact_audiences lists {name} more than once")));
+        }
+    }
+    let ordered: Vec<&str> = ARTIFACT_AUDIENCES.into_iter().filter(|audience| seen.contains(audience)).collect();
+    Ok(json!(ordered))
+}
+
+fn normalize_policy_value(key: &str, value: &Value) -> Result<Value, (u16, String)> {
+    match key {
+        "collections_allowed" => normalize_collections(value),
+        "about_me_memory" | "personal_sync" => normalize_choice(key, value, &["allowed", "off"]),
+        "share_needs_team_admin" | "telemetry_self_delete" | "artifact_people_outside_org" => normalize_bool(key, value),
+        "telemetry_level" => normalize_int_range(key, value, 0, 4, false),
+        "telemetry_scope" => normalize_telemetry_scope(value),
+        "telemetry_member_visibility" => normalize_choice(key, value, &["own", "team_totals", "org_totals"]),
+        "telemetry_content_readers" => normalize_choice(key, value, &["org_admins", "org_and_team_admins"]),
+        "telemetry_retention_days" => normalize_int_range(key, value, 30, 730, false),
+        "artifacts" => normalize_choice(key, value, &["on", "off"]),
+        "artifact_audiences" => normalize_audiences(value),
+        "artifact_agent_publish" => normalize_choice(key, value, &["ask", "always_ask", "allowed", "off"]),
+        "artifact_agent_comments" => normalize_choice(key, value, &["off", "owner_approve", "page_only"]),
+        "artifact_retention_days_private" | "artifact_retention_days_shared" => normalize_int_range(key, value, 7, 3650, true),
+        _ => Err((400, format!("{key} is not a policy setting. Valid settings: {}.", POLICY_KEYS.join(", ")))),
+    }
+}
+
+fn retention_shortened(before: &Value, after: &Value) -> bool {
+    let Some(after_days) = whole_i64(after) else { return false };
+    match whole_i64(before) {
+        None => true,
+        Some(before_days) => after_days < before_days,
+    }
+}
+
+fn owner_only_policy_change(key: &str, before: &Value, after: &Value) -> bool {
+    match key {
+        "telemetry_self_delete" => before != after,
+        "telemetry_retention_days" => matches!((whole_i64(before), whole_i64(after)), (Some(b), Some(a)) if a < b),
+        "artifact_retention_days_private" | "artifact_retention_days_shared" => retention_shortened(before, after),
+        _ => false,
+    }
 }
 
 fn shown(value: &Value) -> String {
@@ -538,6 +821,27 @@ fn shown(value: &Value) -> String {
         Value::Array(items) if items.is_empty() => "None".into(),
         Value::Array(items) => items.iter().map(shown).collect::<Vec<_>>().join(", "),
         other => other.to_string(),
+    }
+}
+
+fn shown_policy(key: &str, value: &Value) -> String {
+    match key {
+        "telemetry_scope" => match value.get("repositories") {
+            Some(Value::Null) => "All repositories".into(),
+            Some(Value::Array(items)) if items.is_empty() => "No repositories".into(),
+            Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+            _ => shown(value),
+        },
+        "collections_allowed" if value.is_null() => "All collections".into(),
+        "telemetry_retention_days" => whole_i64(value).map_or_else(|| shown(value), |days| format!("{days} days")),
+        "artifact_retention_days_private" | "artifact_retention_days_shared" => {
+            if value.is_null() {
+                "Keep forever".into()
+            } else {
+                whole_i64(value).map_or_else(|| shown(value), |days| format!("{days} days"))
+            }
+        }
+        _ => shown(value),
     }
 }
 
@@ -569,25 +873,33 @@ struct TeamRef {
     id: String,
     /// `name`, or `name (id)` when more than one live team shares the name.
     display: String,
+    parent_owner_id: Option<String>,
+    directory_managed: bool,
 }
 
-fn resolve_team_in(all: &[(String, String)], named: &str) -> Result<TeamRef, (u16, String)> {
+fn resolve_team_in(all: &[TeamEntry], named: &str) -> Result<TeamRef, (u16, String)> {
     let display_for = |id: &str, name: &str| {
-        let same = all.iter().filter(|(_, other)| other.trim().eq_ignore_ascii_case(name.trim())).count();
+        let same = all.iter().filter(|other| other.name.trim().eq_ignore_ascii_case(name.trim())).count();
         if same > 1 { format!("{name} ({id})") } else { name.to_owned() }
     };
-    if let Some((id, name)) = all.iter().find(|(id, _)| id == named) {
-        return Ok(TeamRef { id: id.clone(), display: display_for(id, name) });
+    let to_ref = |team: &TeamEntry| TeamRef {
+        id: team.id.clone(),
+        display: display_for(&team.id, &team.name),
+        parent_owner_id: team.parent_owner_id.clone(),
+        directory_managed: team.directory_managed,
+    };
+    if let Some(found) = all.iter().find(|team| team.id == named) {
+        return Ok(to_ref(found));
     }
-    let matches: Vec<&(String, String)> = all.iter().filter(|(_, name)| name.eq_ignore_ascii_case(named)).collect();
+    let matches: Vec<&TeamEntry> = all.iter().filter(|team| team.name.eq_ignore_ascii_case(named)).collect();
     match matches.as_slice() {
-        [(id, name)] => Ok(TeamRef { id: id.clone(), display: display_for(id, name) }),
+        [found] => Ok(to_ref(found)),
         [] => Err((400, format!("No team called {named:?} in this organization."))),
         many => Err((
             400,
             format!(
                 "Several teams are called {named:?}; pass a team id: {}.",
-                many.iter().map(|(id, name)| format!("{name} ({id})")).collect::<Vec<_>>().join(", ")
+                many.iter().map(|team| format!("{} ({})", team.name, team.id)).collect::<Vec<_>>().join(", ")
             ),
         )),
     }
@@ -619,11 +931,11 @@ struct Plan {
     seen: Value,
 }
 
-fn plan(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
+fn plan(cloud: &mut dyn OrgCloud, org_id: &str, scope: &OrgScope, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
     match tool {
-        "policy_change" => plan_policy_change(cloud, org_id, tool, args),
+        "policy_change" => plan_policy_change(cloud, org_id, scope, tool, args),
         "team_create" => plan_team_create(cloud, org_id, tool, args),
-        "team_member_add" => plan_team_member_add(cloud, org_id, tool, args),
+        "team_member_add" => plan_team_member_add(cloud, org_id, scope, tool, args),
         "member_invite" => plan_member_invite(cloud, org_id, tool, args),
         "budget_create" => plan_budget_create(cloud, org_id, tool, args),
         "decision_approve" => plan_decision_approve(cloud, org_id, tool, args),
@@ -631,7 +943,7 @@ fn plan(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Res
     }
 }
 
-fn plan_policy_change(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
+fn plan_policy_change(cloud: &mut dyn OrgCloud, org_id: &str, scope: &OrgScope, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
     let base = format!("/v1/organizations/{org_id}");
     strict(tool, args, &["changes"])?;
     let Some(changes) = args.get("changes").and_then(Value::as_object).filter(|changes| !changes.is_empty()) else {
@@ -641,38 +953,57 @@ fn plan_policy_change(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: 
     let known = current["policy"].as_object().cloned().unwrap_or_default();
     let mut rows = Vec::new();
     let mut body = Map::new();
+    let mut seen_map = Map::new();
     for (key, after) in changes {
-        if !known.contains_key(key) {
-            return Err((400, format!("{key} is not a policy setting. Read the policy with org_overview's organization or ask the person which setting they mean.")));
+        if !POLICY_KEYS.contains(&key.as_str()) {
+            return Err((400, format!("{key} is not a policy setting. Valid settings: {}.", POLICY_KEYS.join(", "))));
         }
-        if &known[key] == after {
+        let Some(raw_before) = known.get(key) else {
+            return Err((400, format!("Bridge Cloud did not return a current value for {key}.")));
+        };
+        let normalized = normalize_policy_value(key, after)?;
+        let before = normalize_policy_value(key, raw_before).unwrap_or_else(|_| raw_before.clone());
+        if before == normalized {
             continue;
         }
-        rows.push(row(key.replace('_', " "), shown(&known[key]), shown(after)));
-        body.insert(key.clone(), after.clone());
+        if owner_only_policy_change(key, &before, &normalized) && !scope.is_org_owner() {
+            return Err((403, format!("Only an organization owner can change {key} that way.")));
+        }
+        rows.push(row(key.replace('_', " "), shown_policy(key, &before), shown_policy(key, &normalized)));
+        body.insert(key.clone(), normalized);
+        seen_map.insert(key.clone(), raw_before.clone());
     }
     if body.is_empty() {
         return Err((409, "The policy already has those values; nothing to change.".into()));
     }
     // What the card shows is what approval compares against.
     let keys: Vec<String> = body.keys().cloned().collect();
-    let seen = Value::Object(keys.iter().map(|key| (key.clone(), known[key].clone())).collect());
     let check = Check::Policy { keys };
-    Ok(Plan { title: "Change the organization's policy".into(), rows, method: Method::PATCH, path: format!("{base}/policy"), body: Value::Object(body), check, seen })
+    Ok(Plan { title: "Change the organization's policy".into(), rows, method: Method::PATCH, path: format!("{base}/policy"), body: Value::Object(body), check, seen: Value::Object(seen_map) })
 }
 
 fn plan_team_create(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
     let base = format!("/v1/organizations/{org_id}");
     strict(tool, args, &["name", "parent", "share_requires_approval"])?;
     let name = required(args, "name")?;
-    if name.chars().count() > MAX_NAME {
-        return Err((400, format!("name is at most {MAX_NAME} characters")));
+    if !printable(name, MAX_NAME) {
+        return Err((400, format!("name must be 1 to {MAX_NAME} printable characters")));
     }
     let teams = get(cloud, &format!("{base}/teams"))?;
+    let all_teams = team_entries(&teams["teams"]);
     let mut body = json!({"name": name});
     let mut rows = vec![row("Team", "None", name)];
-    let parent_id = if let Some(parent) = text(args, "parent") {
-        let resolved = resolve_team_in(&team_entries(&teams["teams"]), parent)?;
+    let parent_id = if let Some(parent) = optional_text(args, "parent")? {
+        let resolved = resolve_team_in(&all_teams, parent)?;
+        if !owner_id(&resolved.id) {
+            return Err((400, "That is not a team id.".into()));
+        }
+        if resolved.directory_managed {
+            return Err((409, "That team is managed by your identity provider and cannot contain sub-teams.".into()));
+        }
+        if resolved.parent_owner_id.as_deref().is_some_and(|gp| all_teams.iter().any(|other| other.id == gp)) {
+            return Err((400, "Teams can nest at most one level inside another team.".into()));
+        }
         body["parent_owner_id"] = json!(resolved.id);
         rows.push(row("Inside", "", resolved.display));
         Some(resolved.id)
@@ -695,15 +1026,21 @@ fn plan_team_create(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &V
     Ok(Plan { title: format!("Create the team {name}"), rows, method: Method::POST, path: format!("{base}/teams"), body, check, seen })
 }
 
-fn plan_team_member_add(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
+fn plan_team_member_add(cloud: &mut dyn OrgCloud, org_id: &str, scope: &OrgScope, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
     let base = format!("/v1/organizations/{org_id}");
     strict(tool, args, &["team", "person", "role"])?;
     let team_ref = team(cloud, org_id, required(args, "team")?)?;
     if !owner_id(&team_ref.id) {
         return Err((400, "That is not a team id.".into()));
     }
+    if !scope.can_admin_team(&team_ref.id) {
+        return Err((403, format!("This person is not an admin of {}.", team_ref.display)));
+    }
+    if team_ref.directory_managed {
+        return Err((409, format!("{} is managed by your identity provider; manage its members there.", team_ref.display)));
+    }
     let person = person_arg(required(args, "person")?)?.to_owned();
-    let role = match text(args, "role") {
+    let role = match optional_text(args, "role")? {
         None | Some("member") => "member",
         Some("team_admin") => "team_admin",
         Some(_) => return Err((400, "role must be member or team_admin".into())),
@@ -735,19 +1072,26 @@ fn plan_member_invite(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: 
     let base = format!("/v1/organizations/{org_id}");
     strict(tool, args, &["email", "role", "team", "team_role"])?;
     let email = required(args, "email")?.to_lowercase();
-    if email.len() > 320 || !email.contains('@') || email.chars().any(char::is_whitespace) {
-        return Err((400, "email must be one address".into()));
+    if !valid_email(&email) {
+        return Err((400, "email must be one valid address".into()));
     }
-    let role = match text(args, "role") {
+    let role = match optional_text(args, "role")? {
         None | Some("member") => "member",
         Some("org_admin") => "org_admin",
         Some(_) => return Err((400, "role must be member or org_admin".into())),
     };
     let mut body = json!({"email": email, "role": role});
     let mut rows = vec![row(email.clone(), "Not a member", if role == "org_admin" { "Invited as org admin" } else { "Invited as member" })];
-    let team_id = if let Some(named) = text(args, "team") {
+    let team_role_arg = optional_text(args, "team_role")?;
+    let team_id = if let Some(named) = optional_text(args, "team")? {
         let team_ref = team(cloud, org_id, named)?;
-        let team_role = match text(args, "team_role") {
+        if !owner_id(&team_ref.id) {
+            return Err((400, "That is not a team id.".into()));
+        }
+        if team_ref.directory_managed {
+            return Err((409, format!("{} is managed by your identity provider; manage its members there.", team_ref.display)));
+        }
+        let team_role = match team_role_arg {
             None | Some("member") => "member",
             Some("team_admin") => "team_admin",
             Some(_) => return Err((400, "team_role must be member or team_admin".into())),
@@ -756,7 +1100,7 @@ fn plan_member_invite(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: 
         body["team_role"] = json!(team_role);
         rows.push(row(format!("Team {}", team_ref.display), "", if team_role == "team_admin" { "Team admin" } else { "Member" }));
         Some(team_ref.id)
-    } else if text(args, "team_role").is_some() {
+    } else if team_role_arg.is_some() {
         return Err((400, "team_role needs team".into()));
     } else {
         None
@@ -777,13 +1121,16 @@ fn plan_budget_create(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: 
     strict(tool, args, &["target_kind", "target", "month_usd"])?;
     let kind = required(args, "target_kind")?;
     let usd = args.get("month_usd").and_then(Value::as_f64).ok_or((400, "month_usd is required: dollars a month".to_owned()))?;
-    if !(usd > 0.0 && usd <= MAX_BUDGET_USD) {
-        return Err((400, format!("month_usd must be more than 0 and at most {MAX_BUDGET_USD}")));
+    if !(MIN_BUDGET_USD..=MAX_BUDGET_USD).contains(&usd) {
+        return Err((400, format!("month_usd must be between {MIN_BUDGET_USD} and {MAX_BUDGET_USD}")));
     }
     let microusd = (usd * 1_000_000.0).round() as i64;
     let budgets = get(cloud, &format!("{base}/budgets"))?;
     let (target, label) = match kind {
         "org" => {
+            if optional_text(args, "target")?.is_some() {
+                return Err((400, "target is not used when target_kind is org".into()));
+            }
             if budgets["may_create"]["org"].as_bool() != Some(true) {
                 return Err((403, "Only org owners and admins can set an organization budget.".into()));
             }
@@ -846,7 +1193,13 @@ fn check_decision_defaults(seen: &Value) -> Result<&str, (u16, String)> {
             }
             Ok(kind)
         }
-        "cancel" | "budget_warning" => Ok(kind),
+        "cancel" => {
+            if !seen["seat"].is_object() || !seen["seat"]["ended_on"].is_null() {
+                return Err((409, "The seat for this decision has already ended.".into()));
+            }
+            Ok(kind)
+        }
+        "budget_warning" => Ok(kind),
         _ => Err((400, format!("Decision kind {kind:?} must be approved in the Bridge Cloud console."))),
     }
 }
@@ -858,7 +1211,7 @@ fn plan_decision_approve(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, arg
     if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || id.len() > 64 {
         return Err((400, "decision_id must be an id from the decisions tool".into()));
     }
-    let comment = match text(args, "comment") {
+    let comment = match optional_text(args, "comment")? {
         Some(value) if value.chars().count() > MAX_COMMENT => return Err((400, format!("comment is at most {MAX_COMMENT} characters"))),
         other => other,
     };
@@ -905,20 +1258,28 @@ fn plan_decision_approve(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, arg
 /// HTTP status and a body for the loopback route.
 pub fn propose(core: &Arc<BridgeCore>, caller: &Caller<'_>, tool: &str, args: &Value) -> (u16, Value) {
     let args = if args.is_null() { json!({}) } else { args.clone() };
+    let org_arg = match optional_text(&args, "org") {
+        Ok(value) => value,
+        Err((status, message)) => return (status, json!({"error": message})),
+    };
     let orgs = core.with_read(organizations);
-    let org = match pick_org(&orgs, text(&args, "org")) {
+    let org = match pick_org(&orgs, org_arg) {
         Ok(org) => org.clone(),
         Err(message) => return (400, json!({"error": message})),
     };
     if !core.with_read(|db| writes_for(db, &orgs, Some(&org.org_id))).contains(&tool) {
         return (403, json!({"error": format!("{tool} is for org owners and admins{}; this person cannot make that change in {}.", if TEAM_ADMIN_TOOLS.contains(&tool) { " and team admins" } else { "" }, org.name)}));
     }
+    if !session_open(core, caller.session_id) {
+        return (409, json!({"error": CHAT_ENDED}));
+    }
     let Some(org_id) = segment(&org.org_id).map(str::to_owned) else {
         return (400, json!({"error": "That is not an organization id."}));
     };
+    let scope = core.with_read(|db| scope_for(db, &org));
     let outcome = with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| {
         let person_id = cloud.person_id();
-        plan(cloud, &org_id, tool, &args).map(|planned| (person_id, planned))
+        plan(cloud, &org_id, &scope, tool, &args).map(|planned| (person_id, planned))
     });
     match outcome {
         Ok(Ok((person_id, planned))) => offer_plan(global_store(), &OfferMeta { caller, person_id: &person_id, org: &org, tool, now: Utc::now() }, planned),
@@ -1036,7 +1397,7 @@ pub fn definitions() -> Vec<Value> {
             json!({
                 "target_kind": {"type": "string", "enum": ["org", "team", "person"]},
                 "target": {"type": "string", "description": "A team id or name, or a person_id. Leave out for the organization."},
-                "month_usd": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_BUDGET_USD, "description": "Dollars a month."}
+                "month_usd": {"type": "number", "minimum": MIN_BUDGET_USD, "maximum": MAX_BUDGET_USD, "description": "Dollars a month."}
             }),
             &["target_kind", "month_usd"],
         ),

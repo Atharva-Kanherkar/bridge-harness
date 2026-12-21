@@ -36,6 +36,12 @@ export function OrgChangeCard({ approvalId, sessionId, readOnly = false }: {
   const [busyDecision, setBusyDecision] = useState<{ key: string; decision: "approve" | "deny" } | null>(null);
   const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(null);
   const decidingRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const change = loaded.key === requestKey ? loaded.change : null;
   const gone = loaded.key === requestKey ? loaded.gone : null;
@@ -67,17 +73,19 @@ export function OrgChangeCard({ approvalId, sessionId, readOnly = false }: {
     setErrorState(null);
     try {
       const next = await bridgeApi.decideOrgChange(approvalId, decision);
-      setLoaded({ key: requestKey, change: next, gone: null });
+      if (mountedRef.current) setLoaded({ key: requestKey, change: next, gone: null });
     } catch (cause) {
+      if (!mountedRef.current) return;
       setErrorState({ key: requestKey, message: friendlyError(cause, "Couldn't record that.") });
       bridgeApi.getOrgChange(approvalId)
         .then(fresh => {
+          if (!mountedRef.current) return;
           if (!sessionId || fresh.sessionId === sessionId) setLoaded({ key: requestKey, change: fresh, gone: null });
         })
         .catch(() => {});
     } finally {
       if (decidingRef.current === requestKey) decidingRef.current = null;
-      setBusyDecision(prev => (prev?.key === requestKey ? null : prev));
+      if (mountedRef.current) setBusyDecision(prev => (prev?.key === requestKey ? null : prev));
     }
   }, [approvalId, sessionId, requestKey]);
 
@@ -134,7 +142,7 @@ export function OrgChangeCard({ approvalId, sessionId, readOnly = false }: {
             {change.rows.map((row, index) => (
               <tr key={`${index}:${row.label}`} className="border-t border-border-card align-top">
                 <td className="break-words py-1 pr-2 text-muted-foreground">{row.label}</td>
-                <td className="break-words py-1 pr-2 text-foreground/70">{row.before || "None"}</td>
+                <td className="break-words py-1 pr-2 text-foreground/70">{row.before || "-"}</td>
                 <td className="break-words py-1 font-medium text-foreground">{row.after}</td>
               </tr>
             ))}
@@ -142,13 +150,15 @@ export function OrgChangeCard({ approvalId, sessionId, readOnly = false }: {
         </table>
         {!pending && (
           <p data-org-change-outcome className={cn("text-meta", change.status === "approved" ? "text-foreground/85" : "text-muted-foreground")}>
-            {change.error && (change.status === "failed" || change.status === "expired")
-              ? `${SETTLED[change.status]} ${change.error}`
-              : SETTLED[change.status] ?? change.status}
+            {change.status === "failed" && change.error
+              ? `${SETTLED.failed} ${change.error}`
+              : change.status === "expired" && change.error
+                ? change.error
+                : SETTLED[change.status] ?? change.status}
           </p>
         )}
         {error && <p role="alert" className="text-meta text-destructive">{error}</p>}
-        {pending && !readOnly && (
+        {pending && !readOnly && Boolean(sessionId) && (
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" loading={activeDecision === "deny"} disabled={busy} onClick={() => void decide("deny")}>
               <X size={13} aria-hidden="true" /> Decline
