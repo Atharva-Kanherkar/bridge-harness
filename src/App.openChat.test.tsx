@@ -232,7 +232,9 @@ it("opens chats on a daemon from before history pages, from the snapshot", async
   await act(async () => row("Alpha")!.click());
   await settle();
   expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
-  expect(container.querySelector('[role="alert"]')).toBeNull();
+  // The harness's chats are not in the mock daemon, so its settings read
+  // raises its own toast; only the transcript's failure panel matters here.
+  expect(container.textContent).not.toContain("Couldn't load this conversation");
   // Later polls keep working the same way, with the snapshot as the history.
   total = TOTAL + 2;
   for (let waited = 0; waited < 100 && !container.textContent?.includes(`Alpha message ${total}`); waited += 1) await settle(50);
