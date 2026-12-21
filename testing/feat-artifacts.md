@@ -2848,7 +2848,7 @@ Plan note: bridge://p/01a2991a-3631-7772-a5ce-0e2e90a652a7.
 - Outside-org pause: in the shared-page reader, a page with no org, or
   whose org is none of the reader's cloud owners, opens its HTML blocks
   paused until the reader clicks Run, remembered per content key. App
-  blocks already wait for the reader to approve a connection.
+  blocks pause the same way (see the review amendment).
   Blocks wait until the reader's owners are known.
 - Run clears the marker, remembers the okay, and starts the block. Show
   source shows the block's HTML as text.

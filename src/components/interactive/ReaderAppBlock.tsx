@@ -34,6 +34,9 @@ interface Props {
   block: PublishedAppBlock | undefined;
   consent: SharedConsent | null;
   theme: "light" | "dark";
+  /** From outside the reader's organization: its view runs before any
+   *  connection is approved, so it opens paused until the reader runs it (A15). */
+  outside?: boolean;
 }
 
 export function ReaderAppBlock({ block, ...rest }: Props) {
@@ -42,7 +45,7 @@ export function ReaderAppBlock({ block, ...rest }: Props) {
   return <ReaderApp key={block.blockContentHash} block={block} {...rest} />;
 }
 
-function ReaderApp({ artifactId, pageId, blockId, block, consent, theme }: Props & { block: PublishedAppBlock }) {
+function ReaderApp({ artifactId, pageId, blockId, block, consent, theme, outside }: Props & { block: PublishedAppBlock }) {
   const [state, setState] = useState<State>({ kind: "checking" });
   const [choice, setChoice] = useState(0);
   const [approving, setApproving] = useState(false);
@@ -115,6 +118,7 @@ function ReaderApp({ artifactId, pageId, blockId, block, consent, theme }: Props
       review={live.review}
       snapshotAt={snapshotAt}
       status={status}
+      outside={outside}
     />
   );
 }

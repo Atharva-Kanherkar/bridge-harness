@@ -474,7 +474,7 @@ function ReadingApp({ blockId, reading, blocks }: { blockId: string; reading: Ar
   const dark = useDarkTheme();
   if (blocks.outside === null) return <BlockWaiting />;
   return <div className="font-sans">
-    <ReaderAppBlock artifactId={reading.artifact.id} pageId={blocks.pageId} blockId={blockId} block={(reading.apps ?? []).find(app => app.blockId === blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} />
+    <ReaderAppBlock artifactId={reading.artifact.id} pageId={blocks.pageId} blockId={blockId} block={(reading.apps ?? []).find(app => app.blockId === blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} outside={blocks.outside === true} />
   </div>;
 }
 

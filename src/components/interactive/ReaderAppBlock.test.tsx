@@ -6,9 +6,11 @@ import type { PublishedAppBlock } from "../../protocol/generated/protocol";
 import type { AppHooks } from "./appHost";
 
 const frames: AppHooks[] = [];
+const outsides: (boolean | undefined)[] = [];
 vi.mock("./InteractiveBlock", () => ({
-  InteractiveBlock: ({ app }: { app: AppHooks }) => {
+  InteractiveBlock: ({ app, outside }: { app: AppHooks; outside?: boolean }) => {
     frames.push(app);
+    outsides.push(outside);
     return <div data-frame="" />;
   },
 }));
@@ -31,6 +33,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   frames.length = 0;
+  outsides.length = 0;
   for (const fn of Object.values(api)) fn.mockReset();
 });
 
@@ -57,9 +60,9 @@ function block(hash: string, kept = true): PublishedAppBlock {
   };
 }
 
-function render(app: PublishedAppBlock | undefined) {
+function render(app: PublishedAppBlock | undefined, outside?: boolean) {
   act(() => {
-    root.render(<ReaderAppBlock artifactId="art" pageId="page" blockId="board" block={app} consent={null} theme="dark" />);
+    root.render(<ReaderAppBlock artifactId="art" pageId="page" blockId="board" block={app} consent={null} theme="dark" outside={outside} />);
   });
 }
 
@@ -67,6 +70,16 @@ const flush = () => act(async () => { await new Promise(resolve => setTimeout(re
 const latestFrame = () => frames.at(-1)!;
 
 describe("someone else's app block in Bridge", () => {
+  it("hands its view the outside flag, so a page from outside the organization opens it paused (A15)", async () => {
+    api.getArtifactAppConnection.mockResolvedValue({ kind: "needsApproval", connections: [claude] });
+    render(block("h1"), true);
+    await flush();
+    expect(outsides.at(-1)).toBe(true);
+    render(block("h2"));
+    await flush();
+    expect(outsides.at(-1)).toBeUndefined();
+  });
+
   it("runs nothing live until the reader allows this exact block, showing the author's kept reads meanwhile", async () => {
     api.getArtifactAppConnection.mockResolvedValue({ kind: "needsApproval", connections: [claude] });
     api.approveArtifactAppConnection.mockResolvedValue({ openId: "open-1", connection: claude });
