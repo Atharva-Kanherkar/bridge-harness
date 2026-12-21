@@ -248,6 +248,7 @@ describe("console shell", () => {
       "Artifacts",
       "Policy",
       "Rules",
+      "Skills",
       "Audit log",
       "Settings",
     ]);

@@ -29,6 +29,7 @@ export const COLLECTIONS: { name: string; label: string }[] = [
   { name: "taste_rule", label: "Taste rules" },
   { name: "memory", label: "Memories about you" },
   { name: "workflow", label: "Workflows" },
+  { name: "skill", label: "Shared skills" },
 ];
 
 /** Who an artifact may be shared with, in the order they appear. */

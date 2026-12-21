@@ -92,6 +92,9 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "telemetry.erased": "Erased all agent data",
   "ingest_key.create": "Created an ingest key",
   "ingest_key.revoke": "Revoked an ingest key",
+  "skill.publish": "Published a shared skill",
+  "skill.update": "Changed a shared skill",
+  "skill.remove": "Removed a shared skill",
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_ACTION_LABELS);

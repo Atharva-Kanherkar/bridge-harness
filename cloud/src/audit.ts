@@ -103,6 +103,9 @@ export const AUDIT_ACTIONS = [
   "telemetry.erased",
   "ingest_key.create",
   "ingest_key.revoke",
+  "skill.publish",
+  "skill.update",
+  "skill.remove",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

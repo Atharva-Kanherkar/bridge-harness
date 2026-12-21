@@ -30,6 +30,8 @@ export const LIMITS = {
    */
   maxPullBytes: 4 * 1024 * 1024,
   maxPayloadBytes: 64 * 1024,
+  /** A shared skill: its files travel in one record (`skills.ts`). */
+  maxSkillPayloadBytes: 512 * 1024,
   /** 100 changes of 64 KB each, plus their envelopes. */
   maxBodyBytes: 8 * 1024 * 1024,
   /** Longest string accepted in a field before it is a shape error. */
@@ -292,8 +294,26 @@ export function parsePushInput(body: unknown): PushInput {
   return { device_id: deviceId, changes };
 }
 
+/**
+ * Collections only their own routes write and the generic sync never moves:
+ * `skill` goes through `/v1/owners/:id/skills` (`skills.ts`), which checks
+ * its files, its author and its size, and a pull leaves it out.
+ */
+export const SKILL_COLLECTION = "skill";
+export const RESERVED_COLLECTIONS: readonly string[] = [SKILL_COLLECTION];
+
+export function isReservedCollection(collection: string): boolean {
+  return RESERVED_COLLECTIONS.includes(collection);
+}
+
+/** The largest payload a record of `collection` may carry. */
+export function maxPayloadBytesFor(collection: string): number {
+  return collection === SKILL_COLLECTION ? LIMITS.maxSkillPayloadBytes : LIMITS.maxPayloadBytes;
+}
+
 export type Refusal =
   | "invalid_collection"
+  | "reserved_collection"
   | "invalid_id"
   | "invalid_scope_key"
   | "invalid_schema_version"
@@ -302,6 +322,8 @@ export type Refusal =
   | "payload_too_large"
   | "locked"
   | "workflow_grants_not_shared"
+  | "duplicate"
+  | "limit_reached"
   | PolicyRefusal;
 
 /** Whether `collection` and `id` name a record the store could hold. */
@@ -333,7 +355,7 @@ export function refusalFor(change: Change): Refusal | null {
   if (!Number.isSafeInteger(change.base_rev) || change.base_rev < 0) return "invalid_base_rev";
   if (!change.deleted) {
     if (change.payload === null || change.payload === undefined) return "payload_required";
-    if (payloadBytes(change.payload) > LIMITS.maxPayloadBytes) return "payload_too_large";
+    if (payloadBytes(change.payload) > maxPayloadBytesFor(change.collection)) return "payload_too_large";
   }
   return null;
 }

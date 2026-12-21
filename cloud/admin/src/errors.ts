@@ -22,6 +22,7 @@ const MESSAGES: Record<string, string> = {
   policy_changed: "The policy changed while saving. Reload and try again.",
   lock_org_only: "Only the organization's own rules can be locked.",
   record_not_found: "That rule is no longer there. Reload to see the current rules.",
+  skill_not_found: "That skill is no longer there. Someone may have removed it already.",
   workos_unavailable: "Sign-in settings are not available for this organization yet.",
   workos_error: "WorkOS did not answer. Try again in a minute.",
   bad_request: "Bridge Cloud could not accept that. Check what you entered and try again.",

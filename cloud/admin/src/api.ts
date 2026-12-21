@@ -715,6 +715,23 @@ export interface Team {
   created_at: string;
 }
 
+/** A shared skill as a team's or organization's list shows it: never its files. */
+export interface SharedSkill {
+  id: string;
+  owner_id: string;
+  name: string;
+  slug: string;
+  description: string;
+  harnesses: string[];
+  author_person_id: string;
+  author_name: string | null;
+  version: number;
+  rev: number;
+  updated_at: string;
+  file_count: number;
+  bytes: number;
+}
+
 export interface TeamMembership {
   owner_id: string;
   name: string;
@@ -1755,6 +1772,15 @@ export class Api {
       if (!page.has_more || page.next_after <= after) return out;
       after = page.next_after;
     }
+  }
+
+  /** The shared skills on a team or the organization, newest first. */
+  async skills(ownerId: string): Promise<SharedSkill[]> {
+    return (await this.request<{ skills: SharedSkill[] }>("GET", `/v1/owners/${enc(ownerId)}/skills`)).skills;
+  }
+
+  async removeSkill(ownerId: string, skillId: string): Promise<void> {
+    await this.request("DELETE", `/v1/owners/${enc(ownerId)}/skills/${enc(skillId)}`);
   }
 
   async setLocked(ownerId: string, collection: string, recordId: string, locked: boolean): Promise<CloudRecord> {

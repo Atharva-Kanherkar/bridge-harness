@@ -15,6 +15,7 @@ import { PeopleScreen } from "./screens/PeopleScreen";
 import { PeopleUsageScreen } from "./screens/PeopleUsageScreen";
 import { PolicyScreen } from "./screens/PolicyScreen";
 import { RulesScreen } from "./screens/RulesScreen";
+import { SkillsScreen } from "./screens/SkillsScreen";
 import { IngestKeysScreen } from "./screens/IngestKeysScreen";
 import { SeatsScreen } from "./screens/SeatsScreen";
 import { SessionsScreen } from "./screens/SessionsScreen";
@@ -67,7 +68,8 @@ export interface ScreenProps {
  * decide, members propose. Outcomes (#1441) is for those who run the telemetry,
  * like Repositories.
  * Artifacts (#1467) lists the organization's shared pages and their reports,
- * for org owners and admins.
+ * for org owners and admins. Skills (#1483) lists what members shared, for
+ * admins to remove.
  */
 export const SCREENS = [
   { slug: "overview", label: "Overview", Screen: OverviewScreen, admin: false },
@@ -89,6 +91,7 @@ export const SCREENS = [
   { slug: "artifacts", label: "Artifacts", Screen: ArtifactsScreen, admin: true },
   { slug: "policy", label: "Policy", Screen: PolicyScreen, admin: true },
   { slug: "rules", label: "Rules", Screen: RulesScreen, admin: true },
+  { slug: "skills", label: "Skills", Screen: SkillsScreen, admin: true },
   { slug: "audit", label: "Audit log", Screen: AuditScreen, admin: true },
   { slug: "settings", label: "Settings", Screen: SettingsScreen, admin: true },
 ] as const;

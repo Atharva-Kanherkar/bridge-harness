@@ -121,6 +121,18 @@ async function seed(fake, persist) {
       },
     ],
   });
+  // Shared skills (#1483): Cy shares one with Store 12, Dee and Ada with the organization.
+  const skill = (name, slug, description, files) => ({ name, slug, description, harnesses: ['claude', 'codex'], files });
+  await apiCall('POST', `/v1/owners/${store.id}/skills`, who.cy, skill('Shelf audit', 'shelf-audit', 'Check a store shelf photo against the planogram.', [
+    { path: 'SKILL.md', text: '---\nname: shelf-audit\n---\nCompare the photo with the planogram.' },
+  ]));
+  await apiCall('POST', `/v1/owners/${orgOwner}/skills`, who.dee, skill('Release notes', 'release-notes', 'Write release notes from merged pull requests.', [
+    { path: 'SKILL.md', text: '---\nname: release-notes\n---\nRead the merged PRs, then write short notes.' },
+    { path: 'scripts/collect.sh', text: '#!/bin/sh\ngh pr list --state merged\n' },
+  ]));
+  await apiCall('POST', `/v1/owners/${orgOwner}/skills`, who.ada, skill('Incident review', 'incident-review', 'Draft a blameless incident review from a timeline.', [
+    { path: 'SKILL.md', text: '---\nname: incident-review\n---\nStart from the timeline.' },
+  ]));
   return { orgId, orgOwner, ada: who.ada, teams: { region: region.id, store: store.id, marketing: marketing.id } };
 }
 
@@ -378,6 +390,7 @@ const SCREENS = [
   ['sign-in', 'Sign-in and directory'],
   ['policy', 'Policy'],
   ['rules', 'Rules'],
+  ['skills', 'Skills'],
   ['audit', 'Audit log'],
   ['settings', 'Settings'],
 ];
@@ -663,6 +676,49 @@ async function main() {
         check(shown.length > 0 && JSON.stringify(ids) === JSON.stringify(shown), `${format} export holds exactly the rows the screen shows (${ids.length} rows)`);
       }
       await context.close();
+    }
+
+    // Shared skills (#1483): Ada sees what members shared on the organization and its teams, and
+    // removes one only after confirming; the audit log names it.
+    {
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      for (const scheme of ['light', 'dark']) {
+        const { context, page } = await open(scheme);
+        await signIn(page, 'Ada');
+        await visit(page, 'skills', 'Skills');
+        const rows = await page.getByRole('list', { name: 'Skills' }).locator('li').allTextContents();
+        if (scheme === 'light') {
+          check(rows.length === 3, `Skills lists the organization's and Store 12's skills (${rows.length})`);
+          check(rows.some((row) => row.includes('Shelf audit') && row.includes('Store 12') && row.includes('Cy Young')), 'a team skill names its team and author');
+          check(rows.some((row) => row.includes('Release notes') && row.includes('2 files')), 'a skill shows its file count');
+        }
+        await axe(page, `Skills (${scheme})`);
+        await csp(page, `Skills (${scheme})`);
+        await shot(page, `skills-${scheme}.png`);
+        // Light removes Incident review; dark opens the dialog on another and cancels.
+        await page.getByRole('button', { name: `Remove skill ${scheme === 'light' ? 'Incident review' : 'Release notes'}` }).click();
+        await page.getByRole('dialog').waitFor();
+        await page.waitForTimeout(300);
+        await axe(page, `remove skill dialog (${scheme})`);
+        await shot(page, `skills-remove-${scheme}.png`, false);
+        if (scheme === 'light') {
+          const removed = page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/skills/'));
+          await page.getByRole('dialog').getByRole('button', { name: 'Remove skill' }).click();
+          check((await removed).status() === 200, 'removing a skill answered 200');
+          await page.getByRole('dialog').waitFor({ state: 'detached' });
+          const left = await page.getByRole('list', { name: 'Skills' }).locator('li').allTextContents();
+          check(left.length === 2 && !left.some((row) => row.includes('Incident review')), 'the removed skill leaves the list');
+          await visit(page, 'audit', 'Audit log');
+          check((await page.locator('main').textContent()).includes('Removed a shared skill'), 'the audit log names the removal');
+        } else {
+          await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+        }
+        await context.close();
+      }
     }
 
     // The org owner in dark: every screen once more.
