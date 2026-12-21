@@ -385,13 +385,18 @@ export async function updateSkillHandler(ctx: Context): Promise<Response> {
   const input = parseSkillInput(await readJson(ctx.request), true);
   if (input.slug !== current.payload.slug) throw new HttpError(400, "slug_immutable", "A skill keeps its slug.");
   const { base_rev: baseRev, ...fields } = input;
+  // The version comes from the skill read here, so the write must land on
+  // that same rev: a base_rev that skips ahead of it would repeat a version.
+  if (baseRev !== current.rev) {
+    throw new HttpError(409, "stale", `The skill changed since you read it; it is at rev ${current.rev}.`);
+  }
   const payload: SkillPayload = {
     ...fields,
     author_person_id: current.payload.author_person_id,
     version: current.payload.version + 1,
   };
   checkSize(payload);
-  const applied = await write(ctx, access, id, payload, baseRev ?? 0, "skill.update", auditDetail(id, payload));
+  const applied = await write(ctx, access, id, payload, current.rev, "skill.update", auditDetail(id, payload));
   const author = (await names(ctx.env.DB, [payload.author_person_id])).get(payload.author_person_id) ?? null;
   return json(200, { skill: metaOf(access.owner.id, id, payload, applied.rev, iso(ctx.now), author) });
 }

@@ -168,6 +168,25 @@ describe("who may do what with a shared skill", () => {
     expect((await list(tess, org.teamA)).body.skills).toEqual([]);
   });
 
+  it("gives every applied update its own version when updates race", async () => {
+    const { org, tess } = await world();
+    const made = (await publish(tess, org.teamA, skill())).body.skill;
+    let applied = 0;
+    for (let round = 1; round <= 12; round += 1) {
+      // One update on the rev every caller saw, one guessing the rev after it.
+      const answers = await Promise.all([
+        update(tess, org.teamA, made.id, { ...skill({ name: `a${round}` }), base_rev: applied + 1 }),
+        update(tess, org.teamA, made.id, { ...skill({ name: `b${round}` }), base_rev: applied + 2 }),
+      ]);
+      for (const answer of answers) {
+        expect([200, 409], JSON.stringify(answer.body)).toContain(answer.status);
+        if (answer.status === 200) applied += 1;
+      }
+      const now = await read(tess, org.teamA, made.id);
+      expect([now.body.skill.version, now.body.skill.rev]).toEqual([applied + 1, applied + 1]);
+    }
+  });
+
   it("refuses a stale update and a slug change, and frees a slug when its skill is removed", async () => {
     const { org, tess } = await world();
     const made = (await publish(tess, org.teamA, skill())).body.skill;
