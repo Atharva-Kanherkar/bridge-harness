@@ -140,7 +140,7 @@ struct MenuSettings: Decodable {
     var showOverviewSummary: Bool? = nil
     var separateProviderIcons: Bool? = nil
     var refreshSeconds: UInt64
-    static let initial = MenuSettings(schemaVersion: 1, enabled: true, codexEnabled: true, claudeEnabled: false, cursorEnabled: false, opencodeEnabled: false, selectedProvider: "codex", opencodeWorkspace: nil,
+    static let initial = MenuSettings(schemaVersion: 1, enabled: true, codexEnabled: true, claudeEnabled: true, cursorEnabled: false, opencodeEnabled: false, selectedProvider: "codex", opencodeWorkspace: nil,
         displayMode: "used", quotaWindow: "auto", showAccount: true,
         showTokens: true, showCost: true, refreshSeconds: 300)
 }

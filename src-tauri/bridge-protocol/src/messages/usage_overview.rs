@@ -317,7 +317,10 @@ impl Default for MenuBarSettings {
             schema_version: 1,
             enabled: true,
             codex_enabled: true,
-            claude_enabled: false,
+            // Claude's limits come through Claude Code itself, which owns its
+            // sign-in, so reading them prompts nothing. Off left every Claude
+            // user with an empty usage card until they found the toggle.
+            claude_enabled: true,
             cursor_enabled: false,
             opencode_enabled: false,
             antigravity_enabled: false,
@@ -394,6 +397,16 @@ mod tests {
         assert!(settings.show_overview_summary);
         assert!(!settings.separate_provider_icons);
         assert!(settings.status_layout.is_empty());
+    }
+
+    #[test]
+    fn a_fresh_install_reads_codex_and_claude_limits_only() {
+        let settings = MenuBarSettings::default();
+        assert!(settings.provider_enabled(MenuBarProvider::Codex));
+        assert!(settings.provider_enabled(MenuBarProvider::Claude));
+        for provider in [MenuBarProvider::Cursor, MenuBarProvider::OpenCode, MenuBarProvider::Antigravity] {
+            assert!(!settings.provider_enabled(provider));
+        }
     }
 
     #[test]

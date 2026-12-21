@@ -94,7 +94,10 @@ mod tests {
         let db = crate::store::open(&temp.path().join("favorites.db")).unwrap();
         let mut settings = load(&db).unwrap();
         assert_eq!(settings.pinned_providers, vec![Codex, Claude]);
-        assert!(!settings.cursor_enabled && !settings.claude_enabled);
+        // A fresh install reads Codex and Claude, the agents that read their
+        // own sign-in; the rest wait for the person to turn them on.
+        assert!(settings.codex_enabled && settings.claude_enabled);
+        assert!(!settings.cursor_enabled && !settings.opencode_enabled && !settings.antigravity_enabled);
         settings.pinned_providers = vec![Cursor, OpenCode, Claude];
         let saved = save(&db, &settings).unwrap();
         assert_eq!(saved.pinned_providers, vec![Cursor, OpenCode, Claude]);
