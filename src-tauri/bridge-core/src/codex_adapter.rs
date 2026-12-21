@@ -16,7 +16,7 @@ use std::{
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         Arc, Mutex, MutexGuard, OnceLock,
     },
 };
@@ -97,6 +97,8 @@ struct Opened {
     response: Value,
     startup_messages: Vec<Value>,
     skills_dropped: bool,
+    /// The process runs with Bridge's commit hook.
+    hooked: bool,
 }
 
 struct SpawnedChildGuard {
@@ -404,9 +406,12 @@ fn launch(
         .then(|| crate::taste::commit_hook::CodexHook::for_chat(bridge_session_id))
         .flatten();
     let hook_overrides = commit_hook.as_ref().map(|(hook, _)| hook.overrides()).unwrap_or_default();
-    let spawn = |tools: Option<&ToolLaunch>| -> Result<Spawned, BridgeError> {
-        let mut command = app_server_command(&binary, cwd, outer_sandbox, bridge_server.as_ref(), tools, &hook_overrides)?;
-        if let Some((hook, file)) = &commit_hook {
+    // `hooked` false is a process with no part of the hook: no overrides, no
+    // rules file, as if the chat had no team rules.
+    let spawn = |tools: Option<&ToolLaunch>, hooked: bool| -> Result<Spawned, BridgeError> {
+        let overrides: &[String] = if hooked { &hook_overrides } else { &[] };
+        let mut command = app_server_command(&binary, cwd, outer_sandbox, bridge_server.as_ref(), tools, overrides)?;
+        if let Some((hook, file)) = commit_hook.as_ref().filter(|_| hooked) {
             command
                 .env(crate::taste::commit_hook::RULES_ENV, file.path())
                 .env(crate::taste::commit_hook::NODE_ENV, &hook.node);
@@ -476,8 +481,27 @@ fn launch(
     apply_thread_service_tier(&mut params, speed);
     keep_no_rollout(&mut params, crate::incognito::launch_is_incognito(bridge_session_id));
     let thread_request = json!({"method":method,"id":2,"params":params});
-    let Opened { spawned, response, startup_messages, skills_dropped } =
-        open_thread(spawn, tools, cwd, &thread_request, on_progress, CONFIG_READ_WAIT, commit_hook.as_ref().map(|(hook, _)| hook))?;
+    let opened = open_thread(
+        spawn,
+        tools,
+        cwd,
+        &thread_request,
+        on_progress,
+        CONFIG_READ_WAIT,
+        commit_hook.as_ref().map(|(hook, _)| hook),
+        &HOOKS_UNSUPPORTED,
+    );
+    let hooked = opened.as_ref().is_ok_and(|opened| opened.hooked);
+    // A chat that ended up without the hook keeps no rules file.
+    let commit_rules = match commit_hook {
+        Some((_, file)) if hooked => Some(file),
+        Some((_, file)) => {
+            file.remove();
+            None
+        }
+        None => None,
+    };
+    let Opened { spawned, response, startup_messages, skills_dropped, .. } = opened?;
     let Spawned { child, writer, reader, stderr_tail, .. } = spawned;
     let thread_id = response
         .pointer("/result/thread/id")
@@ -506,7 +530,7 @@ fn launch(
             service_tier: speed.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned),
             stopped: false,
             stderr_tail,
-            commit_rules: commit_hook.map(|(_, file)| file),
+            commit_rules,
         },
         reader,
         startup_messages,
@@ -541,33 +565,57 @@ const CONFIG_READ_ID: i64 = 4;
 /// own process. When the reply does not show that no such key exists, the
 /// process stops before a thread starts, and one more process starts with no
 /// skills part. The result reports the drop.
+///
+/// `spawn` takes whether the process gets Bridge's commit hook. Any trouble
+/// with the hook leaves the chat on a fresh process without any of it, never
+/// without a chat; a Codex that cannot take it at all sets `unsupported`, so
+/// later launches start without it at once.
+#[allow(clippy::too_many_arguments)]
 fn open_thread(
-    mut spawn: impl FnMut(Option<&ToolLaunch>) -> Result<Spawned, BridgeError>,
+    mut spawn: impl FnMut(Option<&ToolLaunch>, bool) -> Result<Spawned, BridgeError>,
     tools: Option<&ToolLaunch>,
     cwd: &str,
     thread_request: &Value,
     on_progress: Option<crate::adapters::StartupProgress<'_>>,
     wait: std::time::Duration,
     commit_hook: Option<&crate::taste::commit_hook::CodexHook>,
+    unsupported: &AtomicBool,
 ) -> Result<Opened, BridgeError> {
     if tools.is_some_and(|tools| tools.connectors_off) {
-        return open_connectors_off(spawn, cwd, thread_request, on_progress, wait);
+        return open_connectors_off(|tools| spawn(tools, false), cwd, thread_request, on_progress, wait);
     }
-    let mut spawned = spawn(tools)?;
-    let mut startup_messages = handshake(&mut spawned, on_progress)?;
+    let commit_hook = commit_hook.filter(|_| !unsupported.load(Ordering::Relaxed));
+    let mut hooked = commit_hook.is_some();
+    let started = spawn(tools, hooked).and_then(|mut spawned| Ok((handshake(&mut spawned, on_progress)?, spawned)));
+    let (mut startup_messages, mut spawned) = match started {
+        Ok(started) => started,
+        // A Codex that refuses the hook's `-c` values fails here. Only a
+        // launch that then works without them says so for the next ones.
+        Err(error) if hooked => {
+            eprintln!("[bridge] Codex did not start with the commit hook for team rules, starting it without: {error}");
+            hooked = false;
+            let mut spawned = spawn(tools, false)?;
+            let messages = handshake(&mut spawned, on_progress)?;
+            unsupported.store(true, Ordering::Relaxed);
+            (messages, spawned)
+        }
+        Err(error) => return Err(error),
+    };
     // Before the thread: Codex reads hook trust when a thread starts, so trust
-    // written later waits for the next launch. Any failure leaves the chat
-    // without the hook, on a fresh process, never without a chat.
-    if let Some(hook) = commit_hook.filter(|_| !HOOKS_UNSUPPORTED.load(Ordering::Relaxed)) {
+    // written later waits for the next launch.
+    if let Some(hook) = commit_hook.filter(|_| hooked) {
         match trust_commit_hook(spawned, hook, cwd, wait) {
             Ok((trusted, mut frames)) => {
                 spawned = trusted;
                 startup_messages.append(&mut frames);
             }
-            Err(reason) => {
-                eprintln!("[bridge] Codex commit hook for team rules is off for this chat: {reason}");
-                HOOKS_UNSUPPORTED.store(true, Ordering::Relaxed);
-                spawned = spawn(tools)?;
+            Err(failure) => {
+                eprintln!("[bridge] Codex commit hook for team rules is off for this chat: {}", failure.reason);
+                if failure.unsupported {
+                    unsupported.store(true, Ordering::Relaxed);
+                }
+                hooked = false;
+                spawned = spawn(tools, false)?;
                 startup_messages = handshake(&mut spawned, on_progress)?;
             }
         }
@@ -581,7 +629,7 @@ fn open_thread(
             }
             None => {
                 let without = tools.map(ToolLaunch::without_codex_skills);
-                spawned = spawn(without.as_ref())?;
+                spawned = spawn(without.as_ref(), hooked)?;
                 startup_messages = handshake(&mut spawned, on_progress)?;
                 skills_dropped = true;
             }
@@ -590,7 +638,7 @@ fn open_thread(
     write_value(&spawned.writer, thread_request)?;
     let (response, mut later_messages) = wait_for_response(&mut spawned.reader, 2)?;
     startup_messages.append(&mut later_messages);
-    Ok(Opened { spawned, response, startup_messages, skills_dropped })
+    Ok(Opened { spawned, response, startup_messages, skills_dropped, hooked })
 }
 
 /// The id of the `mcpServerStatus/list` request of a connectors-off launch.
@@ -603,9 +651,17 @@ const STATUS_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const HOOKS_LIST_ID: i64 = 7;
 const TRUST_WRITE_ID: i64 = 8;
 
-/// Set once a launch could not list or trust the hook (an older Codex), so
-/// later launches skip the step instead of starting Codex twice each time.
-static HOOKS_UNSUPPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set once a Codex could not take the hook or answer for it (an older
+/// Codex), so later launches start without it instead of starting Codex
+/// twice each time.
+static HOOKS_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+
+/// Why the hook is off for one launch.
+struct TrustFailure {
+    reason: String,
+    /// This Codex cannot list or trust hooks at all, not only this time.
+    unsupported: bool,
+}
 
 /// Make Codex trust Bridge's commit hook: `hooks/list`, and when the hook is
 /// not trusted yet, one `config/value/write` of its hash into the person's
@@ -616,14 +672,19 @@ fn trust_commit_hook(
     hook: &crate::taste::commit_hook::CodexHook,
     cwd: &str,
     wait: std::time::Duration,
-) -> Result<(Spawned, Vec<Value>), String> {
+) -> Result<(Spawned, Vec<Value>), TrustFailure> {
+    let unsupported = |reason: String| TrustFailure { reason, unsupported: true };
     let list = json!({"method": "hooks/list", "id": HOOKS_LIST_ID, "params": {"cwds": [cwd]}});
-    let (spawned, listed, mut frames) = request_within(spawned, &list, HOOKS_LIST_ID, wait)?;
-    let Some(params) = hook.trust_params(listed.get("result").unwrap_or(&Value::Null))? else {
+    let (spawned, listed, mut frames) = request_within(spawned, &list, HOOKS_LIST_ID, wait).map_err(unsupported)?;
+    // A list without one clear entry of Bridge's is about this launch only.
+    let Some(params) = hook
+        .trust_params(listed.get("result").unwrap_or(&Value::Null))
+        .map_err(|reason| TrustFailure { reason, unsupported: false })?
+    else {
         return Ok((spawned, frames));
     };
     let write = json!({"method": "config/value/write", "id": TRUST_WRITE_ID, "params": params});
-    let (spawned, _, mut more) = request_within(spawned, &write, TRUST_WRITE_ID, wait)?;
+    let (spawned, _, mut more) = request_within(spawned, &write, TRUST_WRITE_ID, wait).map_err(unsupported)?;
     frames.append(&mut more);
     Ok((spawned, frames))
 }
@@ -680,7 +741,7 @@ fn open_connectors_off(
     if !reachable.is_empty() {
         return Err(refuse(format!("{} still offer tools", reachable.join(", "))));
     }
-    Ok(Opened { spawned, response, startup_messages, skills_dropped: false })
+    Ok(Opened { spawned, response, startup_messages, skills_dropped: false, hooked: false })
 }
 
 /// Everywhere's Codex lookup, which the person allowed at their own risk (see
@@ -2722,7 +2783,7 @@ done"#;
         let folder = tempfile::tempdir().unwrap();
         let log = folder.path().join("requests.log");
         let spawned = Mutex::new(Vec::new());
-        let spawn = |tools: Option<&ToolLaunch>| -> Result<Spawned, BridgeError> {
+        let spawn = |tools: Option<&ToolLaunch>, _hooked: bool| -> Result<Spawned, BridgeError> {
             let mut command = Command::new("sh");
             command.args(["-c", GATE_SCRIPT]).env("LOG", &log).env("CONFIG_REPLY", config_reply);
             command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -2732,7 +2793,7 @@ done"#;
             Spawned::new(child, std::time::Instant::now())
         };
         let thread_request = json!({"method": "thread/start", "id": 2, "params": {"cwd": GATE_CWD}});
-        let opened = open_thread(spawn, tools, GATE_CWD, &thread_request, None, wait, None);
+        let opened = open_thread(spawn, tools, GATE_CWD, &thread_request, None, wait, None, &AtomicBool::new(false));
         let log = std::fs::read_to_string(&log).unwrap_or_default();
         let processes = spawned
             .into_inner()
@@ -2931,6 +2992,106 @@ done"#;
         assert_eq!(next(), json!({"id": "bridge-app:config:c1", "method": "config/read", "params": {"cwd": "/work/repo", "includeLayers": true}}));
     }
 
+    /// A stand-in app-server for launches with the commit hook. A process
+    /// started with the hook (`$HOOKED` 1) exits at `initialize` when
+    /// `$REFUSE` is `start`, and answers `hooks/list` with an error when it
+    /// is `list`; otherwise `hooks/list` shows the hook, trusted.
+    #[cfg(unix)]
+    const HOOK_SCRIPT: &str = r#"while IFS= read -r line; do
+  printf '%s %s\n' "$$" "$line" >> "$LOG"
+  case "$line" in
+    *'"method":"initialize"'*) if [ "$HOOKED" = 1 ] && [ "$REFUSE" = start ]; then exit 1; fi; printf '%s\n' '{"id":1,"result":{}}' ;;
+    *'"method":"hooks/list"'*) if [ "$REFUSE" = list ]; then printf '%s\n' '{"id":7,"error":{"code":-32601,"message":"unknown method"}}'; else printf '%s\n' "$LISTED"; fi ;;
+    *'"method":"thread/'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"thread-1"}}}' ;;
+  esac
+done"#;
+
+    /// One launch with the commit hook on [`HOOK_SCRIPT`]: whether it opened
+    /// with the hook, and for each process whether it got the hook and the
+    /// methods it read.
+    #[cfg(unix)]
+    fn hook_launch(refuse: &str, unsupported: &AtomicBool) -> (bool, Vec<(bool, Vec<String>)>) {
+        let hook = crate::taste::commit_hook::CodexHook { command: "/bin/sh '/b/commit-check.sh'".into(), node: "/usr/bin/node".into() };
+        let listed = json!({"id": 7, "result": {"data": [{"hooks": [{"key": "/<session-flags>/config.toml:pre_tool_use:0:0", "eventName": "preToolUse", "source": "sessionFlags", "command": hook.command, "trustStatus": "trusted", "currentHash": "sha256:b"}]}]}});
+        let folder = tempfile::tempdir().unwrap();
+        let log = folder.path().join("requests.log");
+        let spawned = Mutex::new(Vec::new());
+        let spawn = |_tools: Option<&ToolLaunch>, hooked: bool| -> Result<Spawned, BridgeError> {
+            let mut command = Command::new("sh");
+            command
+                .args(["-c", HOOK_SCRIPT])
+                .env("LOG", &log)
+                .env("HOOKED", if hooked { "1" } else { "0" })
+                .env("REFUSE", refuse)
+                .env("LISTED", listed.to_string());
+            command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            crate::adapters::configure_process_group(&mut command);
+            let child = command.spawn()?;
+            spawned.lock().unwrap().push((child.id(), hooked));
+            Spawned::new(child, std::time::Instant::now())
+        };
+        let thread_request = json!({"method": "thread/start", "id": 2, "params": {"cwd": GATE_CWD}});
+        let opened = open_thread(spawn, None, GATE_CWD, &thread_request, None, GATE_WAIT, Some(&hook), unsupported).unwrap();
+        assert_eq!(opened.response["result"]["thread"]["id"], "thread-1", "a chat either way");
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        let processes = spawned
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .map(|(pid, hooked)| {
+                let methods = log
+                    .lines()
+                    .filter_map(|line| line.split_once(' '))
+                    .filter(|(id, _)| id.parse() == Ok(pid))
+                    .filter_map(|(_, request)| serde_json::from_str::<Value>(request).ok()?["method"].as_str().map(str::to_owned))
+                    .collect();
+                (hooked, methods)
+            })
+            .collect();
+        (opened.hooked, processes)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_that_takes_the_hook_starts_once_with_it() {
+        let unsupported = AtomicBool::new(false);
+        let (hooked, processes) = hook_launch("none", &unsupported);
+        assert!(hooked);
+        assert_eq!(processes, [(true, vec!["initialize".into(), "initialized".into(), "hooks/list".into(), "thread/start".into()])]);
+        assert!(!unsupported.load(Ordering::Relaxed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_that_refuses_the_hook_at_start_gets_a_chat_without_any_of_it() {
+        let unsupported = AtomicBool::new(false);
+        let (hooked, processes) = hook_launch("start", &unsupported);
+        assert!(!hooked, "the chat runs without the hook");
+        assert_eq!(processes.len(), 2, "{processes:?}");
+        assert!(processes[0].0 && !processes[1].0, "the retry is started without the hook: {processes:?}");
+        assert_eq!(processes[1].1, ["initialize", "initialized", "thread/start"]);
+        assert!(unsupported.load(Ordering::Relaxed), "the retry worked, so this Codex cannot take it");
+
+        let (hooked, processes) = hook_launch("start", &unsupported);
+        assert!(!hooked);
+        assert_eq!(processes, [(false, vec!["initialize".into(), "initialized".into(), "thread/start".into()])], "the next launch starts once, without it");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_that_cannot_list_hooks_gets_a_chat_without_any_of_it() {
+        let unsupported = AtomicBool::new(false);
+        let (hooked, processes) = hook_launch("list", &unsupported);
+        assert!(!hooked);
+        assert_eq!(processes.len(), 2, "{processes:?}");
+        assert_eq!(processes[0], (true, vec!["initialize".into(), "initialized".into(), "hooks/list".into()]), "no thread on the hooked process");
+        assert_eq!(processes[1], (false, vec!["initialize".into(), "initialized".into(), "thread/start".into()]), "a fresh process without the hook");
+        assert!(unsupported.load(Ordering::Relaxed));
+
+        let (_, processes) = hook_launch("list", &unsupported);
+        assert_eq!(processes, [(false, vec!["initialize".into(), "initialized".into(), "thread/start".into()])], "the next launch starts once, without it");
+    }
+
     /// A stand-in app-server for a connectors-off launch: like [`GATE_SCRIPT`],
     /// and it answers `mcpServerStatus/list` with `$STATUS_REPLY`.
     #[cfg(unix)]
@@ -2952,7 +3113,7 @@ done"#;
         let log = folder.path().join("requests.log");
         let spawned = Mutex::new(Vec::new());
         let reply = |result: &Value| if result.is_null() { String::new() } else { json!({"id": 4, "result": result}).to_string() };
-        let spawn = |tools: Option<&ToolLaunch>| -> Result<Spawned, BridgeError> {
+        let spawn = |tools: Option<&ToolLaunch>, _hooked: bool| -> Result<Spawned, BridgeError> {
             let mut command = Command::new("sh");
             command
                 .args(["-c", OFF_SCRIPT])
@@ -2967,7 +3128,7 @@ done"#;
         };
         let thread_request = json!({"method": "thread/start", "id": 2, "params": {"cwd": GATE_CWD}});
         let off = ToolLaunch::connectors_off("codex");
-        let opened = open_thread(spawn, Some(&off), GATE_CWD, &thread_request, None, wait, None);
+        let opened = open_thread(spawn, Some(&off), GATE_CWD, &thread_request, None, wait, None, &AtomicBool::new(false));
         let log = std::fs::read_to_string(&log).unwrap_or_default();
         let processes = spawned
             .into_inner()
