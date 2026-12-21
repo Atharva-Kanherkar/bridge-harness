@@ -392,7 +392,7 @@ pub fn plain_title(title: &str) -> String {
 }
 
 #[expect(clippy::expect_used, reason = "every pattern is a literal in this file, and a bad one fails its tests")]
-fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+pub(super) fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("publish patterns compile"))
 }
 
@@ -445,7 +445,10 @@ fn unescape(text: &str) -> String {
 
 /// The Markdown as published: page links resolved or made plain text, chat
 /// embeds reduced to their text, database blocks renamed to their bundle
-/// block, and any other `bridge://p/` address dropped.
+/// block, and any other `bridge://p/` address dropped. Code (fences, indented
+/// blocks, inline spans, and so HTML blocks) keeps every byte except bare
+/// `bridge://p/` addresses: `new Map([["a", 1]])` or `[[ -f x ]]` is code, not
+/// a page link.
 pub fn scrub(markdown: &str, published_link: &dyn Fn(&str) -> Option<String>) -> (String, Vec<Embed>) {
     static DATABASE: OnceLock<Regex> = OnceLock::new();
     static PAGE: OnceLock<Regex> = OnceLock::new();
@@ -455,20 +458,42 @@ pub fn scrub(markdown: &str, published_link: &dyn Fn(&str) -> Option<String>) ->
     static MD_LINK: OnceLock<Regex> = OnceLock::new();
     static BARE: OnceLock<Regex> = OnceLock::new();
     let mut embeds = Vec::new();
-    let text = regex(&DATABASE, r#"(?m)^( {0,3})<database url="bridge://p/([^"\s]+)"(?: view="([^"\s]+)")?>([^<\n]*)</database>"#).replace_all(markdown, |captures: &regex::Captures<'_>| {
+    let text = outside_code(markdown, regex(&DATABASE, r#"(?m)^( {0,3})<database url="bridge://p/([^"\s]+)"(?: view="([^"\s]+)")?>([^<\n]*)</database>"#), |captures| {
         embeds.push(Embed { database_id: captures[2].to_owned(), view_id: captures.get(3).map(|view| view.as_str().to_owned()), title: unescape(&captures[4]) });
         format!("{}<database block=\"db-{}\">{}</database>", &captures[1], embeds.len(), &captures[4])
     });
-    let text = regex(&PAGE, r#"<page\s+url="bridge://p/([^"<>\s]+)"\s*>([^\r\n]*?)</page>"#).replace_all(&text, |captures: &regex::Captures<'_>| match published_link(&captures[1]) {
+    let text = outside_code(&text, regex(&PAGE, r#"<page\s+url="bridge://p/([^"<>\s]+)"\s*>([^\r\n]*?)</page>"#), |captures| match published_link(&captures[1]) {
         Some(artifact) => format!("<page url=\"bridge://a/{artifact}\">{}</page>", &captures[2]),
         None => captures[2].to_owned(),
     });
-    let text = regex(&WIKI, r"\[\[([^\]\r\n|]+)(?:\|([^\]\r\n]+))?\]\]").replace_all(&text, |captures: &regex::Captures<'_>| captures.get(2).or_else(|| captures.get(1)).map_or("", |found| found.as_str().trim()).to_owned());
-    let text = regex(&CHAT, r"(?s)<chat\b[^>]*>(.*?)</chat>").replace_all(&text, "$1");
-    let text = regex(&CHAT_EMPTY, r"<chat\b[^>]*/>").replace_all(&text, "");
-    let text = regex(&MD_LINK, r"\[([^\]]*)\]\(bridge://p/[^)\s]*\)").replace_all(&text, "$1");
+    let text = outside_code(&text, regex(&WIKI, r"\[\[([^\]\r\n|]+)(?:\|([^\]\r\n]+))?\]\]"), |captures| {
+        captures.get(2).or_else(|| captures.get(1)).map_or("", |found| found.as_str().trim()).to_owned()
+    });
+    let text = outside_code(&text, regex(&CHAT, r"(?s)<chat\b[^>]*>(.*?)</chat>"), |captures| captures[1].to_owned());
+    let text = outside_code(&text, regex(&CHAT_EMPTY, r"<chat\b[^>]*/>"), |_| String::new());
+    let text = outside_code(&text, regex(&MD_LINK, r"\[([^\]]*)\]\(bridge://p/[^)\s]*\)"), |captures| captures[1].to_owned());
     let text = regex(&BARE, r"bridge://p/[A-Za-z0-9_-]+").replace_all(&text, "");
     (text.into_owned(), embeds)
+}
+
+/// `pattern` replaced by `with` wherever a match starts outside code; one
+/// that starts in code keeps its bytes. Only the start counts, so a chat
+/// embed whose text holds a code block is still reduced to that text.
+fn outside_code(text: &str, pattern: &Regex, mut with: impl FnMut(&regex::Captures<'_>) -> String) -> String {
+    let masked = super::links::outside_code(text);
+    let (plain, masked) = (text.as_bytes(), masked.as_bytes());
+    pattern
+        .replace_all(text, |captures: &regex::Captures<'_>| {
+            let Some(found) = captures.get(0) else { return String::new() };
+            // The first byte that is not indentation: masking leaves spaces as they are.
+            let start = (found.start()..found.end()).find(|&at| plain[at] != b' ').unwrap_or(found.start());
+            if plain[start] == masked[start] {
+                with(captures)
+            } else {
+                found.as_str().to_owned()
+            }
+        })
+        .into_owned()
 }
 
 /// Text outside the page body (a title, a table cell) with every page link

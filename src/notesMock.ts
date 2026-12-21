@@ -242,7 +242,15 @@ export function mockExportPage(id: string): NotePageExport {
   const markdown = page.history[page.history.length - 1] ?? "";
   return {
     title: page.note.title?.trim() || "Untitled",
-    markdown: markdown.replace(/<page url="bridge:\/\/p\/[^"]*">([^<]*)<\/page>/g, "$1").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target: string, alias?: string) => alias ?? target),
+    // Code (fences and inline spans) keeps its bytes, as `notes/publish.rs` `scrub` does.
+    markdown: markdown
+      .split(/(^```[^\n]*\n[\s\S]*?^```[ \t]*$|`[^`\n]*`)/m)
+      .map((part, index) =>
+        index % 2 === 1
+          ? part
+          : part.replace(/<page url="bridge:\/\/p\/[^"]*">([^<]*)<\/page>/g, "$1").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target: string, alias?: string) => alias ?? target),
+      )
+      .join(""),
     images: [],
   };
 }

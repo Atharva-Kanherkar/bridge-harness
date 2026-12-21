@@ -183,6 +183,75 @@ pub fn render(front: &Frontmatter, body: &str) -> String {
     out
 }
 
+/// The page as a reader sees it: every `html` fence replaced by the text its
+/// block shows, so a page that opens with an HTML block previews, indexes
+/// and reads to a model as its words, never its stylesheet or script. Other
+/// fences, and pages without an HTML block, come back unchanged.
+pub fn visible_text(body: &str) -> std::borrow::Cow<'_, str> {
+    if !body.contains("html") {
+        return std::borrow::Cow::Borrowed(body);
+    }
+    let mut out = String::with_capacity(body.len());
+    let mut html: Option<(u8, usize, String)> = None;
+    // Any other fence: what it holds is code, even an `html` fence inside it.
+    let mut other: Option<(u8, usize)> = None;
+    let mut changed = false;
+    for line in body.split_inclusive('\n') {
+        let trimmed = line.trim_start_matches(' ');
+        let indent = line.len() - trimmed.len();
+        let marker = trimmed.as_bytes().first().copied().unwrap_or(0);
+        let count = trimmed.bytes().take_while(|&b| b == marker).count();
+        let fence = indent <= 3 && matches!(marker, b'`' | b'~') && count >= 3;
+        if let Some((ch, n, source)) = &mut html {
+            if fence && marker == *ch && count >= *n && trimmed[count..].trim().is_empty() {
+                out.push_str(&shown_text(source));
+                out.push('\n');
+                html = None;
+            } else {
+                source.push_str(line);
+            }
+            continue;
+        }
+        if let Some((ch, n)) = other {
+            if fence && marker == ch && count >= n && trimmed[count..].trim().is_empty() {
+                other = None;
+            }
+        } else if fence && trimmed[count..].trim().eq_ignore_ascii_case("html") {
+            html = Some((marker, count, String::new()));
+            changed = true;
+            continue;
+        } else if fence && (marker == b'~' || !trimmed[count..].contains('`')) {
+            other = Some((marker, count));
+        }
+        out.push_str(line);
+    }
+    if let Some((_, _, source)) = html {
+        out.push_str(&shown_text(&source));
+    }
+    if changed {
+        std::borrow::Cow::Owned(out)
+    } else {
+        std::borrow::Cow::Borrowed(body)
+    }
+}
+
+/// The words an HTML document shows: no head, style, script, template or
+/// comment, tags as spaces, the common entities decoded, whitespace folded.
+fn shown_text(html: &str) -> String {
+    use std::sync::OnceLock;
+    static HIDDEN: OnceLock<regex::Regex> = OnceLock::new();
+    static TAG: OnceLock<regex::Regex> = OnceLock::new();
+    let hidden = super::publish::regex(
+        &HIDDEN,
+        r"(?is)<!--.*?(?:-->|$)|<(style|script|head|template|svg|noscript)\b[^>]*>.*?(?:</(?:style|script|head|template|svg|noscript)\s*>|$)",
+    );
+    let tag = super::publish::regex(&TAG, r"(?s)<[^>]*>?");
+    let text = hidden.replace_all(html, " ");
+    let text = tag.replace_all(&text, " ");
+    let text = text.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +349,18 @@ mod tests {
         assert!(round.contains("database: {\"scope\":\"space\""), "{round}");
         assert!(round.contains("kind: \"database\"\n"), "{round}");
         assert_eq!(parse(&round).0.database.as_deref(), Some("{\"scope\":\"space\",\"schema\":{},\"views\":{}}"));
+    }
+
+    #[test]
+    fn visible_text_shows_an_html_block_as_its_words() {
+        let body = "```html\n<!doctype html><html><head><title>T</title><style>body { color: red }</style></head>\n<body><h1>Revenue &amp; costs</h1>\n<script>const rows = [[1, 2]];</script><p>Up 4%</p></body></html>\n```\n\nAfter it.\n\n```js\nconst css = \"<style>\";\n```\n";
+        assert_eq!(visible_text(body), "Revenue & costs Up 4%\n\nAfter it.\n\n```js\nconst css = \"<style>\";\n```\n");
+    }
+
+    #[test]
+    fn visible_text_leaves_a_page_without_html_blocks_alone() {
+        let body = "Write <b>html</b> here.\n\n````md\n```html\n<p>shown as code</p>\n```\n````\n";
+        assert!(matches!(visible_text(body), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(visible_text("~~~~html\n<p>a</p>\n```\n<p>b</p>\n~~~~\n"), "a ``` b\n");
     }
 }
