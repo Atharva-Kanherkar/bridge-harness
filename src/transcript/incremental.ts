@@ -73,7 +73,21 @@ function order(events: readonly AgentEvent[]): Placed[] {
   return placed.sort((left, right) => left.event.envelope.sequence - right.event.envelope.sequence);
 }
 
-/** What a grown delta adds, as an event the fold can apply on its own; undefined when it did not just grow. */
+/**
+ * What a grown delta adds, as an event the fold can apply on its own; undefined
+ * when it did not just grow, or when folding only the added text would leave a
+ * row different from folding the grown event whole.
+ *
+ * The grown event is the earlier one with more text, but its other fields are
+ * the newest frame's. A full fold reads them from it; folding on top kept the
+ * earlier frame's. So:
+ * - `createdAt` is read only when the event opens its row: the caller moves it
+ *   onto a row the earlier event opened (see `creations`).
+ * - A progress frame's title replaces the row's only when it is not blank, and
+ *   its status only when it is set. When the newest frame's would not replace
+ *   the earlier frame's, the row would keep a value a full fold never wrote,
+ *   so that change folds in full.
+ */
 function growth(before: Placed, after: Placed): TranscriptEvent | undefined {
   const kind = readWireKind(after.raw.kind);
   if (!GROWING.has(kind) || readWireKind(before.raw.kind) !== kind) return undefined;
@@ -85,7 +99,12 @@ function growth(before: Placed, after: Placed): TranscriptEvent | undefined {
   const added = now.slice(was.length);
   const event = after.event;
   if (event.type === "message.delta" || event.type === "thinking.delta") return { ...event, text: added };
-  if (event.type === "tool.progress") return { ...event, outputDelta: added };
+  if (event.type === "tool.progress" && before.event.type === "tool.progress") {
+    const earlier = before.event;
+    if (!event.title?.trim() && event.title !== earlier.title) return undefined;
+    if (event.status == null && earlier.status != null) return undefined;
+    return { ...event, outputDelta: added };
+  }
   return undefined;
 }
 
@@ -110,6 +129,7 @@ export function createLiveReducer(): LiveReducer {
 
   const full = (placed: Placed[]) => {
     fold = createFold();
+    fold.creations = new Map();
     for (const item of placed) applyEvent(fold, item.event);
     last = "full";
   };
@@ -121,7 +141,7 @@ export function createLiveReducer(): LiveReducer {
       const placed = order(events);
       // What changed against the fold: deltas that grew where they sit, then
       // events after the last one folded. Anything else, and the fold starts over.
-      let extend: TranscriptEvent[] | null = fold && placed.length >= folded.length ? [] : null;
+      let extend: { before: TranscriptEvent; after: TranscriptEvent; added: TranscriptEvent }[] | null = fold && placed.length >= folded.length ? [] : null;
       // Where the last order-sensitive event and each item's last event sit,
       // read once: a grown delta folds on top only from after both.
       let sensitive = -1;
@@ -138,10 +158,22 @@ export function createLiveReducer(): LiveReducer {
         const added = growth(before, after);
         const itemId = before.event.envelope.itemId;
         if (!added || sensitive > index || (itemId !== undefined && (lastFor.get(itemId) ?? -1) > index)) extend = null;
-        else extend.push(added);
+        else extend.push({ before: before.event, after: after.event, added });
       }
       if (extend && fold) {
-        for (const event of extend) applyEvent(fold, event);
+        const creations = fold.creations!;
+        for (const { before, after, added } of extend) {
+          applyEvent(fold, added);
+          // A row the earlier event opened is the row the grown event opens
+          // in a full fold, which stamps it with the grown event's time (rows
+          // that carry one: a thought does not).
+          const opened = creations.get(before);
+          if (opened && "createdAt" in opened) opened.createdAt = after.envelope.createdAt;
+          const row = opened ?? creations.get(added);
+          creations.delete(before);
+          creations.delete(added);
+          if (row) creations.set(after, row);
+        }
         for (let index = folded.length; index < placed.length; index += 1) applyEvent(fold, placed[index].event);
         last = "incremental";
       } else full(placed);

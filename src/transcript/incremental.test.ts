@@ -132,6 +132,47 @@ describe("the live reducer folds a batch at a time", () => {
     events = appendAgentEventBatch(events, [event({ kind: asWireKind("reasoning.delta"), itemId: "r", status: "streaming", text: "ing" })]);
     expect(reducer.reduce(events)).toEqual(reduceConversation(events));
   });
+
+  it("stamps a streamed row with the newest frame's time, as a full fold does", () => {
+    const at = (second: number) => `2026-12-22T10:00:${String(second).padStart(2, "0")}Z`;
+    const stream: AgentEvent[] = [event({ id: 1, sequence: 1, kind: asWireKind("message.completed"), itemId: "u", role: "user", status: "completed", text: "go", createdAt: at(0) })];
+    for (let i = 0; i < 12; i += 1) {
+      stream.push(event({ itemId: "a", role: "assistant", status: "streaming", text: `word${i} `, createdAt: at(i + 1) }));
+      stream.push(event({ kind: asWireKind("reasoning.delta"), itemId: "r", status: "streaming", text: `thought${i} `, createdAt: at(i + 1) }));
+    }
+    for (const size of [1, 2, 5]) {
+      const kinds = replay(stream, size);
+      expect(kinds.incremental).toBeGreaterThan(0);
+    }
+  });
+
+  it("keeps a command's title and status only where a full fold would", () => {
+    const at = (second: number) => `2026-12-22T10:00:${String(second).padStart(2, "0")}Z`;
+    const output = (i: number, over: Partial<AgentEvent>) => event({
+      kind: asWireKind("command.output_delta"), itemId: "cmd", text: `line ${i}\n`, createdAt: at(i), data: { type: "commandExecution" }, ...over,
+    });
+    const shapes: Partial<AgentEvent>[][] = [
+      // Titled, then a frame with no title: a full fold drops the title.
+      [{ title: "bun test" }, { title: null }, { title: null }],
+      // A blank title, then a real one, then blank again.
+      [{ title: "  " }, { title: "cargo test" }, { title: "" }],
+      // A status, then frames without one.
+      [{ status: "inProgress" }, { status: null }, { status: "completed" }, { status: null }],
+      // Unchanged metadata, which keeps the fold.
+      [{ title: "ls", status: "inProgress" }, { title: "ls", status: "inProgress" }, { title: "ls", status: "inProgress" }],
+    ];
+    for (const shape of shapes) {
+      for (const opened of [false, true]) {
+        const stream: AgentEvent[] = opened
+          ? [event({ id: 1, sequence: 1, kind: asWireKind("tool.started"), itemId: "cmd", status: "inProgress", title: "started", data: { type: "commandExecution", command: "bun test" }, createdAt: at(0) })]
+          : [];
+        shape.forEach((over, i) => stream.push(output(i + 1, over)));
+        for (const size of [1, 2]) replay(stream, size);
+      }
+    }
+    const steady = shapes[3].map((over, i) => output(i + 1, over));
+    expect(replay(steady, 1).incremental).toBeGreaterThan(0);
+  });
 });
 
 function readKind(event: AgentEvent): string {

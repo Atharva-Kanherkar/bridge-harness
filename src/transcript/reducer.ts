@@ -147,6 +147,13 @@ export interface Fold {
   userOpenedTurn: boolean;
   /** Whether any row has been created since the current turn opened. */
   turnHasContent: boolean;
+  /**
+   * The row each event created, when the caller asks for it (`incremental.ts`
+   * does, to tell a row a grown delta opened from one it only extended).
+   */
+  creations?: Map<TranscriptEvent, ConversationItem>;
+  /** The event being applied, for `creations`. */
+  applying?: TranscriptEvent;
 }
 
 /**
@@ -218,6 +225,7 @@ export function finishFold(fold: Fold): ConversationItem[] {
 
 export function applyEvent(fold: Fold, event: TranscriptEvent): void {
   const envelope = event.envelope;
+  fold.applying = event;
 
   // Ahead of everything else, including this event's own key: the user's
   // message belongs to the turn it opens, not to the one it ended.
@@ -837,6 +845,7 @@ function questionCalls(fold: Fold): Set<ConversationItem> {
 function place(fold: Fold, seed: Omit<ConversationItem, "turn">): ConversationItem {
   const item: ConversationItem = { ...seed, turn: fold.turn };
   fold.items.set(item.key, item);
+  if (fold.creations && fold.applying) fold.creations.set(fold.applying, item);
   if (item.type === "reasoning") {
     fold.thinkingCandidates.register(item);
     fold.thinkingCandidates.update(item);
