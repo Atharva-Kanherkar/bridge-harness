@@ -83,14 +83,19 @@ jobs:
         run: |
           # background: six other chats stream while the long chat is open.
           # open: the long chat streams too, as when a follow-up is typed during its reply.
+          # heavy: 2,000 rows of history, the open chat and twelve others streaming.
           port=9400
           for round in 1 2 3; do
-            for scenario in background open; do
-              live=0; [[ $scenario == open ]] && live=1
+            for scenario in background open heavy; do
+              case $scenario in
+                background) load=chats:40,running:6,turns:300,live:0 ;;
+                open) load=chats:40,running:6,turns:300,live:1 ;;
+                heavy) load=chats:40,running:12,turns:1000,live:1 ;;
+              esac
               for side in base head; do
                 url=http://127.0.0.1:4173; [[ $side == base ]] && url=http://127.0.0.1:4174
                 port=$((port + 1))
-                line=$(node scripts/bench-composer-typing.mjs --url "$url" --load "chats:40,running:6,turns:300,live:$live" --chars 60 --gap 80 --port "$port")
+                line=$(node scripts/bench-composer-typing.mjs --url "$url" --load "$load" --chars 60 --gap 80 --port "$port")
                 printf '%s\n' "$line"
                 printf '{"side":"%s","scenario":"%s","round":%d,"result":%s}\n' "$side" "$scenario" "$round" "$line" >> "$REPORT_DIR/runs.jsonl"
               done
@@ -110,7 +115,7 @@ jobs:
           console.log("Median over rounds. Keystroke = key press to next paint (Event Timing; under 16 ms counts as 16). Sync = the input event's own work, React's render included.\n");
           console.log("| Scenario | Side | Keystroke p50 | Keystroke p95 | Keystroke max | Sync p50 | Sync p95 | Over 50 ms | Long-task ms |");
           console.log("|---|---|---|---|---|---|---|---|---|");
-          for (const scenario of ["background", "open"]) for (const side of ["base", "head"]) {
+          for (const scenario of ["background", "open", "heavy"]) for (const side of ["base", "head"]) {
             const mine = runs.filter(run => run.scenario === scenario && run.side === side).map(run => run.result);
             if (!mine.length) continue;
             const cell = pick => median(mine.map(pick));
