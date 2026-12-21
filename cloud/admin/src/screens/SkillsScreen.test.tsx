@@ -100,7 +100,7 @@ describe("skills", () => {
       .on("GET /v1/owners/own_gone/skills", refusal(404, "not_found"));
     const host = await screen(fake);
     expect(host.querySelector('[role="alert"]')).toBeNull();
-    expect([...host.querySelectorAll("li")].map((row) => row.querySelector("span")?.textContent).toSorted()).toEqual(["Skill s_a", "Skill s_org"]);
+    expect([...host.querySelectorAll("li")].map((row) => row.querySelector("span")?.textContent).sort()).toEqual(["Skill s_a", "Skill s_org"]);
   });
 
   it("starts from nothing on another organization: no error or list carries over", async () => {
