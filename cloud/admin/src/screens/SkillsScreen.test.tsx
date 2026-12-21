@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { act, useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SharedSkill, Team } from "../api";
 import { AUDIT_ACTION_LABELS } from "../audit";
-import { apiFor, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render } from "../test/harness";
+import { apiFor, byText, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, settle } from "../test/harness";
 import { COLLECTIONS } from "./PolicyScreen";
 import { SkillsScreen, sizeLabel } from "./SkillsScreen";
 
@@ -89,6 +90,64 @@ describe("skills", () => {
     await click(inDialog("Remove skill"));
     expect(document.body.querySelector('[data-slot="dialog-popup"] [role="alert"]')?.textContent).toBe("Your role in this organization does not allow that.");
     expect(host.querySelectorAll("li")).toHaveLength(1);
+  });
+
+  it("shows the other skills when a team was deleted after the list of teams was read", async () => {
+    const fake = new FakeCloud()
+      .on("GET /v1/organizations/org_1/teams", { teams: [team("own_team_a", "Platform"), team("own_gone", "Gone")] })
+      .on("GET /v1/owners/own_org1/skills", { skills: [skill("s_org", "own_org1")] })
+      .on("GET /v1/owners/own_team_a/skills", { skills: [skill("s_a", "own_team_a")] })
+      .on("GET /v1/owners/own_gone/skills", refusal(404, "not_found"));
+    const host = await screen(fake);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect([...host.querySelectorAll("li")].map((row) => row.querySelector("span")?.textContent).toSorted()).toEqual(["Skill s_a", "Skill s_org"]);
+  });
+
+  it("starts from nothing on another organization: no error or list carries over", async () => {
+    const other = { ...ORG, id: "org_2", ownerId: "own_org2", name: "Globex" };
+    const fake = new FakeCloud()
+      .on("GET /v1/organizations/org_1/teams", refusal(403, "role_required"))
+      .on("GET /v1/organizations/org_2/teams", { teams: [] })
+      .on("GET /v1/owners/own_org2/skills", { skills: [skill("s_two", "own_org2")] });
+    function Switcher() {
+      const [org, setOrg] = useState(ORG);
+      return (
+        <>
+          <button type="button" onClick={() => setOrg(other)}>
+            switch
+          </button>
+          <SkillsScreen api={apiFor(fake)} org={org} selfId="p_self" reload={noReload} />
+        </>
+      );
+    }
+    const host = await render(<Switcher />);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Your role in this organization does not allow that.");
+    await click(byText("switch"));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect([...host.querySelectorAll("li")].map((row) => row.querySelector("span")?.textContent)).toEqual(["Skill s_two"]);
+  });
+
+  it("keeps a remove's failure in its own dialog, and names a skill someone already removed", async () => {
+    let answer: (value: Response) => void = () => {};
+    const fake = new FakeCloud()
+      .on("GET /v1/organizations/org_1/teams", { teams: [] })
+      .on("GET /v1/owners/own_org1/skills", { skills: [skill("s_one", "own_org1"), skill("s_two", "own_org1")] })
+      .on("DELETE /v1/owners/own_org1/skills/s_one", () => new Promise<Response>((resolve) => (answer = resolve)));
+    const host = await screen(fake);
+    await click(host.querySelector<HTMLButtonElement>('button[aria-label="Remove skill Skill s_one"]')!);
+    await click(inDialog("Remove skill"));
+    // Closing while the remove is in flight does nothing; its answer lands in this dialog.
+    await click(inDialog("Cancel"));
+    expect(document.body.textContent).toContain("Remove Skill s_one?");
+    await act(async () => answer(refusal(404, "skill_not_found")));
+    await settle();
+    expect(document.body.querySelector('[data-slot="dialog-popup"] [role="alert"]')?.textContent).toBe(
+      "That skill is no longer there. Someone may have removed it already.",
+    );
+    await click(inDialog("Cancel"));
+    await click(host.querySelector<HTMLButtonElement>('button[aria-label="Remove skill Skill s_two"]')!);
+    expect(document.body.textContent).toContain("Remove Skill s_two?");
+    expect(document.body.querySelector('[data-slot="dialog-popup"] [role="alert"]')).toBeNull();
   });
 
   it("names shared skills in the policy collections and the audit log", () => {

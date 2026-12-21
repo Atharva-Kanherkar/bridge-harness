@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
-import type { SharedSkill } from "../api";
+import { ApiError, type SharedSkill } from "../api";
 import type { ScreenProps } from "../Console";
 import { ConfirmDialog, Heading, Notice } from "../ui";
 
@@ -21,8 +21,24 @@ export function sizeLabel(bytes: number): string {
 /**
  * The organization's shared skills, on its own page and every team's, for an
  * admin to see and remove. Members publish them from Bridge's Skills page.
+ * Keyed by organization, so switching organizations starts from nothing: no
+ * list, error or open dialog carries over from the last one.
  */
-export function SkillsScreen({ api, org }: ScreenProps) {
+export function SkillsScreen(props: ScreenProps) {
+  return <OrgSkills key={props.org.id} {...props} />;
+}
+
+/** One team or organization's skills; a team deleted since the list of teams was read has none. */
+async function skillsOf(api: ScreenProps["api"], owner: { id: string; name: string }): Promise<Row[]> {
+  try {
+    return (await api.skills(owner.id)).map((skill) => ({ ...skill, ownerName: owner.name }));
+  } catch (failure) {
+    if (failure instanceof ApiError && failure.status === 404) return [];
+    throw failure;
+  }
+}
+
+function OrgSkills({ api, org }: ScreenProps) {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [removing, setRemoving] = useState<Row | null>(null);
@@ -32,14 +48,18 @@ export function SkillsScreen({ api, org }: ScreenProps) {
   const load = useCallback(async () => {
     const teams = await api.teams(org.id);
     const owners = [{ id: org.ownerId, name: org.name }, ...teams.map((team) => ({ id: team.id, name: team.name }))];
-    const lists = await Promise.all(owners.map(async (owner) => (await api.skills(owner.id)).map((skill) => ({ ...skill, ownerName: owner.name }))));
+    const lists = await Promise.all(owners.map((owner) => skillsOf(api, owner)));
     return lists.flat().sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   }, [api, org.id, org.ownerId, org.name]);
 
   useEffect(() => {
     let live = true;
     load().then(
-      (next) => live && setRows(next),
+      (next) => {
+        if (!live) return;
+        setRows(next);
+        setError(null);
+      },
       (failure: unknown) => live && setError(failure),
     );
     return () => {
@@ -101,7 +121,14 @@ export function SkillsScreen({ api, org }: ScreenProps) {
                   ].join(" · ")}
                 </p>
               </div>
-              <Button variant="outline" aria-label={`Remove skill ${row.name}`} onClick={() => setRemoving(row)}>
+              <Button
+                variant="outline"
+                aria-label={`Remove skill ${row.name}`}
+                onClick={() => {
+                  setRemoveError(null);
+                  setRemoving(row);
+                }}
+              >
                 Remove
               </Button>
             </li>
@@ -118,6 +145,8 @@ export function SkillsScreen({ api, org }: ScreenProps) {
         error={removeError}
         onConfirm={() => void remove()}
         onClose={() => {
+          // A remove in flight finishes in the dialog that started it.
+          if (busy) return;
           setRemoving(null);
           setRemoveError(null);
         }}
