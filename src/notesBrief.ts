@@ -50,6 +50,17 @@ export function actorLabel(actor: string, chatTitle: (sessionId: string) => stri
   return `Written by ${harnessLabel(harness)} in ${chatTitle(sessionId) ?? "a chat"}`;
 }
 
+/** The page with each HTML block's source replaced by a marker: one block
+ *  can be hundreds of kilobytes, and notes_read hands out its source on request. */
+export function markHtmlBlocks(markdown: string): string {
+  let index = 0;
+  return markdown.replace(/^( {0,3})(`{3,}|~{3,})[ \t]*html[ \t]*\n([\s\S]*?)(?:^ {0,3}\2[`~]*[ \t]*$|(?![\s\S]))/gim, (whole, indent: string, fence: string) => {
+    const number = ++index;
+    const closed = /\n {0,3}[`~]{3,}[ \t]*$/.test(whole);
+    return `${indent}${fence}html\n[html block ${number}: call notes_read on this page to see it summarized, and with block: ${number} for its source; change it with notes_html, never notes_edit]\n${closed ? `${indent}${fence}` : ""}`;
+  });
+}
+
 /** The open page as the Notes chat reads it. */
 export function notesContext({ note, markdown, projectName }: { note: Note; markdown: string; projectName?: string | null }): string {
   const lines = [
@@ -57,7 +68,8 @@ export function notesContext({ note, markdown, projectName }: { note: Note; mark
     `Kind: ${note.kind} · State: ${note.state} · Project: ${projectName ?? "none"}${note.tags.length ? ` · Tags: ${note.tags.join(", ")}` : ""}`,
     "---",
     // A drawing's JSON would fill the budget; notes_read describes it instead.
-    clip(markDrawings(markdown), CONTEXT_BODY_CHARS),
+    // An HTML block's source too: notes_read summarizes it.
+    clip(markHtmlBlocks(markDrawings(markdown)), CONTEXT_BODY_CHARS),
   ];
   return lines.join("\n");
 }

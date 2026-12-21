@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actorLabel, notesContext, splitNotesContext, taskBrief, withNotesContext } from "./notesBrief";
+import { actorLabel, markHtmlBlocks, notesContext, splitNotesContext, taskBrief, withNotesContext } from "./notesBrief";
 import { parseAgentMention } from "./agentMention";
 import { parseFindCommand } from "./chatSearch";
 import { parseHarnessShortcut } from "./harnessShortcut";
@@ -70,6 +70,17 @@ describe("notes context", () => {
     expect(splitNotesContext(message)).toEqual({ text: "what is left?", context });
     expect(splitNotesContext("no fence here")).toEqual({ text: "no fence here", context: null });
     expect(withNotesContext("just this", "")).toBe("just this");
+  });
+  it("shows an HTML block as a marker, not its source", () => {
+    const page = "Intro\n\n````html\n<style>.a{}</style>\n```\nnot a fence\n```\n````\n\nAfter\n\n```html\n<p>two</p>\n```\n";
+    const marked = markHtmlBlocks(page);
+    expect(marked).not.toContain("<style>");
+    expect(marked).not.toContain("<p>two</p>");
+    expect(marked).toContain("````html\n[html block 1:");
+    expect(marked).toContain("```html\n[html block 2:");
+    expect(marked).toContain("After");
+    expect(notesContext({ note: note(), markdown: page })).toContain("[html block 2:");
+    expect(markHtmlBlocks("```sh\nls\n```\n")).toBe("```sh\nls\n```\n");
   });
   it("clips a long page", () => {
     expect(notesContext({ note: note(), markdown: "y".repeat(5000) })).toContain("[clipped: 1000 more characters]");
