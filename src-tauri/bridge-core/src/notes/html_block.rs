@@ -8,7 +8,7 @@
 //! policy. A block that never settles in the preview would freeze Bridge when
 //! the page opens, so it is refused.
 
-use bridge_protocol::messages::{NoteAppend, NoteTextEdit};
+use bridge_protocol::messages::{NoteAppend, NoteEditResult, NoteTextEdit};
 use serde_json::{json, Value};
 
 use super::drawing::{find_fences, Fence};
@@ -220,21 +220,7 @@ pub fn run(notes: &NotesService, actor: &str, args: &Value, capture: Capture<'_>
     };
     let source = match (html, edits, &old) {
         (Some(html), _, _) => html,
-        (None, Some(edits), Some(fence)) => {
-            let mut source = markdown[fence.body_start..fence.body_end].to_owned();
-            for (index, edit) in edits.iter().enumerate() {
-                let which = index + 1;
-                if edit.old_str.is_empty() {
-                    return Err(bad(format!("edit {which}: oldStr is empty")));
-                }
-                match source.matches(edit.old_str.as_str()).count() {
-                    1 => source = source.replacen(edit.old_str.as_str(), &edit.new_str, 1),
-                    0 => return Err(bad(format!("edit {which}: oldStr is not in block {number}. Read its source with notes_read and block: {number}, and copy oldStr exactly. Nothing was saved."))),
-                    count => return Err(bad(format!("edit {which}: oldStr is in block {number} {count} times; include more of the text around it so it matches once. Nothing was saved."))),
-                }
-            }
-            source
-        }
+        (None, Some(edits), Some(fence)) => edited(&markdown[fence.body_start..fence.body_end], &edits, number)?,
         _ => unreachable!("edits without a block were refused above"),
     };
     let block = fence(&source);
@@ -269,26 +255,65 @@ pub fn run(notes: &NotesService, actor: &str, args: &Value, capture: Capture<'_>
         }
         Err(reason) => Err(reason),
     };
-    let result = match &old {
+    let result = write(notes, actor, &id, &markdown, page.note.seq, old.as_ref(), &block, next, if_rev)?;
+    answer(notes, &id, number, &source, &result, shot)
+}
+
+/// Block `number`'s source with `edits` applied, each matching once.
+fn edited(source: &str, edits: &[NoteTextEdit], number: usize) -> Result<String, ToolError> {
+    let mut source = source.to_owned();
+    for (index, edit) in edits.iter().enumerate() {
+        let which = index + 1;
+        if edit.old_str.is_empty() {
+            return Err(bad(format!("edit {which}: oldStr is empty")));
+        }
+        match source.matches(edit.old_str.as_str()).count() {
+            1 => source = source.replacen(edit.old_str.as_str(), &edit.new_str, 1),
+            0 => return Err(bad(format!("edit {which}: oldStr is not in block {number}. Read its source with notes_read and block: {number}, and copy oldStr exactly. Nothing was saved."))),
+            count => return Err(bad(format!("edit {which}: oldStr is in block {number} {count} times; include more of the text around it so it matches once. Nothing was saved."))),
+        }
+    }
+    Ok(source)
+}
+
+/// Write the block: `old` is the fence it replaces, `None` to append it.
+#[allow(clippy::too_many_arguments)]
+fn write(
+    notes: &NotesService,
+    actor: &str,
+    id: &str,
+    markdown: &str,
+    seq: i64,
+    old: Option<&Fence>,
+    block: &str,
+    next: String,
+    if_rev: Option<String>,
+) -> Result<NoteEditResult, ToolError> {
+    let id = id.to_owned();
+    match old {
         Some(fence) => {
             let whole = &markdown[fence.start..fence.end];
             let edit = if markdown.matches(whole).count() == 1 {
                 // An exact replacement of the fence: on a shared page, a
                 // change since `ifRev` to this block comes back as stale.
-                EditPage { id: id.clone(), edits: vec![NoteTextEdit { old_str: whole.to_owned(), new_str: block.clone() }], if_rev, ..Default::default() }
+                EditPage { id, edits: vec![NoteTextEdit { old_str: whole.to_owned(), new_str: block.to_owned() }], if_rev, ..Default::default() }
             } else {
                 // Another block has the same text: save the page whole,
                 // merged against what was read.
-                EditPage { id: id.clone(), base_seq: Some(page.note.seq), text: Some(next), if_rev, ..Default::default() }
+                EditPage { id, base_seq: Some(seq), text: Some(next), if_rev, ..Default::default() }
             };
             notes.edit(edit, actor)
         }
         None => {
-            let content = if markdown.is_empty() || markdown.ends_with("\n\n") { block.clone() } else { format!("\n{block}") };
-            notes.edit(EditPage { id: id.clone(), append: Some(NoteAppend { content, position: "end".into() }), ..Default::default() }, actor)
+            let content = if markdown.is_empty() || markdown.ends_with("\n\n") { block.to_owned() } else { format!("\n{block}") };
+            notes.edit(EditPage { id, append: Some(NoteAppend { content, position: "end".into() }), ..Default::default() }, actor)
         }
     }
-    .map_err(service_error)?;
+    .map_err(service_error)
+}
+
+/// What `notes_html` answers after a write.
+fn answer(notes: &NotesService, id: &str, number: usize, source: &str, result: &NoteEditResult, shot: Result<preview::Capture, String>) -> Result<Value, ToolError> {
     let mut answer = json!({
         "page": summary(&result.note),
         "block": number,
@@ -312,7 +337,7 @@ pub fn run(notes: &NotesService, actor: &str, args: &Value, capture: Capture<'_>
             ));
         }
     }
-    with_rev(notes, &id, answer)
+    with_rev(notes, id, answer)
 }
 
 #[cfg(test)]
