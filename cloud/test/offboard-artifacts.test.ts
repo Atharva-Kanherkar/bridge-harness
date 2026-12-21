@@ -269,6 +269,26 @@ describe("anyone who leaves", () => {
     expect(await audits(team.id, "artifact.invite_revoke")).toHaveLength(1);
   });
 
+  it("revokes an open invite waiting for their verified email, and leaves expired invites and deleted pages alone", async () => {
+    const org = await fixture.organization();
+    const ben = await guest(org);
+    const email = `${ben.sub}@example.test`;
+    await env.DB.prepare("UPDATE persons SET verified_email = ?2 WHERE id = ?1").bind(ben.sub, email).run();
+    const live = await artifact(org.teamAdmin, org.teamA);
+    const toThem = await invite(live.id, org.teamAdmin.sub, email);
+    const expired = await invite(live.id, ben.sub, undefined, new Date(Date.now() - 60_000).toISOString());
+    const gone = await artifact(org.teamAdmin, org.teamA);
+    await grant(gone.id, "person", ben.sub, org.teamAdmin.sub);
+    await env.DB.prepare("UPDATE artifacts SET deleted_at = ?2 WHERE id = ?1").bind(gone.id, now()).run();
+
+    await leave(org, ben);
+
+    expect(await revokedAt(toThem)).not.toBeNull();
+    expect(await revokedAt(expired)).toBeNull();
+    expect(await audits(live.id, "artifact.invite_revoke")).toHaveLength(1);
+    expect(await audits(gone.id, "artifact.unshare")).toEqual([]);
+  });
+
   it("removes grants and invites well past one batch of 100 statements, each with its own audit row", async () => {
     const org = await fixture.organization();
     const ben = await guest(org);

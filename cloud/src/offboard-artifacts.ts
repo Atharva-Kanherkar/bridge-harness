@@ -99,14 +99,19 @@ async function touchedBy(db: D1Database, from: string, target: OffboardTarget): 
   return results;
 }
 
-/** Their person grants and the invites they sent, on the organization's pages. */
+/**
+ * Their person grants, and the open invites they sent or that wait for their
+ * verified email, on the organization's live pages.
+ */
 async function removeAccess(env: Env, target: OffboardTarget, now: number): Promise<Touched[]> {
   const db = primary(env);
   const at = iso(now);
   const grants = `FROM artifact_grants g JOIN artifacts a ON a.id = g.artifact_id
-    WHERE g.principal_kind = 'person' AND g.principal_id = ?1 AND ${GOVERNED} = ?2`;
+    WHERE g.principal_kind = 'person' AND g.principal_id = ?1 AND a.deleted_at IS NULL AND ${GOVERNED} = ?2`;
   const invites = `FROM artifact_email_invites i JOIN artifacts a ON a.id = i.artifact_id
-    WHERE i.invited_by = ?1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND ${GOVERNED} = ?2`;
+    WHERE (i.invited_by = ?1 OR i.email_lower = (SELECT lower(p.verified_email) FROM persons p WHERE p.id = ?1))
+      AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?3
+      AND a.deleted_at IS NULL AND ${GOVERNED} = ?2`;
   const touched = await touchedBy(db, grants, target);
   await db.batch([
     ...unshareStatements(db, grants, target, at),
