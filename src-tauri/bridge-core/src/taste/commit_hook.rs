@@ -19,6 +19,9 @@ pub(crate) const RULES_ENV: &str = "BRIDGE_COMMIT_RULES";
 pub(crate) const NODE_ENV: &str = "BRIDGE_COMMIT_NODE";
 /// Codex's own name for the hook's event in `hooks/list`.
 const PRE_TOOL_USE: &str = "preToolUse";
+/// Where Codex says a hook from `-c` overrides came from, in `hooks/list`.
+const SESSION_FLAGS: &str = "sessionFlags";
+const SESSION_FLAGS_KEY: &str = "/<session-flags>/";
 
 fn directory_under(data_dir: &Path) -> PathBuf {
     data_dir.join("commit-rules")
@@ -189,14 +192,31 @@ impl CodexHook {
     }
 
     /// The `config/value/write` params that make Codex trust this hook, from
-    /// a `hooks/list` result; None when it already does. An error when the
-    /// list does not show the hook at all.
+    /// a `hooks/list` result; None when it already does. Only the entry this
+    /// launch's `-c` overrides made counts: a hook of the person's own config
+    /// with the same command is theirs to trust, never Bridge's. An error
+    /// when the list shows no such entry, or more than one, so nothing is
+    /// written for a hook Bridge cannot tell apart.
     pub(crate) fn trust_params(&self, list: &Value) -> Result<Option<Value>, String> {
+        let text = |hook: &Value, field: &str| hook.get(field).and_then(Value::as_str).map(str::to_owned);
         let hooks = list.pointer("/data").and_then(Value::as_array).into_iter().flatten().filter_map(|entry| entry.get("hooks")?.as_array()).flatten();
-        let ours = hooks
-            .filter(|hook| hook.get("eventName").and_then(Value::as_str) == Some(PRE_TOOL_USE))
-            .find(|hook| hook.get("command").and_then(Value::as_str) == Some(self.command.as_str()))
-            .ok_or("Codex does not list Bridge's commit hook")?;
+        let mut ours: Vec<&Value> = Vec::new();
+        for hook in hooks.filter(|hook| {
+            text(hook, "eventName").as_deref() == Some(PRE_TOOL_USE)
+                && text(hook, "command").as_deref() == Some(self.command.as_str())
+                && text(hook, "key").is_some_and(|key| key.starts_with(SESSION_FLAGS_KEY))
+                && text(hook, "source").is_none_or(|source| source == SESSION_FLAGS)
+                && text(hook, "matcher").is_none_or(|matcher| matcher == "Bash")
+        }) {
+            if !ours.iter().any(|seen| text(seen, "key") == text(hook, "key")) {
+                ours.push(hook);
+            }
+        }
+        let ours = match ours.as_slice() {
+            [] => return Err("Codex does not list Bridge's commit hook".into()),
+            [one] => *one,
+            _ => return Err("Codex lists more than one hook like Bridge's commit hook".into()),
+        };
         if ours.get("trustStatus").and_then(Value::as_str) == Some("trusted") {
             return Ok(None);
         }
@@ -337,6 +357,26 @@ mod tests {
         }
         assert!(ours.trust_params(&json!({"data": [{"hooks": []}]})).is_err(), "a Codex that lists no such hook");
         assert!(ours.trust_params(&json!({})).is_err());
+    }
+
+    #[test]
+    fn trust_goes_only_to_the_hook_this_launch_added_never_to_the_persons_own() {
+        let ours = hook();
+        let mine = json!({"key": "/Users/ana/.codex/config.toml:pre_tool_use:0:0", "eventName": "preToolUse", "source": "user", "matcher": "Bash", "command": ours.command, "trustStatus": "untrusted", "currentHash": "sha256:mine"});
+        let bridge = json!({"key": "/<session-flags>/config.toml:pre_tool_use:0:0", "eventName": "preToolUse", "source": "sessionFlags", "matcher": "Bash", "command": ours.command, "trustStatus": "untrusted", "currentHash": "sha256:bridge"});
+        let expected = Some(json!({"keyPath": "hooks.state.\"/<session-flags>/config.toml:pre_tool_use:0:0\".trusted_hash", "value": "sha256:bridge", "mergeStrategy": "upsert"}));
+        for order in [vec![mine.clone(), bridge.clone()], vec![bridge.clone(), mine.clone()]] {
+            assert_eq!(ours.trust_params(&json!({"data": [{"hooks": order}]})).unwrap(), expected, "either order");
+        }
+        let listed_twice = json!({"data": [{"cwd": "/a", "hooks": [bridge.clone()]}, {"cwd": "/b", "hooks": [bridge.clone()]}]});
+        assert_eq!(ours.trust_params(&listed_twice).unwrap(), expected, "the same key in two folders is one hook");
+        assert!(ours.trust_params(&json!({"data": [{"hooks": [mine.clone()]}]})).is_err(), "the person's own hook alone is never trusted");
+        let mut other_matcher = bridge.clone();
+        other_matcher["matcher"] = json!("*");
+        assert!(ours.trust_params(&json!({"data": [{"hooks": [other_matcher]}]})).is_err());
+        let mut second = bridge.clone();
+        second["key"] = json!("/<session-flags>/config.toml:pre_tool_use:1:0");
+        assert!(ours.trust_params(&json!({"data": [{"hooks": [bridge, second]}]})).unwrap_err().contains("more than one"), "two candidates: no write");
     }
 
     fn git(repo: &Path, args: &[&str]) -> String {
