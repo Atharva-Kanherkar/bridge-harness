@@ -2687,6 +2687,11 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     };
     const onScroll = () => {
       lastScroll.current = performance.now();
+      // The floor `refresh` sets, from the scroll on: what a scroll sets off
+      // in the chat (history retention trimming rows above a reader who came
+      // down to the newest message) commits through the same swap.
+      const content = el.firstElementChild;
+      if (content instanceof HTMLElement && !content.style.minHeight) content.style.minHeight = `${content.getBoundingClientRect().height}px`;
       schedule();
       window.clearTimeout(idle);
       idle = window.setTimeout(rest, SCROLL_IDLE_MS);
