@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
-import { alignTurns, answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, groupItems, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
+import { alignTurns, answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
 import { isToolLive } from "../transcript/toolCall";
 import { LAUNCH_STEPS, humanizeApprovalReason, humanizeCheckKind, humanizeCheckStatus, humanizeLaunchFailure, humanizeResolution, launchFailureStep } from "../humanize";
 import { projectGreetingLines, welcomeHeadline, type GreetingPart } from "../greetings";
@@ -70,6 +70,7 @@ import { keepStable, keepStableBlocks, sameRendered, transcriptBlocks, type Tran
 import type { InteractionResolutionResult, SessionEntryWindowSummary } from "../protocol/generated/protocol";
 import type { EarlierHistory } from "../earlierHistory";
 import { createLiveReducer } from "../transcript/incremental";
+import { createGrouper } from "../transcript/grouping";
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
@@ -1055,7 +1056,9 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     () => drawnItems(visibleItems, toolCallsInChat, { liveTurn: turnActive ? latestTurn : null, settledAnswer, keepEntryId: highlightEntryId }),
     [visibleItems, toolCallsInChat, turnActive, latestTurn, settledAnswer, highlightEntryId],
   );
-  const renderedItems = useMemo(() => groupItems(drawn), [drawn]);
+  // Settled turns keep their grouped rows; only the open turn is walked again.
+  const [grouper] = useState(createGrouper);
+  const renderedItems = useMemo(() => grouper.group(drawn), [drawn, grouper]);
   // One card per delegation, drawn at its first worker row; the rows it holds
   // skip their own slot. Read through context so a later worker's row moving
   // re-draws the card even when the row it is anchored at did not change.

@@ -1,12 +1,13 @@
 import { cpuUsage } from "node:process";
 import { describe, expect, it } from "vitest";
 import { appendAgentEventBatch } from "../agentEvents";
-import { alignTurns, foldHarnessSubagents, foldWorkerDelegations, groupItems, mergeConversationProjections, projectSessionConversation, reduceConversation, type ConversationItem } from "../conversation";
+import { alignTurns, foldHarnessSubagents, foldWorkerDelegations, mergeConversationProjections, projectSessionConversation, reduceConversation, type ConversationItem } from "../conversation";
 import { foldRepeatedFailures } from "../providerFailure";
 import type { AgentEvent, SessionEntry } from "../types";
 import { normalizeAgentEvent } from "./codec";
 import { orderTranscript } from "./events";
 import { floodStream } from "./fixtures/codexFlood";
+import { createGrouper, type Grouper } from "./grouping";
 import { createLiveReducer, type LiveReducer } from "./incremental";
 import { reduceTranscript } from "./reducer";
 import { drawnItems } from "./toolCallsInChat";
@@ -51,7 +52,7 @@ function ms(started: ReturnType<typeof cpuUsage>): number {
 /** One batch through the open transcript's derivations, timed per stage. */
 const parts = { fullReduce: [] as number[], normalize: [] as number[], order: [] as number[], foldAndFinish: [] as number[] };
 
-function derive(reducer: LiveReducer, durable: ConversationItem[], events: AgentEvent[], spent: Record<Stage, number[]>): number {
+function derive({ reducer, grouper }: { reducer: LiveReducer; grouper: Grouper }, durable: ConversationItem[], events: AgentEvent[], spent: Record<Stage, number[]>): number {
   let at = cpuUsage();
   // What the transcript runs: the live reducer, a batch at a time.
   const live = reducer.reduce(events);
@@ -64,7 +65,7 @@ function derive(reducer: LiveReducer, durable: ConversationItem[], events: Agent
   spent.align.push(ms(at)); at = cpuUsage();
   const drawn = drawnItems(visible, "showAll", { liveTurn: visible.at(-1)?.turn ?? null, settledAnswer: undefined, keepEntryId: null });
   spent.drawn.push(ms(at)); at = cpuUsage();
-  const rendered = groupItems(drawn);
+  const rendered = grouper.group(drawn);
   spent.group.push(ms(at));
   // The full reduction's parts, measured apart (not in the batch total).
   at = cpuUsage();
@@ -94,14 +95,15 @@ function stream(steps: number, historySize: number) {
   let rows = 0;
   for (const list of Object.values(parts)) list.length = 0;
   // A warm-up pass, so the first batches do not carry the JIT.
-  const warm = createLiveReducer();
+  const warm = { reducer: createLiveReducer(), grouper: createGrouper() };
   for (let at = 0; at < turn.length; at += BATCH) derive(warm, durable, turn.slice(0, at + BATCH), Object.fromEntries(STAGES.map(stage => [stage, []])) as unknown as Record<Stage, number[]>);
   for (const list of Object.values(parts)) list.length = 0;
   const reducer = createLiveReducer();
+  const grouper = createGrouper();
   const folds = { incremental: 0, full: 0, unchanged: 0 };
   for (let at = 0; at < turn.length; at += BATCH) {
     events = appendAgentEventBatch(events, turn.slice(at, at + BATCH));
-    rows = derive(reducer, durable, events, spent);
+    rows = derive({ reducer, grouper }, durable, events, spent);
     folds[reducer.last] += 1;
   }
   const total = spent.reduce.map((_, index) => STAGES.reduce((sum, stage) => sum + spent[stage][index], 0));
