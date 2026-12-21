@@ -98,6 +98,17 @@ export class ForestCache {
       this.entries.delete(oldest);
     }
   }
+  /** The cached value without touching recency: safe to call while rendering,
+   * which is how a selection paints a cached chat on the commit that selects it. */
+  read(id: string): SessionForestSnapshot | undefined {
+    return this.entries.get(id)?.value;
+  }
+  delete(id: string) {
+    const entry = this.entries.get(id);
+    if (!entry) return;
+    this.bytes -= entry.bytes;
+    this.entries.delete(id);
+  }
   has(id: string) { return this.entries.has(id); }
   get size() { return this.entries.size; }
   get retainedBytes() { return this.bytes; }

@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { READING_FROM, chatViewState } from "../chatViewState";
 import { AgentConversation } from "./AgentConversation";
 import { INITIAL_TRANSCRIPT_ROWS } from "./transcriptWindow";
 import type { Session, SessionEntry } from "../types";
@@ -180,6 +181,26 @@ describe("AgentConversation scroll placement", () => {
     // Pinned again: the next reply carries the reader down with it.
     const longer = history("resume", 60);
     await show({ session, forestEntries: longer, activeLeafId: longer[longer.length - 1].id }, 60);
+    expect(el.scrollTop).toBe(bottom());
+  });
+
+  it("forgets the row the reader left when they jump to the latest message", async () => {
+    const session = chat("left");
+    const entries = history("left", 40);
+    const el = await show({ session, forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 40);
+    await scrollTo(el, 0);
+    // What the scroll handler records where there is layout to measure.
+    chatViewState.set("left", READING_FROM, "left-e3");
+
+    await act(async () => { jumpButton()!.click(); });
+    expect(el.scrollTop).toBe(bottom());
+    // History retention no longer keeps that row, and a return lands on the
+    // newest message rather than where the reader was before the jump.
+    expect(chatViewState.get("left", READING_FROM)).toBeUndefined();
+    const other = chat("other");
+    const otherEntries = history("other", 30);
+    await show({ session: other, forestEntries: otherEntries, activeLeafId: otherEntries[otherEntries.length - 1].id }, 30);
+    await show({ session, forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 40);
     expect(el.scrollTop).toBe(bottom());
   });
 

@@ -17,6 +17,7 @@ import type {
   SessionEntry as WireSessionEntry,
   SessionForestSnapshot as WireSessionForestSnapshot,
   GetEarlierEntriesResult as WireGetEarlierEntriesResult,
+  GetSessionHistoryResult as WireGetSessionHistoryResult,
   WorkerLease as WireWorkerLease,
   WorkerRuntimeRecord as WireWorkerRuntimeRecord,
   ExternalLearningTriggerKind,
@@ -372,6 +373,9 @@ export type WorkerLease = Omit<WireWorkerLease, "ownedPaths"> & { ownedPaths: st
 export type WorkerRuntimeRecord = Omit<WireWorkerRuntimeRecord, "lastResult"> & { lastResult: Record<string, unknown> | null };
 /** A page of a chat older than an entry the client holds. */
 export type EarlierEntries = Omit<WireGetEarlierEntriesResult, "entries"> & { entries: SessionEntry[] };
+/** A turn-aligned page of a chat's history, read without Git or workspace
+ * rows: what a chat paints first and pages back through. */
+export type SessionHistoryPage = Omit<WireGetSessionHistoryResult, "entries"> & { entries: SessionEntry[] };
 export type SessionForestSnapshot = Omit<WireSessionForestSnapshot, "entries" | "activeProcessEntries" | "leaves" | "workerLeases" | "workerRuntimes" | "workerQueue"> & {
   entries: SessionEntry[];
   activeProcessEntries?: SessionEntry[];
