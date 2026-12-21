@@ -97,8 +97,9 @@ export type BlockGuard = ReturnType<typeof blockGuard>;
 /** Why a block opens paused, if it does. */
 export type PauseReason = "froze" | "outside";
 
-export function pauseReason(guard: BlockGuard, outside: boolean): PauseReason | null {
-  if (guard.wasRunning()) return "froze";
+/** `guarded` is false where a block cannot freeze the app (the web viewer). */
+export function pauseReason(guard: BlockGuard, outside: boolean, guarded = true): PauseReason | null {
+  if (guarded && guard.wasRunning()) return "froze";
   if (outside && !guard.okayed()) return "outside";
   return null;
 }

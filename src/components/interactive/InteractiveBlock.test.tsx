@@ -274,6 +274,42 @@ describe("freeze guard and pause (A15)", () => {
     expect(running()).toBe("1");
   });
 
+  it("pings a block that never reports a height, such as a 0 px block or one waiting on a library", async () => {
+    const { iframe, post } = render();
+    ready(iframe.contentWindow);
+    const relay = relayPort(post);
+    await vi.waitFor(() => expect(relay.replies.some(reply => (reply as { type?: string }).type === "ping")).toBe(true), { timeout: PING_AFTER_MS + 2_000 });
+    const ping = relay.replies.find(reply => (reply as { type?: string }).type === "ping") as unknown as { nonce: string };
+    relay.port.postMessage({ bridge: 1, id: 0, method: "host.pong", params: { nonce: ping.nonce } });
+    await vi.waitFor(() => expect(running()).toBeNull());
+  });
+
+  it("clears the marker of a block that could not start", () => {
+    vi.useFakeTimers();
+    render();
+    expect(running()).toBe("1");
+    act(() => { vi.advanceTimersByTime(START_TIMEOUT_MS + 1); });
+    expect(container.textContent).toContain("could not start");
+    expect(running()).toBeNull();
+  });
+
+  it("clears the marker when its window hides, since quitting may skip React's cleanups", () => {
+    render();
+    expect(running()).toBe("1");
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(running()).toBeNull();
+  });
+
+  it("guards no block on the web, where it runs on another site in its own process", () => {
+    localStorage.setItem(`bridge:block-running:${contentKey("html", "<button>+1</button>")}`, "1");
+    const { iframe } = render({ frame: { origin: "https://sandbox.example" } });
+    expect(iframe?.getAttribute("src")).toBe("https://sandbox.example/frame/v1/html");
+    act(() => root.render(<></>));
+    localStorage.removeItem(`bridge:block-running:${contentKey("html", "<button>+1</button>")}`);
+    render({ frame: { origin: "https://sandbox.example" } });
+    expect(running()).toBeNull();
+  });
+
   it("clears the marker when the block unmounts, since Bridge was still responding", () => {
     render();
     expect(running()).toBe("1");

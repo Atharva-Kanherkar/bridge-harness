@@ -24,7 +24,7 @@ import { useLatest } from "../../useLatest";
 import { appDocument, isJsonRpc, startAppHost, type AppHooks, type AppHost } from "./appHost";
 import { answer, type BlockFile, type BlockStorage, type HostHooks } from "./rpc";
 import { widgetDocument, type FrameTheme } from "./widget";
-import { blockGuard, pauseReason, type PauseReason } from "./guard";
+import { blockGuard, pauseReason, type BlockRun, type PauseReason } from "./guard";
 
 /** Where the relay comes from: the sandbox Worker's origin, or Bridge's srcdoc shell. */
 export type BlockFrame = { origin: string } | "local";
@@ -107,9 +107,34 @@ export function forgetHeights() {
   rememberedHeights.clear();
 }
 
-/** How long after its first height report the block is pinged; it must
- *  answer before its running marker is cleared. */
+/** How long after it starts the block is pinged; it must answer before its
+ *  running marker is cleared. */
 export const PING_AFTER_MS = 1_000;
+
+const NO_RUN: BlockRun = { answered: () => undefined, stopped: () => undefined };
+
+/** Runs on screen in this window. A window that hides was responding, so its
+ *  runs stop: React's cleanups do not reliably run when the app quits. */
+const activeRuns = new Set<BlockRun>();
+let listening = false;
+
+function trackRun(run: BlockRun): BlockRun {
+  if (!listening && typeof window !== "undefined") {
+    listening = true;
+    window.addEventListener("pagehide", () => {
+      for (const each of [...activeRuns]) each.stopped();
+    });
+  }
+  const tracked: BlockRun = {
+    answered: run.answered,
+    stopped: () => {
+      activeRuns.delete(tracked);
+      run.stopped();
+    },
+  };
+  activeRuns.add(tracked);
+  return tracked;
+}
 
 /** A fresh value a block cannot guess before its ping arrives. */
 export function pingNonce(): string {
@@ -133,7 +158,7 @@ export function InteractiveBlock(props: Props) {
 }
 
 function GuardedBlock(props: Props & { relay: string | null; guardKey: string }) {
-  const [paused, setPaused] = useState(() => pauseReason(blockGuard(props.guardKey), props.outside === true));
+  const [paused, setPaused] = useState(() => pauseReason(blockGuard(props.guardKey), props.outside === true, props.relay === null));
   const [source, setSource] = useState(false);
   if (paused === null) return <BlockFrameView {...props} />;
   const run = () => {
@@ -204,22 +229,27 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
     let sent = false;
     let live = true;
     // Written before the block can run, cleared once it answers: a marker
-    // still here at the next mount means it froze Bridge (A15).
-    const run = blockGuard(guardKey).start();
-    let pinged = false;
+    // still here at the next mount means it froze Bridge (A15). Only blocks
+    // in Bridge's own relay are guarded: on the web a block runs on another
+    // site, in its own process, and cannot freeze the page.
+    const run = relay === null ? trackRun(blockGuard(guardKey).start()) : NO_RUN;
     // Only a pong that echoes this ping's nonce counts: a block cannot
     // answer a ping it has not been sent.
     let pending: string | null = null;
     let pingTimer: ReturnType<typeof setTimeout> | undefined;
-    const sized = (next: number) => {
-      resize(next);
-      if (pinged || !live) return;
-      pinged = true;
+    // Armed when the block starts, not on a height report, so a 0 px block
+    // or one waiting on a library is still asked.
+    const armPing = () => {
       pingTimer = setTimeout(() => {
         if (!live) return;
         pending = pingNonce();
         channel.port1.postMessage({ bridge: 1, type: "ping", nonce: pending });
       }, PING_AFTER_MS);
+    };
+    // A block that cannot start is not running.
+    const fail = () => {
+      run.stopped();
+      if (live) setFailed(true);
     };
     const hooks: HostHooks = {
       get storage() {
@@ -240,7 +270,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
           offerWaiter.current = resolve;
           setOffer(file);
         }),
-      resize: sized,
+      resize,
     };
     const initial: FrameTheme = { theme: latest.current.theme, variables: styleVariables(node) };
     // An app block's host must listen before its view loads; an HTML block has none.
@@ -249,7 +279,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
           post: message => { if (live) channel.port1.postMessage(message); },
           theme: initial,
           hooks: () => latest.current.app as AppHooks,
-          resize: sized,
+          resize,
         }).then(host => {
           if (!live) {
             host.close();
@@ -260,7 +290,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
         })
       : null;
     hostReady?.catch(() => {
-      if (live) setFailed(true);
+      fail();
     });
     channel.port1.onmessage = event => {
       const pong = event.data as { bridge?: unknown; method?: unknown; params?: { nonce?: unknown } } | null;
@@ -304,6 +334,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
         target.postMessage({ type: "bridge-frame-init", v: FRAME_VERSION, html: document, title: `Interactive block ${blockId}`, theme: now.theme }, "*", [channel.port2]);
         port.current = channel.port1;
         setStarted(true);
+        armPing();
       };
       // An HTML block starts at once; an app block once its host listens.
       if (!isApp) start(null);
@@ -311,7 +342,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
     };
     window.addEventListener("message", onReady);
     timer = setTimeout(() => {
-      if (!sent) setFailed(true);
+      if (!sent) fail();
     }, START_TIMEOUT_MS);
     // An HTML block's relay allows the library hosts; an app block's does not.
     if (relay === null) node.srcdoc = isApp ? relayDocument([window.location.origin]) : relayDocument([window.location.origin], HTML_POLICY);
