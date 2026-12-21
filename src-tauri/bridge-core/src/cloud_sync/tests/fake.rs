@@ -415,6 +415,9 @@ fn skill_route(state: &mut State, call: &Call, person: &str, path: &str) -> Opti
         meta
     };
     let off = state.skills_off.contains(&owner);
+    let admin = state.org_admin_owners.contains(&owner)
+        || state.team_admin_owners.contains(&owner)
+        || state.team_admins.contains(&(person.to_owned(), owner.clone()));
     let found = id.as_ref().and_then(|id| state.shared_skills.iter().position(|skill| skill["owner_id"] == json!(owner) && skill["id"] == json!(id)));
     let sized = |skill: &mut Value| {
         let files = skill["files"].as_array().cloned().unwrap_or_default();
@@ -422,10 +425,11 @@ fn skill_route(state: &mut State, call: &Call, person: &str, path: &str) -> Opti
         skill["bytes"] = json!(files.iter().map(|file| file["text"].as_str().unwrap_or("").len()).sum::<usize>());
     };
     Some(match (call.method.as_str(), id.is_some(), found) {
-        (_, _, _) if off && call.method != "DELETE" => (403, json!({ "error": "policy_collections_allowed" })),
+        // With skills off, an admin still lists and reads them, to remove them.
+        (_, _, _) if off && call.method != "DELETE" && !(admin && call.method == "GET") => (403, json!({ "error": "policy_collections_allowed" })),
         ("GET", false, _) => {
             let skills: Vec<Value> = state.shared_skills.iter().rev().filter(|skill| skill["owner_id"] == json!(owner)).map(meta).collect();
-            (200, json!({ "skills": skills }))
+            (200, json!({ "skills": skills, "disabled": off }))
         }
         ("POST", false, _) => {
             if state.shared_skills.iter().any(|skill| skill["owner_id"] == json!(owner) && skill["slug"] == call.body["slug"]) {

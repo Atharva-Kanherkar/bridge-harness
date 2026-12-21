@@ -192,3 +192,42 @@ fn someone_outside_the_team_hears_they_are_not_a_member() {
     let error = shared_skills::list_in(&cy.core, "../x", cy.home()).unwrap_err();
     assert!(error.to_string().contains("Choose a team"), "{error}");
 }
+
+#[test]
+fn a_share_goes_out_only_as_the_person_who_previewed_it() {
+    let cloud = cloud();
+    let ana = Mac::new(&cloud, "ana", "tok_a");
+    ana.personal("release-notes", "v1");
+    let preview = shared_skills::preview_publish_in(
+        &ana.core,
+        &wire::PreviewSharedSkillPublishParams { skill_id: "personal:release-notes".into(), owner_id: TEAM.into() },
+        ana.home(),
+    )
+    .unwrap();
+    // Ana signs out and Ben signs in on the same Mac before Confirm.
+    ana.core.db.lock().unwrap().execute("UPDATE bridge_account SET user_id = 'ben', email = 'ben@example.org', name = 'ben'", []).unwrap();
+    ana.core.sync.set_access(crate::cloud_sync::CloudAccess {
+        config: Some(cloud.config.clone()),
+        auth: Arc::new(FakeAuth::with("tok_b")),
+        account_available: true,
+    });
+    let error = shared_skills::publish_in(&ana.core, &preview.confirmation_id, ana.home()).unwrap_err();
+    assert!(error.to_string().contains("Someone else signed in"), "{error}");
+    cloud.with(|state| assert!(state.shared_skills.is_empty(), "nothing uploaded"));
+}
+
+#[test]
+fn an_admin_sees_skills_turned_off_and_is_not_offered_a_share() {
+    let cloud = cloud();
+    let ana = Mac::new(&cloud, "ana", "tok_a");
+    ana.personal("release-notes", "v1");
+    ana.share("release-notes").unwrap();
+    cloud.with(|state| {
+        state.skills_off.insert(TEAM.into());
+        state.team_admins.insert(("ana".into(), TEAM.into()));
+    });
+    let listed = ana.list();
+    assert!(listed.disabled && listed.skills.len() == 1, "{listed:?}");
+    ana.personal("second", "v1");
+    assert_eq!(ana.share("second").unwrap_err().to_string(), shared_skills::TURNED_OFF);
+}

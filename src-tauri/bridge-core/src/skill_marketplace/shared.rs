@@ -11,10 +11,10 @@
 //! executable. It never replaces a folder Bridge did not install.
 
 use super::{
-    collect_skill_files, read_description, read_receipt, receipt_path, remember_consent,
-    take_consent, validate_targets, write_receipt, CommunitySkill, ReceiptRead, SkillAction,
-    SkillActionResult, SkillConsent, SkillPreview, SkillProvider, SkillProviderState,
-    SkillReceipt, CONSENT_TTL_SECONDS,
+    collect_skill_files, description_of, read_description, read_receipt, receipt_path,
+    remember_consent, take_consent, validate_targets, write_receipt, CommunitySkill,
+    PersonalSkill, ReceiptRead, SkillAction, SkillActionResult, SkillConsent, SkillPreview,
+    SkillProvider, SkillProviderState, SkillReceipt, CONSENT_TTL_SECONDS,
 };
 use crate::BridgeError;
 use bridge_protocol::messages as wire;
@@ -38,6 +38,13 @@ const MAX_PATH: usize = 200;
 const MAX_SEGMENTS: usize = 8;
 const MAX_NAME: usize = 80;
 const MAX_DESCRIPTION: usize = 1024;
+/// Files and folders a Personal skill's folder may hold before Bridge stops
+/// reading it, and how many left-out entries the preview lists.
+const MAX_ENTRIES: usize = 2048;
+const MAX_LEFT_OUT: usize = 100;
+/// How much of a file too large to fit Bridge reads to tell text from binary.
+const PEEK_BYTES: usize = 8 * 1024;
+const ALL_PROVIDERS: [SkillProvider; 3] = [SkillProvider::Codex, SkillProvider::Claude, SkillProvider::OpenCode];
 /// Where the copy an update replaced is kept for rollback, under the store.
 const ROLLBACK_DIR: &str = "shared-rollback";
 /// What the install dialog says of every shared skill.
@@ -119,6 +126,8 @@ pub(crate) enum Plan {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PublishPlan {
+    /// Who previewed it: a publish goes out only as that person.
+    pub person_id: String,
     pub owner_id: String,
     pub body: Value,
     /// The person's own earlier copy on that owner, `(record id, rev)`: a
@@ -201,10 +210,11 @@ pub(crate) fn valid_slug(slug: &str) -> bool {
         && bytes.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
+/// One part of a path. Hidden names (`.env`, `.git`) are refused: a Mac
+/// never shares one, so a skill that holds one did not come from Bridge.
 fn valid_segment(segment: &str) -> bool {
     !segment.is_empty()
-        && segment != "."
-        && segment != ".."
+        && !segment.starts_with('.')
         && segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
@@ -308,8 +318,14 @@ fn install_state(skill: &CloudSkill, provider: SkillProvider, home: &Path, store
     }
     match ownership(&id, &skill.slug, provider, home, store) {
         Ownership::Ours(shared) => {
-            let on_disk = fs::symlink_metadata(provider.skill_root(home).join(&skill.slug).join("SKILL.md"))
-                .is_ok_and(|metadata| metadata.file_type().is_file());
+            let folder = provider.skill_root(home).join(&skill.slug);
+            let kind = fs::symlink_metadata(&folder).ok().map(|metadata| metadata.file_type());
+            if kind.is_some_and(|kind| !kind.is_dir()) {
+                state.blocked = Some(format!("{} is not a folder Bridge made, so Bridge leaves it alone.", folder.display()));
+                return state;
+            }
+            let on_disk = kind.is_some()
+                && fs::symlink_metadata(folder.join("SKILL.md")).is_ok_and(|metadata| metadata.file_type().is_file());
             state.installed = on_disk;
             state.installed_version = on_disk.then_some(shared.version);
             state.update_available = on_disk && shared.rev < skill.rev;
@@ -324,9 +340,33 @@ fn install_state(skill: &CloudSkill, provider: SkillProvider, home: &Path, store
     state
 }
 
-/// A cloud skill as the Skills page lists it.
+/// Whether Bridge's receipt for `slug` under `provider` is this shared skill's.
+fn has_receipt(id: &str, slug: &str, provider: SkillProvider, store: &Path) -> bool {
+    matches!(read_receipt(store, provider, slug), ReceiptRead::Valid(receipt) if receipt.skill_id == id && receipt.shared.is_some())
+}
+
+/// A cloud skill as the Skills page lists it. A harness the author dropped
+/// still shows while Bridge's copy is installed for it, so it can be removed;
+/// it is never offered an update it would refuse.
 pub(crate) fn view(skill: &CloudSkill, me: &str, home: &Path, store: &Path) -> wire::SharedSkill {
-    let providers = skill.providers();
+    let id = shared_id(&skill.owner_id, &skill.id);
+    let offered = skill.providers();
+    let mut providers = offered.clone();
+    for provider in ALL_PROVIDERS {
+        if !providers.contains(&provider) && valid_slug(&skill.slug) && has_receipt(&id, &skill.slug, provider, store) {
+            providers.push(provider);
+        }
+    }
+    let installs = providers
+        .iter()
+        .map(|provider| {
+            let mut state = install_state(skill, *provider, home, store);
+            if !offered.contains(provider) {
+                state.update_available = false;
+            }
+            state
+        })
+        .collect();
     wire::SharedSkill {
         id: shared_id(&skill.owner_id, &skill.id),
         record_id: skill.id.clone(),
@@ -334,7 +374,7 @@ pub(crate) fn view(skill: &CloudSkill, me: &str, home: &Path, store: &Path) -> w
         name: skill.name.clone(),
         slug: skill.slug.clone(),
         description: skill.description.clone(),
-        harnesses: providers.iter().copied().map(wire_provider).collect(),
+        harnesses: offered.into_iter().map(wire_provider).collect(),
         author_person_id: skill.author_person_id.clone(),
         author_name: skill.author_name.clone(),
         mine: skill.author_person_id == me,
@@ -343,20 +383,68 @@ pub(crate) fn view(skill: &CloudSkill, me: &str, home: &Path, store: &Path) -> w
         updated_at: skill.updated_at.clone(),
         file_count: skill.file_count,
         bytes: skill.bytes,
-        installs: providers.into_iter().map(|provider| install_state(skill, provider, home, store)).collect(),
+        installs,
     }
 }
 
-fn looks_like_a_script(file: &wire::SharedSkillFile) -> bool {
+/// Every shared skill Bridge installed on this Mac, from its receipts alone,
+/// as the Personal list shows it: it stays removable after it left its page,
+/// its organization turned shared skills off, or Bridge Cloud is out of reach.
+pub(crate) fn installed_skills(home: &Path, store: &Path) -> Vec<PersonalSkill> {
+    let mut found: Vec<PersonalSkill> = Vec::new();
+    for provider in ALL_PROVIDERS {
+        let Ok(entries) = fs::read_dir(store.join("receipts").join(provider.agent_name())) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(slug) = name.strip_suffix(".json").filter(|slug| valid_slug(slug)) else { continue };
+            let ReceiptRead::Valid(receipt) = read_receipt(store, provider, slug) else { continue };
+            let Some(shared) = receipt.shared else { continue };
+            let folder = provider.skill_root(home).join(slug);
+            if !fs::symlink_metadata(&folder).is_ok_and(|metadata| metadata.file_type().is_dir()) {
+                continue;
+            }
+            match found.iter_mut().find(|skill| skill.id == receipt.skill_id) {
+                Some(skill) => skill.providers.push(provider),
+                None => found.push(PersonalSkill {
+                    id: receipt.skill_id.clone(),
+                    name: shared.name.clone(),
+                    description: read_description(&folder.join("SKILL.md")),
+                    providers: vec![provider],
+                    source: format!("Shared skill, version {}, installed by Bridge", shared.version),
+                }),
+            }
+        }
+    }
+    found
+}
+
+/// A Markdown file that does not start like a script. Anything else could be
+/// run by an agent: Bridge does not guess which extensions are safe.
+fn plain_markdown(file: &wire::SharedSkillFile) -> bool {
     let extension = file.path.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase());
-    matches!(extension.as_deref(), Some("sh" | "bash" | "zsh" | "py" | "js" | "mjs" | "cjs" | "ts" | "rb" | "pl" | "ps1"))
-        || file.text.starts_with("#!")
+    matches!(extension.as_deref(), Some("md" | "markdown")) && !file.text.trim_start().starts_with("#!")
+}
+
+/// What the install preview says a shared skill's files can do. Even a
+/// Markdown-only skill is instructions an agent follows, commands included.
+fn access_summary(files: &[wire::SharedSkillFile]) -> String {
+    if files.is_empty() {
+        return "Only the copy Bridge installed on this Mac".into();
+    }
+    let others = files.iter().filter(|file| !plain_markdown(file)).map(|file| file.path.as_str()).collect::<Vec<_>>();
+    match others.len() {
+        0 => "Markdown only, but its instructions can still ask an agent to run commands".into(),
+        count => {
+            let named = others.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+            let more = if count > 3 { format!(" and {} more", count - 3) } else { String::new() };
+            format!("Includes files an agent may run: {named}{more}")
+        }
+    }
 }
 
 /// The preview's skill card for a shared skill, in the community card's shape.
 fn card(skill: &CloudSkill, home: &Path, store: &Path) -> CommunitySkill {
     let providers = skill.providers();
-    let scripts = skill.files.iter().any(looks_like_a_script);
     CommunitySkill {
         id: shared_id(&skill.owner_id, &skill.id),
         slug: skill.slug.clone(),
@@ -369,7 +457,7 @@ fn card(skill: &CloudSkill, home: &Path, store: &Path) -> CommunitySkill {
         official: false,
         compatibility: providers.clone(),
         file_count: if skill.files.is_empty() { skill.file_count as usize } else { skill.files.len() },
-        permissions: vec![if scripts { "Includes scripts an agent may run".into() } else { "Instructions only".into() }],
+        permissions: vec![access_summary(&skill.files)],
         risk: "unreviewed".into(),
         risk_summary: UNREVIEWED.into(),
         categories: Vec::new(),
@@ -482,7 +570,9 @@ pub(crate) fn preview_local(
         let (slug, shared) = installed_receipt(&id, *target, store).ok_or_else(|| {
             BridgeError::Invalid(format!("Bridge did not install this skill for {}.", harness_label(*target)))
         })?;
-        changes.push(match (action, shared.previous) {
+        // `rollback` uninstalls when the kept copy is gone, so say that.
+        let previous = shared.previous.filter(|_| rollback_copy(store, *target, &slug).is_dir());
+        changes.push(match (action, previous) {
             (SkillAction::Rollback, Some(previous)) => format!(
                 "Put back {}'s version {} of {} in place of version {}",
                 harness_label(*target),
@@ -491,7 +581,7 @@ pub(crate) fn preview_local(
                 shared.version
             ),
             (SkillAction::Rollback, None) => format!(
-                "Remove {}'s first install of {}: there is no earlier version",
+                "Remove {}'s copy of {}: there is no earlier version to put back",
                 harness_label(*target),
                 shared.name
             ),
@@ -637,7 +727,6 @@ fn copy_tree(from: &Path, to: &Path, depth: usize) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Remove whatever is at `path`, without following a symlink.
 /// Remove a temporary or rollback folder on a path where the change already
 /// failed or finished. A leftover is a hidden folder and harmless, so a
 /// failure is only logged.
@@ -647,6 +736,7 @@ fn tidy(path: &Path) {
     }
 }
 
+/// Remove whatever is at `path`, without following a symlink.
 fn remove_any(path: &Path) -> std::io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_dir() => fs::remove_dir_all(path),
@@ -656,39 +746,72 @@ fn remove_any(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Move `from` to `to`, copying when they are on different volumes.
-fn move_tree(from: &Path, to: &Path) -> Result<(), BridgeError> {
-    if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    remove_any(to)?;
-    if fs::rename(from, to).is_ok() {
-        return Ok(());
-    }
-    copy_tree(from, to, 0)?;
-    remove_any(from)?;
-    Ok(())
-}
-
 fn temporary(root: &Path, slug: &str, kind: &str) -> PathBuf {
     root.join(format!(".{slug}.bridge-{kind}-{}", Uuid::new_v4().simple()))
 }
 
-/// Put the folder `staging` at `destination`, moving what was there to
-/// `aside`. Puts it back when the move fails.
-fn swap_in(staging: &Path, destination: &Path, aside: Option<&Path>) -> Result<(), BridgeError> {
-    if let Some(aside) = aside {
-        fs::rename(destination, aside)?;
-        if let Err(error) = fs::rename(staging, destination) {
-            if let Err(restore) = fs::rename(aside, destination) {
-                eprintln!("bridge: could not put {} back: {restore}", destination.display());
-            }
-            return Err(error.into());
-        }
-        return Ok(());
+/// The renames one change made, so a later step that fails puts every folder
+/// back where it was. Every rename stays inside one folder, so on one volume.
+/// Copies are made before the first rename; nothing is deleted until the
+/// receipt is written.
+#[derive(Default)]
+struct Moves(Vec<(PathBuf, PathBuf)>);
+
+impl Moves {
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), BridgeError> {
+        fs::rename(from, to)?;
+        self.0.push((from.to_path_buf(), to.to_path_buf()));
+        Ok(())
     }
-    fs::rename(staging, destination)?;
+
+    /// Move `path` out of the way to `aside` when it exists.
+    fn set_aside(&mut self, path: &Path, aside: PathBuf) -> Result<Option<PathBuf>, BridgeError> {
+        if fs::symlink_metadata(path).is_err() {
+            return Ok(None);
+        }
+        self.rename(path, &aside)?;
+        Ok(Some(aside))
+    }
+
+    fn undo(self) {
+        for (from, to) in self.0.into_iter().rev() {
+            if let Err(error) = fs::rename(&to, &from) {
+                eprintln!("bridge: could not put {} back: {error}", from.display());
+            }
+        }
+    }
+}
+
+/// Run the renames and receipt write of one change; on any failure undo the
+/// renames and remove what was staged.
+fn commit(staged: &[&Path], change: impl FnOnce(&mut Moves) -> Result<(), BridgeError>) -> Result<(), BridgeError> {
+    let mut moves = Moves::default();
+    if let Err(error) = change(&mut moves) {
+        moves.undo();
+        for path in staged {
+            tidy(path);
+        }
+        return Err(error);
+    }
     Ok(())
+}
+
+/// A fresh hidden folder next to `path`, for a copy that later renames onto it.
+fn beside(path: &Path, kind: &str) -> Result<PathBuf, BridgeError> {
+    let parent = path.parent().ok_or_else(|| BridgeError::Invalid("Bridge has no folder for that copy.".into()))?;
+    fs::create_dir_all(parent)?;
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(temporary(parent, &name, kind))
+}
+
+/// Copy `from` into a new folder next to `to`.
+fn copy_beside(from: &Path, to: &Path) -> Result<PathBuf, BridgeError> {
+    let staged = beside(to, "copy")?;
+    if let Err(error) = copy_tree(from, &staged, 0) {
+        tidy(&staged);
+        return Err(error);
+    }
+    Ok(staged)
 }
 
 fn install(skill: &CloudSkill, provider: SkillProvider, home: &Path, store: &Path) -> Result<String, BridgeError> {
@@ -708,61 +831,70 @@ fn install(skill: &CloudSkill, provider: SkillProvider, home: &Path, store: &Pat
     if there.as_ref().is_some_and(|metadata| !metadata.file_type().is_dir()) || (earlier.is_none() && there.is_some()) {
         return Err(BridgeError::Invalid(format!("{} is not a folder Bridge made, so it was left alone.", destination.display())));
     }
+    // A receipt whose folder was deleted is a fresh install: nothing to keep.
+    let earlier = earlier.filter(|_| there.is_some());
+    // An update keeps what it replaces for rollback; the same revision again
+    // keeps the earlier rollback copy.
+    let updates = earlier.as_ref().is_some_and(|shared| shared.rev != skill.rev);
+    let previous = match &earlier {
+        Some(shared) if updates => Some(PreviousCopy { rev: shared.rev, version: shared.version }),
+        Some(shared) => shared.previous,
+        None => None,
+    };
+    let rollback = rollback_copy(store, provider, &skill.slug);
     fs::create_dir_all(&root)?;
     let staging = temporary(&root, &skill.slug, "new");
     if let Err(error) = write_tree(&staging, &skill.files) {
         tidy(&staging);
         return Err(error);
     }
-    let aside = there.is_some().then(|| temporary(&root, &skill.slug, "old"));
-    if let Err(error) = swap_in(&staging, &destination, aside.as_deref()) {
-        tidy(&staging);
-        return Err(error);
-    }
-    let rollback = rollback_copy(store, provider, &skill.slug);
-    let previous = match (&earlier, &aside) {
-        // An update keeps what it replaced for rollback.
-        (Some(shared), Some(aside)) if shared.rev != skill.rev => {
-            move_tree(aside, &rollback)?;
-            Some(PreviousCopy { rev: shared.rev, version: shared.version })
-        }
-        // The same revision again: the earlier rollback copy still stands.
-        (Some(shared), aside) => {
-            if let Some(aside) = aside {
-                tidy(aside);
+    let kept = if updates {
+        match copy_beside(&destination, &rollback) {
+            Ok(kept) => Some(kept),
+            Err(error) => {
+                tidy(&staging);
+                return Err(error);
             }
-            shared.previous
         }
-        (None, _) => {
-            tidy(&rollback);
-            None
-        }
+    } else {
+        None
     };
-    write_receipt(
-        store,
-        provider,
-        &skill.slug,
-        &SkillReceipt {
-            skill_id: id,
-            source: format!("shared:{}", skill.owner_id),
-            current_ref: format!("rev-{}", skill.rev),
-            previous_ref: previous.map(|copy| format!("rev-{}", copy.rev)),
-            installed_at: Utc::now().to_rfc3339(),
-            shared: Some(SharedReceipt {
-                owner_id: skill.owner_id.clone(),
-                record_id: skill.id.clone(),
-                rev: skill.rev,
-                version: skill.version,
-                name: skill.name.clone(),
-                previous,
-            }),
-        },
-    )?;
-    Ok(match earlier {
-        Some(shared) if shared.rev != skill.rev => {
-            format!("Updated {} for {} to version {}", skill.name, harness_label(provider), skill.version)
+    let receipt = SkillReceipt {
+        skill_id: id,
+        source: format!("shared:{}", skill.owner_id),
+        current_ref: format!("rev-{}", skill.rev),
+        previous_ref: previous.map(|copy| format!("rev-{}", copy.rev)),
+        installed_at: Utc::now().to_rfc3339(),
+        shared: Some(SharedReceipt {
+            owner_id: skill.owner_id.clone(),
+            record_id: skill.id.clone(),
+            rev: skill.rev,
+            version: skill.version,
+            name: skill.name.clone(),
+            previous,
+        }),
+    };
+    let staged = [Some(staging.as_path()), kept.as_deref()].into_iter().flatten().collect::<Vec<_>>();
+    let mut leftovers = Vec::new();
+    commit(&staged, |moves| {
+        leftovers.extend(moves.set_aside(&destination, temporary(&root, &skill.slug, "old"))?);
+        moves.rename(&staging, &destination)?;
+        // An update replaces the rollback copy; a fresh install drops a stale one.
+        if updates || earlier.is_none() {
+            leftovers.extend(moves.set_aside(&rollback, beside(&rollback, "old")?)?);
         }
-        _ => format!("Installed {} for {}", skill.name, harness_label(provider)),
+        if let Some(kept) = &kept {
+            moves.rename(kept, &rollback)?;
+        }
+        write_receipt(store, provider, &skill.slug, &receipt)
+    })?;
+    for path in &leftovers {
+        tidy(path);
+    }
+    Ok(if updates {
+        format!("Updated {} for {} to version {}", skill.name, harness_label(provider), skill.version)
+    } else {
+        format!("Installed {} for {}", skill.name, harness_label(provider))
     })
 }
 
@@ -772,39 +904,55 @@ fn rollback(id: &str, provider: SkillProvider, home: &Path, store: &Path) -> Res
     let backup = rollback_copy(store, provider, &slug);
     let Some(previous) = shared.previous.filter(|_| backup.is_dir()) else {
         uninstall(id, provider, home, store)?;
-        return Ok(format!("Removed the first install of {} from {}", shared.name, harness_label(provider)));
+        return Ok(format!("Removed {} from {}: there was no earlier version to put back", shared.name, harness_label(provider)));
     };
     let root = provider.skill_root(home);
     let destination = root.join(&slug);
+    let there = fs::symlink_metadata(&destination).ok();
+    if there.as_ref().is_some_and(|metadata| !metadata.file_type().is_dir()) {
+        return Err(BridgeError::Invalid(format!("{} is not a folder Bridge made, so it was left alone.", destination.display())));
+    }
+    fs::create_dir_all(&root)?;
     let staging = temporary(&root, &slug, "new");
     if let Err(error) = copy_tree(&backup, &staging, 0) {
         tidy(&staging);
         return Err(error);
     }
-    let there = fs::symlink_metadata(&destination).is_ok_and(|metadata| metadata.file_type().is_dir());
-    let aside = there.then(|| temporary(&root, &slug, "old"));
-    if let Err(error) = swap_in(&staging, &destination, aside.as_deref()) {
-        tidy(&staging);
-        return Err(error);
+    // What is installed now becomes the copy a later rollback puts back.
+    let current = if there.is_some() {
+        match copy_beside(&destination, &backup) {
+            Ok(current) => Some(current),
+            Err(error) => {
+                tidy(&staging);
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+    let swapped = current.as_ref().map(|_| PreviousCopy { rev: shared.rev, version: shared.version });
+    let receipt = SkillReceipt {
+        skill_id: id.to_owned(),
+        source: format!("shared:{}", shared.owner_id),
+        current_ref: format!("rev-{}", previous.rev),
+        previous_ref: swapped.map(|copy| format!("rev-{}", copy.rev)),
+        installed_at: Utc::now().to_rfc3339(),
+        shared: Some(SharedReceipt { rev: previous.rev, version: previous.version, previous: swapped, ..shared.clone() }),
+    };
+    let staged = [Some(staging.as_path()), current.as_deref()].into_iter().flatten().collect::<Vec<_>>();
+    let mut leftovers = Vec::new();
+    commit(&staged, |moves| {
+        leftovers.extend(moves.set_aside(&destination, temporary(&root, &slug, "old"))?);
+        moves.rename(&staging, &destination)?;
+        leftovers.extend(moves.set_aside(&backup, beside(&backup, "old")?)?);
+        if let Some(current) = &current {
+            moves.rename(current, &backup)?;
+        }
+        write_receipt(store, provider, &slug, &receipt)
+    })?;
+    for path in &leftovers {
+        tidy(path);
     }
-    match &aside {
-        Some(aside) => move_tree(aside, &backup)?,
-        None => remove_any(&backup)?,
-    }
-    let swapped = aside.map(|_| PreviousCopy { rev: shared.rev, version: shared.version });
-    write_receipt(
-        store,
-        provider,
-        &slug,
-        &SkillReceipt {
-            skill_id: id.to_owned(),
-            source: format!("shared:{}", shared.owner_id),
-            current_ref: format!("rev-{}", previous.rev),
-            previous_ref: swapped.map(|copy| format!("rev-{}", copy.rev)),
-            installed_at: Utc::now().to_rfc3339(),
-            shared: Some(SharedReceipt { rev: previous.rev, version: previous.version, previous: swapped, ..shared.clone() }),
-        },
-    )?;
     Ok(format!("Rolled {} back to version {} for {}", shared.name, previous.version, harness_label(provider)))
 }
 
@@ -820,13 +968,14 @@ fn uninstall(id: &str, provider: SkillProvider, home: &Path, store: &Path) -> Re
 // --- publishing a Personal skill ------------------------------------------------
 
 /// The folder of the Personal skill `skill_id` (`personal:<name>`) and the
-/// harnesses it is installed for.
+/// harnesses it is installed for. Harnesses are searched in the Personal
+/// list's order, so the folder shared is the one whose description it shows.
 fn personal_folder(skill_id: &str, home: &Path, store: &Path) -> Option<(PathBuf, Vec<SkillProvider>)> {
     let name = skill_id.strip_prefix("personal:")?;
     let managed = super::managed_folders(home, store);
     let mut folder = None;
     let mut providers = Vec::new();
-    for provider in [SkillProvider::Claude, SkillProvider::Codex, SkillProvider::OpenCode] {
+    for provider in ALL_PROVIDERS {
         for (found, path) in provider.discovery_roots(home).into_iter().flat_map(|root| collect_skill_files(&root)) {
             if found != name {
                 continue;
@@ -871,12 +1020,42 @@ fn frontmatter_name(skill_md: &str) -> Option<String> {
     })
 }
 
+/// `text` without control characters, at most `max` UTF-16 units: Bridge
+/// Cloud counts a name's length as JavaScript does.
 fn one_line(text: &str, max: usize) -> String {
-    text.chars().filter(|character| !character.is_control()).take(max).collect::<String>().trim().to_owned()
+    clip_utf16(text.chars().filter(|character| !character.is_control()), max).trim().to_owned()
+}
+
+fn clip_utf16(characters: impl Iterator<Item = char>, max: usize) -> String {
+    let mut units = 0;
+    characters
+        .take_while(|character| {
+            units += character.len_utf16();
+            units <= max
+        })
+        .collect()
 }
 
 fn left_out(list: &mut Vec<wire::SharedSkillLeftOut>, path: String, reason: &str) {
-    list.push(wire::SharedSkillLeftOut { path, reason: reason.into() });
+    if list.len() < MAX_LEFT_OUT {
+        list.push(wire::SharedSkillLeftOut { path, reason: reason.into() });
+    }
+}
+
+const TOO_LARGE: &str = "This skill is larger than 512 KB. A shared skill holds at most 512 KB of text.";
+
+fn too_many_files() -> BridgeError {
+    BridgeError::Invalid(format!("This skill has more than {MAX_FILES} files. A shared skill holds at most {MAX_FILES}."))
+}
+
+/// Whether the first bytes of a file read as text: UTF-8, no NUL. A
+/// character cut off at the end of the read does not count against it.
+fn starts_as_text(bytes: &[u8]) -> bool {
+    !bytes.contains(&0)
+        && match std::str::from_utf8(bytes) {
+            Ok(_) => true,
+            Err(error) => error.error_len().is_none(),
+        }
 }
 
 /// Read a Personal skill's folder as it would be shared. Hidden files,
@@ -889,59 +1068,75 @@ pub(crate) fn bundle(skill_id: &str, home: &Path, store: &Path) -> Result<Bundle
     let slug = slug_of(&folder_name).ok_or_else(|| {
         BridgeError::Invalid("Rename this skill's folder to use letters and digits before sharing it.".into())
     })?;
-    let mut files = Vec::new();
-    let mut skipped = Vec::new();
-    let mut bytes = 0u64;
-    walk(&folder, "", 0, &mut files, &mut skipped, &mut bytes)?;
+    let mut walked = Walk::default();
+    walk(&folder, "", 0, &mut walked)?;
+    let Walk { mut files, mut skipped, .. } = walked;
     files.sort_by(|left: &wire::SharedSkillFile, right| left.path.cmp(&right.path));
     skipped.sort_by(|left: &wire::SharedSkillLeftOut, right| left.path.cmp(&right.path));
-    if files.len() > MAX_FILES {
-        return Err(BridgeError::Invalid(format!("This skill has {} files. A shared skill holds at most {MAX_FILES}.", files.len())));
-    }
     let skill_md = files
         .iter()
         .find(|file| file.path == "SKILL.md")
         .ok_or_else(|| BridgeError::Invalid("This skill's SKILL.md cannot be shared.".into()))?;
     let name = frontmatter_name(&skill_md.text).map(|name| one_line(&name, MAX_NAME)).filter(|name| !name.is_empty()).unwrap_or_else(|| one_line(&folder_name, MAX_NAME));
-    let description = read_description(&folder.join("SKILL.md")).chars().filter(|character| !character.is_control()).take(MAX_DESCRIPTION).collect();
+    // From the SKILL.md that uploads, not a second read of the folder.
+    let description = clip_utf16(description_of(&skill_md.text).chars().filter(|character| !character.is_control()), MAX_DESCRIPTION);
     let bundle = Bundle { name, slug, description, harnesses, files, left_out: skipped };
     check_files(&bundle.files).map_err(BridgeError::Invalid)?;
     Ok(bundle)
 }
 
-fn walk(
-    folder: &Path,
-    prefix: &str,
-    depth: usize,
-    files: &mut Vec<wire::SharedSkillFile>,
-    skipped: &mut Vec<wire::SharedSkillLeftOut>,
-    bytes: &mut u64,
-) -> Result<(), BridgeError> {
+/// What reading a Personal skill's folder found so far.
+#[derive(Default)]
+struct Walk {
+    files: Vec<wire::SharedSkillFile>,
+    skipped: Vec<wire::SharedSkillLeftOut>,
+    bytes: u64,
+    entries: usize,
+}
+
+/// Read `folder` as it would be shared. Stops as soon as the skill is over a
+/// limit, so a folder with `node_modules` in it is never read whole.
+fn walk(folder: &Path, prefix: &str, depth: usize, walked: &mut Walk) -> Result<(), BridgeError> {
     let mut entries = fs::read_dir(folder)?.flatten().collect::<Vec<_>>();
+    walked.entries += entries.len();
+    if walked.entries > MAX_ENTRIES {
+        return Err(too_many_files());
+    }
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
         let kind = entry.file_type()?;
         if name.starts_with('.') {
-            left_out(skipped, path, "hidden");
+            left_out(&mut walked.skipped, path, "hidden");
         } else if kind.is_symlink() {
-            left_out(skipped, path, "symlink");
+            left_out(&mut walked.skipped, path, "symlink");
         } else if !valid_segment(&name) || path.len() > MAX_PATH || depth + 1 > MAX_SEGMENTS {
-            left_out(skipped, path, "unsupported_path");
+            left_out(&mut walked.skipped, path, "unsupported_path");
         } else if kind.is_dir() {
-            walk(&entry.path(), &path, depth + 1, files, skipped, bytes)?;
+            walk(&entry.path(), &path, depth + 1, walked)?;
         } else if kind.is_file() {
             let size = entry.metadata()?.len();
-            if *bytes + size > MAX_BYTES {
-                return Err(BridgeError::Invalid("This skill is larger than 512 KB. A shared skill holds at most 512 KB of text.".into()));
+            if walked.bytes + size > MAX_BYTES {
+                // Too big to fit: only a text file makes the skill too large;
+                // a large image or PDF is left out like any other binary.
+                let mut head = vec![0; PEEK_BYTES];
+                let read = std::io::Read::read(&mut fs::File::open(entry.path())?, &mut head)?;
+                if starts_as_text(&head[..read]) {
+                    return Err(BridgeError::Invalid(TOO_LARGE.into()));
+                }
+                left_out(&mut walked.skipped, path, "not_text");
+                continue;
             }
             match String::from_utf8(fs::read(entry.path())?) {
                 Ok(text) if !text.contains('\0') => {
-                    *bytes += text.len() as u64;
-                    files.push(wire::SharedSkillFile { path, text });
+                    if walked.files.len() == MAX_FILES {
+                        return Err(too_many_files());
+                    }
+                    walked.bytes += text.len() as u64;
+                    walked.files.push(wire::SharedSkillFile { path, text });
                 }
-                _ => left_out(skipped, path, "not_text"),
+                _ => left_out(&mut walked.skipped, path, "not_text"),
             }
         }
     }
@@ -974,6 +1169,16 @@ pub(crate) fn publish_preview(
         "harnesses": harnesses.iter().map(|provider| harness_key(*provider)).collect::<Vec<_>>(),
         "files": bundle.files,
     });
+    // Bridge Cloud's 512 KB is the stored payload as JSON: the body with its
+    // escapes, plus the author and the version it adds.
+    let mut stored = body.clone();
+    stored["author_person_id"] = json!(me);
+    stored["version"] = json!(existing.map_or(1, |existing| existing.version.saturating_add(1)));
+    if serde_json::to_vec(&stored).map_or(u64::MAX, |bytes| bytes.len() as u64) > MAX_BYTES {
+        return Err(BridgeError::Invalid(
+            "This skill is larger than 512 KB once packed for Bridge Cloud. Remove a file and share it again.".into(),
+        ));
+    }
     let expires_at = Utc::now().timestamp() + CONSENT_TTL_SECONDS;
     let confirmation_id = remember_consent(
         consents,
@@ -984,6 +1189,7 @@ pub(crate) fn publish_preview(
             pinned_ref: String::new(),
             expires_at,
             plan: Some(Box::new(Plan::Publish(PublishPlan {
+                person_id: me.to_owned(),
                 owner_id: owner_id.to_owned(),
                 body,
                 update: existing.map(|existing| (existing.id.clone(), existing.rev)),

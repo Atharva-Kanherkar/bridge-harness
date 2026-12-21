@@ -150,7 +150,7 @@ pub struct SharedSkillFileSize {
 #[serde(rename_all = "camelCase")]
 pub struct SharedSkillLeftOut {
     pub path: String,
-    /// `"hidden"`, `"symlink"` or `"not_text"`.
+    /// `"hidden"`, `"symlink"`, `"not_text"` or `"unsupported_path"`.
     pub reason: String,
 }
 

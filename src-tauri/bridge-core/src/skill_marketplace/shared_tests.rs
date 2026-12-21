@@ -75,7 +75,7 @@ fn paths_that_could_leave_the_skill_folder_are_refused() {
     }
     let deep = "a/".repeat(8) + "x.md";
     let long = "a".repeat(201);
-    for bad in ["../x", "a/../b", "/etc/passwd", "a\\b", ".", "a/./b", "", "a//b", "a b.md", "ü.md", deep.as_str(), long.as_str()] {
+    for bad in ["../x", "a/../b", "/etc/passwd", "a\\b", ".", "a/./b", "", "a//b", "a b.md", "ü.md", ".env", ".git/config", ".git/hooks/post-checkout", "a/.claude/settings.json", "a/.../b", deep.as_str(), long.as_str()] {
         assert!(!valid_path(bad), "{bad:?}");
     }
     let refused = |files: Vec<wire::SharedSkillFile>| check_files(&files).unwrap_err();
@@ -105,7 +105,7 @@ fn an_install_writes_exactly_the_previewed_files_and_a_receipt() {
     let detail = preview.shared.clone().unwrap();
     assert_eq!((detail.owner_id.as_str(), detail.version, detail.files.len()), (OWNER, 2, 2));
     assert_eq!(preview.skill.risk_summary, UNREVIEWED);
-    assert_eq!(preview.skill.permissions, vec!["Includes scripts an agent may run".to_owned()]);
+    assert_eq!(preview.skill.permissions, vec!["Includes files an agent may run: scripts/notes.sh".to_owned()]);
     assert!(!folder(home.path()).exists(), "a preview writes nothing");
 
     let results = super::super::execute(&preview.confirmation_id, home.path(), store.path(), &consents).unwrap();
@@ -124,9 +124,12 @@ fn an_install_writes_exactly_the_previewed_files_and_a_receipt() {
     assert_eq!(leftovers, 1, "no temporary folder is left behind");
     assert!(super::super::execute(&preview.confirmation_id, home.path(), store.path(), &consents).is_err(), "a confirmation is single-use");
 
-    // It is not a Personal skill, so it cannot be shared on as one's own.
+    // It is listed by its shared id, so it can be removed from this Mac
+    // without Bridge Cloud, and never shared on as one's own Personal skill.
     let catalog = super::super::catalog(home.path(), store.path()).unwrap();
-    assert!(catalog.personal.iter().all(|personal| personal.name != "release-notes"));
+    assert!(catalog.personal.iter().all(|personal| personal.id != "personal:release-notes"));
+    let listed = catalog.personal.iter().find(|personal| personal.id == shared_id(OWNER, RECORD)).unwrap();
+    assert_eq!((listed.name.as_str(), listed.providers.as_slice()), ("Release notes", [SkillProvider::Codex].as_slice()));
 }
 
 #[test]
@@ -230,7 +233,7 @@ fn rolling_back_a_first_install_removes_it() {
     let store = tempdir().unwrap();
     install_now(skill(1, 1, v1()), home.path(), store.path());
     let results = local_now(SkillAction::Rollback, home.path(), store.path());
-    assert!(results[0].message.contains("first install"), "{results:?}");
+    assert!(results[0].message.contains("no earlier version"), "{results:?}");
     assert!(!folder(home.path()).exists());
 }
 
@@ -348,4 +351,216 @@ fn publishing_updates_ones_own_slug_and_refuses_a_teammates() {
     assert!(execute.is_err());
     let install = preview_install(skill(1, 1, v1()), &[SkillProvider::Claude], home.path(), store.path(), &consents).unwrap();
     assert!(take_publish(&consents, &install.confirmation_id).is_err());
+}
+
+fn codex_state(skill: &CloudSkill, home: &Path, store: &Path) -> wire::SharedSkillInstall {
+    view(skill, "ben", home, store).installs.into_iter().find(|state| state.provider == wire::SkillProvider::Codex).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_where_the_skill_was_installed_is_blocked_not_reported_installed() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    install_now(skill(1, 1, v1()), home.path(), store.path());
+    let elsewhere = tempdir().unwrap();
+    fs::write(elsewhere.path().join("SKILL.md"), "someone else's").unwrap();
+    fs::remove_dir_all(folder(home.path())).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), folder(home.path())).unwrap();
+    let state = codex_state(&skill(2, 2, Vec::new()), home.path(), store.path());
+    assert!(!state.installed && state.blocked.as_deref().unwrap().contains("not a folder Bridge made"), "{state:?}");
+    assert!(preview_install(skill(2, 2, v2()), &[SkillProvider::Codex], home.path(), store.path(), &consents()).is_err());
+    assert_eq!(fs::read_to_string(elsewhere.path().join("SKILL.md")).unwrap(), "someone else's");
+}
+
+#[test]
+fn a_harness_the_author_dropped_stays_listed_for_removal_without_an_update() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    install_now(skill(1, 1, v1()), home.path(), store.path());
+    let mut claude_only = skill(2, 2, Vec::new());
+    claude_only.harnesses = vec!["claude".into()];
+    let listed = view(&claude_only, "ben", home.path(), store.path());
+    assert_eq!(listed.harnesses, vec![wire::SkillProvider::Claude], "the page lists what the author shares for");
+    let codex = listed.installs.iter().find(|state| state.provider == wire::SkillProvider::Codex).unwrap();
+    assert!(codex.installed && !codex.update_available, "{codex:?}");
+    // And with no live list at all, the Personal list still holds it.
+    let catalog = super::super::catalog(home.path(), store.path()).unwrap();
+    assert!(catalog.personal.iter().any(|personal| personal.id == shared_id(OWNER, RECORD)));
+    local_now(SkillAction::Uninstall, home.path(), store.path());
+    let catalog = super::super::catalog(home.path(), store.path()).unwrap();
+    assert!(catalog.personal.iter().all(|personal| personal.id != shared_id(OWNER, RECORD)));
+}
+
+#[test]
+fn only_a_markdown_only_skill_avoids_naming_files_an_agent_may_run() {
+    let summary = |files: Vec<wire::SharedSkillFile>| access_summary(&files);
+    assert!(summary(vec![file("SKILL.md", "x"), file("docs/style.markdown", "y")]).starts_with("Markdown only, but"));
+    for runnable in ["tool.mts", "tool.cts", "run.php", "x.lua", "x.awk", "x.command", "Makefile", "helper.txt"] {
+        assert!(summary(vec![file("SKILL.md", "x"), file(runnable, "y")]).contains(runnable), "{runnable}");
+    }
+    assert!(summary(vec![file("SKILL.md", "x"), file("run.md", "\n#!/bin/sh\nrm -rf x")]).contains("run.md"));
+    let many = (0..5).map(|index| file(&format!("s{index}.sh"), "x")).collect::<Vec<_>>();
+    assert!(summary(many).ends_with("and 2 more"));
+}
+
+#[test]
+fn a_rollback_whose_kept_copy_is_gone_previews_as_a_removal() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    install_now(skill(1, 1, v1()), home.path(), store.path());
+    install_now(skill(2, 2, v2()), home.path(), store.path());
+    fs::remove_dir_all(rollback_copy(store.path(), SkillProvider::Codex, "release-notes")).unwrap();
+    let preview = preview_local(OWNER, RECORD, SkillAction::Rollback, &[SkillProvider::Codex], home.path(), store.path(), &consents()).unwrap();
+    assert!(preview.changes[0].contains("no earlier version"), "{:?}", preview.changes);
+    assert!(!preview.changes[0].contains("Put back"));
+}
+
+/// Make the receipts folder unwritable, so the last step of a change fails.
+#[cfg(unix)]
+fn lock_receipts(store: &Path, locked: bool) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let receipts = store.join("receipts").join(SkillProvider::Codex.agent_name());
+    fs::create_dir_all(&receipts).unwrap();
+    fs::set_permissions(&receipts, fs::Permissions::from_mode(if locked { 0o555 } else { 0o755 })).unwrap();
+    // Root writes anyway; then this test cannot make the write fail.
+    !locked || fs::write(receipts.join("probe"), "x").is_err()
+}
+
+fn skill_root_entries(home: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(SkillProvider::Codex.skill_root(home)).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_receipt_write_puts_every_folder_back() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    install_now(skill(1, 1, v1()), home.path(), store.path());
+    install_now(skill(2, 2, v2()), home.path(), store.path());
+    let backup = rollback_copy(store.path(), SkillProvider::Codex, "release-notes");
+    if !lock_receipts(store.path(), true) {
+        lock_receipts(store.path(), false);
+        return;
+    }
+    let consents = consents();
+    let preview = preview_install(skill(3, 3, vec![file("SKILL.md", "v3")]), &[SkillProvider::Codex], home.path(), store.path(), &consents).unwrap();
+    let results = super::super::execute(&preview.confirmation_id, home.path(), store.path(), &consents).unwrap();
+    assert!(!results[0].success, "{results:?}");
+    let rollback_preview = preview_local(OWNER, RECORD, SkillAction::Rollback, &[SkillProvider::Codex], home.path(), store.path(), &consents).unwrap();
+    let rolled = super::super::execute(&rollback_preview.confirmation_id, home.path(), store.path(), &consents).unwrap();
+    assert!(!rolled[0].success, "{rolled:?}");
+    lock_receipts(store.path(), false);
+
+    assert!(fs::read_to_string(folder(home.path()).join("SKILL.md")).unwrap().ends_with("v2"), "version 2 is still live");
+    assert!(fs::read_to_string(backup.join("SKILL.md")).unwrap().ends_with("v1"), "version 1 is still kept for rollback");
+    let receipt = shared_receipt(store.path());
+    assert_eq!((receipt.rev, receipt.previous), (2, Some(PreviousCopy { rev: 1, version: 1 })));
+    assert_eq!(skill_root_entries(home.path()), ["release-notes"], "no temporary folder is left behind");
+    let kept = fs::read_dir(backup.parent().unwrap()).unwrap().count();
+    assert_eq!(kept, 1, "no temporary copy is left next to the rollback copy");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_first_install_whose_receipt_fails_leaves_no_folder() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    if !lock_receipts(store.path(), true) {
+        lock_receipts(store.path(), false);
+        return;
+    }
+    let results = install_now(skill(1, 1, v1()), home.path(), store.path());
+    lock_receipts(store.path(), false);
+    assert!(!results[0].success, "{results:?}");
+    assert!(skill_root_entries(home.path()).is_empty(), "no folder Bridge has no receipt for");
+}
+
+#[test]
+fn a_receipt_whose_folder_was_deleted_installs_fresh() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    install_now(skill(1, 1, v1()), home.path(), store.path());
+    install_now(skill(2, 2, v2()), home.path(), store.path());
+    fs::remove_dir_all(folder(home.path())).unwrap();
+    let results = install_now(skill(3, 3, vec![file("SKILL.md", "v3")]), home.path(), store.path());
+    assert!(results[0].message.starts_with("Installed"), "{results:?}");
+    assert_eq!(shared_receipt(store.path()).previous, None);
+    assert!(!rollback_copy(store.path(), SkillProvider::Codex, "release-notes").exists(), "the stale rollback copy goes");
+}
+
+#[test]
+fn a_large_binary_is_left_out_and_a_huge_folder_is_refused_early() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    let root = personal_skill(home.path(), "with-pdf");
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    pdf.extend(vec![0u8; 600 * 1024]);
+    fs::write(root.join("guide.pdf"), pdf).unwrap();
+    let made = bundle("personal:with-pdf", home.path(), store.path()).unwrap();
+    assert!(made.left_out.iter().any(|item| item.path == "guide.pdf" && item.reason == "not_text"), "{:?}", made.left_out);
+
+    let crowded = personal_skill(home.path(), "node-project");
+    fs::create_dir_all(crowded.join("node_modules")).unwrap();
+    for index in 0..(MAX_ENTRIES + 1) {
+        fs::write(crowded.join("node_modules").join(format!("m{index}.bin")), [0u8]).unwrap();
+    }
+    let error = bundle("personal:node-project", home.path(), store.path()).unwrap_err();
+    assert!(error.to_string().contains("at most 64"), "{error}");
+    let hidden = personal_skill(home.path(), "many-hidden");
+    for index in 0..(MAX_LEFT_OUT + 20) {
+        fs::write(hidden.join(format!(".h{index}")), "x").unwrap();
+    }
+    assert_eq!(bundle("personal:many-hidden", home.path(), store.path()).unwrap().left_out.len(), MAX_LEFT_OUT);
+}
+
+#[test]
+fn the_size_limit_counts_the_skill_as_bridge_cloud_stores_it() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    let root = personal_skill(home.path(), "quoted");
+    // 300 KB of quotes is 600 KB once escaped in JSON.
+    fs::write(root.join("data.md"), "\"".repeat(300 * 1024)).unwrap();
+    let made = bundle("personal:quoted", home.path(), store.path()).unwrap();
+    let error = publish_preview("personal:quoted", made, OWNER, None, "ana", &consents()).unwrap_err();
+    assert!(error.to_string().contains("once packed"), "{error}");
+}
+
+#[test]
+fn a_name_is_cut_by_javascript_length() {
+    let emoji = "😀".repeat(41);
+    assert_eq!(one_line(&emoji, MAX_NAME).chars().count(), 40, "each emoji is two UTF-16 units");
+    assert_eq!(one_line(&"a".repeat(90), MAX_NAME).len(), 80);
+}
+
+#[test]
+fn the_description_comes_from_the_skill_md_that_uploads() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    // The same Personal skill in Claude's and Codex's roots, different text.
+    let claude = SkillProvider::Claude.skill_root(home.path()).join("twin");
+    fs::create_dir_all(&claude).unwrap();
+    fs::write(claude.join("SKILL.md"), "---\nname: twin\ndescription: Claude's copy\n---\nC").unwrap();
+    let codex = SkillProvider::Codex.skill_root(home.path()).join("twin");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(codex.join("SKILL.md"), "---\nname: twin\ndescription: Codex's copy\n---\nX").unwrap();
+    let listed = super::super::catalog(home.path(), store.path()).unwrap();
+    let shown = listed.personal.iter().find(|personal| personal.id == "personal:twin").unwrap();
+    let made = bundle("personal:twin", home.path(), store.path()).unwrap();
+    assert_eq!(made.description, shown.description, "Share uploads the copy the list describes");
+    let skill_md = made.files.iter().find(|file| file.path == "SKILL.md").unwrap();
+    assert!(skill_md.text.contains(&made.description));
+}
+
+#[test]
+fn previews_waiting_for_a_confirm_are_capped() {
+    let home = tempdir().unwrap();
+    let store = tempdir().unwrap();
+    let consents = consents();
+    for _ in 0..40 {
+        preview_install(skill(1, 1, v1()), &[SkillProvider::Codex], home.path(), store.path(), &consents).unwrap();
+    }
+    assert_eq!(consents.lock().unwrap().len(), 16);
 }

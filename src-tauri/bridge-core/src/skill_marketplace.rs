@@ -199,12 +199,21 @@ struct SkillReceipt {
     shared: Option<shared::SharedReceipt>,
 }
 
-/// Keep a consent until `expires_at`, dropping any that already expired.
+/// How many previews wait for a Confirm at once. A shared skill's preview
+/// holds up to 512 KB of files, so the oldest is dropped past this.
+const MAX_CONSENTS: usize = 16;
+
+/// Keep a consent until `expires_at`, dropping any that already expired and,
+/// past `MAX_CONSENTS`, the oldest.
 fn remember_consent(consents: &Mutex<HashMap<String, SkillConsent>>, consent: SkillConsent) -> String {
     let confirmation_id = Uuid::new_v4().to_string();
     let mut held = consents.lock().unwrap();
     let now = Utc::now().timestamp();
     held.retain(|_, consent| consent.expires_at > now);
+    while held.len() >= MAX_CONSENTS {
+        let Some(oldest) = held.iter().min_by_key(|(_, consent)| consent.expires_at).map(|(id, _)| id.clone()) else { break };
+        held.remove(&oldest);
+    }
     held.insert(confirmation_id.clone(), consent);
     confirmation_id
 }
@@ -367,7 +376,12 @@ fn community_view(entry: &CatalogSkill, home: &Path, store: &Path) -> CommunityS
 }
 
 fn read_description(path: &Path) -> String {
-    let content = fs::read_to_string(path).unwrap_or_default();
+    description_of(&fs::read_to_string(path).unwrap_or_default())
+}
+
+/// A SKILL.md's description: its frontmatter `description:`, else its first
+/// line of text.
+fn description_of(content: &str) -> String {
     if let Some(frontmatter) = content
         .strip_prefix("---")
         .and_then(|value| value.split_once("---").map(|parts| parts.0))
@@ -485,6 +499,7 @@ fn personal_skills(home: &Path, store: &Path) -> Vec<PersonalSkill> {
         }
     }
     let mut values = grouped.into_values().collect::<Vec<_>>();
+    values.extend(shared::installed_skills(home, store));
     values.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
     values
 }

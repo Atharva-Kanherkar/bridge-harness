@@ -25,6 +25,7 @@ const NOT_SET_UP: &str = "Bridge Cloud is not set up in this version of Bridge, 
 const SIGN_IN: &str = "Sign in to Bridge to see your team's skills.";
 const NOT_A_MEMBER: &str = "You are not a member of that team or organization.";
 const NOT_AN_OWNER: &str = "Choose a team or organization you belong to.";
+const SIGNED_IN_AS_SOMEONE_ELSE: &str = "Someone else signed in to Bridge since this preview. Preview the share again.";
 pub(crate) const TURNED_OFF: &str = "Your organization turned shared skills off.";
 
 fn refusal_message(refusal: &Refusal) -> String {
@@ -61,17 +62,32 @@ fn parse_skill(value: &Value) -> Result<CloudSkill, BridgeError> {
     serde_json::from_value(value.clone()).map_err(|_| BridgeError::Invalid("Bridge Cloud answered with a skill this Bridge cannot read.".into()))
 }
 
-/// An owner's live skills, or `None` when its organization turned them off.
-fn fetch_list(core: &Arc<BridgeCore>, owner_id: &str) -> Result<(String, Option<Vec<CloudSkill>>), BridgeError> {
+/// An owner's live skills as one person sees them.
+struct Listed {
+    me: String,
+    skills: Vec<CloudSkill>,
+    /// The organization turned shared skills off. A member then gets a 403;
+    /// an admin still gets the list, to remove skills, with `disabled` set.
+    disabled: bool,
+}
+
+fn fetch_list(core: &Arc<BridgeCore>, owner_id: &str) -> Result<Listed, BridgeError> {
     let path = skills_path(owner_id)?;
     let (me, answer) = with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| (cloud.person_id(), cloud.json(Method::GET, &path, None)))
         .map_err(BridgeError::Invalid)?;
     match answer.map_err(BridgeError::Invalid)? {
         Ok(body) => {
-            let skills = body["skills"].as_array().into_iter().flatten().map(parse_skill).collect::<Result<Vec<_>, _>>()?;
-            Ok((me, Some(skills)))
+            let skills = body["skills"]
+                .as_array()
+                .ok_or_else(|| BridgeError::Invalid("Bridge Cloud answered without a list of skills.".into()))?
+                .iter()
+                .map(parse_skill)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Listed { me, skills, disabled: body["disabled"].as_bool().unwrap_or(false) })
         }
-        Err(refusal) if refusal.status == 403 && refusal.code == "policy_collections_allowed" => Ok((me, None)),
+        Err(refusal) if refusal.status == 403 && refusal.code == "policy_collections_allowed" => {
+            Ok(Listed { me, skills: Vec::new(), disabled: true })
+        }
         Err(refusal) => Err(BridgeError::Invalid(refusal_message(&refusal))),
     }
 }
@@ -91,15 +107,11 @@ pub fn list(core: &Arc<BridgeCore>, owner_id: &str) -> Result<wire::SharedSkillL
 }
 
 pub(crate) fn list_in(core: &Arc<BridgeCore>, owner_id: &str, home: &Path) -> Result<wire::SharedSkillList, BridgeError> {
-    let (me, skills) = fetch_list(core, owner_id)?;
+    let listed = fetch_list(core, owner_id)?;
     Ok(wire::SharedSkillList {
         owner_id: owner_id.to_owned(),
-        disabled: skills.is_none(),
-        skills: skills
-            .unwrap_or_default()
-            .iter()
-            .map(|skill| shared::view(skill, &me, home, &core.skill_store))
-            .collect(),
+        disabled: listed.disabled,
+        skills: listed.skills.iter().map(|skill| shared::view(skill, &listed.me, home, &core.skill_store)).collect(),
     })
 }
 
@@ -114,10 +126,12 @@ pub(crate) fn preview_publish_in(
 ) -> Result<wire::SharedSkillPublishPreview, BridgeError> {
     owner_segment(&params.owner_id)?;
     let bundle = shared::bundle(&params.skill_id, home, &core.skill_store)?;
-    let (me, skills) = fetch_list(core, &params.owner_id)?;
-    let skills = skills.ok_or_else(|| BridgeError::Invalid(TURNED_OFF.into()))?;
-    let existing = skills.iter().find(|skill| skill.slug == bundle.slug);
-    shared::publish_preview(&params.skill_id, bundle, &params.owner_id, existing, &me, core.skill_consents.as_ref())
+    let listed = fetch_list(core, &params.owner_id)?;
+    if listed.disabled {
+        return Err(BridgeError::Invalid(TURNED_OFF.into()));
+    }
+    let existing = listed.skills.iter().find(|skill| skill.slug == bundle.slug);
+    shared::publish_preview(&params.skill_id, bundle, &params.owner_id, existing, &listed.me, core.skill_consents.as_ref())
 }
 
 pub fn publish(core: &Arc<BridgeCore>, confirmation_id: &str) -> Result<wire::SharedSkill, BridgeError> {
@@ -134,8 +148,14 @@ pub(crate) fn publish_in(core: &Arc<BridgeCore>, confirmation_id: &str, home: &P
         }
         None => (Method::POST, skills_path(&plan.owner_id)?, plan.body.clone()),
     };
-    let (me, answer) = with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| (cloud.person_id(), cloud.json(method, &path, Some(&body))))
-        .map_err(BridgeError::Invalid)?;
+    // The bundle goes out only as the person who previewed it.
+    let (me, answer) = with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| {
+        let me = cloud.person_id();
+        let answer = (me == plan.person_id).then(|| cloud.json(method, &path, Some(&body)));
+        (me, answer)
+    })
+    .map_err(BridgeError::Invalid)?;
+    let answer = answer.ok_or_else(|| BridgeError::Invalid(SIGNED_IN_AS_SOMEONE_ELSE.into()))?;
     let skill = match answer.map_err(BridgeError::Invalid)? {
         Ok(created) => parse_skill(&created["skill"])?,
         Err(refusal) => return Err(BridgeError::Invalid(refusal_message(&refusal))),
