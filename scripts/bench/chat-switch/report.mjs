@@ -80,6 +80,15 @@ for (const side of ["base", "head"]) {
     if (run.viewState) lines.push(`| pass ${index + 1} | ${side} | ${run.viewState.expandedAfterReturn ?? "n/a"} |`);
   }
 }
+lines.push("", "Reader parked far back in `long` while it grows and older turns are trimmed above them: how far their row moved on screen, every frame for 9 s.", "", "| Trim above a parked reader | Side | trimmed | rows parked / before / after | max shift | final shift |", "|---|---|---|---|---:|---:|");
+for (const side of ["base", "head"]) {
+  for (const [index, run] of runs[side].entries()) {
+    const trim = run.trim;
+    if (!trim) continue;
+    if (trim.error) lines.push(`| pass ${index + 1} | ${side} | n/a: ${trim.error} | | | |`);
+    else lines.push(`| pass ${index + 1} | ${side} | ${trim.trimmed}${trim.trimmedAtMs !== null ? ` at ${trim.trimmedAtMs} ms` : ""} | ${trim.rowsParked} / ${trim.rowsBefore} / ${trim.rowsAfter} | ${trim.maxShiftPx} px | ${trim.finalShiftPx ?? "row gone"}${trim.finalShiftPx !== null ? " px" : ""} |`);
+  }
+}
 const failures = [...runs.base, ...runs.head].flatMap(run => (run.failures ?? []).map(failure => `${run.label}: ${String(failure).split("\n")[0]}`));
 if (failures.length) lines.push("", "Failures:", ...failures.map(failure => `- ${failure}`));
 console.log(lines.join("\n"));

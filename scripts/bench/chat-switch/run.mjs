@@ -204,6 +204,69 @@ window.__bench = {
       if (document.body.textContent.includes(marker)) found();
     });
   },
+  /** The transcript's scroller: the nearest scrolling ancestor of a row. */
+  scroller() {
+    const row = document.querySelector('[data-row-key]');
+    let el = row && row.parentElement;
+    while (el && !/(auto|scroll)/.test(getComputedStyle(el).overflowY)) el = el.parentElement;
+    return el;
+  },
+  /** Scroll to the top \`pages\` times, each time waiting for older history to
+   *  land, then park on a row about 60% of the way down and scroll by a pixel
+   *  the way a reader does, so the transcript records the row they are on. */
+  async parkFar(pages) {
+    const el = this.scroller();
+    if (!el) return { error: 'no rows with a reading key' };
+    const count = () => document.querySelectorAll('[data-row-key]').length;
+    const rowsOpened = count();
+    for (let page = 0; page < pages; page += 1) {
+      const before = count();
+      el.scrollTop = 0;
+      const until = performance.now() + 8000;
+      while (performance.now() < until && count() <= before) await new Promise(done => setTimeout(done, 100));
+      if (count() <= before) break;
+      await new Promise(done => setTimeout(done, 300));
+    }
+    const rows = [...document.querySelectorAll('[data-row-key]')];
+    const target = rows[Math.floor(rows.length * 0.6)];
+    target.scrollIntoView({ block: 'start' });
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    el.scrollTop += 1;
+    await new Promise(done => setTimeout(done, 400));
+    this.parked = target.dataset.rowKey;
+    return { rowsOpened, rowsParked: rows.length };
+  },
+  /** Watch the parked row every frame for \`ms\`: how far it moves on screen
+   *  while the chat grows and older turns are trimmed above it. */
+  watchParked(ms) {
+    const el = this.scroller();
+    const key = this.parked;
+    const rows = () => document.querySelectorAll('[data-row-key]');
+    const firstKey = () => rows()[0] && rows()[0].dataset.rowKey;
+    const offset = () => {
+      const row = [...rows()].find(item => item.dataset.rowKey === key);
+      return row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+    };
+    const start = offset();
+    const startFirst = firstKey();
+    const rowsBefore = rows().length;
+    return new Promise(resolve => {
+      const t0 = performance.now();
+      let maxShift = 0;
+      let lost = false;
+      let trimmedAt = null;
+      const tick = () => {
+        const top = offset();
+        if (top === null) lost = true;
+        else maxShift = Math.max(maxShift, Math.abs(top - start));
+        if (trimmedAt === null && firstKey() !== startFirst) trimmedAt = Math.round(performance.now() - t0);
+        if (performance.now() - t0 < ms) { requestAnimationFrame(tick); return; }
+        const end = offset();
+        resolve({ trimmed: trimmedAt !== null, trimmedAtMs: trimmedAt, rowsBefore, rowsAfter: rows().length, maxShiftPx: Math.round(maxShift), finalShiftPx: end === null ? null : Math.round(Math.abs(end - start)), lost });
+      };
+      requestAnimationFrame(tick);
+    });
+  },
 };
 true;
 `;
@@ -245,8 +308,8 @@ function startWriter(dataDir, sessionId, perSecond = 20) {
   const timer = setInterval(() => {
     try {
       sequence += 1;
-      const id = `busy-live-${sequence}`;
-      const payload = JSON.stringify({ protocolVersion: 2, itemId: `busy-live-${sequence}`, role: "assistant", status: "completed", text: `Streaming background line ${sequence}.`, providerMeta: { adapter: "claude" }, data: {} });
+      const id = `${sessionId}-live-${sequence}`;
+      const payload = JSON.stringify({ protocolVersion: 2, itemId: id, role: "assistant", status: "completed", text: `Streaming background line ${sequence}.`, providerMeta: { adapter: "claude" }, data: {} });
       const values = { id, session_id: sessionId, parent_entry_id: parent, sequence, semantic_schema_version: 1, kind: "assistant.message", payload, provider_event_id: null, context_visibility: "eligible", token_estimate: 12, created_at: new Date().toISOString() };
       insert.run(...columns.map(column => values[column] ?? null));
       head.run(id, new Date().toISOString(), sessionId);
@@ -380,6 +443,22 @@ async function main() {
       await new Promise(done => setTimeout(done, 400));
       const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
       writeFileSync(join(artifacts, `return-${scheme}.png`), Buffer.from(shot.data, "base64"));
+    }
+    await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+    // A long chat trimmed above a reader who scrolled far back: the row they
+    // are on must hold still while older turns leave. Measurement only: a
+    // side without reading keys (main) reports why it has no number.
+    try {
+      await open("long");
+      results.trim = await cdp.evaluate("window.__bench.parkFar(6)", { timeout: 90_000 });
+      if (!results.trim?.error) {
+        const stopTrimWriter = startWriter(dataDir, fixture.sessions.long);
+        try {
+          Object.assign(results.trim, await cdp.evaluate("window.__bench.watchParked(9000)", { timeout: 20_000 }));
+        } finally { stopTrimWriter(); }
+      }
+    } catch (error) {
+      results.trim = { ...(results.trim ?? {}), error: String(error?.message ?? error) };
     }
   } catch (error) {
     failures.push(String(error?.stack ?? error));
