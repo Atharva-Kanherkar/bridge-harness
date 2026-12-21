@@ -41,6 +41,7 @@ import {
   type PendingInvite,
   type Role,
 } from "./directory";
+import { offboardArtifacts } from "./offboard-artifacts";
 import type { Env } from "./env";
 import {
   nonTelemetryPart,
@@ -765,6 +766,9 @@ export async function removeMemberHandler(ctx: Context): Promise<Response> {
     iso(ctx.now),
   );
   if (!removed) await handleMembershipConflict(ctx, access, targetPersonId);
+  if (access.owner.kind === "org" && access.owner.org_id) {
+    await offboardArtifacts(ctx.env, { orgId: access.owner.org_id, personId: targetPersonId, managed: false, ownerIds: [], at: iso(ctx.now) });
+  }
   await purgePeople(ctx.env, [targetPersonId]);
   if (access.owner.kind === "org") {
     await removeWorkosOrgMembershipIfConfigured(ctx.env, access.owner.org_id, targetPersonId);
@@ -799,6 +803,9 @@ export async function leaveOwnerHandler(ctx: Context): Promise<Response> {
     iso(ctx.now),
   );
   if (!left) await handleMembershipConflict(ctx, access, ctx.caller.personId);
+  if (access.owner.kind === "org" && access.owner.org_id) {
+    await offboardArtifacts(ctx.env, { orgId: access.owner.org_id, personId: ctx.caller.personId, managed: false, ownerIds: [], at: iso(ctx.now) });
+  }
   await purgePeople(ctx.env, [ctx.caller.personId]);
   if (access.owner.kind === "org") {
     await removeWorkosOrgMembershipIfConfigured(ctx.env, access.owner.org_id, ctx.caller.personId);

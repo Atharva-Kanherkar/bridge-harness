@@ -473,6 +473,26 @@ describe("anyone who leaves", () => {
   });
 });
 
+describe("removal without WorkOS", () => {
+  it("offboards someone an admin removes, and someone who leaves on their own", async () => {
+    const org = await fixture.organization();
+    const ben = await guest(org);
+    const cat = await guest(org);
+    const own = await artifact(ben, ben.ownerId);
+    await grant(own.id, "organization", org.id, ben.sub);
+    const team = await artifact(org.teamAdmin, org.teamA);
+    await grant(team.id, "person", cat.sub, org.teamAdmin.sub);
+
+    expect((await send(org.owner, `/v1/owners/${org.ownerId}/members/${ben.sub}`, "DELETE")).status).toBe(200);
+    expect((await send(cat, `/v1/owners/${org.ownerId}/leave`, "POST")).status).toBe(200);
+
+    expect(await env.DB.prepare("SELECT 1 FROM artifact_grants WHERE artifact_id = ?1").bind(own.id).first()).toBeNull();
+    expect((await row(own.id))?.owner_id).toBe(ben.ownerId);
+    expect(await env.DB.prepare("SELECT 1 FROM artifact_grants WHERE artifact_id = ?1 AND principal_id = ?2").bind(team.id, cat.sub).first()).toBeNull();
+    expect(await audits(team.id, "artifact.unshare")).toHaveLength(1);
+  });
+});
+
 describe("a repeated delivery", () => {
   it("keeps a grant, invite and share made after the person came back", async () => {
     const org = await fixture.organization();
