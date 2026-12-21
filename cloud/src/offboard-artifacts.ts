@@ -218,7 +218,7 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
     .prepare(
       `SELECT oa.sha256, oa.mime, oa.size_bytes, oa.uploaded_by FROM owner_assets oa
        WHERE oa.owner_id = ?1 AND oa.status = 'committed'
-         AND NOT EXISTS (SELECT 1 FROM owner_assets t WHERE t.owner_id = ?2 AND t.sha256 = oa.sha256)
+         AND NOT EXISTS (SELECT 1 FROM owner_assets t WHERE t.owner_id = ?2 AND t.sha256 = oa.sha256 AND t.status = 'committed')
          AND (oa.sha256 IN (SELECT sha256 FROM artifact_assets WHERE artifact_id = ?3)
            OR substr(oa.sha256, 1, 16) IN (SELECT value FROM json_each(?4)))`,
     )
@@ -232,19 +232,11 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
     copied.push(image);
   }
   const at = iso(now);
-  const assetBytes = copied.reduce((sum, image) => sum + image.size_bytes, 0);
+  await commitImages(db, to, copied, at);
   const statements: D1PreparedStatement[] = [
     db
       .prepare(`SELECT CASE WHEN EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND owner_id = ?2 AND deleted_at IS NULL) THEN 1 ELSE ${ABORT} END`)
       .bind(artifact.id, from),
-    ...copied.map((image) =>
-      db
-        .prepare(
-          `INSERT INTO owner_assets (owner_id, sha256, mime, size_bytes, status, uploaded_by, expires_at, created_at)
-           VALUES (?1, ?2, ?3, ?4, 'committed', ?5, NULL, ?6) ON CONFLICT (owner_id, sha256) DO NOTHING`,
-        )
-        .bind(to, image.sha256, image.mime, image.size_bytes, image.uploaded_by, at),
-    ),
     db.prepare("UPDATE artifact_assets SET owner_id = ?2 WHERE artifact_id = ?1").bind(artifact.id, to),
     db.prepare("UPDATE artifacts SET owner_id = ?2, grant_epoch = grant_epoch + 1, updated_at = ?3 WHERE id = ?1").bind(artifact.id, to, at),
     db.prepare("UPDATE cloud_pages SET owner_id = ?2 WHERE page_id = ?1 AND owner_id = ?3").bind(artifact.page_id, to, from),
@@ -256,12 +248,12 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
       .bind(from, usage.bundle_bytes, usage.snapshot_bytes, at),
     db
       .prepare(
-        `INSERT INTO owner_usage (owner_id, artifact_count, asset_bytes, bundle_bytes, snapshot_bytes, updated_at)
-         VALUES (?1, 1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (owner_id) DO UPDATE SET artifact_count = artifact_count + 1, asset_bytes = asset_bytes + ?2,
-           bundle_bytes = bundle_bytes + ?3, snapshot_bytes = snapshot_bytes + ?4, updated_at = ?5`,
+        `INSERT INTO owner_usage (owner_id, artifact_count, bundle_bytes, snapshot_bytes, updated_at)
+         VALUES (?1, 1, ?2, ?3, ?4)
+         ON CONFLICT (owner_id) DO UPDATE SET artifact_count = artifact_count + 1,
+           bundle_bytes = bundle_bytes + ?2, snapshot_bytes = snapshot_bytes + ?3, updated_at = ?4`,
       )
-      .bind(to, assetBytes, usage.bundle_bytes, usage.snapshot_bytes, at),
+      .bind(to, usage.bundle_bytes, usage.snapshot_bytes, at),
     db
       .prepare(
         `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
@@ -285,6 +277,44 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
   // The room follows at once, so a later page failing does not leave this one
   // answering for the old owner until the retry.
   await settleRoom(env, { ...artifact, owner_id: to }, from, to);
+}
+
+/** Image upserts per batch: three statements each, under D1's 100 per batch. */
+const IMAGE_CHUNK = 30;
+
+/**
+ * Commit copied images under the new owner before the ownership flip, in
+ * chunks. A pending row there (an upload in flight, or abandoned) is promoted,
+ * since the bytes at that key are now the copy; `asset_bytes` grows only for a
+ * row that really changed, so a racing delivery or upload never counts twice;
+ * a queued R2 delete for the key is dropped.
+ */
+async function commitImages(
+  db: D1Database,
+  to: string,
+  images: { sha256: string; mime: string; size_bytes: number; uploaded_by: string }[],
+  at: string,
+): Promise<void> {
+  for (let i = 0; i < images.length; i += IMAGE_CHUNK) {
+    await db.batch([
+      db.prepare("INSERT INTO owner_usage (owner_id, updated_at) VALUES (?1, ?2) ON CONFLICT (owner_id) DO NOTHING").bind(to, at),
+      ...images.slice(i, i + IMAGE_CHUNK).flatMap((image) => [
+        db
+          .prepare(
+            `INSERT INTO owner_assets (owner_id, sha256, mime, size_bytes, status, uploaded_by, expires_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, 'committed', ?5, NULL, ?6)
+             ON CONFLICT (owner_id, sha256) DO UPDATE SET mime = excluded.mime, size_bytes = excluded.size_bytes,
+               status = 'committed', uploaded_by = excluded.uploaded_by, expires_at = NULL
+             WHERE owner_assets.status = 'pending'`,
+          )
+          .bind(to, image.sha256, image.mime, image.size_bytes, image.uploaded_by, at),
+        db
+          .prepare("UPDATE owner_usage SET asset_bytes = asset_bytes + ?2, updated_at = ?3 WHERE owner_id = ?1 AND changes() > 0")
+          .bind(to, image.size_bytes, at),
+        db.prepare("DELETE FROM r2_gc_queue WHERE r2_key = ?1").bind(assetKey(to, image.sha256)),
+      ]),
+    ]);
+  }
 }
 
 async function settleRoom(env: Env, artifact: Touched, from: string, to: string): Promise<void> {

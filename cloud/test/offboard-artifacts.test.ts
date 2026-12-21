@@ -185,6 +185,33 @@ describe("a managed employee leaves", () => {
     expect(moved[0]).toMatchObject({ from_owner_id: ana.ownerId, to_owner_id: org.teamA, person_id: ana.sub, page_id: pageId });
   });
 
+  it("promotes a pending upload of the same image on the team, and counts its bytes once", async () => {
+    const org = await fixture.organization();
+    const ana = await employee(org);
+    const pic = await image(ana.ownerId, ana.sub, "pic");
+    await env.DB.prepare(
+      "INSERT INTO owner_assets (owner_id, sha256, mime, size_bytes, status, uploaded_by, expires_at, created_at) VALUES (?1, ?2, 'image/png', ?3, 'pending', ?4, ?5, ?5)",
+    )
+      .bind(org.teamA, pic.sha, pic.size, org.teamAdmin.sub, now())
+      .run();
+    await env.DB.prepare("INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at) VALUES (?1, ?2, 'asset', ?3, ?4, ?4)")
+      .bind(assetKey(org.teamA, pic.sha), org.teamA, pic.size, now())
+      .run();
+    const { id } = await artifact(ana, ana.ownerId, `# Plan ![p](assets/${pic.sha.slice(0, 16)}.png)`);
+    await grant(id, "team", org.teamA, ana.sub);
+    const before = (await usage(org.teamA))?.asset_bytes ?? 0;
+
+    await leave(org, ana);
+
+    expect((await row(id))?.owner_id).toBe(org.teamA);
+    expect(
+      await env.DB.prepare("SELECT status, expires_at FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2").bind(org.teamA, pic.sha).first(),
+    ).toEqual({ status: "committed", expires_at: null });
+    expect(await env.PAGES_BUCKET.head(assetKey(org.teamA, pic.sha))).not.toBeNull();
+    expect(await env.DB.prepare("SELECT 1 FROM r2_gc_queue WHERE r2_key = ?1").bind(assetKey(org.teamA, pic.sha)).first()).toBeNull();
+    expect((await usage(org.teamA))?.asset_bytes).toBe(before + pic.size);
+  });
+
   it("moves a page shared with the organization, or with two teams, to the organization's owner", async () => {
     const org = await fixture.organization();
     const ana = await employee(org);
