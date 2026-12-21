@@ -274,8 +274,14 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
     db
       .prepare("UPDATE artifact_assets SET owner_id = ?2 WHERE artifact_id = ?1 AND sha256 NOT IN (SELECT value FROM json_each(?3))")
       .bind(artifact.id, to, JSON.stringify(missing)),
-    db.prepare("UPDATE artifacts SET owner_id = ?2, grant_epoch = grant_epoch + 1, updated_at = ?3 WHERE id = ?1").bind(artifact.id, to, at),
-    db.prepare("UPDATE cloud_pages SET owner_id = ?2 WHERE page_id = ?1 AND owner_id = ?3").bind(artifact.page_id, to, from),
+    // A page made before its owner was managed has no org_id yet: the
+    // organization's policies and audit log cover it from now on.
+    db
+      .prepare("UPDATE artifacts SET owner_id = ?2, org_id = ?4, grant_epoch = grant_epoch + 1, updated_at = ?3 WHERE id = ?1")
+      .bind(artifact.id, to, at, target.orgId),
+    db
+      .prepare("UPDATE cloud_pages SET owner_id = ?2, org_id = ?4 WHERE page_id = ?1 AND owner_id = ?3")
+      .bind(artifact.page_id, to, from, target.orgId),
     db
       .prepare(
         `UPDATE owner_usage SET artifact_count = max(0, artifact_count - 1), bundle_bytes = max(0, bundle_bytes - ?2),
@@ -312,7 +318,7 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
   }
   // The room follows at once, so a later page failing does not leave this one
   // answering for the old owner until the retry.
-  await settleRoom(env, { ...artifact, owner_id: to }, from, to);
+  await settleRoom(env, { ...artifact, owner_id: to }, from, to, target.orgId);
   return "done";
 }
 
@@ -354,8 +360,8 @@ async function commitImages(
   }
 }
 
-async function settleRoom(env: Env, artifact: Touched, from: string, to: string): Promise<void> {
-  if (await room(env, artifact.page_id).transferOwner(from, to)) {
+async function settleRoom(env: Env, artifact: Touched, from: string, to: string, orgId: string): Promise<void> {
+  if (await room(env, artifact.page_id).transferOwner(from, to, orgId)) {
     await recheckLive(env, artifact.page_id, "owner_changed");
     await enqueuePurge(env, artifactPurgeTags(artifact));
   }
@@ -378,6 +384,6 @@ async function settleTransfers(env: Env, target: OffboardTarget): Promise<void> 
     .all<Touched & { detail: string }>();
   for (const row of results) {
     const detail = JSON.parse(row.detail) as { from_owner_id?: string; to_owner_id?: string };
-    if (detail.from_owner_id && detail.to_owner_id) await settleRoom(env, row, detail.from_owner_id, detail.to_owner_id);
+    if (detail.from_owner_id && detail.to_owner_id) await settleRoom(env, row, detail.from_owner_id, detail.to_owner_id, target.orgId);
   }
 }

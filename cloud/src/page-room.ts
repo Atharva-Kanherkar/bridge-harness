@@ -888,10 +888,13 @@ export class PageRoom extends DurableObject<Env> {
    * so its Macs pull it; sockets opened under the old owner close on the
    * Worker's recheck. False when the room names neither owner.
    */
-  async transferOwner(from: string, to: string): Promise<boolean> {
+  async transferOwner(from: string, to: string, orgId: string): Promise<boolean> {
     const owner = this.meta("owner_id");
     if (owner !== from && owner !== to) return false;
-    if (owner === from) this.setMeta("owner_id", to);
+    if (owner === from) {
+      this.setMeta("owner_id", to);
+      this.setMeta("org_id", orgId);
+    }
     await this.flushCatalog(Date.now());
     return true;
   }

@@ -5,6 +5,7 @@
  * more. Checks from `testing/feat-artifacts.md` (A11 part 4 test plan).
  */
 import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { artifactPurgeTags, room } from "../src/artifacts";
 import { assetKey } from "../src/assets-presign";
@@ -230,6 +231,35 @@ describe("a managed employee leaves", () => {
     expect(
       (await env.DB.prepare("SELECT owner_id FROM artifact_assets WHERE artifact_id = ?1").bind(id).first())?.owner_id,
     ).toBe(ana.ownerId);
+  });
+
+  it("gives a page made before the person was managed the organization's org_id", async () => {
+    const org = await fixture.organization();
+    const ana = await fixture.person("early");
+    const own = await artifact(ana, ana.ownerId);
+    expect((await env.DB.prepare("SELECT org_id FROM artifacts WHERE id = ?1").bind(own.id).first())?.org_id).toBeNull();
+    const made = await deliver("organization_membership.created", {
+      object: "organization_membership",
+      id: fixture.next("om"),
+      user_id: ana.sub,
+      organization_id: await workosId(org),
+      status: "active",
+      directory_managed: true,
+    });
+    expect(made.status).toBe(200);
+    await join(org, ana, org.teamA);
+    await grant(own.id, "team", org.teamA, ana.sub);
+
+    await leave(org, ana);
+
+    expect(await env.DB.prepare("SELECT owner_id, org_id FROM artifacts WHERE id = ?1").bind(own.id).first()).toEqual({
+      owner_id: org.teamA,
+      org_id: org.id,
+    });
+    expect((await env.DB.prepare("SELECT org_id FROM cloud_pages WHERE page_id = ?1").bind(own.pageId).first())?.org_id).toBe(org.id);
+    expect(await runInDurableObject(room(env, own.pageId), (_instance, state) =>
+      state.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'org_id'").one().value,
+    )).toBe(org.id);
   });
 
   it("moves a page shared with the organization, or with two teams, to the organization's owner", async () => {
