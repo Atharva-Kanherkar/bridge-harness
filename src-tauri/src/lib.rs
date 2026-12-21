@@ -968,6 +968,50 @@ async fn execute_skill_change(
 }
 
 #[tauri::command]
+async fn list_shared_skills(
+    owner_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SharedSkillList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Shared skills", move || api::list_shared_skills(&core, &owner_id)).await
+}
+
+#[tauri::command]
+async fn preview_shared_skill_publish(
+    skill_id: String,
+    owner_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SharedSkillPublishPreview, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Shared skill preview", move || {
+        api::preview_shared_skill_publish(&core, &bridge_protocol::messages::PreviewSharedSkillPublishParams { skill_id, owner_id })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn publish_shared_skill(
+    confirmation_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SharedSkill, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Shared skill publish", move || api::publish_shared_skill(&core, &confirmation_id)).await
+}
+
+#[tauri::command]
+async fn remove_shared_skill(
+    owner_id: String,
+    record_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SharedSkillList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Shared skill removal", move || {
+        api::remove_shared_skill(&core, &bridge_protocol::messages::RemoveSharedSkillParams { owner_id, record_id })
+    })
+    .await
+}
+
+#[tauri::command]
 async fn automation_catalog(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<automations::AutomationCatalog, BridgeError> {
@@ -5709,6 +5753,10 @@ pub fn run() -> i32 {
             skill_suggestions,
             preview_skill_change,
             execute_skill_change,
+            list_shared_skills,
+            preview_shared_skill_publish,
+            publish_shared_skill,
+            remove_shared_skill,
             automation_catalog,
             save_automation,
             execute_automation_action,

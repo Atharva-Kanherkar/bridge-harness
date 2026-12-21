@@ -84,8 +84,9 @@ function skillPath(value: unknown, where: string): string {
   if (segments.length > SKILL_LIMITS.maxDepth) throw badRequest(`${where}: at most ${SKILL_LIMITS.maxDepth} folders deep`);
   for (const segment of segments) {
     // An empty segment is a leading `/`, a trailing `/` or `//`; `\` fails the pattern.
-    if (!SEGMENT.test(segment) || segment === "." || segment === "..") {
-      throw badRequest(`${where}: each part is letters, digits, '.', '_' or '-', never '.' or '..'`);
+    // A hidden part (`.env`, `.git`) is refused too: the Mac never shares one.
+    if (!SEGMENT.test(segment) || segment.startsWith(".")) {
+      throw badRequest(`${where}: each part is letters, digits, '.', '_' or '-', and never starts with '.'`);
     }
   }
   return value;
@@ -312,7 +313,9 @@ export async function publishSkillHandler(ctx: Context): Promise<Response> {
 export async function listSkillsHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await sharedOwner(ctx);
-  // With shared skills off, the people who can remove them still see them.
+  // With shared skills off, the people who can remove them still see them,
+  // told that they are off so the Mac offers no Share.
+  const disabled = policyRefusal(access.policy, access.owner.kind, SKILL_COLLECTION) !== null;
   if (!access.canWrite) policyGate(access);
   const rows = await storeFor(ctx.env, access.owner.id).summaries(
     SKILL_COLLECTION,
@@ -322,7 +325,7 @@ export async function listSkillsHandler(ctx: Context): Promise<Response> {
   );
   if (!Array.isArray(rows)) throw notFound();
   const authors = await names(ctx.env.DB, rows.map((row) => String(row.fields.author_person_id ?? "")));
-  return json(200, { skills: rows.map((row) => summaryMeta(access.owner.id, row, authors)) });
+  return json(200, { skills: rows.map((row) => summaryMeta(access.owner.id, row, authors)), disabled });
 }
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -357,6 +360,9 @@ function summaryMeta(ownerId: string, row: RecordSummary, authors: Map<string, s
 export async function getSkillHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await sharedOwner(ctx);
+  // An admin reads a skill with sharing off to judge removing it; `disabled`
+  // tells the Mac not to install it.
+  const disabled = policyRefusal(access.policy, access.owner.kind, SKILL_COLLECTION) !== null;
   if (!access.canWrite) policyGate(access);
   const id = skillIdOf(ctx);
   const loaded = await load(ctx.env, access.owner.id, id);
@@ -366,6 +372,7 @@ export async function getSkillHandler(ctx: Context): Promise<Response> {
       ...metaOf(access.owner.id, id, loaded.payload, loaded.rev, loaded.updated_at, author),
       files: loaded.payload.files,
     },
+    disabled,
   });
 }
 

@@ -9773,6 +9773,9 @@ pub fn preview_skill_change(
     action: skill_marketplace::SkillAction,
     targets: &[skill_marketplace::SkillProvider],
 ) -> Result<skill_marketplace::SkillPreview, BridgeError> {
+    if crate::shared_skills::is_shared(skill_id) {
+        return crate::shared_skills::preview_change(core, skill_id, action, targets);
+    }
     skill_marketplace::preview(
         skill_id,
         action,
@@ -9795,6 +9798,25 @@ pub fn execute_skill_change(
     )?;
     core.events.publish(CoreEvent::StateChanged);
     Ok(results)
+}
+
+pub fn list_shared_skills(core: &Arc<BridgeCore>, owner_id: &str) -> Result<wire::SharedSkillList, BridgeError> {
+    crate::shared_skills::list(core, owner_id)
+}
+
+pub fn preview_shared_skill_publish(
+    core: &Arc<BridgeCore>,
+    params: &wire::PreviewSharedSkillPublishParams,
+) -> Result<wire::SharedSkillPublishPreview, BridgeError> {
+    crate::shared_skills::preview_publish(core, params)
+}
+
+pub fn publish_shared_skill(core: &Arc<BridgeCore>, confirmation_id: &str) -> Result<wire::SharedSkill, BridgeError> {
+    crate::shared_skills::publish(core, confirmation_id)
+}
+
+pub fn remove_shared_skill(core: &Arc<BridgeCore>, params: &wire::RemoveSharedSkillParams) -> Result<wire::SharedSkillList, BridgeError> {
+    crate::shared_skills::remove(core, params)
 }
 
 // --- workflows -----------------------------------------------------------------

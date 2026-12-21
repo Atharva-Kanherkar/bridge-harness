@@ -614,6 +614,13 @@ methods![
     (SkillSuggestions, "skills", "skill_suggestions"),
     (PreviewSkillChange, "skills", "preview_skill_change"),
     (ExecuteSkillChange, "skills", "execute_skill_change"),
+    // shared skills: a team's or organization's skills in Bridge Cloud.
+    // Installing one goes through preview/execute above with a
+    // `shared:<owner>:<record>` id.
+    (ListSharedSkills, "skills", "list_shared_skills"),
+    (PreviewSharedSkillPublish, "skills", "preview_shared_skill_publish"),
+    (PublishSharedSkill, "skills", "publish_shared_skill"),
+    (RemoveSharedSkill, "skills", "remove_shared_skill"),
     // automations — each harness's native scheduled jobs, one catalog
     (AutomationCatalog, "automations", "automation_catalog"),
     (SaveAutomation, "automations", "save_automation"),

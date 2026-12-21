@@ -195,6 +195,7 @@ mod playbooks;
 mod mirror;
 mod share_latest;
 mod shared;
+mod shared_skills;
 
 use crate::runtime::BridgeCore;
 use engine::{Auth, Idle, Outcome, PassError};

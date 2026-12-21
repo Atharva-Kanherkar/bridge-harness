@@ -130,6 +130,11 @@ pub struct State {
     /// cloud's keys, in seq order. Only someone an artifact on that page
     /// gives `editor` or `owner` pushes or pulls.
     pub rooms: BTreeMap<String, (String, Vec<Value>)>,
+    /// Shared skills (#1483), as the cloud stores them, oldest first.
+    pub shared_skills: Vec<Value>,
+    pub skill_seq: u64,
+    /// Owners whose organization turned shared skills off.
+    pub skills_off: HashSet<String>,
 }
 
 impl State {
@@ -392,6 +397,85 @@ fn insight_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u
     }
 }
 
+/// Shared skills (#1483) as `cloud/src/skills.ts` answers them, for members
+/// of `team_owners` and `org_owners`. Only the author changes or removes one.
+fn skill_route(state: &mut State, call: &Call, person: &str, path: &str) -> Option<(u16, Value)> {
+    let mut parts = path.strip_prefix("/v1/owners/")?.split('/');
+    let owner = parts.next()?.to_owned();
+    if parts.next()? != "skills" {
+        return None;
+    }
+    let id = parts.next().map(str::to_owned);
+    if !state.team_owners.contains(&owner) && !state.org_owners.contains(&owner) {
+        return Some((404, json!({ "error": "not_found" })));
+    }
+    let meta = |skill: &Value| {
+        let mut meta = skill.clone();
+        meta.as_object_mut().unwrap().remove("files");
+        meta
+    };
+    let off = state.skills_off.contains(&owner);
+    let admin = state.org_admin_owners.contains(&owner)
+        || state.team_admin_owners.contains(&owner)
+        || state.team_admins.contains(&(person.to_owned(), owner.clone()));
+    let found = id.as_ref().and_then(|id| state.shared_skills.iter().position(|skill| skill["owner_id"] == json!(owner) && skill["id"] == json!(id)));
+    let sized = |skill: &mut Value| {
+        let files = skill["files"].as_array().cloned().unwrap_or_default();
+        skill["file_count"] = json!(files.len());
+        skill["bytes"] = json!(files.iter().map(|file| file["text"].as_str().unwrap_or("").len()).sum::<usize>());
+    };
+    Some(match (call.method.as_str(), id.is_some(), found) {
+        // With skills off, an admin still lists and reads them, to remove them.
+        (_, _, _) if off && call.method != "DELETE" && !(admin && call.method == "GET") => (403, json!({ "error": "policy_collections_allowed" })),
+        ("GET", false, _) => {
+            let skills: Vec<Value> = state.shared_skills.iter().rev().filter(|skill| skill["owner_id"] == json!(owner)).map(meta).collect();
+            (200, json!({ "skills": skills, "disabled": off }))
+        }
+        ("POST", false, _) => {
+            if state.shared_skills.iter().any(|skill| skill["owner_id"] == json!(owner) && skill["slug"] == call.body["slug"]) {
+                return Some((409, json!({ "error": "slug_taken" })));
+            }
+            state.skill_seq += 1;
+            let mut name = person.to_owned();
+            name[..1].make_ascii_uppercase();
+            let mut skill = json!({
+                "id": format!("skl_{:032x}", state.skill_seq), "owner_id": owner, "name": call.body["name"], "slug": call.body["slug"],
+                "description": call.body["description"], "harnesses": call.body["harnesses"], "author_person_id": person,
+                "author_name": name, "version": 1, "rev": 1, "updated_at": "2026-12-20T00:00:00.000Z", "files": call.body["files"],
+            });
+            sized(&mut skill);
+            state.shared_skills.push(skill.clone());
+            (201, json!({ "skill": meta(&skill) }))
+        }
+        (_, true, None) => (404, json!({ "error": "skill_not_found" })),
+        ("GET", true, Some(index)) => (200, json!({ "skill": state.shared_skills[index], "disabled": off })),
+        ("PUT", true, Some(index)) => {
+            let skill = &mut state.shared_skills[index];
+            if skill["author_person_id"] != json!(person) {
+                return Some((403, json!({ "error": "role_required" })));
+            }
+            if call.body["base_rev"] != skill["rev"] {
+                return Some((409, json!({ "error": "stale", "rev": skill["rev"] })));
+            }
+            for key in ["name", "description", "harnesses", "files"] {
+                skill[key] = call.body[key].clone();
+            }
+            skill["version"] = json!(skill["version"].as_u64().unwrap() + 1);
+            skill["rev"] = json!(skill["rev"].as_u64().unwrap() + 1);
+            sized(skill);
+            (200, json!({ "skill": meta(skill) }))
+        }
+        ("DELETE", true, Some(index)) => {
+            if state.shared_skills[index]["author_person_id"] != json!(person) {
+                return Some((403, json!({ "error": "role_required" })));
+            }
+            let removed = state.shared_skills.remove(index);
+            (200, json!({ "removed": true, "id": removed["id"] }))
+        }
+        _ => (405, json!({ "error": "method_not_allowed" })),
+    })
+}
+
 /// Playbooks (#1440) as a member reaches them: propose, and read their own.
 fn playbook_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u16, Value) {
     let playbook = |index: usize, body: &Value| {
@@ -556,6 +640,7 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     let (path, query) = call.url.split_once('?').unwrap_or((call.url.as_str(), ""));
     if let Some(answer) = shared_route(state, call, &person, device.as_ref(), path, query) { return answer }
     if let Some(answer) = publish_route(state, call, &person, path) { return answer }
+    if let Some(answer) = skill_route(state, call, &person, path) { return answer }
     match (call.method.as_str(), path) {
         ("GET", "/v1/me") => me_route(state, &person),
         (

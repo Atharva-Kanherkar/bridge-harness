@@ -505,9 +505,17 @@ export interface CapabilitySuggestion {
   id: string; name: string; command: string; relevance: string; source: string; providers: SkillProvider[];
   permissions: string[]; risk: string; installed: boolean;
 }
+/** A shared skill's install preview: who wrote it and every file it writes.
+ *  Core's `SharedSkillDetail`; preview results are not contracted yet. */
+export interface SharedSkillDetail {
+  ownerId: string; recordId: string; authorName?: string | null; version: number; rev: number;
+  files: { path: string; text: string }[];
+}
 export interface SkillPreview {
   confirmationId: string; expiresAt: string; action: SkillAction; skill: CommunitySkill;
   targets: SkillProvider[]; changes: string[]; installer: string;
+  /** Present for a team's or organization's skill. */
+  shared?: SharedSkillDetail;
 }
 export interface SkillActionResult {
   provider: SkillProvider; action: SkillAction; success: boolean; message: string; error: string | null;

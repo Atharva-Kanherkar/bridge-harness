@@ -1890,6 +1890,22 @@ pub fn dispatch(
             let p: wire::ExecuteSkillChangeParams = decode(method, params)?;
             reply(api::execute_skill_change(core, &p.confirmation_id))
         }
+        MethodName::ListSharedSkills => {
+            let p: wire::ListSharedSkillsParams = decode(method, params)?;
+            reply(api::list_shared_skills(core, &p.owner_id))
+        }
+        MethodName::PreviewSharedSkillPublish => {
+            let p: wire::PreviewSharedSkillPublishParams = decode(method, params)?;
+            reply(api::preview_shared_skill_publish(core, &p))
+        }
+        MethodName::PublishSharedSkill => {
+            let p: wire::PublishSharedSkillParams = decode(method, params)?;
+            reply(api::publish_shared_skill(core, &p.confirmation_id))
+        }
+        MethodName::RemoveSharedSkill => {
+            let p: wire::RemoveSharedSkillParams = decode(method, params)?;
+            reply(api::remove_shared_skill(core, &p))
+        }
 
         MethodName::AutomationCatalog => reply(api::automation_catalog(core)),
         MethodName::SaveAutomation => {

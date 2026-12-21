@@ -3544,6 +3544,34 @@
       "resultDeferred": "Vec<bridge_core::skill_marketplace::SkillActionResult>"
     },
     {
+      "command": "list_shared_skills",
+      "domain": "skills",
+      "method": "skills/list_shared_skills",
+      "paramsSchema": "list-shared-skills-params.json",
+      "resultSchema": "shared-skill-list.json"
+    },
+    {
+      "command": "preview_shared_skill_publish",
+      "domain": "skills",
+      "method": "skills/preview_shared_skill_publish",
+      "paramsSchema": "preview-shared-skill-publish-params.json",
+      "resultSchema": "shared-skill-publish-preview.json"
+    },
+    {
+      "command": "publish_shared_skill",
+      "domain": "skills",
+      "method": "skills/publish_shared_skill",
+      "paramsSchema": "publish-shared-skill-params.json",
+      "resultSchema": "shared-skill.json"
+    },
+    {
+      "command": "remove_shared_skill",
+      "domain": "skills",
+      "method": "skills/remove_shared_skill",
+      "paramsSchema": "remove-shared-skill-params.json",
+      "resultSchema": "shared-skill-list.json"
+    },
+    {
       "command": "automation_catalog",
       "domain": "automations",
       "method": "automations/automation_catalog",
@@ -3875,7 +3903,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 124
+    "minor": 125
   },
   "reserved": {
     "cancel": "$/cancel",

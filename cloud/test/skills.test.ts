@@ -47,6 +47,7 @@ interface Answer {
   skill: Meta;
   skills: Meta[];
   removed?: boolean;
+  disabled?: boolean;
   error?: string;
   detail?: string;
 }
@@ -243,6 +244,10 @@ describe("what a skill's files may hold", () => {
     ["a leading /", { files: [{ path: "SKILL.md", text: "x" }, { path: "/etc/passwd", text: "x" }] }],
     ["a backslash", { files: [{ path: "SKILL.md", text: "x" }, { path: "a\\b.md", text: "x" }] }],
     ["a . segment", { files: [{ path: "SKILL.md", text: "x" }, { path: "./a.md", text: "x" }] }],
+    ["a hidden file", { files: [{ path: "SKILL.md", text: "x" }, { path: ".env", text: "x" }] }],
+    ["a hidden folder", { files: [{ path: "SKILL.md", text: "x" }, { path: ".git/hooks/post-checkout", text: "x" }] }],
+    ["a hidden part deeper down", { files: [{ path: "SKILL.md", text: "x" }, { path: "a/.claude/settings.json", text: "x" }] }],
+    ["a part of dots", { files: [{ path: "SKILL.md", text: "x" }, { path: "a/.../b.md", text: "x" }] }],
     ["an empty segment", { files: [{ path: "SKILL.md", text: "x" }, { path: "a//b.md", text: "x" }] }],
     ["two paths that differ only in case", { files: [{ path: "SKILL.md", text: "x" }, { path: "skill.md", text: "y" }] }],
     ["a NUL in a file", { files: [{ path: "SKILL.md", text: "a\u0000b" }] }],
@@ -349,11 +354,15 @@ describe("the policy switch and the audit", () => {
     expect((await read(tess, org.teamA, made.id)).status).toBe(403);
     expect((await update(tess, org.teamA, made.id, { ...skill(), base_rev: 1 })).status).toBe(403);
 
-    expect((await list(org.teamAdmin, org.teamA)).body.skills).toHaveLength(1);
+    const adminView = (await list(org.teamAdmin, org.teamA)).body;
+    expect(adminView.skills).toHaveLength(1);
+    expect(adminView.disabled).toBe(true);
+    expect((await read(org.teamAdmin, org.teamA, made.id)).body.disabled).toBe(true);
     expect((await remove(tess, org.teamA, made.id)).status).toBe(200);
 
     await setPolicy(org, { collections_allowed: ["settings", "taste_rule", "skill"] });
     expect((await publish(tess, org.teamA, skill())).status).toBe(201);
+    expect((await list(tess, org.teamA)).body.disabled).toBe(false);
   });
 
   it("audits publish, update and remove on the owner, never with file text", async () => {
