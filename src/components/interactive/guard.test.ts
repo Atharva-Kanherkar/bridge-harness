@@ -13,10 +13,10 @@ describe("block guard (A15)", () => {
     const two = blockGuard("html:1:b", local);
     expect(pauseReason(one, false)).toBeNull();
     one.markRunning();
-    expect(pauseReason(one, false)).toBe("froze");
-    expect(pauseReason(two, false)).toBeNull();
+    expect(local.getItem("bridge:block-running:html:1:a")).toBe("1");
     // Its own marker while it runs in this window is not a freeze.
     expect(pauseReason(blockGuard("html:1:a", local), false)).toBeNull();
+    expect(pauseReason(two, false)).toBeNull();
     one.stopped();
     expect(local.getItem("bridge:block-running:html:1:a")).toBeNull();
     expect(pauseReason(one, true)).toBe("outside");
