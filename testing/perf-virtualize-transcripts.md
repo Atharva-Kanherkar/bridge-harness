@@ -37,6 +37,14 @@ same height, so the DOM grows with the window, not with the history.
   (a block mounting with a real height that differs from its estimate, an
   image decoding or code highlighting above, a window resize, rows trimmed
   above), the first row on screen is put back where it was before paint.
+- Only a row on screen is held. Over a spacer there is nothing to hold, and
+  the next row that mounts there is held from then on.
+- Putting the row back never stops a smooth scroll in flight (the Home or page
+  keys, a scroll the app animates). While the reader scrolls, the move goes
+  into the spacer on top instead of the scroll offset, and the first block
+  stays in that spacer; when the scrolling stops, the spacer goes back to its
+  rows' heights and the offset holds the row. Stopped at the top edge, the
+  reader gets the chat's first rows.
 - Expanding or collapsing a group on screen leaves that group where it is.
 - A reader at the bottom stays at the bottom: live rows still pin, and layout
   that moves above them does not push them off the bottom.
@@ -84,6 +92,8 @@ same height, so the DOM grows with the window, not with the history.
 ### Real browsers (CI, Playwright, Chromium and WebKit)
 Against `bridged --listen` and the built app on the bench fixture:
 - With about 600 rows held, mounted rows stay under a bound.
+- A smooth scroll to the top from halfway down reaches at least the screens
+  near the top where older history is fetched.
 - Resizing the window keeps the row on screen within 2 px.
 - Expanding and collapsing a group on screen moves it by at most 1 px.
 - Search jumps to an entry outside the mounted window and shows it on screen.
