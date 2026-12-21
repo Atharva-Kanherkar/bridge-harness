@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 146;
+const LATEST_SCHEMA_VERSION: i64 = 147;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1149,6 +1149,11 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // so each is sent again once per chat (#1483). See
             // `taste::rule_reminders`.
             146 => crate::taste::rule_reminders::install_store(&transaction)?,
+            // Claude's limits were off until the person found the toggle, and
+            // any tab click in the native menu saved that default, so Claude
+            // users saw an empty usage card. Turn it on once; the person can
+            // still turn it off. See `menu_bar`.
+            147 => migration_147_collect_claude_limits(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -1162,6 +1167,15 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
         transaction.commit()?;
     }
     Ok(migration_backup)
+}
+
+fn migration_147_collect_claude_limits(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute(
+        "UPDATE configuration_entries SET payload = json_set(payload, '$.claudeEnabled', json('true'))
+         WHERE kind = 'menu_bar' AND id = 'default' AND json_valid(payload)",
+        [],
+    )?;
+    Ok(())
 }
 
 /// The hidden kinds `idx_sessions_app_visible` is built over. A literal, not
@@ -10931,6 +10945,58 @@ mod tests {
         assert_eq!(title, "Old task");
         assert!(date.is_none());
         assert!(crate::work::board(&db).unwrap().tasks.is_empty());
+    }
+
+    #[test]
+    fn migration_147_turns_on_claude_limits_in_a_saved_menu_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        // A menu saved with the old default (any tab click saved it), with
+        // choices of the person's own that must survive.
+        db.execute_batch(
+            r#"INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at)
+                VALUES('menu_bar','default','{"schemaVersion":1,"enabled":false,"codexEnabled":false,"claudeEnabled":false,"cursorEnabled":true,"selectedProvider":"cursor","displayMode":"used","quotaWindow":"weekly","showAccount":false,"showTokens":true,"showCost":true,"refreshSeconds":900}','now','now');
+               INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at)
+                VALUES('usage_overview','claude','{"usage":null,"error":null}','now','now');
+               DELETE FROM schema_version WHERE version>=147;"#,
+        )
+        .unwrap();
+        drop(db);
+
+        let db = open(&path).unwrap();
+        let settings = crate::menu_bar::load(&db).unwrap();
+        assert!(settings.claude_enabled);
+        assert!(!settings.enabled && !settings.codex_enabled && settings.cursor_enabled);
+        assert_eq!(settings.refresh_seconds, 900);
+        assert_eq!(settings.selected_provider, bridge_protocol::messages::MenuBarProvider::Cursor);
+        // Only the menu row changes.
+        let other: String = db
+            .query_row("SELECT payload FROM configuration_entries WHERE kind='usage_overview' AND id='claude'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(other, r#"{"usage":null,"error":null}"#);
+        // Once: turning Claude off afterwards stays off.
+        let mut off = settings.clone();
+        off.claude_enabled = false;
+        crate::menu_bar::save(&db, &off).unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        assert!(!crate::menu_bar::load(&db).unwrap().claude_enabled);
+    }
+
+    #[test]
+    fn migration_147_leaves_a_menu_that_was_never_saved_on_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch("DELETE FROM schema_version WHERE version>=147;").unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        let rows: i64 = db
+            .query_row("SELECT COUNT(*) FROM configuration_entries WHERE kind='menu_bar'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        assert!(crate::menu_bar::load(&db).unwrap().claude_enabled);
     }
 
     #[test]
