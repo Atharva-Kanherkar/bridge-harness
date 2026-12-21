@@ -1232,9 +1232,9 @@ describe("tasks and Start", () => {
     const labels = (await openMenuItem(host, "More", "Export as Markdown")) ? menuItems().map(item => item.textContent?.trim()) : [];
     expect(labels).toEqual(expect.arrayContaining(["Export as Markdown", "Export as HTML", "Print or save as PDF"]));
     await act(async () => { menuItems().find(item => item.textContent?.trim() === "Export as Markdown")!.click(); });
-    await settle(60);
+    // Saving what was typed comes first, so wait for the export instead of a fixed delay.
+    await vi.waitFor(() => expect(clicked).toHaveLength(1));
     expect(exported).toHaveBeenCalledWith(mockIdOf(ONBOARDING));
-    expect(clicked).toHaveLength(1);
     expect(clicked[0]).toMatch(/\.md$/);
     anchor.mockRestore();
   });
