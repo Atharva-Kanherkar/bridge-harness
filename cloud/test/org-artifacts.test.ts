@@ -32,7 +32,9 @@ interface CatalogItem {
   id: string;
   owner_id: string;
   owner_kind: string;
+  owner_display_name: string | null;
   published_title: string;
+  is_published: boolean;
   visibility: string;
   has_public_link: boolean;
   grant_count: number;
@@ -93,7 +95,9 @@ async function row(id: string) {
 }
 
 async function auditOf(id: string, action: string) {
-  const rows = await env.DB.prepare("SELECT * FROM audit_events WHERE target_id = ?1 AND action = ?2").bind(id, action).all<{ detail: string; actor_person_id: string }>();
+  const rows = await env.DB.prepare("SELECT * FROM audit_events WHERE target_id = ?1 AND action = ?2")
+    .bind(id, action)
+    .all<{ detail: string; actor_person_id: string; actor_device_id: string | null }>();
   return rows.results;
 }
 
@@ -143,8 +147,40 @@ describe("catalog", () => {
     const listed = await catalog(org.admin, org);
     expect(listed.status).toBe(200);
     expect(listed.body.artifacts.map((a) => a.id)).toEqual([team]);
-    expect(listed.body.artifacts[0]).toMatchObject({ owner_id: org.teamA, owner_kind: "team", published_title: "Team plan", visibility: "public", has_public_link: true, takedown_at: null });
+    expect(listed.body.artifacts[0]).toMatchObject({ owner_id: org.teamA, owner_kind: "team", published_title: "Team plan", is_published: true, visibility: "public", has_public_link: true, takedown_at: null });
     expect(JSON.stringify(listed.body)).not.toMatch(/pub_|token|ciphertext/);
+  });
+
+  it("governs a managed person's pre-existing artifact, names the person instead of Personal, and tracks publish state", async () => {
+    const org = await fixture.organization();
+    await env.DB.prepare("UPDATE persons SET name = 'Ben Member' WHERE id = ?1").bind(org.member.sub).run();
+    const pageId = newPageId();
+    expect((await pushPage(org.member, pageId, org.member.ownerId, [await wireUpdate(new Page().type("# Early"))])).status).toBe(200);
+    const made = await send<{ artifact: { id: string } }>(org.member, `/v1/pages/${pageId}/artifact`, "POST");
+    expect(made.status).toBe(201);
+    const id = made.body.artifact.id;
+    expect((await publish(org.member, id, "Early doc")).status).toBe(201);
+    // Still a guest's personal artifact: invisible to the org.
+    expect((await catalog(org.admin, org)).body.artifacts).toEqual([]);
+    // The person becomes managed; artifacts.org_id stays null while owners.org_id moves.
+    await env.DB.prepare("UPDATE owners SET org_id = ?2 WHERE id = ?1").bind(org.member.ownerId, org.id).run();
+    const listed = await catalog(org.admin, org);
+    expect(listed.status).toBe(200);
+    expect(listed.body.artifacts).toHaveLength(1);
+    expect(listed.body.artifacts[0]).toMatchObject({
+      id,
+      owner_id: org.member.ownerId,
+      owner_kind: "person",
+      owner_display_name: "Ben Member",
+      is_published: true,
+      visibility: "private",
+    });
+    expect((await send(org.admin, `/v1/organizations/${org.id}/artifacts/${id}/unpublish`, "POST")).status).toBe(200);
+    const afterUnpublish = await catalog(org.admin, org);
+    expect(afterUnpublish.body.artifacts[0]).toMatchObject({ id, is_published: false, has_public_link: false });
+    expect((await send(org.admin, `/v1/organizations/${org.id}/artifacts/${id}/takedown`, "POST", { reason: "Managed policy" })).status).toBe(200);
+    expect((await row(id))?.takedown_reason).toBe("Managed policy");
+    expect((await auditOf(id, "artifact.takedown"))[0]?.actor_device_id).toBe(org.admin.device);
   });
 
   it("pages seven artifacts three at a time, newest first, with no repeats", async () => {
@@ -187,7 +223,11 @@ describe("catalog", () => {
     expect(await ids("?q=%25")).toEqual([plain]);
     expect(await ids("?q=_")).toEqual([plain]);
     expect((await catalog(org.admin, org, "?visibility=secret")).status).toBe(400);
+    expect((await catalog(org.admin, org, "?owner_id=not-an-owner")).status).toBe(400);
     expect((await catalog(org.admin, org, `?q=${"x".repeat(101)}`)).status).toBe(400);
+    // Reject invalid calendar dates in cursors.
+    const badDateCursor = btoa(`2026-02-31T00:00:00.000Z|${plain}`).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    expect((await catalog(org.admin, org, `?after=${badDateCursor}`)).status).toBe(400);
   });
 });
 
@@ -213,6 +253,7 @@ describe("controls", () => {
     const path = `/v1/organizations/${org.id}/artifacts/${id}/takedown`;
     expect((await send(org.admin, path, "POST", { reason: "   " })).status).toBe(400);
     expect((await send(org.admin, path, "POST", { reason: "x".repeat(501) })).status).toBe(400);
+    expect((await send(org.admin, path, "POST", { reason: "bad\u001b[2Jreason" })).status).toBe(400);
     expect((await send(org.admin, path, "POST", { reason: "  Phishing for logins  " })).status).toBe(200);
     expect(await row(id)).toMatchObject({ takedown_by: org.admin.sub, takedown_reason: "Phishing for logins", public_link_role: null, public_token_hash: null });
     const refused = await publish(org.teamAdmin, id, "Again");
@@ -230,12 +271,16 @@ describe("controls", () => {
     expect([nothing.status, nothing.body.error]).toEqual([409, "not_taken_down"]);
   });
 
-  it("deletes: soft, usage down, gone from the list", async () => {
+  it("deletes: soft, usage down, queues preview image, gone from the list", async () => {
     const org = await fixture.organization();
     const id = await teamArtifact(org, "Old");
+    const ogHash = "a".repeat(64);
+    await env.DB.prepare("UPDATE artifacts SET og_image_hash = ?2 WHERE id = ?1").bind(id, ogHash).run();
     const before = await env.DB.prepare("SELECT artifact_count FROM owner_usage WHERE owner_id = ?1").bind(org.teamA).first<{ artifact_count: number }>();
     expect((await send(org.admin, `/v1/organizations/${org.id}/artifacts/${id}`, "DELETE")).status).toBe(200);
     expect((await row(id))?.deleted_at).not.toBeNull();
+    const queuedOg = await env.DB.prepare("SELECT kind FROM r2_gc_queue WHERE r2_key = ?1").bind(`artifacts/${id}/og/${ogHash}.png`).first<{ kind: string }>();
+    expect(queuedOg?.kind).toBe("og");
     const after = await env.DB.prepare("SELECT artifact_count FROM owner_usage WHERE owner_id = ?1").bind(org.teamA).first<{ artifact_count: number }>();
     expect(after?.artifact_count).toBe((before?.artifact_count ?? 1) - 1);
     expect((await catalog(org.admin, org)).body.artifacts.map((a) => a.id)).not.toContain(id);
@@ -244,7 +289,7 @@ describe("controls", () => {
   });
 });
 
-async function report(artifactId: string, orgId: string, reason: string, minutesAgo: number) {
+async function report(artifactId: string, orgId: string | null, reason: string, minutesAgo: number) {
   const id = `arep_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
   await env.DB.prepare(
     `INSERT INTO artifact_reports (id, artifact_id, org_id, reason, detail, reporter_ip_hash, status, created_at)
@@ -292,5 +337,45 @@ describe("reports", () => {
     const theirs = await report(await teamArtifact(other, "Theirs"), other.id, "other", 1);
     expect((await send(org.admin, `/v1/organizations/${org.id}/artifact-reports/${theirs}/resolve`, "POST", { action: "dismiss" })).status).toBe(404);
     expect((await send(org.admin, `/v1/organizations/${org.id}/artifact-reports`, "GET")).body).toEqual({ reports: [], next_after: null });
+  });
+
+  it("refuses already-resolved reports with 409 and handles reports on newly-managed owners and deleted artifacts", async () => {
+    const org = await fixture.organization();
+    const pageId = newPageId();
+    expect((await pushPage(org.member, pageId, org.member.ownerId, [await wireUpdate(new Page().type("# Phish"))])).status).toBe(200);
+    const made = await send<{ artifact: { id: string } }>(org.member, `/v1/pages/${pageId}/artifact`, "POST");
+    const managedArt = made.body.artifact.id;
+    expect((await publish(org.member, managedArt, "Phish")).status).toBe(201);
+    // Report filed before the owner became managed (r.org_id IS NULL), plus one after (r.org_id = org.id).
+    const preJoin = await report(managedArt, null, "phishing", 5);
+    await env.DB.prepare("UPDATE owners SET org_id = ?2 WHERE id = ?1").bind(org.member.ownerId, org.id).run();
+    const postJoin = await report(managedArt, org.id, "malware", 4);
+
+    const base = `/v1/organizations/${org.id}/artifact-reports`;
+    const open = await send<{ reports: { id: string; open_on_artifact: number }[] }>(org.admin, base, "GET");
+    expect(open.body.reports.map((r) => r.id)).toEqual([postJoin, preJoin]);
+    expect(open.body.reports[0]?.open_on_artifact).toBe(2);
+
+    // Dismissing once succeeds; dismissing or taking down the dismissed report again answers 409 without taking down the page.
+    expect((await send(org.admin, `${base}/${preJoin}/resolve`, "POST", { action: "dismiss" })).status).toBe(200);
+    const repeatDismiss = await send(org.admin, `${base}/${preJoin}/resolve`, "POST", { action: "dismiss" });
+    expect([repeatDismiss.status, repeatDismiss.body.error]).toEqual([409, "report_resolved"]);
+    const takedownDismissed = await send(org.admin, `${base}/${preJoin}/resolve`, "POST", { action: "takedown", reason: "Too late" });
+    expect([takedownDismissed.status, takedownDismissed.body.error]).toEqual([409, "report_resolved"]);
+    expect((await row(managedArt))?.takedown_at).toBeNull();
+
+    // Taking down through the open report actually takes down the managed person's artifact even though artifacts.org_id is null.
+    const took = await send(org.admin, `${base}/${postJoin}/resolve`, "POST", { action: "takedown", reason: "Phishing" });
+    expect([took.status, took.body]).toEqual([200, { status: "actioned", taken_down: true }]);
+    expect((await row(managedArt))?.takedown_reason).toBe("Phishing");
+    const repeatTakedown = await send(org.admin, `${base}/${postJoin}/resolve`, "POST", { action: "takedown", reason: "Again" });
+    expect([repeatTakedown.status, repeatTakedown.body.error]).toEqual([409, "report_resolved"]);
+
+    // Open reports on soft-deleted artifacts leave the open queue and refuse resolve with 404.
+    const doomed = await teamArtifact(org, "Doomed");
+    const onDoomed = await report(doomed, org.id, "other", 1);
+    expect((await send(org.admin, `/v1/organizations/${org.id}/artifacts/${doomed}`, "DELETE")).status).toBe(200);
+    expect((await send<{ reports: { id: string }[] }>(org.admin, base, "GET")).body.reports).toEqual([]);
+    expect((await send(org.admin, `${base}/${onDoomed}/resolve`, "POST", { action: "takedown", reason: "Late" })).status).toBe(404);
   });
 });

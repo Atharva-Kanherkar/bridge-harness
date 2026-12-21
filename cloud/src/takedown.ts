@@ -19,7 +19,7 @@ import { recheckLive } from "./pages";
 export async function takedownArtifact(
   env: Env,
   loaded: { artifact: Pick<ArtifactRow, "id" | "page_id" | "public_token_hash">; governingOrg: string | null },
-  by: { personId: string | null; label: string },
+  by: { personId: string | null; deviceId?: string | null; label: string },
   reason: string,
   now: number,
   detail: Record<string, string> = {},
@@ -45,9 +45,9 @@ export async function takedownArtifact(
     db
       .prepare(
         `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
-         SELECT ?1, ?2, ?3, NULL, 'artifact.takedown', 'artifact', ?4, ?5, ?6 WHERE changes() > 0`,
+         SELECT ?1, ?2, ?3, ?4, 'artifact.takedown', 'artifact', ?5, ?6, ?7 WHERE changes() > 0`,
       )
-      .bind(newAuditId(), governingOrg, by.personId, artifact.id, JSON.stringify({ by: by.label, reason, ...detail }), at),
+      .bind(newAuditId(), governingOrg, by.personId, by.deviceId ?? null, artifact.id, JSON.stringify({ by: by.label, reason, ...detail }), at),
     ...(atomic.after ?? []),
   ]);
   if ((results[guard.length]?.meta.changes ?? 0) === 0) return false;
