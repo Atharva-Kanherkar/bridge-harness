@@ -450,9 +450,12 @@ comments (A8), storage (A9) and live WebSockets (A13) go through same-origin
   the images the page uses (published ones and `assets/<hash>.` names in its
   text) to the new owner prefix, moves usage without a quota check, and
   writes `artifact.transfer`. Their pages shared with neither go to the bin.
-  Everyone who leaves loses their person grants and open invites on the
-  organization's pages. A guest's own pages stay theirs; only shares with the
-  organization or its teams go.
+  Everyone who leaves (WorkOS, console removal, or leave) loses their person
+  grants and open invites (sent by them or waiting for their verified email)
+  on the organization's pages. A guest's own pages stay theirs; only shares
+  with the organization or its teams go. Every change is bounded by the
+  event's time and settled from its audit rows, so a replay finishes a failed
+  run and never removes anything made after a re-add.
 
 ## IDs and times
 
