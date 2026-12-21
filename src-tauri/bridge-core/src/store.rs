@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 145;
+const LATEST_SCHEMA_VERSION: i64 = 146;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +56,8 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     // Incognito chats a crash or a kill left behind go before a migration
     // backup can copy them. A store from before incognito chats has none.
     crate::incognito::sweep(&connection, path);
+    // So do the team-rules files of every chat of that run (incognito ones too).
+    crate::taste::commit_hook::sweep(path);
     let migration_backup = run_migrations(&mut connection, path)?;
     if path != Path::new(":memory:") {
         prune_migration_backups_and_report(path, migration_backup.as_deref());
@@ -1143,6 +1145,10 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
                 "CREATE INDEX IF NOT EXISTS idx_agent_usage_observations_source_time
                  ON agent_usage_observations(source_id, occurred_at);",
             )?,
+            // Which team rules each chat was reminded of at a turn's start,
+            // so each is sent again once per chat (#1483). See
+            // `taste::rule_reminders`.
+            146 => crate::taste::rule_reminders::install_store(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

@@ -231,6 +231,13 @@ pub trait AdapterRuntime: Send {
     fn mcp_status(&self, _server: &str) -> Result<Value, BridgeError> {
         Err(BridgeError::Invalid("This provider cannot report an MCP server's status".into()))
     }
+    /// The team rules a pre-tool hook checks `git commit` and `gh pr create`
+    /// against (`chat_rules::commit_rules`). Only a harness Bridge drives
+    /// such a hook in takes them (Claude, through its sidecar); the others
+    /// have none, and keep only the turn-start reminder.
+    fn set_commit_rules(&self, _rules: &[Value]) -> Result<(), BridgeError> {
+        Ok(())
+    }
     /// Inventory or a preview read on this chat's existing MCP connection.
     fn app_control(&self, _id: &str, _request: &Value) -> Result<(), BridgeError> {
         Err(BridgeError::Invalid("This provider cannot preview personal apps".into()))

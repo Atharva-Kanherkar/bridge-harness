@@ -24,6 +24,7 @@ import { stopFrame, childPermissions, withChildPermissions } from "./subagents.m
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { buildOptions, catalogOptions, connectorReadPolicy } from "./options.mjs";
+import { createCommitRules } from "./commit-rules.mjs";
 import { userContentBlocks } from "./input.mjs";
 import { probeUsage, readContextUsage } from "./usage.mjs";
 import { createAskRelay } from "./ask.mjs";
@@ -128,9 +129,12 @@ function userMessage(content) {
 
 // A workflow run's write calls wait on Bridge's answer; see ask.mjs.
 const asks = createAskRelay(writeFrame);
+// The chat's team rules for its commit hook; Bridge sends them in a
+// `commit_rules` frame before a turn (see commit-rules.mjs).
+const commitRules = createCommitRules();
 const options = config.catalog === true
   ? catalogOptions()
-  : buildOptions({ ...config, projectTrusted: isTrustedFolder(config.cwd) }, asks.ask);
+  : buildOptions({ ...config, projectTrusted: isTrustedFolder(config.cwd) }, asks.ask, commitRules);
 
 // An interactive chat serves Bridge's stdio servers in-process, so Claude Code
 // starts without waiting for every connector first (see mcp-proxy.mjs).
@@ -236,6 +240,8 @@ rl.on("line", (line) => {
     void directCall(frame).catch(() => {});
   } else if (frame.type === "app_control") {
     void appControl(frame).catch(() => {});
+  } else if (frame.type === "commit_rules") {
+    commitRules.set(frame.rules);
   } else if (frame.type === "stop_task" || frame.type === "stop_background_task") {
     void stopFrame(run, frame, writeFrame);
   } else if (frame.type === "control_request" && frame?.request?.subtype === "interrupt") {

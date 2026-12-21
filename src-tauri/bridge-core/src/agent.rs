@@ -756,6 +756,15 @@ pub struct CodexStreamState {
     pub serving_model: Option<String>,
 }
 
+/// A Codex JSON-RPC error answering a `turn/start` or `turn/steer` Bridge
+/// sent: what that send carried never reached the model.
+pub(crate) fn is_codex_input_rejection(event: &NormalizedEvent) -> bool {
+    event.kind == "error"
+        && event.data.get("method").is_none()
+        && event.data.get("error").is_some()
+        && event.data.get("id").and_then(Value::as_i64).is_some_and(|id| id >= crate::codex_adapter::TURN_START_REQUEST_ID_BASE)
+}
+
 /// Codex answers a refused `turn/start` with a bare JSON-RPC error response, no
 /// `method`, and then emits nothing for that turn. Dropping it left the chat on
 /// "thinking" forever, so surface it as the turn's failure.
