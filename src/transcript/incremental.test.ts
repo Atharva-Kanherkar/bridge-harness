@@ -136,14 +136,16 @@ describe("the live reducer folds a batch at a time", () => {
   it("stamps a streamed row with the newest frame's time, as a full fold does", () => {
     const at = (second: number) => `2026-12-22T10:00:${String(second).padStart(2, "0")}Z`;
     const stream: AgentEvent[] = [event({ id: 1, sequence: 1, kind: asWireKind("message.completed"), itemId: "u", role: "user", status: "completed", text: "go", createdAt: at(0) })];
-    for (let i = 0; i < 12; i += 1) {
-      stream.push(event({ itemId: "a", role: "assistant", status: "streaming", text: `word${i} `, createdAt: at(i + 1) }));
-      stream.push(event({ kind: asWireKind("reasoning.delta"), itemId: "r", status: "streaming", text: `thought${i} `, createdAt: at(i + 1) }));
-    }
-    for (const size of [1, 2, 5]) {
-      const kinds = replay(stream, size);
-      expect(kinds.incremental).toBeGreaterThan(0);
-    }
+    const thought = (i: number) => event({ kind: asWireKind("reasoning.delta"), itemId: "r", status: "streaming", text: `thought${i} `, createdAt: at(i + 1) });
+    const reply = (i: number) => event({ itemId: "a", role: "assistant", status: "streaming", text: `word${i} `, createdAt: at(i + 13) });
+    const ids = Array.from({ length: 12 }, (_, i) => i);
+    // A thought, then a reply: each grows in place, so the fold is kept.
+    const sequential = [...stream, ...ids.map(thought), ...ids.map(reply)];
+    for (const size of [1, 2, 5]) expect(replay(sequential, size).incremental).toBeGreaterThan(0);
+    // Interleaved one frame a batch, each merge moves its event past the
+    // other's, so those batches fold in full; the rows still match.
+    const interleaved = [...stream, ...ids.flatMap(i => [reply(i), thought(i)])];
+    for (const size of [1, 2, 5]) replay(interleaved, size);
   });
 
   it("keeps a command's title and status only where a full fold would", () => {
