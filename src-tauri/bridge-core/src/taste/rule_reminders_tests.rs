@@ -176,6 +176,37 @@ fn use_in_new_chats_off_sends_no_reminder_and_clears_the_commit_rules() {
 }
 
 #[test]
+fn a_follow_up_sent_before_the_last_turns_snapshot_lands_waits_for_it() {
+    let repo = repository();
+    let (_scratch, lock) = setup(repo.path());
+    team_rule(&lock.lock().unwrap(), "own_team", "pbk_tsx_rule", "Components export one default", false, &["src/**/*.tsx"], 1);
+    chat_changes::record(repo.path(), "chat", Phase::Start, Some("t1")).unwrap();
+    std::fs::create_dir_all(repo.path().join("src/app")).unwrap();
+    std::fs::write(repo.path().join("src/app/page.tsx"), "edit\n").unwrap();
+
+    // The worker is busy: the turn's End snapshot waits in the queue.
+    let (held, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+    let holder = std::thread::spawn(move || {
+        let _guard = chat_changes::hold_snapshots();
+        held.0.send(()).unwrap();
+        release.1.recv().unwrap();
+    });
+    held.1.recv().unwrap();
+    chat_changes::enqueue(chat_changes::Job { repo: repo.path().to_path_buf(), session_id: "chat".into(), phase: Phase::End, turn: Some("t1".into()) });
+    assert!(!chat_changes::wait_for_end("chat", std::time::Duration::from_millis(100)), "the wait is bounded");
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        release.0.send(()).unwrap();
+    });
+
+    let owed = for_turn(&lock, "chat").0;
+    assert_eq!(owed.map(|owed| owed.ids), Some(vec!["pbk_tsx_rule".to_owned()]), "the follow-up sees the edit of the turn before");
+    releaser.join().unwrap();
+    holder.join().unwrap();
+    assert!(chat_changes::wait_for_end("chat", std::time::Duration::from_secs(5)), "nothing left pending");
+}
+
+#[test]
 fn another_chats_edits_and_the_persons_own_never_count() {
     let repo = repository();
     let (_scratch, lock) = setup(repo.path());

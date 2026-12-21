@@ -141,6 +141,9 @@ pub fn owed(candidates: &[MemoryRecord], changed: &[String]) -> Option<Owed> {
     })
 }
 
+/// The longest a send waits for the snapshot of the turn before it.
+const END_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Everything one turn sends about team rules: the reminder it owes and the
 /// commit hook's list. Never fails a turn: an error reading the rules or the
 /// chat's changes means no reminder this turn, said on stderr.
@@ -159,6 +162,10 @@ pub fn for_turn(db: &crate::runtime::DbLock, session_id: &str) -> (Option<Owed>,
     let Some(folder) = rules.folder.as_deref() else {
         return (None, rules.commit_rules);
     };
+    // The turn before may have just ended with its snapshot still queued.
+    if !crate::chat_changes::wait_for_end(session_id, END_WAIT) {
+        eprintln!("[bridge] team rule reminder for {session_id}: the last turn's snapshot is late, matching without it");
+    }
     let changed = match crate::chat_changes::touched_paths(folder, session_id) {
         Ok(changed) => changed,
         Err(error) => {
