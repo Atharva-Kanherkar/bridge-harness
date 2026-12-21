@@ -74,7 +74,7 @@ fn blank_line_after(masked: &[u8], at: usize) -> bool {
 /// Mask code with spaces, retaining byte offsets and newlines for replacements.
 /// Fences are found inside blockquotes too, and indented code is masked where
 /// it can start a block: after a blank line, outside a list.
-fn outside_code(body: &str) -> String {
+pub(super) fn outside_code(body: &str) -> String {
     let mut masked = body.as_bytes().to_vec();
     let mut fence: Option<(u8, usize, usize)> = None;
     let (mut block_start, mut in_code, mut in_list) = (true, false, false);

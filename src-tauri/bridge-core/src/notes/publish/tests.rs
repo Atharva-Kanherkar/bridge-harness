@@ -135,6 +135,26 @@ fn links_to_published_pages_stay_links() {
 }
 
 #[test]
+fn code_and_html_blocks_keep_every_byte_but_bare_page_addresses() {
+    let code = "```js\nconst m = new Map([[\"a\", 1]]);\nlet x = a[[b]];\n<page url=\"bridge://p/p1\">P</page> <chat id=\"c\">t</chat>\n```";
+    let html = "```html\n<script>const rows = [[1, 2], [3, 4]];</script>\n<p>[x](bridge://p/zz)</p>\n```";
+    let shell = "    if [[ -f file ]]; then echo ok; fi";
+    let markdown = format!("Prose [[Wiki|alias]] and `[[inline]]`.\n\n{code}\n\n{html}\n\n{shell}\n\nAfter [[Plain]] bridge://p/abc.\n");
+    let (text, _) = scrub(&markdown, &|_| None);
+    assert!(text.starts_with("Prose alias and `[[inline]]`."), "{text}");
+    assert!(text.contains("new Map([[\"a\", 1]]);\nlet x = a[[b]];\n<page url=\"\">P</page> <chat id=\"c\">t</chat>"), "{text}");
+    assert!(text.contains("<script>const rows = [[1, 2], [3, 4]];</script>\n<p>[x]()</p>"), "{text}");
+    assert!(text.contains(shell), "{text}");
+    assert!(text.ends_with("After Plain .\n"), "{text}");
+}
+
+#[test]
+fn a_chat_embed_holding_code_is_still_reduced_to_its_text() {
+    let (text, _) = scrub("<chat session=\"s\">run\n```sh\nls\n```\n</chat>", &|_| None);
+    assert_eq!(text, "run\n```sh\nls\n```\n");
+}
+
+#[test]
 fn summary_and_title_are_plain_and_short() {
     assert_eq!(summary("# Title\n\n```js\ncode\n```\n\n> **Bold** [link](https://x.dev) and `code`\n"), "Bold link and code");
     assert_eq!(summary(&"word ".repeat(100)).chars().count(), MAX_SUMMARY_CHARS);
