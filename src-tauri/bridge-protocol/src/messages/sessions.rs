@@ -185,6 +185,8 @@ pub struct GetSessionForestDigestParams {
 #[serde(rename_all = "camelCase")]
 pub struct SessionForestDigestResult {
     pub digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

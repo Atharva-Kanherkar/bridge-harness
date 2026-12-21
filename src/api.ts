@@ -4024,6 +4024,12 @@ export const bridgeApi = {
     return call("sessions/get_session_history", params) as Promise<SessionHistoryPage>;
   },
   sessionForestDigest: (sessionId: string): Promise<string> => hasBackend() ? call("sessions/get_session_forest_digest", { sessionId }).then(result => result.digest) : Promise.resolve(`mock-${sessionId}`),
+  sessionForestDigests: (sessionId: string): Promise<{ digest: string; historyDigest?: string }> => hasBackend()
+    ? call("sessions/get_session_forest_digest", { sessionId }).then(result => ({
+      digest: result.digest,
+      ...(typeof result.historyDigest === "string" ? { historyDigest: result.historyDigest } : {}),
+    }))
+    : bridgeApi.sessionForestDigest(sessionId).then(digest => ({ digest })),
   contextBreakdown: (sessionId: string): Promise<ContextBreakdownResult> => hasBackend() ? call("sessions/get_context_breakdown", { sessionId }) : Promise.resolve(mockContextBreakdown(sessionId)),
   // Same change-token contract as sessionForestDigest, scoped to breakdown
   // inputs: compilations, config revisions, adapter observations, branch.

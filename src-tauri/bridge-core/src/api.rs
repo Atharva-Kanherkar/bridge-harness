@@ -3318,6 +3318,8 @@ pub fn list_archived_projects(
 #[serde(rename_all = "camelCase")]
 pub struct ForestDigest {
     pub digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_digest: Option<String>,
 }
 
 pub use bridge_protocol::messages::{
@@ -3330,8 +3332,10 @@ pub fn get_session_forest_digest(
     core: &Arc<BridgeCore>,
     session_id: &str,
 ) -> Result<ForestDigest, BridgeError> {
+    let parts = core.session_forest_digest_parts(session_id)?;
     Ok(ForestDigest {
-        digest: core.session_forest_digest(session_id)?,
+        digest: parts.digest,
+        history_digest: Some(parts.history_digest),
     })
 }
 

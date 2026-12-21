@@ -2462,7 +2462,7 @@ function AppContent() {
       // Settled here as well, so a failure is never an unhandled rejection
       // while the digest is read.
       void history.catch(() => undefined);
-      const digest = await bridgeApi.sessionForestDigest(sessionId).then(value => ({ digest: value })).catch(() => undefined);
+      const digest = await bridgeApi.sessionForestDigests(sessionId).catch(() => undefined);
       if (!active) return;
       await readBoth(history, digest, (read, details) => detailsMatchHistory(details, read.page));
     };
@@ -2474,10 +2474,13 @@ function AppContent() {
       // between, they are newer than their key and the next poll safely
       // reads again; reading the key afterwards could acknowledge state they
       // never saw.
-      const digest = await bridgeApi.sessionForestDigest(sessionId).then(value => ({ digest: value })).catch(() => undefined);
+      const digest = await bridgeApi.sessionForestDigests(sessionId).catch(() => undefined);
       if (!active) return;
       const action = decideForestPoll(forestKeyRef.current, digest, pollsSinceFullFetch);
       if (action === "none") {
+        if (digest?.historyDigest !== undefined && forestKeyRef.current.historyDigest === undefined) {
+          trust(digest);
+        }
         pollsSinceFullFetch += 1;
         // Adoptions are not cached: a reopen served from the cache still
         // needs them once.

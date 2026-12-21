@@ -7467,6 +7467,7 @@ export interface GetSessionForestDigestParams {
 
 export interface SessionForestDigestResult {
   digest: string;
+  historyDigest?: string | null;
 }
 
 export interface GetEarlierEntriesParams {

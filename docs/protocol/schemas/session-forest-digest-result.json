@@ -5,6 +5,12 @@
   "properties": {
     "digest": {
       "type": "string"
+    },
+    "historyDigest": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
