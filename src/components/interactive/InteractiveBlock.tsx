@@ -14,7 +14,7 @@
  * the block. `rpc.ts` checks and answers each request.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Download, Pause } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -24,7 +24,7 @@ import { useLatest } from "../../useLatest";
 import { appDocument, isJsonRpc, startAppHost, type AppHooks, type AppHost } from "./appHost";
 import { answer, type BlockFile, type BlockStorage, type HostHooks } from "./rpc";
 import { widgetDocument, type FrameTheme } from "./widget";
-import { blockGuard, pauseReason, type BlockRun, type PauseReason } from "./guard";
+import { blockGuard, guardKey as digestKey, pauseReason, type BlockRun, type PauseReason } from "./guard";
 
 /** Where the relay comes from: the sandbox Worker's origin, or Bridge's srcdoc shell. */
 export type BlockFrame = { origin: string } | "local";
@@ -154,7 +154,8 @@ export function InteractiveBlock(props: Props) {
   const kind = props.app ? "app" : "html";
   // A new document, block or relay is a new frame: nothing carries over.
   const key = `${relay ?? "local"}\n${props.blockId}\n${kind}\n${content}`;
-  return <GuardedBlock key={key} relay={relay} guardKey={contentKey(kind, content)} {...props} />;
+  const guardKey = useMemo(() => digestKey(kind, content), [kind, content]);
+  return <GuardedBlock key={key} relay={relay} guardKey={guardKey} {...props} />;
 }
 
 function GuardedBlock(props: Props & { relay: string | null; guardKey: string }) {

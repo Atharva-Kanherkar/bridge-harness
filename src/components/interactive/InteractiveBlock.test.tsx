@@ -6,6 +6,7 @@ import { FRAME_POLICY, HTML_POLICY, relayDocument } from "../../../shared/intera
 import { InteractiveBlock, contentKey, forgetHeights, PAUSE_TEXT, PING_AFTER_MS, SHARE_PROMPT, START_TIMEOUT_MS, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
 import type { BlockStorage, Reply } from "./rpc";
 import { appRuntime, type AppHooks } from "./appHost";
+import { guardKey } from "./guard";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -238,7 +239,7 @@ describe("InteractiveBlock frame", () => {
 });
 
 describe("freeze guard and pause (A15)", () => {
-  const running = (html = "<button>+1</button>") => localStorage.getItem(`bridge:block-running:${contentKey("html", html)}`);
+  const running = (html = "<button>+1</button>") => localStorage.getItem(`bridge:block-running:${guardKey("html", html)}`);
   const clickButton = (label: string) => {
     const target = [...container.querySelectorAll("button")].find(node => node.textContent?.trim() === label);
     if (!target) throw new Error(`no button ${label}`);
@@ -301,11 +302,11 @@ describe("freeze guard and pause (A15)", () => {
   });
 
   it("guards no block on the web, where it runs on another site in its own process", () => {
-    localStorage.setItem(`bridge:block-running:${contentKey("html", "<button>+1</button>")}`, "1");
+    localStorage.setItem(`bridge:block-running:${guardKey("html", "<button>+1</button>")}`, "1");
     const { iframe } = render({ frame: { origin: "https://sandbox.example" } });
     expect(iframe?.getAttribute("src")).toBe("https://sandbox.example/frame/v1/html");
     act(() => root.render(<></>));
-    localStorage.removeItem(`bridge:block-running:${contentKey("html", "<button>+1</button>")}`);
+    localStorage.removeItem(`bridge:block-running:${guardKey("html", "<button>+1</button>")}`);
     render({ frame: { origin: "https://sandbox.example" } });
     expect(running()).toBeNull();
   });
@@ -318,7 +319,7 @@ describe("freeze guard and pause (A15)", () => {
   });
 
   it("opens a block that was running when Bridge stopped paused, and Run starts it", () => {
-    localStorage.setItem(`bridge:block-running:${contentKey("html", "<button>+1</button>")}`, "1");
+    localStorage.setItem(`bridge:block-running:${guardKey("html", "<button>+1</button>")}`, "1");
     render();
     const block = container.querySelector("[data-interactive-block=calc]");
     expect(block?.getAttribute("data-paused")).toBe("froze");
