@@ -1603,6 +1603,14 @@ interface ReadPosition { top: number; pinned: boolean; anchor?: { key: string; o
 const readPositions = new Map<string, ReadPosition>();
 const READ_POSITION_LIMIT = 64;
 
+/** The row on screen to hold, and the scroll offset it was read at. */
+type ViewAnchor = { anchor: NonNullable<ReadPosition["anchor"]>; top: number };
+
+function readView(el: HTMLElement): ViewAnchor | null {
+  const anchor = readingAnchor(el);
+  return anchor ? { anchor, top: el.scrollTop } : null;
+}
+
 /// The first row whose bottom is below the viewport's top: what the reader is
 /// reading. Rows are in document order, so a binary search reads a handful of
 /// rectangles however long the transcript is.
@@ -1701,7 +1709,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   // ours or the reader's. WebKit has no scroll anchoring: whenever the layout
   // above it moves (a block mounting at its real height, an image decoding, a
   // resize), this row is put back before the frame paints.
-  const viewAnchor = useRef<NonNullable<ReadPosition["anchor"]> | null>(null);
+  const viewAnchor = useRef<ViewAnchor | null>(null);
   const placedListeners = useRef(new Set<() => void>());
   // The chat this instance's state describes, and whether that chat has had its
   // opening placement yet. A switch invalidates both: nothing the previous chat
@@ -1743,7 +1751,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     placedTop.current = target;
     // Following the newest message again: no row up the chat needs keeping.
     if (pin && chatViewState.get(sessionKey, READING_FROM) !== undefined) chatViewState.set(sessionKey, READING_FROM, undefined);
-    viewAnchor.current = readingAnchor(el) ?? null;
+    viewAnchor.current = readView(el);
     for (const listener of placedListeners.current) listener();
     return target;
   }, [sessionKey]);
@@ -1753,16 +1761,18 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   const holdView = useCallback((): boolean => {
     const el = ref.current;
     if (!el || trackedFor.current !== sessionKey) return false;
-    const anchor = viewAnchor.current;
-    // Nothing was on screen to hold (the viewport was over a spacer): hold
-    // whatever is there now from here on.
-    if (!anchor) {
-      viewAnchor.current = readingAnchor(el) ?? null;
+    const view = viewAnchor.current;
+    // Nothing was on screen to hold (the viewport was over a spacer), or the
+    // viewport moved since the row was read: a scroll whose event has not
+    // arrived yet (WebKit delivers a programmatic scroll's event late). That
+    // move is the reader's; hold whatever is on screen now from here on.
+    if (!view || Math.abs(el.scrollTop - view.top) > 1) {
+      viewAnchor.current = readView(el);
       return false;
     }
-    const top = anchorTop(el, anchor);
+    const top = anchorTop(el, view.anchor);
     if (top === undefined) {
-      viewAnchor.current = readingAnchor(el) ?? null;
+      viewAnchor.current = readView(el);
       return false;
     }
     if (Math.abs(top - el.scrollTop) <= 1) return true;
@@ -1770,15 +1780,17 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     placedTop.current = target;
     // Clamped at an end: the row could not go back all the way, so the view
     // is held from where it now is.
-    if (Math.abs(target - top) > 1) viewAnchor.current = readingAnchor(el) ?? null;
+    viewAnchor.current = Math.abs(target - top) > 1 ? readView(el) : { anchor: view.anchor, top: target };
     return true;
   }, [sessionKey]);
 
   const drift = useCallback((): number | undefined => {
     const el = ref.current;
-    const anchor = viewAnchor.current;
-    if (!el || !anchor || pinned.current || trackedFor.current !== sessionKey) return undefined;
-    const top = anchorTop(el, anchor);
+    const view = viewAnchor.current;
+    if (!el || !view || pinned.current || trackedFor.current !== sessionKey) return undefined;
+    // Moved since it was read: the reader's scroll, nothing to put back.
+    if (Math.abs(el.scrollTop - view.top) > 1) return undefined;
+    const top = anchorTop(el, view.anchor);
     return top === undefined ? undefined : top - el.scrollTop;
   }, [sessionKey]);
 
@@ -1954,7 +1966,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     const pin = top >= el.scrollHeight - el.clientHeight - PIN_SLACK;
     heldAnchor.current = null;
     const target = place(el, top, pin);
-    const anchor = pin ? undefined : viewAnchor.current ?? undefined;
+    const anchor = pin ? undefined : viewAnchor.current?.anchor;
     rememberReadPosition(sessionKey, { top: target, pinned: pin, anchor });
     chatViewState.set(sessionKey, READING_FROM, anchor?.entryId);
   }, [place, sessionKey]);
@@ -1976,7 +1988,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < PIN_SLACK;
     setAway(!pinned.current);
     const reading = readingAnchor(el);
-    viewAnchor.current = reading ?? null;
+    viewAnchor.current = reading ? { anchor: reading, top: el.scrollTop } : null;
     const anchor = pinned.current ? undefined : reading;
     rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: pinned.current, anchor });
     chatViewState.set(sessionKey, READING_FROM, anchor?.entryId);
