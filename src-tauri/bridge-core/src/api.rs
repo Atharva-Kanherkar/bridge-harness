@@ -8013,6 +8013,7 @@ pub(crate) fn archive_chat_quietly(
 ) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
     // An incognito chat is not put away: it ends, and Bridge erases it.
     if crate::incognito::end(core, session_id)? {
+        crate::org_changes::expire_for_session(session_id);
         return Ok(worktree_registry::ArchiveChatResult { archived: true, bytes_freed: 0, worktree_detail: None });
     }
     put_chat_away(core, session_id, project)
@@ -8104,6 +8105,9 @@ fn put_chat_away(
             )?;
         }
         tx.commit()?;
+    }
+    for id in &family {
+        crate::org_changes::expire_for_session(id);
     }
     {
         let db = core.db.lock().unwrap();
@@ -12560,8 +12564,8 @@ pub fn telemetry_status(core: &Arc<BridgeCore>) -> Result<wire::TeamTelemetrySta
 }
 
 /// A change to the organization an agent asked for (#1554), as its card reads it.
-pub fn get_org_change(_core: &Arc<BridgeCore>, params: &wire::GetOrgChangeParams) -> Result<wire::OrgChange, BridgeError> {
-    crate::org_changes::get_change(&params.id)
+pub fn get_org_change(core: &Arc<BridgeCore>, params: &wire::GetOrgChangeParams) -> Result<wire::OrgChange, BridgeError> {
+    crate::org_changes::get_change(core, &params.id)
 }
 
 /// The person approves or declines an agent's organization change.

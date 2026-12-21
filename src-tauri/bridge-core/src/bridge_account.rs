@@ -733,6 +733,7 @@ fn sign_out_with(core: &BridgeCore, config: Option<Config>) -> Result<AccountSta
     clear_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))?;
     core.notes.set_person(None);
     core.sync.readings.clear();
+    crate::org_changes::clear_on_sign_out();
     announce(core);
     if let (Some(config), Some(session_id)) = (config.clone(), access_token.as_deref().and_then(|token| session_id(token))) {
         std::thread::Builder::new()
@@ -856,6 +857,7 @@ fn end_session(core: &BridgeCore, inner: &mut Inner, message: &str) {
     clear_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).ok();
     core.notes.set_person(None);
     core.sync.readings.clear();
+    crate::org_changes::clear_on_sign_out();
 }
 
 /// What scoping the session to an organization came to.

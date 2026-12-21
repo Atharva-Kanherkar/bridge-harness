@@ -14,8 +14,9 @@
 //! - Only roles that can make a change get the tool: org owners and admins
 //!   every one, team admins the team-scoped ones, everyone else none.
 //!   Worker chats never reach this module (`notes::tool::org_call`).
-//! - One proposal is one change. It expires after [`PENDING_MINUTES`], and
-//!   cannot be approved once its chat is archived or gone.
+//! - One proposal is one change. It is bound to the signed-in person who
+//!   created it, expires after [`PENDING_MINUTES`], is invalidated on sign-out,
+//!   and expires permanently when its chat is archived or gone.
 //! - Telemetry erase, record removal, the admin portal, renaming or deleting
 //!   the organization and seat import are never offered to agents.
 
@@ -76,21 +77,26 @@ pub fn listed(db: &rusqlite::Connection) -> Vec<&'static str> {
     writes_for(db, &organizations(db), None)
 }
 
+fn current_person_id(core: &BridgeCore) -> Option<String> {
+    core.with_read(|db| crate::bridge_account::stored_user(db).ok().flatten().map(|user| user.id))
+}
+
 // ---------------------------------------------------------------- store
 
 /// What one tool reads to show the card, and reads again before sending.
 #[derive(Debug, Clone, PartialEq)]
 enum Check {
     Policy { keys: Vec<String> },
-    TeamName { name: String },
+    TeamName { name: String, parent_id: Option<String> },
     TeamMember { team_id: String, person: String },
-    Invite { email: String },
+    Invite { email: String, team_id: Option<String> },
     Budget { kind: String, target: String },
     Decision { id: String },
 }
 
 #[derive(Debug, Clone)]
 struct Pending {
+    person_id: String,
     session_id: String,
     harness: String,
     org_id: String,
@@ -132,9 +138,149 @@ impl Status {
     }
 }
 
-fn lock() -> std::sync::MutexGuard<'static, HashMap<String, Pending>> {
-    static PENDING: OnceLock<Mutex<HashMap<String, Pending>>> = OnceLock::new();
-    PENDING.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+/// Who is reading or deciding a proposal, and at what time.
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    person_id: Option<&'a str>,
+    now: DateTime<Utc>,
+}
+
+#[derive(Default)]
+struct PendingStore(Mutex<HashMap<String, Pending>>);
+
+impl PendingStore {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Pending>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn offer(&self, entry: Pending, now: DateTime<Utc>) -> Result<String, (u16, String)> {
+        let mut entries = self.lock();
+        expire(&mut entries, now);
+        let waiting = entries.values().filter(|other| other.session_id == entry.session_id && other.status == Status::Pending).count();
+        if waiting >= PER_CHAT {
+            return Err((429, format!("This chat already has {PER_CHAT} organization changes waiting for the person. Let them decide those first.")));
+        }
+        while entries.len() >= PENDING_CAPACITY {
+            let oldest = entries
+                .iter()
+                .filter(|(_, other)| !other.in_flight)
+                .min_by_key(|(_, other)| (other.status == Status::Pending, other.created_at))
+                .map(|(id, _)| id.clone());
+            let Some(oldest) = oldest else { break };
+            entries.remove(&oldest);
+        }
+        let id = format!("{ID_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        entries.insert(id.clone(), entry);
+        Ok(id)
+    }
+
+    fn get(&self, id: &str, ctx: Context<'_>) -> Result<wire::OrgChange, crate::BridgeError> {
+        let mut entries = self.lock();
+        expire(&mut entries, ctx.now);
+        let entry = entries.get(id).ok_or_else(|| crate::BridgeError::Invalid(GONE.into()))?;
+        if ctx.person_id != Some(entry.person_id.as_str()) {
+            return Err(crate::BridgeError::Invalid(GONE.into()));
+        }
+        Ok(to_wire(id, entry))
+    }
+
+    fn expire_for_session(&self, session_id: &str) {
+        let mut entries = self.lock();
+        for entry in entries.values_mut() {
+            if entry.session_id == session_id && entry.status == Status::Pending && !entry.in_flight {
+                entry.status = Status::Expired;
+                entry.error = Some(CHAT_ENDED.into());
+            }
+        }
+    }
+
+    fn clear_on_sign_out(&self) {
+        let mut entries = self.lock();
+        entries.retain(|_, entry| entry.in_flight);
+    }
+
+    fn decide(
+        &self,
+        id: &str,
+        approve: bool,
+        ctx: Context<'_>,
+        chat_open: impl Fn(&str) -> bool,
+        run: impl FnOnce(&mut dyn FnMut(&mut dyn OrgCloud) -> Result<Status, String>) -> Result<Status, String>,
+    ) -> Result<wire::OrgChange, crate::BridgeError> {
+        let entry = {
+            let mut entries = self.lock();
+            expire(&mut entries, ctx.now);
+            let entry = entries.get_mut(id).ok_or_else(|| crate::BridgeError::Invalid(GONE.into()))?;
+            if ctx.person_id != Some(entry.person_id.as_str()) {
+                return Err(crate::BridgeError::Invalid(GONE.into()));
+            }
+            if entry.in_flight {
+                return Err(crate::BridgeError::Invalid("This request is already being applied.".into()));
+            }
+            if entry.status != Status::Pending {
+                return Err(crate::BridgeError::Invalid(format!("This request was already {}.", entry.status.as_str())));
+            }
+            if !approve {
+                entry.status = Status::Declined;
+                return Ok(to_wire(id, entry));
+            }
+            if !chat_open(&entry.session_id) {
+                entry.status = Status::Expired;
+                entry.error = Some(CHAT_ENDED.into());
+                return Ok(to_wire(id, entry));
+            }
+            // Claimed before Cloud is called, so a second click sends nothing.
+            entry.in_flight = true;
+            entry.clone()
+        };
+        let mut send = |cloud: &mut dyn OrgCloud| apply_entry(cloud, &entry);
+        let outcome = run(&mut send);
+        let mut entries = self.lock();
+        let stored = entries.get_mut(id).ok_or_else(|| crate::BridgeError::Invalid(GONE.into()))?;
+        stored.in_flight = false;
+        match outcome {
+            Ok(status) => {
+                stored.status = status;
+                if status == Status::Moved {
+                    stored.error = Some(MOVED.into());
+                }
+            }
+            Err(message) => {
+                stored.status = Status::Failed;
+                stored.error = Some(message);
+            }
+        }
+        Ok(to_wire(id, stored))
+    }
+}
+
+fn apply_entry(cloud: &mut dyn OrgCloud, entry: &Pending) -> Result<Status, String> {
+    if cloud.person_id() != entry.person_id {
+        return Err(SIGN_IN.into());
+    }
+    let now = snapshot(cloud, &entry.org_id, &entry.check).map_err(|(_, message)| message)?;
+    if now != entry.seen {
+        return Ok(Status::Moved);
+    }
+    let body = (!entry.body.is_null()).then_some(&entry.body);
+    let if_policy = matches!(entry.check, Check::Policy { .. }).then(|| entry.seen.to_string());
+    let mut headers = vec![("x-bridge-via", crate::org_tools::SERVER_NAME), ("x-bridge-chat", entry.session_id.as_str())];
+    if let Some(expected) = if_policy.as_deref() {
+        headers.push(("x-bridge-if-policy", expected));
+    }
+    let (status, answer) = cloud.call(entry.method.clone(), &entry.path, body, &headers)?;
+    if (200..300).contains(&status) {
+        Ok(Status::Approved)
+    } else if status == 409 && answer["error"] == "policy_moved" {
+        Ok(Status::Moved)
+    } else {
+        Err(refusal(status, &answer))
+    }
+}
+
+fn global_store() -> &'static PendingStore {
+    static PENDING: OnceLock<PendingStore> = OnceLock::new();
+    PENDING.get_or_init(Default::default)
 }
 
 fn expire(entries: &mut HashMap<String, Pending>, now: DateTime<Utc>) {
@@ -143,27 +289,6 @@ fn expire(entries: &mut HashMap<String, Pending>, now: DateTime<Utc>) {
             entry.status = Status::Expired;
         }
     }
-}
-
-fn offer(entry: Pending, now: DateTime<Utc>) -> Result<String, (u16, String)> {
-    let mut entries = lock();
-    expire(&mut entries, now);
-    let waiting = entries.values().filter(|other| other.session_id == entry.session_id && other.status == Status::Pending).count();
-    if waiting >= PER_CHAT {
-        return Err((429, format!("This chat already has {PER_CHAT} organization changes waiting for the person. Let them decide those first.")));
-    }
-    while entries.len() >= PENDING_CAPACITY {
-        let oldest = entries
-            .iter()
-            .filter(|(_, other)| !other.in_flight)
-            .min_by_key(|(_, other)| (other.status == Status::Pending, other.created_at))
-            .map(|(id, _)| id.clone());
-        let Some(oldest) = oldest else { break };
-        entries.remove(&oldest);
-    }
-    let id = format!("{ID_PREFIX}{}", uuid::Uuid::new_v4().simple());
-    entries.insert(id.clone(), entry);
-    Ok(id)
 }
 
 fn to_wire(id: &str, entry: &Pending) -> wire::OrgChange {
@@ -183,100 +308,49 @@ fn to_wire(id: &str, entry: &Pending) -> wire::OrgChange {
     }
 }
 
-/// A proposal as its card reads it.
-pub fn get_change(id: &str) -> Result<wire::OrgChange, crate::BridgeError> {
-    let mut entries = lock();
-    expire(&mut entries, Utc::now());
-    let entry = entries.get(id).ok_or_else(|| crate::BridgeError::Invalid(GONE.into()))?;
-    Ok(to_wire(id, entry))
+/// A proposal as its card reads it, scoped to the currently signed-in person.
+pub fn get_change(core: &Arc<BridgeCore>, id: &str) -> Result<wire::OrgChange, crate::BridgeError> {
+    let person_id = current_person_id(core);
+    global_store().get(id, Context { person_id: person_id.as_deref(), now: Utc::now() })
+}
+
+/// Expire every pending proposal belonging to `session_id` (for example on archive).
+pub fn expire_for_session(session_id: &str) {
+    global_store().expire_for_session(session_id);
+}
+
+/// Drop pending proposals when the signed-in account signs out.
+pub fn clear_on_sign_out() {
+    global_store().clear_on_sign_out();
 }
 
 /// The person approves or declines a proposal. Approving re-reads what the
 /// card showed and sends the stored request only when nothing moved.
 pub fn decide_change(core: &Arc<BridgeCore>, id: &str, approve: bool) -> Result<wire::OrgChange, crate::BridgeError> {
+    let person_id = current_person_id(core);
     let open = |session_id: &str| {
         core.with_read(|db| {
             db.query_row("SELECT archived_at IS NULL FROM sessions WHERE id=?1", [session_id], |row| row.get::<_, bool>(0)).unwrap_or(false)
         })
     };
-    decide_with(id, approve, Utc::now(), open, |send| {
-        with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| send(cloud)).unwrap_or_else(|message| Err(message))
+    global_store().decide(id, approve, Context { person_id: person_id.as_deref(), now: Utc::now() }, open, |send| {
+        with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| send(cloud)).unwrap_or_else(Err)
     })
-}
-
-/// [`decide_change`] over any cloud, for tests. `run` hands `send` a cloud
-/// session and returns what it answered.
-fn decide_with(
-    id: &str,
-    approve: bool,
-    now: DateTime<Utc>,
-    chat_open: impl Fn(&str) -> bool,
-    run: impl FnOnce(&mut dyn FnMut(&mut dyn OrgCloud) -> Result<Status, String>) -> Result<Status, String>,
-) -> Result<wire::OrgChange, crate::BridgeError> {
-    let entry = {
-        let mut entries = lock();
-        expire(&mut entries, now);
-        let entry = entries.get_mut(id).ok_or_else(|| crate::BridgeError::Invalid(GONE.into()))?;
-        if entry.in_flight {
-            return Err(crate::BridgeError::Invalid("This request is already being applied.".into()));
-        }
-        if entry.status != Status::Pending {
-            return Err(crate::BridgeError::Invalid(format!("This request was already {}.", entry.status.as_str())));
-        }
-        if !approve {
-            entry.status = Status::Declined;
-            return Ok(to_wire(id, entry));
-        }
-        if !chat_open(&entry.session_id) {
-            entry.status = Status::Expired;
-            entry.error = Some(CHAT_ENDED.into());
-            return Ok(to_wire(id, entry));
-        }
-        // Claimed before Cloud is called, so a second click sends nothing.
-        entry.in_flight = true;
-        entry.clone()
-    };
-    let mut send = |cloud: &mut dyn OrgCloud| -> Result<Status, String> {
-        let now = snapshot(cloud, &entry.org_id, &entry.check).map_err(|(_, message)| message)?;
-        if now != entry.seen {
-            return Ok(Status::Moved);
-        }
-        let body = (!entry.body.is_null()).then_some(&entry.body);
-        let headers = [("x-bridge-via", crate::org_tools::SERVER_NAME), ("x-bridge-chat", entry.session_id.as_str())];
-        let (status, answer) = cloud.call(entry.method.clone(), &entry.path, body, &headers)?;
-        if (200..300).contains(&status) {
-            Ok(Status::Approved)
-        } else {
-            Err(refusal(status, &answer))
-        }
-    };
-    let outcome = run(&mut send);
-    let mut entries = lock();
-    let stored = entries.get_mut(id).ok_or_else(|| crate::BridgeError::Invalid(GONE.into()))?;
-    stored.in_flight = false;
-    match outcome {
-        Ok(status) => {
-            stored.status = status;
-            if status == Status::Moved {
-                stored.error = Some(MOVED.into());
-            }
-        }
-        Err(message) => {
-            stored.status = Status::Failed;
-            stored.error = Some(message);
-        }
-    }
-    Ok(to_wire(id, stored))
 }
 
 // ---------------------------------------------------------------- cloud
 
 /// The calls a proposal makes, so tests can stand in for Bridge Cloud.
 pub(crate) trait OrgCloud {
+    fn person_id(&self) -> String;
     fn call(&mut self, method: Method, path: &str, body: Option<&Value>, headers: &[(&str, &str)]) -> Result<(u16, Value), String>;
 }
 
 impl OrgCloud for InsightCloud<'_> {
+    fn person_id(&self) -> String {
+        InsightCloud::person_id(self)
+    }
+
     fn call(&mut self, method: Method, path: &str, body: Option<&Value>, headers: &[(&str, &str)]) -> Result<(u16, Value), String> {
         self.answer_with(method, path, body, headers)
     }
@@ -305,6 +379,84 @@ fn get(cloud: &mut dyn OrgCloud, path: &str) -> Result<Value, (u16, String)> {
     }
 }
 
+fn team_entries(list: &Value) -> Vec<(String, String)> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|team| Some((team["id"].as_str()?.to_owned(), team["name"].as_str()?.to_owned())))
+        .collect()
+}
+
+fn team_snapshot(list: &Value, id: &str) -> Value {
+    team_entries(list)
+        .into_iter()
+        .find(|(other_id, _)| other_id == id)
+        .map_or(Value::Null, |(id, name)| json!({"id": id, "name": name}))
+}
+
+fn team_name_snapshot(teams: &Value, name: &str, parent_id: Option<&str>) -> Value {
+    let same: Vec<Value> = teams["teams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|team| team["name"].as_str().is_some_and(|other| other.trim().eq_ignore_ascii_case(name)))
+        .map(|team| team["id"].clone())
+        .collect();
+    let parent = parent_id.map_or(Value::Null, |id| team_snapshot(&teams["teams"], id));
+    json!({"same": same, "parent": parent})
+}
+
+fn budget_snapshot(body: &Value, org_id: &str, kind: &str, target: &str) -> Value {
+    let may_create = body["may_create"][kind].as_bool().unwrap_or(false);
+    let (allowed, team) = match kind {
+        "org" => (may_create && target == org_id, Value::Null),
+        "team" => {
+            let found = team_snapshot(&body["choices"]["teams"], target);
+            (may_create && !found.is_null(), found)
+        }
+        "person" => {
+            let found = body["choices"]["people"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|row| row["person_id"] == json!(target));
+            (may_create && found, Value::Null)
+        }
+        _ => (false, Value::Null),
+    };
+    let existing = body["budgets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["target_kind"] == json!(kind) && row["target_id"] == json!(target) && row["archived_at"].is_null())
+        .map(|row| row["month_microusd"].clone())
+        .unwrap_or(Value::Null);
+    json!({"allowed": allowed, "team": team, "existing": existing})
+}
+
+fn decision_snapshot(row: &Value) -> Value {
+    let seat = row.get("seat").filter(|seat| !seat.is_null()).map(|seat| {
+        json!({
+            "seat_id": seat["seat_id"],
+            "plan": seat["plan"],
+            "plan_label": seat["plan_label"],
+            "monthly_microusd": seat["monthly_microusd"],
+            "billing_source": seat["billing_source"],
+            "ended_on": seat["ended_on"],
+        })
+    });
+    json!({
+        "status": row["status"],
+        "kind": row["kind"],
+        "person_id": row["person_id"],
+        "harness": row["harness"],
+        "plan": row["plan"],
+        "plan_label": row["plan_label"],
+        "monthly_microusd": row["monthly_microusd"],
+        "seat": seat,
+    })
+}
+
 /// What a check reads now. Equal snapshots mean nothing moved.
 fn snapshot(cloud: &mut dyn OrgCloud, org_id: &str, check: &Check) -> Result<Value, (u16, String)> {
     let base = format!("/v1/organizations/{org_id}");
@@ -314,58 +466,41 @@ fn snapshot(cloud: &mut dyn OrgCloud, org_id: &str, check: &Check) -> Result<Val
             let policy = &policy["policy"];
             Ok(Value::Object(keys.iter().map(|key| (key.clone(), policy.get(key).cloned().unwrap_or(Value::Null))).collect()))
         }
-        Check::TeamName { name } => {
+        Check::TeamName { name, parent_id } => {
             let teams = get(cloud, &format!("{base}/teams"))?;
-            let same: Vec<Value> = teams["teams"]
+            Ok(team_name_snapshot(&teams, name, parent_id.as_deref()))
+        }
+        Check::TeamMember { team_id, person } => {
+            let teams = get(cloud, &format!("{base}/teams"))?;
+            let roster = get(cloud, &format!("/v1/owners/{team_id}/members"))?;
+            let role = roster["members"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|team| team["name"].as_str().is_some_and(|other| other.trim().eq_ignore_ascii_case(name)))
-                .map(|team| team["id"].clone())
-                .collect();
-            Ok(Value::Array(same))
+                .find(|row| row["person_id"] == json!(person))
+                .map(|row| row["role"].clone())
+                .unwrap_or(Value::Null);
+            Ok(json!({"team": team_snapshot(&teams["teams"], team_id), "role": role}))
         }
-        Check::TeamMember { team_id, person } => {
-            // Only org admins read the people list; a team admin's change is
-            // checked by the cloud's own `already_member` refusal.
-            let (status, body) = cloud.call(Method::GET, &format!("{base}/people"), None, &[]).map_err(|message| (502, message))?;
-            if status == 404 || status == 403 {
-                return Ok(json!({"readable": false}));
-            }
-            if !(200..300).contains(&status) {
-                return Err((400, refusal(status, &body)));
-            }
-            let found = body["people"].as_array().into_iter().flatten().find(|row| row["person_id"] == json!(person));
-            let role = found.and_then(|row| row["teams"].as_array()?.iter().find(|team| team["owner_id"] == json!(team_id)).map(|team| team["role"].clone()));
-            Ok(json!({"readable": true, "inOrg": found.is_some(), "role": role.unwrap_or(Value::Null)}))
-        }
-        Check::Invite { email } => {
+        Check::Invite { email, team_id } => {
             let invitations = get(cloud, &format!("{base}/invitations"))?;
             let invited = invitations["invitations"].as_array().into_iter().flatten().any(|row| row["email"].as_str().is_some_and(|other| other.eq_ignore_ascii_case(email)));
             let people = get(cloud, &format!("{base}/people"))?;
             let member = people["people"].as_array().into_iter().flatten().any(|row| row["email"].as_str().is_some_and(|other| other.eq_ignore_ascii_case(email)));
-            Ok(json!({"invited": invited, "member": member}))
+            let team = match team_id {
+                Some(id) => team_snapshot(&get(cloud, &format!("{base}/teams"))?["teams"], id),
+                None => Value::Null,
+            };
+            Ok(json!({"invited": invited, "member": member, "team": team}))
         }
         Check::Budget { kind, target } => {
             let budgets = get(cloud, &format!("{base}/budgets"))?;
-            let existing = budgets["budgets"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|row| row["target_kind"] == json!(kind) && row["target_id"] == json!(target) && row["archived_at"].is_null());
-            Ok(existing.map(|row| row["month_microusd"].clone()).unwrap_or(Value::Null))
+            Ok(budget_snapshot(&budgets, org_id, kind, target))
         }
         Check::Decision { id } => {
             let decisions = get(cloud, &format!("{base}/decisions?status=open"))?;
             let found = decisions["decisions"].as_array().into_iter().flatten().find(|row| row["decision_id"] == json!(id));
-            Ok(found
-                .map(|row| {
-                    json!({
-                        "status": row["status"], "kind": row["kind"], "person_id": row["person_id"], "harness": row["harness"],
-                        "plan": row["plan"], "monthly_microusd": row["monthly_microusd"],
-                    })
-                })
-                .unwrap_or(Value::Null))
+            Ok(found.map(decision_snapshot).unwrap_or(Value::Null))
         }
     }
 }
@@ -413,6 +548,15 @@ fn dollars(microusd: &Value) -> String {
     }
 }
 
+fn plan_label_text(plan: Option<&str>, label: Option<&str>) -> Option<String> {
+    match (plan.filter(|value| !value.is_empty()), label.filter(|value| !value.is_empty())) {
+        (Some(plan), Some(label)) => Some(format!("{plan} ({label})")),
+        (Some(plan), None) => Some(plan.to_owned()),
+        (None, Some(label)) => Some(label.to_owned()),
+        (None, None) => None,
+    }
+}
+
 fn row(label: impl Into<String>, before: impl Into<String>, after: impl Into<String>) -> wire::OrgChangeRow {
     wire::OrgChangeRow { label: label.into(), before: before.into(), after: after.into() }
 }
@@ -421,24 +565,38 @@ fn owner_id(value: &str) -> bool {
     value.len() == 36 && value.starts_with("own_") && value[4..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-/// A team argument as `(id, name)`, from the organization's team list.
-fn team(cloud: &mut dyn OrgCloud, org_id: &str, named: &str) -> Result<(String, String), (u16, String)> {
-    let teams = get(cloud, &format!("/v1/organizations/{org_id}/teams"))?;
-    let all: Vec<(String, String)> = teams["teams"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|team| Some((team["id"].as_str()?.to_owned(), team["name"].as_str()?.to_owned())))
-        .collect();
-    if let Some(found) = all.iter().find(|(id, _)| id == named) {
-        return Ok(found.clone());
+struct TeamRef {
+    id: String,
+    /// `name`, or `name (id)` when more than one live team shares the name.
+    display: String,
+}
+
+fn resolve_team_in(all: &[(String, String)], named: &str) -> Result<TeamRef, (u16, String)> {
+    let display_for = |id: &str, name: &str| {
+        let same = all.iter().filter(|(_, other)| other.trim().eq_ignore_ascii_case(name.trim())).count();
+        if same > 1 { format!("{name} ({id})") } else { name.to_owned() }
+    };
+    if let Some((id, name)) = all.iter().find(|(id, _)| id == named) {
+        return Ok(TeamRef { id: id.clone(), display: display_for(id, name) });
     }
     let matches: Vec<&(String, String)> = all.iter().filter(|(_, name)| name.eq_ignore_ascii_case(named)).collect();
     match matches.as_slice() {
-        [one] => Ok((*one).clone()),
+        [(id, name)] => Ok(TeamRef { id: id.clone(), display: display_for(id, name) }),
         [] => Err((400, format!("No team called {named:?} in this organization."))),
-        many => Err((400, format!("Several teams are called {named:?}; pass a team id: {}.", many.iter().map(|(id, name)| format!("{name} ({id})")).collect::<Vec<_>>().join(", ")))),
+        many => Err((
+            400,
+            format!(
+                "Several teams are called {named:?}; pass a team id: {}.",
+                many.iter().map(|(id, name)| format!("{name} ({id})")).collect::<Vec<_>>().join(", ")
+            ),
+        )),
     }
+}
+
+/// A team argument resolved from the organization's team list.
+fn team(cloud: &mut dyn OrgCloud, org_id: &str, named: &str) -> Result<TeamRef, (u16, String)> {
+    let teams = get(cloud, &format!("/v1/organizations/{org_id}/teams"))?;
+    resolve_team_in(&team_entries(&teams["teams"]), named)
 }
 
 fn person_arg(value: &str) -> Result<&str, (u16, String)> {
@@ -510,17 +668,20 @@ fn plan_team_create(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &V
     if name.chars().count() > MAX_NAME {
         return Err((400, format!("name is at most {MAX_NAME} characters")));
     }
-    let check = Check::TeamName { name: name.to_owned() };
-    let seen = snapshot(cloud, org_id, &check)?;
-    if seen.as_array().is_some_and(|same| !same.is_empty()) {
-        return Err((409, format!("A team called {name:?} already exists.")));
-    }
+    let teams = get(cloud, &format!("{base}/teams"))?;
     let mut body = json!({"name": name});
     let mut rows = vec![row("Team", "None", name)];
-    if let Some(parent) = text(args, "parent") {
-        let (id, parent_name) = team(cloud, org_id, parent)?;
-        body["parent_owner_id"] = json!(id);
-        rows.push(row("Inside", "", parent_name));
+    let parent_id = if let Some(parent) = text(args, "parent") {
+        let resolved = resolve_team_in(&team_entries(&teams["teams"]), parent)?;
+        body["parent_owner_id"] = json!(resolved.id);
+        rows.push(row("Inside", "", resolved.display));
+        Some(resolved.id)
+    } else {
+        None
+    };
+    let seen = team_name_snapshot(&teams, name, parent_id.as_deref());
+    if seen["same"].as_array().is_some_and(|same| !same.is_empty()) {
+        return Err((409, format!("A team called {name:?} already exists.")));
     }
     match args.get("share_requires_approval") {
         None | Some(Value::Null) => {}
@@ -530,14 +691,15 @@ fn plan_team_create(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &V
         }
         Some(_) => return Err((400, "share_requires_approval must be true or false".into())),
     }
+    let check = Check::TeamName { name: name.to_owned(), parent_id };
     Ok(Plan { title: format!("Create the team {name}"), rows, method: Method::POST, path: format!("{base}/teams"), body, check, seen })
 }
 
 fn plan_team_member_add(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
     let base = format!("/v1/organizations/{org_id}");
     strict(tool, args, &["team", "person", "role"])?;
-    let (team_id, team_name) = team(cloud, org_id, required(args, "team")?)?;
-    if !owner_id(&team_id) {
+    let team_ref = team(cloud, org_id, required(args, "team")?)?;
+    if !owner_id(&team_ref.id) {
         return Err((400, "That is not a team id.".into()));
     }
     let person = person_arg(required(args, "person")?)?.to_owned();
@@ -546,21 +708,23 @@ fn plan_team_member_add(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args
         Some("team_admin") => "team_admin",
         Some(_) => return Err((400, "role must be member or team_admin".into())),
     };
-    let check = Check::TeamMember { team_id: team_id.clone(), person: person.clone() };
+    let check = Check::TeamMember { team_id: team_ref.id.clone(), person: person.clone() };
     let seen = snapshot(cloud, org_id, &check)?;
-    if seen["readable"] == json!(true) {
-        if seen["inOrg"] != json!(true) {
+    if !seen["role"].is_null() {
+        return Err((409, format!("{person} is already in {}.", team_ref.display)));
+    }
+    // Org admins can also verify org membership upfront; team admins get 404 here and rely on the team roster above.
+    if let Ok((200..=299, people)) = cloud.call(Method::GET, &format!("{base}/people"), None, &[]) {
+        let in_org = people["people"].as_array().into_iter().flatten().any(|row| row["person_id"] == json!(person));
+        if !in_org {
             return Err((400, format!("{person} is not a member of this organization. Invite them first with member_invite.")));
-        }
-        if !seen["role"].is_null() {
-            return Err((409, format!("{person} is already in {team_name}.")));
         }
     }
     Ok(Plan {
-        title: format!("Add {person} to {team_name}"),
-        rows: vec![row(format!("{person} in {team_name}"), "Not a member", if role == "team_admin" { "Team admin" } else { "Member" })],
+        title: format!("Add {person} to {}", team_ref.display),
+        rows: vec![row(format!("{person} in {}", team_ref.display), "Not a member", if role == "team_admin" { "Team admin" } else { "Member" })],
         method: Method::POST,
-        path: format!("{base}/teams/{team_id}/members"),
+        path: format!("{base}/teams/{}/members", team_ref.id),
         body: json!({"person_id": person, "role": role}),
         check,
         seen,
@@ -579,28 +743,31 @@ fn plan_member_invite(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: 
         Some("org_admin") => "org_admin",
         Some(_) => return Err((400, "role must be member or org_admin".into())),
     };
-    let check = Check::Invite { email: email.clone() };
+    let mut body = json!({"email": email, "role": role});
+    let mut rows = vec![row(email.clone(), "Not a member", if role == "org_admin" { "Invited as org admin" } else { "Invited as member" })];
+    let team_id = if let Some(named) = text(args, "team") {
+        let team_ref = team(cloud, org_id, named)?;
+        let team_role = match text(args, "team_role") {
+            None | Some("member") => "member",
+            Some("team_admin") => "team_admin",
+            Some(_) => return Err((400, "team_role must be member or team_admin".into())),
+        };
+        body["team_owner_id"] = json!(team_ref.id);
+        body["team_role"] = json!(team_role);
+        rows.push(row(format!("Team {}", team_ref.display), "", if team_role == "team_admin" { "Team admin" } else { "Member" }));
+        Some(team_ref.id)
+    } else if text(args, "team_role").is_some() {
+        return Err((400, "team_role needs team".into()));
+    } else {
+        None
+    };
+    let check = Check::Invite { email: email.clone(), team_id };
     let seen = snapshot(cloud, org_id, &check)?;
     if seen["member"] == json!(true) {
         return Err((409, format!("{email} is already a member of this organization.")));
     }
     if seen["invited"] == json!(true) {
         return Err((409, format!("{email} already has a pending invitation. The person can resend it from the console.")));
-    }
-    let mut body = json!({"email": email, "role": role});
-    let mut rows = vec![row(email.clone(), "Not a member", if role == "org_admin" { "Invited as org admin" } else { "Invited as member" })];
-    if let Some(named) = text(args, "team") {
-        let (team_id, team_name) = team(cloud, org_id, named)?;
-        let team_role = match text(args, "team_role") {
-            None | Some("member") => "member",
-            Some("team_admin") => "team_admin",
-            Some(_) => return Err((400, "team_role must be member or team_admin".into())),
-        };
-        body["team_owner_id"] = json!(team_id);
-        body["team_role"] = json!(team_role);
-        rows.push(row(format!("Team {team_name}"), "", if team_role == "team_admin" { "Team admin" } else { "Member" }));
-    } else if text(args, "team_role").is_some() {
-        return Err((400, "team_role needs team".into()));
     }
     Ok(Plan { title: format!("Invite {email}"), rows, method: Method::POST, path: format!("{base}/invitations"), body, check, seen })
 }
@@ -609,28 +776,48 @@ fn plan_budget_create(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: 
     let base = format!("/v1/organizations/{org_id}");
     strict(tool, args, &["target_kind", "target", "month_usd"])?;
     let kind = required(args, "target_kind")?;
-    let (target, label) = match kind {
-        "org" => (org_id.to_owned(), "the organization".to_owned()),
-        "team" => {
-            let (id, name) = team(cloud, org_id, required(args, "target")?)?;
-            (id, format!("team {name}"))
-        }
-        "person" => {
-            let person = person_arg(required(args, "target")?)?.to_owned();
-            (person.clone(), person)
-        }
-        _ => return Err((400, "target_kind must be org, team or person".into())),
-    };
     let usd = args.get("month_usd").and_then(Value::as_f64).ok_or((400, "month_usd is required: dollars a month".to_owned()))?;
     if !(usd > 0.0 && usd <= MAX_BUDGET_USD) {
         return Err((400, format!("month_usd must be more than 0 and at most {MAX_BUDGET_USD}")));
     }
     let microusd = (usd * 1_000_000.0).round() as i64;
-    let check = Check::Budget { kind: kind.to_owned(), target: target.clone() };
-    let seen = snapshot(cloud, org_id, &check)?;
-    if !seen.is_null() {
-        return Err((409, format!("There is already a budget for {label} of {}. Changing a budget is done in the console.", dollars(&seen))));
+    let budgets = get(cloud, &format!("{base}/budgets"))?;
+    let (target, label) = match kind {
+        "org" => {
+            if budgets["may_create"]["org"].as_bool() != Some(true) {
+                return Err((403, "Only org owners and admins can set an organization budget.".into()));
+            }
+            (org_id.to_owned(), "the organization".to_owned())
+        }
+        "team" => {
+            if budgets["may_create"]["team"].as_bool() != Some(true) {
+                return Err((403, "Only org owners and admins can set team budgets.".into()));
+            }
+            let resolved = resolve_team_in(&team_entries(&budgets["choices"]["teams"]), required(args, "target")?)?;
+            (resolved.id, format!("team {}", resolved.display))
+        }
+        "person" => {
+            if budgets["may_create"]["person"].as_bool() != Some(true) {
+                return Err((403, "This person may not set member budgets.".into()));
+            }
+            let person = person_arg(required(args, "target")?)?.to_owned();
+            let in_choices = budgets["choices"]["people"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|row| row["person_id"] == json!(person));
+            if !in_choices {
+                return Err((403, format!("{person} is not in your budget scope.")));
+            }
+            (person.clone(), person)
+        }
+        _ => return Err((400, "target_kind must be org, team or person".into())),
+    };
+    let seen = budget_snapshot(&budgets, org_id, kind, &target);
+    if !seen["existing"].is_null() {
+        return Err((409, format!("There is already a budget for {label} of {}. Changing a budget is done in the console.", dollars(&seen["existing"]))));
     }
+    let check = Check::Budget { kind: kind.to_owned(), target: target.clone() };
     Ok(Plan {
         title: format!("Set a monthly budget for {label}"),
         rows: vec![row(format!("Budget for {label}"), "No budget", dollars(&json!(microusd)))],
@@ -642,6 +829,28 @@ fn plan_budget_create(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: 
     })
 }
 
+fn check_decision_defaults(seen: &Value) -> Result<&str, (u16, String)> {
+    let kind = seen["kind"].as_str().unwrap_or("");
+    match kind {
+        "new_seat" => Err((400, "Approving a new seat requires choosing a billing source and monthly price. Approve it in the Bridge Cloud console.".into())),
+        "change" | "upgrade" | "downgrade" => {
+            if !seen["seat"].is_object() || !seen["seat"]["ended_on"].is_null() {
+                return Err((409, "The seat for this decision has already ended.".into()));
+            }
+            let has_plan = seen["plan"].as_str().is_some();
+            let other_needs_label = seen["plan"] == "other" && seen["plan_label"].as_str().is_none();
+            let has_price = seen["monthly_microusd"].is_number();
+            let has_payer = seen["seat"]["billing_source"].as_str().is_some();
+            if !has_plan || other_needs_label || !has_price || !has_payer {
+                return Err((400, "This decision is missing a plan, monthly price or billing source. Approve it in the Bridge Cloud console.".into()));
+            }
+            Ok(kind)
+        }
+        "cancel" | "budget_warning" => Ok(kind),
+        _ => Err((400, format!("Decision kind {kind:?} must be approved in the Bridge Cloud console."))),
+    }
+}
+
 fn plan_decision_approve(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: &Value) -> Result<Plan, (u16, String)> {
     let base = format!("/v1/organizations/{org_id}");
     strict(tool, args, &["decision_id", "comment"])?;
@@ -649,25 +858,45 @@ fn plan_decision_approve(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, arg
     if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || id.len() > 64 {
         return Err((400, "decision_id must be an id from the decisions tool".into()));
     }
+    let comment = match text(args, "comment") {
+        Some(value) if value.chars().count() > MAX_COMMENT => return Err((400, format!("comment is at most {MAX_COMMENT} characters"))),
+        other => other,
+    };
     let check = Check::Decision { id: id.to_owned() };
     let seen = snapshot(cloud, org_id, &check)?;
     if seen.is_null() {
         return Err((404, format!("No open decision {id}. Read the open ones with the decisions tool.")));
     }
+    let kind = check_decision_defaults(&seen)?;
     let mut body = json!({});
-    if let Some(comment) = text(args, "comment") {
-        if comment.chars().count() > MAX_COMMENT {
-            return Err((400, format!("comment is at most {MAX_COMMENT} characters")));
-        }
-        body["comment"] = json!(comment);
+    if let Some(text) = comment {
+        body["comment"] = json!(text);
     }
     let what = [seen["kind"].as_str(), seen["harness"].as_str(), seen["person_id"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(", ");
     let mut rows = vec![row(format!("Decision {id}"), shown(&seen["status"]), "Approved")];
     if !what.is_empty() {
         rows.push(row("For", "", what));
     }
-    if seen["monthly_microusd"].is_number() {
-        rows.push(row("Price", "", dollars(&seen["monthly_microusd"])));
+    let current_plan = plan_label_text(seen["seat"]["plan"].as_str(), seen["seat"]["plan_label"].as_str());
+    let proposed_plan = plan_label_text(seen["plan"].as_str(), seen["plan_label"].as_str());
+    if kind == "cancel" {
+        if let Some(plan) = current_plan {
+            rows.push(row("Plan", plan, "Ended"));
+        }
+    } else if current_plan.is_some() || proposed_plan.is_some() {
+        rows.push(row("Plan", current_plan.unwrap_or_else(|| "None".into()), proposed_plan.unwrap_or_else(|| "Unchanged".into())));
+    }
+    let current_price = seen["seat"]["monthly_microusd"].is_number().then(|| dollars(&seen["seat"]["monthly_microusd"]));
+    let proposed_price = seen["monthly_microusd"].is_number().then(|| dollars(&seen["monthly_microusd"]));
+    if kind == "cancel" {
+        if let Some(price) = current_price {
+            rows.push(row("Price", price, "Ended"));
+        }
+    } else if current_price.is_some() || proposed_price.is_some() {
+        rows.push(row("Price", current_price.unwrap_or_else(|| "None".into()), proposed_price.unwrap_or_else(|| "Unchanged".into())));
+    }
+    if let Some(text) = comment {
+        rows.push(row("Comment", "", text));
     }
     Ok(Plan { title: format!("Approve decision {id}"), rows, method: Method::POST, path: format!("{base}/decisions/{id}:approve"), body, check, seen })
 }
@@ -687,23 +916,35 @@ pub fn propose(core: &Arc<BridgeCore>, caller: &Caller<'_>, tool: &str, args: &V
     let Some(org_id) = segment(&org.org_id).map(str::to_owned) else {
         return (400, json!({"error": "That is not an organization id."}));
     };
-    let outcome = with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| plan(cloud, &org_id, tool, &args));
+    let outcome = with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| {
+        let person_id = cloud.person_id();
+        plan(cloud, &org_id, tool, &args).map(|planned| (person_id, planned))
+    });
     match outcome {
-        Ok(Ok(plan)) => offer_plan(caller, &org, tool, plan, Utc::now()),
+        Ok(Ok((person_id, planned))) => offer_plan(global_store(), &OfferMeta { caller, person_id: &person_id, org: &org, tool, now: Utc::now() }, planned),
         Ok(Err((status, message))) => (status, json!({"error": message})),
         Err(message) => (503, json!({"error": message})),
     }
 }
 
-fn offer_plan(caller: &Caller<'_>, org: &OrgRef, tool: &str, plan: Plan, now: DateTime<Utc>) -> (u16, Value) {
+struct OfferMeta<'a> {
+    caller: &'a Caller<'a>,
+    person_id: &'a str,
+    org: &'a OrgRef,
+    tool: &'a str,
+    now: DateTime<Utc>,
+}
+
+fn offer_plan(store: &PendingStore, meta: &OfferMeta<'_>, plan: Plan) -> (u16, Value) {
     let rows = plan.rows.clone();
     let title = plan.title.clone();
     let entry = Pending {
-        session_id: caller.session_id.to_owned(),
-        harness: caller.harness.to_owned(),
-        org_id: org.org_id.clone(),
-        org_name: org.name.clone(),
-        tool: tool.to_owned(),
+        person_id: meta.person_id.to_owned(),
+        session_id: meta.caller.session_id.to_owned(),
+        harness: meta.caller.harness.to_owned(),
+        org_id: meta.org.org_id.clone(),
+        org_name: meta.org.name.clone(),
+        tool: meta.tool.to_owned(),
         title: plan.title,
         rows: plan.rows,
         method: plan.method,
@@ -711,12 +952,12 @@ fn offer_plan(caller: &Caller<'_>, org: &OrgRef, tool: &str, plan: Plan, now: Da
         body: plan.body,
         check: plan.check,
         seen: plan.seen,
-        created_at: now,
+        created_at: meta.now,
         status: Status::Pending,
         in_flight: false,
         error: None,
     };
-    match offer(entry, now) {
+    match store.offer(entry, meta.now) {
         Ok(id) => (
             200,
             json!({
@@ -802,7 +1043,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "decision_approve",
             "Approve a plan decision",
-            "Approve one open seat or plan decision from the decisions tool, as proposed.",
+            "Approve one open plan change, cancellation or budget warning from the decisions tool, as proposed. New seats and unpriced changes are approved in the console.",
             json!({
                 "decision_id": {"type": "string"},
                 "comment": {"type": "string", "maxLength": MAX_COMMENT}
