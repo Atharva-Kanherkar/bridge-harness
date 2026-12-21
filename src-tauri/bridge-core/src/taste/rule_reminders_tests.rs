@@ -158,6 +158,24 @@ fn a_turn_after_the_chat_edits_covered_files_is_reminded_once() {
 }
 
 #[test]
+fn use_in_new_chats_off_sends_no_reminder_and_clears_the_commit_rules() {
+    use bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE;
+    let repo = repository();
+    let (_scratch, lock) = setup(repo.path());
+    team_rule(&lock.lock().unwrap(), "own_team", "pbk_tsx_rule", "Components export one default", false, &["src/**/*.tsx"], 1);
+    turn(repo.path(), "chat", &["src/app/page.tsx"]);
+    let (owed, commit) = for_turn(&lock, "chat");
+    assert!(owed.is_some() && commit.len() == 1, "on by default");
+
+    crate::memory_packet::set_injection(&lock.lock().unwrap(), ACCOUNT_MEMORY_SCOPE, false).unwrap();
+    assert_eq!(for_turn(&lock, "chat"), (None, Vec::new()), "off: the empty list clears what a hook was given");
+    assert!(read(&lock.lock().unwrap(), "chat").unwrap().folder.is_none(), "and no git read");
+
+    crate::memory_packet::set_injection(&lock.lock().unwrap(), ACCOUNT_MEMORY_SCOPE, true).unwrap();
+    assert!(for_turn(&lock, "chat").0.is_some(), "back on, the rule is still owed");
+}
+
+#[test]
 fn another_chats_edits_and_the_persons_own_never_count() {
     let repo = repository();
     let (_scratch, lock) = setup(repo.path());

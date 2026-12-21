@@ -78,7 +78,13 @@ pub struct TurnRules {
 
 /// Read the chat's rules for one turn. A chat with no shared rule that has
 /// globs costs no git command: `folder` is only looked up for candidates.
+/// With "Use in new chats" off the memory packet carries no team rule, so
+/// neither does this: no reminder, and an empty commit list that clears the
+/// rules a harness hook was given before.
 pub fn read(db: &Connection, session_id: &str) -> Result<TurnRules, BridgeError> {
+    if !crate::memory_packet::injection_enabled(db, bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE)? {
+        return Ok(TurnRules::default());
+    }
     let rules = chat_rules::team_for_chat(db, session_id)?;
     let commit_rules = chat_rules::commit_rules(&rules);
     if commit_rules.is_empty() {
