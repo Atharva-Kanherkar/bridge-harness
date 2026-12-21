@@ -18,7 +18,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { FRAME_VERSION, relayDocument } from "../../../shared/interactive/frame";
+import { FRAME_VERSION, HTML_FRAME_PATH, HTML_POLICY, relayDocument } from "../../../shared/interactive/frame";
 import { styleVariables } from "../../mcp-apps/styleVariables";
 import { useLatest } from "../../useLatest";
 import { appDocument, isJsonRpc, startAppHost, type AppHooks, type AppHost } from "./appHost";
@@ -46,6 +46,9 @@ interface Props {
   save?: (file: BlockFile) => Promise<boolean>;
   /** An app block's view and its MCP Apps host; absent for an HTML block, which can never call a tool. */
   app?: AppHooks;
+  /** Page mode (A15): the block fills its box, here a page's reading area,
+   *  and the height it reports is ignored. */
+  fill?: boolean;
   className?: string;
 }
 
@@ -71,16 +74,46 @@ function sizeLabel(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const START_HEIGHT = 120;
+const MAX_REMEMBERED = 200;
+/** The height each block's content last reported, so reopening it does not jump (A15). */
+const rememberedHeights = new Map<string, number>();
+
+/** A short key for a block's content; the content itself can be large. */
+export function contentKey(kind: "app" | "html", content: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < content.length; index += 1) {
+    hash ^= content.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${kind}:${content.length}:${(hash >>> 0).toString(36)}`;
+}
+
+function remember(key: string, height: number) {
+  rememberedHeights.delete(key);
+  rememberedHeights.set(key, height);
+  if (rememberedHeights.size > MAX_REMEMBERED) {
+    const oldest = rememberedHeights.keys().next().value;
+    if (oldest !== undefined) rememberedHeights.delete(oldest);
+  }
+}
+
+/** For tests: forget every remembered height. */
+export function forgetHeights() {
+  rememberedHeights.clear();
+}
+
 export function InteractiveBlock(props: Props) {
   const relay = props.frame === "local" ? null : props.frame.origin;
   // A new document, block or relay is a new frame: nothing carries over.
   return <BlockFrameView key={`${relay ?? "local"}\n${props.blockId}\n${props.app ? "app" : "html"}\n${props.app?.view ?? props.html}`} relay={relay} {...props} />;
 }
 
-function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = browserSave, app, className }: Props & { relay: string | null }) {
+function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = browserSave, app, fill = false, className }: Props & { relay: string | null }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const port = useRef<MessagePort | null>(null);
-  const [height, setHeight] = useState(120);
+  const sizeKey = contentKey(app ? "app" : "html", app?.view ?? html);
+  const [height, setHeight] = useState(() => rememberedHeights.get(sizeKey) ?? START_HEIGHT);
   const [failed, setFailed] = useState(false);
   // Hidden until the relay has the theme, so it never paints a backdrop in the wrong scheme.
   const [started, setStarted] = useState(false);
@@ -92,6 +125,10 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
   const appHost = useRef<AppHost | null>(null);
   const isApp = app !== undefined;
   const view = app?.view ?? html;
+  const resize = useCallback((next: number) => {
+    remember(sizeKey, next);
+    setHeight(next);
+  }, [sizeKey]);
 
   const settleConsent = useCallback((ok: boolean) => {
     if (ok) latest.current.consent?.remember();
@@ -135,7 +172,7 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
           offerWaiter.current = resolve;
           setOffer(file);
         }),
-      resize: setHeight,
+      resize,
     };
     const initial: FrameTheme = { theme: latest.current.theme, variables: styleVariables(node) };
     // An app block's host must listen before its view loads; an HTML block has none.
@@ -144,7 +181,7 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
           post: message => { if (live) channel.port1.postMessage(message); },
           theme: initial,
           hooks: () => latest.current.app as AppHooks,
-          resize: setHeight,
+          resize,
         }).then(host => {
           if (!live) {
             host.close();
@@ -186,7 +223,7 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
         if (!live || (isApp && !host)) return;
         clearTimeout(timer);
         const now: FrameTheme = { theme: latest.current.theme, variables: styleVariables(node) };
-        const document = isApp ? appDocument(view, now) : widgetDocument(view, now);
+        const document = isApp ? appDocument(view, now) : widgetDocument(view, now, HTML_POLICY);
         // The relay's origin is opaque, so "*"; the port goes to this frame's window only.
         target.postMessage({ type: "bridge-frame-init", v: FRAME_VERSION, html: document, title: `Interactive block ${blockId}`, theme: now.theme }, "*", [channel.port2]);
         port.current = channel.port1;
@@ -200,8 +237,9 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
     timer = setTimeout(() => {
       if (!sent) setFailed(true);
     }, START_TIMEOUT_MS);
-    if (relay === null) node.srcdoc = relayDocument([window.location.origin]);
-    else node.src = `${relay}/frame/v${FRAME_VERSION}`;
+    // An HTML block's relay allows the library hosts; an app block's does not.
+    if (relay === null) node.srcdoc = isApp ? relayDocument([window.location.origin]) : relayDocument([window.location.origin], HTML_POLICY);
+    else node.src = isApp ? `${relay}/frame/v${FRAME_VERSION}` : `${relay}${HTML_FRAME_PATH}`;
     return () => {
       live = false;
       window.removeEventListener("message", onReady);
@@ -216,7 +254,7 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
       for (const resolve of consentWaiters.current) resolve(false);
       consentWaiters.current = [];
     };
-  }, [view, isApp, blockId, relay, latest]);
+  }, [view, isApp, blockId, relay, latest, resize]);
 
   useEffect(() => {
     const next: FrameTheme = { theme, variables: styleVariables(iframe.current) };
@@ -225,7 +263,7 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
   }, [theme]);
 
   return (
-    <div className={cn("my-3", className)} data-interactive-block={blockId}>
+    <div className={cn(fill ? "h-full" : "my-3", className)} data-interactive-block={blockId} data-fill={fill ? "" : undefined}>
       {failed ? (
         <p role="status" className="rounded-md border border-border px-3 py-2 text-meta text-muted-foreground">
           This block could not start. Reload the page to try again.
@@ -236,8 +274,8 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
           title={`Interactive block ${blockId}`}
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
-          className={cn("block w-full rounded-md border-0 bg-transparent", theme === "dark" ? "[color-scheme:dark]" : "[color-scheme:light]", !started && "invisible")}
-          style={{ height }}
+          className={cn("block w-full rounded-md border-0 bg-transparent", fill && "h-full", theme === "dark" ? "[color-scheme:dark]" : "[color-scheme:light]", !started && "invisible")}
+          style={fill ? undefined : { height }}
         />
       )}
       {asking && (

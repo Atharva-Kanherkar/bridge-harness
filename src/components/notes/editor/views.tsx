@@ -300,13 +300,41 @@ function useCursorInside(editor: ReactNodeViewProps["editor"], getPos: ReactNode
   return inside;
 }
 
+/** Whether the node at `pos` is the page's only block, ignoring empty paragraphs. */
+export function isOnlyBlock(doc: ReactNodeViewProps["editor"]["state"]["doc"], pos: number | undefined): boolean {
+  if (typeof pos !== "number") return false;
+  let only = true;
+  doc.forEach((child, offset) => {
+    if (offset === pos) return;
+    if (child.type.name === "paragraph" && child.content.size === 0) return;
+    only = false;
+  });
+  return only && doc.nodeAt(pos) !== null;
+}
+
+/** Page mode (A15): the page's body is this one block, so it fills the reading area. */
+function useOnlyBlock(editor: ReactNodeViewProps["editor"], getPos: ReactNodeViewProps["getPos"]): boolean {
+  const read = () => isOnlyBlock(editor.state.doc, getPos());
+  const [only, setOnly] = useState(read);
+  useEffect(() => {
+    const update = () => setOnly(read());
+    update();
+    editor.on("update", update);
+    return () => { editor.off("update", update); };
+  }, [editor, getPos]); // eslint-disable-line react-hooks/exhaustive-deps
+  return only;
+}
+
 // A fence chat draws as a figure (Mermaid, diagram, math, HTML) draws the same
 // way here, through the chat's own renderer. The source stays in the document,
 // hidden, and comes back while the cursor is in it.
 /** An HTML block that runs, keeping its state on the page's room. */
-function InteractiveFence({ html, blockId, blocks }: { html: string; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]> }) {
+function InteractiveFence({ html, blockId, blocks, page }: { html: string; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]>; page: boolean }) {
   const dark = useDarkTheme();
-  return <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />;
+  const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} fill={page} />;
+  // A page that is only this block is a plain artifact: the block takes the
+  // reading area's height, so its own `100vh` means the reading area.
+  return page ? <div data-page-mode="" className="h-[calc(100dvh-12rem)] min-h-80">{block}</div> : block;
 }
 
 function AppFence({ app, blockId, blocks, onSnapshot }: { app: { appId: string; snapshot: boolean }; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]>; onSnapshot: (snapshot: boolean) => void }) {
@@ -319,6 +347,7 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   const body = node.textContent;
   const blocks = useContext(EditorPagesContext).interactiveBlocks;
   const inside = useCursorInside(editor, getPos, node.nodeSize);
+  const only = useOnlyBlock(editor, getPos);
   const drawing = isDrawingFence(lang) && readsAsDrawing(body) && !inside;
   const app = blocks && blockKindOf(lang) === "app" ? appFenceBody(body) : null;
   const figure = drawing || ((!!richFenceKind(lang) || app !== null) && body.trim() !== "" && !inside);
@@ -344,7 +373,7 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
     {drawing && <DrawingBlock body={body} onSave={save} />}
     {figure && !drawing && <div contentEditable={false} data-rich-fence="" onMouseDown={edit} className="cursor-text font-sans">
       {blocks && app ? <AppFence app={app} blockId={blockIdAt(editor.state.doc, getPos(), "app")} blocks={blocks} onSnapshot={snapshot => save(JSON.stringify(snapshot ? { app: app.appId, snapshot: true } : { app: app.appId }))} />
-        : blocks && richFenceKind(lang) === "html" ? <InteractiveFence html={body} blockId={blockIdAt(editor.state.doc, getPos(), "html")} blocks={blocks} /> : <RichFence lang={lang} body={body} />}
+        : blocks && richFenceKind(lang) === "html" ? <InteractiveFence html={body} blockId={blockIdAt(editor.state.doc, getPos(), "html")} blocks={blocks} page={only} /> : <RichFence lang={lang} body={body} />}
     </div>}
     <pre hidden={figure}><NodeViewContent<"code"> as="code" className={lang ? `language-${lang}` : undefined} /></pre>
   </NodeViewWrapper>;
