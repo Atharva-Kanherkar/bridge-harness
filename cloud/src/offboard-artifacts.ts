@@ -318,7 +318,7 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
   }
   // The room follows at once, so a later page failing does not leave this one
   // answering for the old owner until the retry.
-  await settleRoom(env, { ...artifact, owner_id: to }, from, to, target.orgId);
+  await settleRoom(env, artifact, from, to, target.orgId);
   return "done";
 }
 
