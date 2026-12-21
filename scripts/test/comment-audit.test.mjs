@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +15,7 @@ import {
   formatViolation,
   isExcludedFile,
   risenViolations,
+  runCli,
 } from '../comment-audit.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -88,6 +91,58 @@ test('extracts comments without confusing strings, regexes, raw strings, or here
   assert.equal(extractComments(c, 'a.c').length, 1);
 });
 
+test('keeps rendered JSX text out of the audit while still auditing real JSX comments', () => {
+  assert.deepEqual(rulesOf('const example = <code>// TODO</code>;\n', 'a.tsx'), []);
+  assert.deepEqual(rulesOf('const example = <code>  /* TODO */  </code>;\n', 'a.tsx'), []);
+  assert.deepEqual(rulesOf('const example = <>// TODO</>;\n', 'a.tsx'), []);
+  assert.deepEqual(
+    rulesOf('const example = (\n  <code>\n    // TODO\n  </code>\n);\n', 'a.tsx'),
+    [],
+  );
+  assert.deepEqual(rulesOf('const example = <code>{/* TODO */}</code>;\n', 'a.tsx'), [
+    'comment/workaround',
+  ]);
+  assert.deepEqual(
+    rulesOf('const example = <code>before {/* TODO */} // rendered</code>;\n', 'a.tsx'),
+    ['comment/workaround'],
+  );
+  assert.deepEqual(
+    rulesOf('const example = <code>// rendered</code>; // TODO: real\n', 'a.tsx'),
+    ['comment/workaround'],
+  );
+});
+
+test('handles Bash here-strings and arithmetic shift expressions without swallowing comments', () => {
+  const hereString = [
+    '#!/usr/bin/env bash',
+    'read -r value <<< "$input"',
+    '# TODO: validate',
+  ].join('\n');
+  assert.deepEqual(rulesOf(hereString, 'a.sh'), ['comment/workaround']);
+
+  const arithShift = [
+    '#!/usr/bin/env bash',
+    'bytes=$((1 << 10))',
+    '(( shifted = (1 << 4) + 1 ))',
+    '# TODO: validate',
+  ].join('\n');
+  assert.deepEqual(rulesOf(arithShift, 'a.sh'), ['comment/workaround']);
+
+  const combinedWithHeredoc = [
+    '#!/usr/bin/env bash',
+    'read -r value <<< "$input"',
+    'bytes=$((1 << 10))',
+    "cat <<'EOF'",
+    '# TODO: inside heredoc',
+    'EOF',
+    '# TODO: after heredoc',
+  ].join('\n');
+  const violations = auditSource(combinedWithHeredoc, 'a.sh');
+  assert.equal(violations.length, 1);
+  assert.equal(violations[0].line, 7);
+  assert.equal(violations[0].rule, 'comment/workaround');
+});
+
 test('comment/workaround flags hacks, TODO/FIXME/XXX, workarounds, and temporary patches', () => {
   assert.deepEqual(rulesOf('// TODO: fix race later\nrun();\n', 'a.ts'), ['comment/workaround']);
   assert.deepEqual(rulesOf('// FIXME(auth): check token\nrun();\n', 'a.ts'), ['comment/workaround']);
@@ -149,6 +204,42 @@ test('comment/unexplained-suppression flags bare lint and type suppressions', ()
   assert.deepEqual(rulesOf('set -a\n# shellcheck disable=SC1090\n. "$env_file"\n', 'a.sh'), [
     'comment/unexplained-suppression',
   ]);
+  assert.deepEqual(rulesOf('/** @ts-ignore */\nconst x: string = 1;\n', 'a.ts'), [
+    'comment/unexplained-suppression',
+  ]);
+  assert.deepEqual(rulesOf('/** @ts-expect-error */\nconst x: string = 1;\n', 'a.ts'), [
+    'comment/unexplained-suppression',
+  ]);
+  assert.deepEqual(rulesOf('/**\n * Summary.\n * @ts-ignore */\nconst x: string = 1;\n', 'a.ts'), [
+    'comment/unexplained-suppression',
+  ]);
+});
+
+test('comment/unexplained-suppression checks suppression reasons for workaround markers', () => {
+  assert.deepEqual(
+    rulesOf('// @ts-expect-error TODO: fix later\nconst x: string = 1;\n', 'a.ts'),
+    ['comment/workaround'],
+  );
+  assert.deepEqual(
+    rulesOf('/** @ts-expect-error TODO: fix later */\nconst x: string = 1;\n', 'a.ts'),
+    ['comment/workaround'],
+  );
+  assert.deepEqual(
+    rulesOf('// oxlint-disable-next-line react/refs -- temporary hack for now\nconst x = 1;\n', 'a.tsx'),
+    ['comment/workaround'],
+  );
+  assert.deepEqual(
+    rulesOf('x = foo()  # type: ignore  # TODO: fix later\n', 'a.py'),
+    ['comment/workaround'],
+  );
+  assert.deepEqual(
+    rulesOf('// @ts-expect-error jsdom has no bundled type declarations\nimport x from "y";\n', 'a.ts'),
+    [],
+  );
+  assert.deepEqual(
+    rulesOf('/** @ts-expect-error jsdom has no bundled type declarations */\nimport x from "y";\n', 'a.ts'),
+    [],
+  );
 });
 
 test('comment/unexplained-suppression allows explained suppressions and non-suppression directives', () => {
@@ -228,6 +319,10 @@ test('comment/divider flags decorative rules and banners outside doc comments', 
 });
 
 test('comment/issue-reference flags PR/issue numbers while preserving URLs, hex colors, and code spans', () => {
+  assert.deepEqual(rulesOf('// #1234\nrun();\n', 'a.ts'), ['comment/issue-reference']);
+  assert.deepEqual(rulesOf('// See #1234 for details\nrun();\n', 'a.ts'), [
+    'comment/issue-reference',
+  ]);
   assert.deepEqual(rulesOf('// Overview (#1429): ranks org spend.\nrun();\n', 'a.ts'), [
     'comment/issue-reference',
   ]);
@@ -242,10 +337,16 @@ test('comment/issue-reference flags PR/issue numbers while preserving URLs, hex 
     [],
   );
   assert.deepEqual(
+    rulesOf('// Spec: https://example.com/docs#1234\nrun();\n', 'a.ts'),
+    [],
+  );
+  assert.deepEqual(
     rulesOf('/// Formats a button label as `merge PR #328 (squash)`.\npub fn f() {}\n', 'a.rs'),
     [],
   );
   assert.deepEqual(rulesOf('/* Background uses #123456 in dark mode. */\n.a {}\n', 'a.css'), []);
+  assert.deepEqual(rulesOf('/* Contrast against #000 and #333 in dark mode. */\n.a {}\n', 'a.css'), []);
+  assert.deepEqual(rulesOf('// Color #123456 and #000 and #123abc.\nrun();\n', 'a.ts'), []);
 });
 
 test('comment/futile-narration flags empty, closing-brace, generic-label, and restating comments', () => {
@@ -329,6 +430,135 @@ test('ratchet counts rise on new violations and drop when violations are removed
   const risen = risenViolations(violations, rises);
   assert.equal(risen.length, 1);
   assert.match(formatViolation(risen[0]), /src\/new\.ts:1 {2}comment\/workaround/);
+});
+
+function captureCli(argv, options) {
+  const logs = [];
+  const errors = [];
+  const origLog = console.log;
+  const origError = console.error;
+  const origTable = console.table;
+  console.log = (...args) => logs.push(args.join(' '));
+  console.error = (...args) => errors.push(args.join(' '));
+  console.table = () => {};
+  try {
+    const code = runCli(argv, options);
+    return { code, stdout: logs.join('\n'), stderr: errors.join('\n') };
+  } finally {
+    console.log = origLog;
+    console.error = origError;
+    console.table = origTable;
+  }
+}
+
+function makeTempGitRepo(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'comment-audit-test-'));
+  const git = (args) =>
+    execFileSync('git', args, {
+      cwd: dir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      },
+    });
+  git(['init', '-b', 'main']);
+  for (const [rel, content] of Object.entries(files)) {
+    writeFileSync(join(dir, rel), content);
+  }
+  git(['add', '-A']);
+  git(['commit', '-m', 'init']);
+  const baseSha = git(['rev-parse', 'HEAD']).trim();
+  return { dir, git, baseSha };
+}
+
+test('CLI keeps baseline updates downward-only, rejects scoped updates, and catches direct baseline edits against base', () => {
+  const initialBaseline = {
+    'comment/divider': { 'a.ts': 1 },
+  };
+  const { dir, git, baseSha } = makeTempGitRepo({
+    'a.ts': '// --------\nexport const a = 1;\n',
+    'b.ts': 'export const b = 2;\n',
+    'comment-baseline.json': `${JSON.stringify(initialBaseline, null, 2)}\n`,
+  });
+  const baselineFile = join(dir, 'comment-baseline.json');
+
+  try {
+    assert.equal(captureCli([], { root: dir, env: { COMMENT_AUDIT_BASE_REF: baseSha } }).code, 0);
+
+    const scopedDir = captureCli(['--update', '--dir', 'src/'], { root: dir, env: {} });
+    assert.equal(scopedDir.code, 1);
+    assert.match(scopedDir.stderr, /Cannot combine --update/);
+    assert.deepEqual(JSON.parse(readFileSync(baselineFile, 'utf8')), initialBaseline);
+
+    const scopedFile = captureCli(['--update', 'a.ts'], { root: dir, env: {} });
+    assert.equal(scopedFile.code, 1);
+    assert.deepEqual(JSON.parse(readFileSync(baselineFile, 'utf8')), initialBaseline);
+
+    const scopedEmpty = captureCli(['--update', '--dir=nonexistent/'], { root: dir, env: {} });
+    assert.equal(scopedEmpty.code, 1);
+    assert.deepEqual(JSON.parse(readFileSync(baselineFile, 'utf8')), initialBaseline);
+
+    writeFileSync(join(dir, 'a.ts'), 'export const a = 1;\n');
+    writeFileSync(join(dir, 'b.ts'), '// TODO: sneak past ratchet\nexport const b = 2;\n');
+
+    const mixedCheck = captureCli([], { root: dir, env: { COMMENT_AUDIT_BASE_REF: baseSha } });
+    assert.equal(mixedCheck.code, 1);
+    assert.doesNotMatch(mixedCheck.stdout, /lint:comments:update/);
+
+    const mixedUpdate = captureCli(['--update'], {
+      root: dir,
+      env: { COMMENT_AUDIT_BASE_REF: baseSha },
+    });
+    assert.equal(mixedUpdate.code, 1);
+    assert.match(mixedUpdate.stderr, /Refusing to update comment-baseline\.json/);
+    assert.deepEqual(JSON.parse(readFileSync(baselineFile, 'utf8')), initialBaseline);
+
+    const raisedBaseline = {
+      'comment/workaround': { 'b.ts': 1 },
+    };
+    writeFileSync(baselineFile, `${JSON.stringify(raisedBaseline, null, 2)}\n`);
+    const directEditCheck = captureCli([], {
+      root: dir,
+      env: { COMMENT_AUDIT_BASE_REF: baseSha },
+    });
+    assert.equal(directEditCheck.code, 1);
+    assert.match(directEditCheck.stderr, /comment-baseline\.json raised counts above base revision/);
+
+    const updateAfterDirectEdit = captureCli(['--update'], {
+      root: dir,
+      env: { COMMENT_AUDIT_BASE_REF: baseSha },
+    });
+    assert.equal(updateAfterDirectEdit.code, 1);
+    assert.match(updateAfterDirectEdit.stderr, /rose above base revision/);
+
+    writeFileSync(baselineFile, `${JSON.stringify(initialBaseline, null, 2)}\n`);
+    writeFileSync(join(dir, 'b.ts'), 'export const b = 2;\n');
+
+    const cleanDropCheck = captureCli([], {
+      root: dir,
+      env: { COMMENT_AUDIT_BASE_REF: baseSha },
+    });
+    assert.equal(cleanDropCheck.code, 0);
+    assert.match(cleanDropCheck.stdout, /lint:comments:update/);
+
+    const cleanUpdate = captureCli(['--update'], {
+      root: dir,
+      env: { COMMENT_AUDIT_BASE_REF: baseSha },
+    });
+    assert.equal(cleanUpdate.code, 0);
+    assert.deepEqual(JSON.parse(readFileSync(baselineFile, 'utf8')), {});
+
+    git(['add', '-A']);
+    git(['commit', '-m', 'drop divider']);
+    assert.equal(captureCli([], { root: dir, env: { COMMENT_AUDIT_BASE_REF: baseSha } }).code, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('comment-baseline.json is valid and scripts/comment-audit.mjs itself is clean', () => {

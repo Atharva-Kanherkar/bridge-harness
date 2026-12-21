@@ -43,7 +43,26 @@ jobs:
         run: bun run build
 
       - name: Lint ratchet (oxlint, design system, correctness and comment audit)
-        run: bun run lint
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BASE_BRANCH: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          zero=0000000000000000000000000000000000000000
+          base_ref=""
+          if [ "$EVENT" = "pull_request" ]; then
+            if [ -n "$PR_BASE" ] && git fetch --no-tags --depth=1 origin "$PR_BASE" 2>/dev/null; then
+              base_ref="$PR_BASE"
+            elif [ -n "$BASE_BRANCH" ] && git fetch --no-tags --depth=1 origin "$BASE_BRANCH" 2>/dev/null; then
+              base_ref="FETCH_HEAD"
+            fi
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "$zero" ]; then
+            if git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" 2>/dev/null; then
+              base_ref="$PUSH_BEFORE"
+            fi
+          fi
+          COMMENT_AUDIT_BASE_REF="$base_ref" bun run lint
 
       - name: Design gallery (coverage, geometry, themes and interactions)
         timeout-minutes: 10

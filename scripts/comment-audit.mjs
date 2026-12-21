@@ -104,8 +104,9 @@ const DIVIDER_PURE_RE = /^[-=~*#_─═•·+]{4,}$/;
 const DIVIDER_BANNER_RE =
   /^(?:[-=~*#─═]{3,}\s*\S.*\S\s*[-=~*#─═]{3,}|[-=~*#─═]{2,}\s+\S.*\S\s+[-=~*#─═]{6,})$/;
 
-const ISSUE_REF_RE =
-  /\(\s*#\d{2,6}(?:\s+(?:review|fix|pr|issue|followup|follow-up))?\s*\)|\b(?:PR|pull\s+request|issue|epic|ticket|review)\s*#\d{2,6}\b/i;
+const EXPLICIT_ISSUE_REF_RE =
+  /\(\s*#[1-9]\d{1,5}(?:\s+(?:review|fix|pr|issue|followup|follow-up))?\s*\)|\b(?:PR|pull\s+request|issue|epic|ticket|review)\s*#[1-9]\d{1,5}\b/i;
+const BARE_ISSUE_REF_RE = /(?<![A-Za-z0-9_&#])#[1-9]\d{1,4}(?![0-9a-zA-Z_])/;
 
 const CLOSING_BRACE_LABEL_RE =
   /^(?:end(?:\s+of)?\s+(?:if|else|for|while|loop|match|switch|fn|function|method|class|struct|impl|mod|module|namespace|block|try|catch|case|section)|\}\s*)$/i;
@@ -206,10 +207,34 @@ function extractJsComments(source, filePath) {
     scriptKindForJs(filePath),
   );
 
+  const jsxTextSpans = [];
+  function collectJsxTextSpans(node) {
+    if (node.kind === ts.SyntaxKind.JsxText) {
+      jsxTextSpans.push({ start: node.pos, end: node.end });
+      return;
+    }
+    ts.forEachChild(node, collectJsxTextSpans);
+  }
+  collectJsxTextSpans(sourceFile);
+
+  function isInsideJsxText(pos) {
+    let lo = 0;
+    let hi = jsxTextSpans.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const span = jsxTextSpans[mid];
+      if (pos < span.start) hi = mid - 1;
+      else if (pos >= span.end) lo = mid + 1;
+      else return true;
+    }
+    return false;
+  }
+
   function recordRanges(ranges) {
     if (!ranges) return;
     for (const range of ranges) {
       if (range.pos < shebangEnd) continue;
+      if (isInsideJsxText(range.pos)) continue;
       const key = `${range.pos}:${range.end}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -224,6 +249,7 @@ function extractJsComments(source, filePath) {
   }
 
   function visit(node) {
+    if (node.kind === ts.SyntaxKind.JsxText) return;
     const children = node.getChildren(sourceFile);
     if (children.length === 0) {
       recordRanges(ts.getLeadingCommentRanges(source, node.pos));
@@ -556,6 +582,55 @@ function extractPythonComments(source) {
   return comments;
 }
 
+function skipShellArithmetic(source, start) {
+  const len = source.length;
+  let i = start;
+  let parenDepth = 0;
+  while (i < len) {
+    const ch = source[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '\'') {
+      i++;
+      while (i < len && source[i] !== '\'') i++;
+      if (i < len) i++;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < len) {
+        if (source[i] === '\\') i += 2;
+        else if (source[i] === '"') {
+          i++;
+          break;
+        } else i++;
+      }
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth++;
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth > 0) {
+        parenDepth--;
+        i++;
+        continue;
+      }
+      if (source[i + 1] === ')') {
+        return i + 2;
+      }
+      i++;
+      continue;
+    }
+    i++;
+  }
+  return len;
+}
+
 function extractShellComments(source) {
   const comments = [];
   const len = source.length;
@@ -619,6 +694,29 @@ function extractShellComments(source) {
       continue;
     }
 
+    if (ch === '$' && source[i + 1] === '(' && source[i + 2] === '(') {
+      i = skipShellArithmetic(source, i + 3);
+      continue;
+    }
+
+    if (ch === '(' && source[i + 1] === '(') {
+      const prev = source[i - 1];
+      const canStartArith =
+        i === 0 ||
+        prev === '\n' ||
+        prev === '\r' ||
+        prev === ' ' ||
+        prev === '\t' ||
+        prev === ';' ||
+        prev === '&' ||
+        prev === '|' ||
+        prev === '!';
+      if (canStartArith) {
+        i = skipShellArithmetic(source, i + 2);
+        continue;
+      }
+    }
+
     if (ch === '$' && source[i + 1] === '{') {
       i += 2;
       let depth = 1;
@@ -635,7 +733,11 @@ function extractShellComments(source) {
       continue;
     }
 
-    if (ch === '<' && source[i + 1] === '<' && source[i + 2] !== '<') {
+    if (ch === '<' && source[i + 1] === '<') {
+      if (source[i + 2] === '<') {
+        i += 3;
+        continue;
+      }
       let j = i + 2;
       let stripTabs = false;
       if (source[j] === '-') {
@@ -815,18 +917,45 @@ function stripCommentDelimiters(raw, language) {
   return raw.trim();
 }
 
-function isDirectiveInner(inner, language) {
-  if (!inner) return false;
+function hasWorkaroundMarker(text) {
+  return WORKAROUND_CASE_SENSITIVE_MARKERS.test(text) || WORKAROUND_PROSE_RE.test(text);
+}
+
+function hasIssueReference(text, language) {
+  if (EXPLICIT_ISSUE_REF_RE.test(text)) return true;
+  if (language === 'css') return false;
+  return BARE_ISSUE_REF_RE.test(text);
+}
+
+function extractDirectiveText(comment, language) {
+  const { inner, isBlock, isDoc } = comment;
+  if (!inner) return null;
   if (language === 'js') {
-    return JS_NON_SUPPRESSION_DIRECTIVE_RE.test(inner) || JS_SUPPRESSION_RE.test(inner);
+    if (JS_NON_SUPPRESSION_DIRECTIVE_RE.test(inner) || JS_SUPPRESSION_RE.test(inner)) {
+      return inner;
+    }
+    if (isBlock) {
+      const lines = inner
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const lastLine = lines[lines.length - 1] ?? '';
+      if (/^@ts-(?:ignore|expect-error)\b/.test(lastLine)) {
+        return lastLine;
+      }
+    }
+    return null;
   }
+  if (isDoc) return null;
   if (language === 'python') {
-    return PYTHON_NON_SUPPRESSION_DIRECTIVE_RE.test(inner) || PYTHON_SUPPRESSION_RE.test(inner);
+    return PYTHON_NON_SUPPRESSION_DIRECTIVE_RE.test(inner) || PYTHON_SUPPRESSION_RE.test(inner)
+      ? inner
+      : null;
   }
-  if (language === 'shell') return SHELL_DIRECTIVE_RE.test(inner);
-  if (language === 'swift') return SWIFT_DIRECTIVE_RE.test(inner);
-  if (language === 'css') return CSS_DIRECTIVE_RE.test(inner);
-  return false;
+  if (language === 'shell') return SHELL_DIRECTIVE_RE.test(inner) ? inner : null;
+  if (language === 'swift') return SWIFT_DIRECTIVE_RE.test(inner) ? inner : null;
+  if (language === 'css') return CSS_DIRECTIVE_RE.test(inner) ? inner : null;
+  return null;
 }
 
 function isDividerLine(inner) {
@@ -834,24 +963,32 @@ function isDividerLine(inner) {
   return DIVIDER_PURE_RE.test(inner) || DIVIDER_BANNER_RE.test(inner);
 }
 
-function checkUnexplainedSuppression(inner, language, prevLineTrimmed) {
+function inspectSuppression(inner, language, prevLineTrimmed) {
   if (language === 'js') {
     if (/^@ts-(?:ignore|nocheck)\b/.test(inner)) {
-      return 'Replace `@ts-ignore`/`@ts-nocheck` with a real type fix or `@ts-expect-error <reason>`.';
+      const reason = inner.replace(/^@ts-(?:ignore|nocheck)\b/, '').replace(/^[\s:-]+/, '').trim();
+      return {
+        problem:
+          'Replace `@ts-ignore`/`@ts-nocheck` with a real type fix or `@ts-expect-error <reason>`.',
+        reason,
+      };
     }
     if (/^@ts-expect-error\b/.test(inner)) {
-      const rest = inner.replace(/^@ts-expect-error\b/, '').replace(/^[\s:-]+/, '').trim();
-      if (rest.length < 6) {
-        return 'Explain why `@ts-expect-error` is required.';
-      }
-      return null;
+      const reason = inner.replace(/^@ts-expect-error\b/, '').replace(/^[\s:-]+/, '').trim();
+      return {
+        problem: reason.length < 6 ? 'Explain why `@ts-expect-error` is required.' : null,
+        reason,
+      };
     }
     if (/^(?:oxlint|eslint)-disable(?:-next-line|-line)?\b/.test(inner)) {
       const reason = inner.match(/\s--\s+([\s\S]+)$/)?.[1]?.trim() ?? '';
-      if (reason.length < 4) {
-        return 'Add an inline `-- <reason>` explanation or fix the suppressed rule.';
-      }
-      return null;
+      return {
+        problem:
+          reason.length < 4
+            ? 'Add an inline `-- <reason>` explanation or fix the suppressed rule.'
+            : null,
+        reason,
+      };
     }
   }
   if (language === 'python') {
@@ -860,10 +997,13 @@ function checkUnexplainedSuppression(inner, language, prevLineTrimmed) {
         inner.match(/\s--\s+([\s\S]+)$/)?.[1]?.trim() ??
         inner.match(/\s#\s*([\s\S]+)$/)?.[1]?.trim() ??
         '';
-      if (reason.length < 4) {
-        return 'Explain why the Python lint/type suppression is required (e.g. `# <reason>`).';
-      }
-      return null;
+      return {
+        problem:
+          reason.length < 4
+            ? 'Explain why the Python lint/type suppression is required (e.g. `# <reason>`).'
+            : null,
+        reason,
+      };
     }
   }
   if (language === 'shell' && /^shellcheck\s+disable=/.test(inner)) {
@@ -872,11 +1012,15 @@ function checkUnexplainedSuppression(inner, language, prevLineTrimmed) {
       prevLineTrimmed.startsWith('#') &&
       !prevLineTrimmed.startsWith('#!') &&
       !SHELL_DIRECTIVE_RE.test(prevLineTrimmed.replace(/^#+\s*/, ''));
-    if (inlineReason.length < 4 && !hasPrevComment) {
-      return 'Explain why `shellcheck disable=...` is required on the preceding comment line.';
-    }
+    return {
+      problem:
+        inlineReason.length < 4 && !hasPrevComment
+          ? 'Explain why `shellcheck disable=...` is required on the preceding comment line.'
+          : null,
+      reason: inlineReason,
+    };
   }
-  return null;
+  return { problem: null, reason: '' };
 }
 
 function isCommentedOutCodeLine(line, language) {
@@ -973,7 +1117,8 @@ function groupComments(enriched, language) {
   const groups = [];
   for (const comment of enriched) {
     if (comment.isShebang) continue;
-    const isDir = !comment.isDoc && isDirectiveInner(comment.inner, language);
+    const directiveText = extractDirectiveText(comment, language);
+    const isDir = directiveText !== null;
     const isDiv = !comment.isDoc && !comment.isBlock && isDividerLine(comment.inner);
     const prev = groups[groups.length - 1];
     const canMerge =
@@ -998,6 +1143,7 @@ function groupComments(enriched, language) {
         isBlock: comment.isBlock,
         isTrailing: comment.isTrailing,
         isDirective: isDir,
+        directiveText,
         isDivider: isDiv,
         startLine: comment.startLine,
         endLine: comment.endLine,
@@ -1054,9 +1200,26 @@ export function auditSource(source, filePath) {
 
     if (group.isDirective) {
       const prevLineTrimmed = (lines[group.startLine - 2] ?? '').trim();
-      const problem = checkUnexplainedSuppression(first.inner, language, prevLineTrimmed);
+      const directiveText = group.directiveText ?? first.inner;
+      const { problem, reason } = inspectSuppression(directiveText, language, prevLineTrimmed);
       if (problem) {
         push('comment/unexplained-suppression', group.startLine, problem, firstRaw);
+      }
+      const extraPrefix =
+        group.isBlock && directiveText !== joinedInner
+          ? joinedInner.slice(0, joinedInner.lastIndexOf(directiveText)).trim()
+          : '';
+      const textToAudit = [extraPrefix, reason].filter(Boolean).join('\n');
+      if (textToAudit) {
+        const cleanText = textToAudit
+          .replace(URL_GLOBAL_RE, ' ')
+          .replace(INLINE_CODE_SPAN_RE, ' ');
+        if (hasWorkaroundMarker(cleanText)) {
+          push('comment/workaround', group.startLine, RULES['comment/workaround'], firstRaw);
+        }
+        if (hasIssueReference(cleanText, language)) {
+          push('comment/issue-reference', group.startLine, RULES['comment/issue-reference'], firstRaw);
+        }
       }
       continue;
     }
@@ -1093,16 +1256,13 @@ export function auditSource(source, filePath) {
 
     const proseForMarkers = withoutUrls.replace(INLINE_CODE_SPAN_RE, ' ');
 
-    if (
-      WORKAROUND_CASE_SENSITIVE_MARKERS.test(proseForMarkers) ||
-      WORKAROUND_PROSE_RE.test(proseForMarkers)
-    ) {
+    if (hasWorkaroundMarker(proseForMarkers)) {
       const matchItem =
         group.items.find((item) => {
           const clean = item.inner
             .replace(URL_GLOBAL_RE, ' ')
             .replace(INLINE_CODE_SPAN_RE, ' ');
-          return WORKAROUND_CASE_SENSITIVE_MARKERS.test(clean) || WORKAROUND_PROSE_RE.test(clean);
+          return hasWorkaroundMarker(clean);
         }) ?? first;
       push(
         'comment/workaround',
@@ -1112,11 +1272,12 @@ export function auditSource(source, filePath) {
       );
     }
 
-    if (ISSUE_REF_RE.test(proseForMarkers)) {
+    if (hasIssueReference(proseForMarkers, language)) {
       const matchItem =
         group.items.find((item) =>
-          ISSUE_REF_RE.test(
+          hasIssueReference(
             item.inner.replace(URL_GLOBAL_RE, ' ').replace(INLINE_CODE_SPAN_RE, ' '),
+            language,
           ),
         ) ?? first;
       push(
@@ -1223,15 +1384,63 @@ function listTrackedFiles(root) {
     .filter((file) => !isExcludedFile(file) && ALL_EXTENSIONS.has(extname(file).toLowerCase()));
 }
 
-function scanFiles(files) {
+function scanFiles(root, files) {
   const violations = [];
   for (const relPath of files) {
-    const fullPath = join(projectRoot, relPath);
+    const fullPath = join(root, relPath);
     if (!existsSync(fullPath)) continue;
     const source = readFileSync(fullPath, 'utf8');
     violations.push(...auditSource(source, relPath));
   }
   return violations;
+}
+
+function gitStdout(root, args) {
+  try {
+    return execFileSync('git', args, {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+function gitRefExists(root, spec) {
+  try {
+    execFileSync('git', ['cat-file', '-e', spec], {
+      cwd: root,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveBaseRef(root, explicitBaseRef) {
+  if (explicitBaseRef) return explicitBaseRef;
+  return gitStdout(root, ['merge-base', 'origin/main', 'HEAD']) ?? gitStdout(root, ['rev-parse', '--verify', 'HEAD']);
+}
+
+export function readBaseBaseline(root, baseRef, { requireRef = false } = {}) {
+  if (!baseRef) return null;
+  if (!gitRefExists(root, `${baseRef}^{commit}`)) {
+    if (requireRef) {
+      throw new Error(`Base revision not found in git history: ${baseRef}`);
+    }
+    return null;
+  }
+  if (!gitRefExists(root, `${baseRef}:comment-baseline.json`)) {
+    return null;
+  }
+  const raw = execFileSync('git', ['show', `${baseRef}:comment-baseline.json`], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  return JSON.parse(raw);
 }
 
 function printSummary(violations) {
@@ -1259,51 +1468,105 @@ function printSummary(violations) {
   console.table(sortedAreas);
 }
 
-function main(argv) {
-  const listIndex = argv.indexOf('--list');
-  const dirIndex = argv.indexOf('--dir');
-  const update = argv.includes('--update');
-  const summary = argv.includes('--summary');
+function parseArgs(argv) {
+  let update = false;
+  let summary = false;
+  let listMode = false;
+  let listRule = '';
+  let dir = null;
+  let baseRef = '';
+  const explicitFiles = [];
 
-  const consumed = new Set();
-  if (listIndex !== -1) {
-    consumed.add(listIndex);
-    consumed.add(listIndex + 1);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--update') {
+      update = true;
+    } else if (arg === '--summary') {
+      summary = true;
+    } else if (arg === '--list') {
+      listMode = true;
+      if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
+        listRule = argv[++i];
+      }
+    } else if (arg.startsWith('--list=')) {
+      listMode = true;
+      listRule = arg.slice('--list='.length);
+    } else if (arg === '--dir') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) {
+        return { error: 'Missing directory argument after --dir.' };
+      }
+      dir = argv[++i];
+    } else if (arg.startsWith('--dir=')) {
+      const value = arg.slice('--dir='.length);
+      if (!value) return { error: 'Missing directory argument after --dir=.' };
+      dir = value;
+    } else if (arg === '--base-ref') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) {
+        return { error: 'Missing git revision argument after --base-ref.' };
+      }
+      baseRef = argv[++i];
+    } else if (arg.startsWith('--base-ref=')) {
+      const value = arg.slice('--base-ref='.length);
+      if (!value) return { error: 'Missing git revision argument after --base-ref=.' };
+      baseRef = value;
+    } else if (arg.startsWith('--')) {
+      return { error: `Unknown option: ${arg}` };
+    } else {
+      explicitFiles.push(arg);
+    }
   }
-  if (dirIndex !== -1) {
-    consumed.add(dirIndex);
-    consumed.add(dirIndex + 1);
-  }
-  const explicitFiles = argv.filter((arg, idx) => !arg.startsWith('--') && !consumed.has(idx));
 
-  let files = explicitFiles.length > 0 ? explicitFiles : listTrackedFiles(projectRoot);
-  if (dirIndex !== -1) {
-    const prefix = argv[dirIndex + 1] ?? '';
-    files = files.filter((file) => file.startsWith(prefix));
+  return { update, summary, listMode, listRule, dir, baseRef, explicitFiles, error: null };
+}
+
+export function runCli(argv, options = {}) {
+  const root = options.root ?? projectRoot;
+  const activeBaselinePath = options.baselinePath ?? join(root, 'comment-baseline.json');
+  const envBaseRef = (options.env?.COMMENT_AUDIT_BASE_REF ?? process.env.COMMENT_AUDIT_BASE_REF ?? '').trim();
+
+  const parsed = parseArgs(argv);
+  if (parsed.error) {
+    console.error(parsed.error);
+    return 1;
   }
 
-  const violations = scanFiles(files);
+  const { update, summary, listMode, listRule, dir, baseRef: cliBaseRef, explicitFiles } = parsed;
+
+  if (update && (dir !== null || explicitFiles.length > 0 || listMode || summary)) {
+    console.error(
+      'Cannot combine --update with --dir, --list, --summary, or explicit file arguments; run without scope filters to update comment-baseline.json.',
+    );
+    return 1;
+  }
+
+  let files = explicitFiles.length > 0 ? explicitFiles : listTrackedFiles(root);
+  if (dir !== null) {
+    files = files.filter((file) => file.startsWith(dir));
+  }
+
+  const violations = scanFiles(root, files);
 
   if (summary) {
     printSummary(violations);
     return 0;
   }
 
-  if (listIndex !== -1) {
-    const rule = argv[listIndex + 1];
-    const filtered = rule ? violations.filter((v) => v.rule === rule) : violations;
+  if (listMode) {
+    const filtered = listRule ? violations.filter((v) => v.rule === listRule) : violations;
     for (const v of filtered) console.log(formatViolation(v));
     console.log(`\n${filtered.length} violation(s) found.`);
     return 0;
   }
 
-  if (dirIndex !== -1 && !update) {
+  if (dir !== null) {
     for (const v of violations) console.log(formatViolation(v));
-    console.log(`\n${violations.length} violation(s) in ${argv[dirIndex + 1]}.`);
+    console.log(`\n${violations.length} violation(s) in ${dir}.`);
     return 0;
   }
 
-  if (explicitFiles.length > 0 && !update) {
+  if (explicitFiles.length > 0) {
     if (violations.length > 0) {
       for (const v of violations) console.error(formatViolation(v));
       console.error(`\nComment audit failed: ${violations.length} violation(s) in checked file(s).`);
@@ -1313,24 +1576,80 @@ function main(argv) {
     return 0;
   }
 
+  const explicitBaseRef = cliBaseRef || envBaseRef;
+  const baseRef = options.baseRef !== undefined ? options.baseRef : resolveBaseRef(root, explicitBaseRef);
+  let baseBaseline = null;
+  if ('baseBaseline' in options) {
+    baseBaseline = options.baseBaseline;
+  } else {
+    try {
+      baseBaseline = readBaseBaseline(root, baseRef, { requireRef: Boolean(cliBaseRef) });
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+  }
+
   const current = collectCounts(violations);
 
   if (update) {
-    writeFileSync(baselinePath, `${JSON.stringify(current, null, 2)}\n`);
+    const existingBaseline = existsSync(activeBaselinePath)
+      ? JSON.parse(readFileSync(activeBaselinePath, 'utf8'))
+      : null;
+
+    if (existingBaseline !== null) {
+      const { rises } = compareCounts(current, existingBaseline);
+      if (rises.length > 0) {
+        console.error(
+          'Refusing to update comment-baseline.json: these counts rose above the existing baseline.',
+        );
+        for (const entry of rises) {
+          console.error(`  ${entry.lint}  ${entry.file}  ${entry.baseline} -> ${entry.current}`);
+        }
+        console.error('\nViolations in the files that rose:');
+        for (const v of risenViolations(violations, rises)) console.error(formatViolation(v));
+        console.error('\nFix the new comment violations instead of raising comment-baseline.json.');
+        return 1;
+      }
+    }
+
+    if (baseBaseline !== null) {
+      const { rises: baseRises } = compareCounts(current, baseBaseline);
+      if (baseRises.length > 0) {
+        console.error(
+          `Refusing to update comment-baseline.json: these counts rose above base revision (${baseRef}).`,
+        );
+        for (const entry of baseRises) {
+          console.error(`  ${entry.lint}  ${entry.file}  ${entry.baseline} -> ${entry.current}`);
+        }
+        console.error('\nViolations in the files that rose:');
+        for (const v of risenViolations(violations, baseRises)) console.error(formatViolation(v));
+        console.error('\nFix the new comment violations instead of raising comment-baseline.json.');
+        return 1;
+      }
+    }
+
+    writeFileSync(activeBaselinePath, `${JSON.stringify(current, null, 2)}\n`);
     console.log('Wrote comment-baseline.json');
     console.table(totals(current));
     return 0;
   }
 
-  const baseline = existsSync(baselinePath) ? JSON.parse(readFileSync(baselinePath, 'utf8')) : {};
+  const baseline = existsSync(activeBaselinePath)
+    ? JSON.parse(readFileSync(activeBaselinePath, 'utf8'))
+    : {};
+  const baselineRises = baseBaseline ? compareCounts(baseline, baseBaseline).rises : [];
   const { rises, drops } = compareCounts(current, baseline);
 
-  if (drops.length > 0) {
-    const removed = drops.reduce((sum, entry) => sum + entry.baseline - entry.current, 0);
-    console.log(
-      `${removed} comment violation(s) fixed since the baseline. ` +
-        'Lock them in with `bun run lint:comments:update`.',
+  if (baselineRises.length > 0) {
+    console.error(
+      `Comment audit ratchet failed: comment-baseline.json raised counts above base revision (${baseRef}).`,
     );
+    for (const entry of baselineRises) {
+      console.error(`  ${entry.lint}  ${entry.file}  ${entry.baseline} -> ${entry.current}`);
+    }
+    console.error('\nRestore comment-baseline.json and fix the violations instead.');
+    if (rises.length === 0) return 1;
   }
 
   if (rises.length > 0) {
@@ -1346,8 +1665,20 @@ function main(argv) {
     return 1;
   }
 
+  if (drops.length > 0) {
+    const removed = drops.reduce((sum, entry) => sum + entry.baseline - entry.current, 0);
+    console.log(
+      `${removed} comment violation(s) fixed since the baseline. ` +
+        'Lock them in with `bun run lint:comments:update`.',
+    );
+  }
+
   console.log(`Comment audit ratchet passed (${files.length} files checked).`);
   return 0;
+}
+
+function main(argv) {
+  return runCli(argv, { root: projectRoot, baselinePath });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
