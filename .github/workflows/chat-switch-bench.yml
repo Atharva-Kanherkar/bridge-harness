@@ -11,6 +11,11 @@ on:
         description: Build this branch only and run the real-browser checks, not the base against head bench
         type: boolean
         default: false
+      webview_side:
+        description: With webview_only, the frontend the checks run against (base runs the merge base's frontend on this branch's daemon)
+        type: choice
+        options: [head, base]
+        default: head
   pull_request:
     paths:
       - 'src/App.tsx'
@@ -98,7 +103,12 @@ jobs:
             sha256sum "$RUNNER_TEMP/bridged-$side" | tee -a "$REPORT_DIR/revisions.txt"
           }
           build head "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/src-tauri/target"
-          if [ "${{ inputs.webview_only }}" = "true" ]; then exit 0; fi
+          if [ "${{ inputs.webview_only }}" = "true" ]; then
+            if [ "${{ inputs.webview_side }}" = "base" ]; then
+              (cd "$BASE_DIR" && bun install --frozen-lockfile && bunx vite build --outDir "$RUNNER_TEMP/dist-base" --emptyOutDir)
+            fi
+            exit 0
+          fi
           build base "$BASE_DIR" "$RUNNER_TEMP/target-base"
           if cmp -s "$RUNNER_TEMP/bridged-head" "$RUNNER_TEMP/bridged-base"; then
             echo "::error::base and head daemons are byte-identical"; exit 1
@@ -146,7 +156,7 @@ jobs:
         shell: bash
         run: |
           status=0
-          node scripts/bench/chat-switch/webview.mjs --bridged "$RUNNER_TEMP/bridged-head" --dist "$RUNNER_TEMP/dist-head" \
+          node scripts/bench/chat-switch/webview.mjs --bridged "$RUNNER_TEMP/bridged-head" --dist "$RUNNER_TEMP/dist-${{ inputs.webview_side || 'head' }}" \
             --fixture "$RUNNER_TEMP/fixture" --connect ws://127.0.0.1:3123/ \
             --artifacts "$REPORT_DIR/webview" --out "$REPORT_DIR/webview.json" || status=$?
           node scripts/bench/chat-switch/webview.mjs --report "$REPORT_DIR/webview.json" | tee "$REPORT_DIR/webview.md"
