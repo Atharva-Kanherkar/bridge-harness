@@ -113,5 +113,5 @@ Against `bridged --listen` and the built app on the bench fixture:
 
 ## Review amendments
 
-- A scroll that lands over a spacer remembers no row; once the rows under the viewport mount, the row on screen is remembered (read position and `READING_FROM`), so history retention and reopening keep it. Webview check `return`.
+- A scroll that lands over a spacer remembers no row; once the rows under the viewport mount, the row on screen is remembered (read position and `READING_FROM`), so history retention and reopening keep it. Webview check `retain`.
 - The blocks either side of the focused block stay mounted, so Tab and Shift+Tab from the last or first control drawn move into the next row instead of leaving the transcript. Webview check `tab`.

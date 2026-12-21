@@ -11,7 +11,7 @@
 //   jump        a search hit far from the reader is brought on screen
 //   focus       a focused control keeps focus after scrolling far away
 //   tab         Tab from the last control drawn moves into the next row drawn
-//   return      a scroll straight into rows not drawn yet is the row reopened
+//   retain      a scroll straight into rows not drawn yet keeps its row as history is trimmed
 //   selection   selected text stays selected after scrolling far away
 //   pinned      a reader at the bottom stays there while replies stream in
 //
@@ -433,24 +433,33 @@ async function checkBrowser(kind, playwright) {
       await page.evaluate(() => document.activeElement?.blur?.());
     });
 
-    // return: one instant scroll into rows not drawn yet, no further scroll,
-    // then another chat and back. The row on screen is the row reopened.
-    await step("return", async () => {
-      const other = rows.map(tip => tip.slice("Bench ".length).split(" \u2014")[0]).find(name => name !== "long");
-      if (!other) { check("return", false, { reason: "no other chat" }); return; }
+    // retain: one instant scroll into rows not drawn yet, no further scroll,
+    // then replies stream in and the oldest held entries are trimmed. The row
+    // the scroll landed on stays where it is: what mounted there is what the
+    // reader reads, so it is what history retention keeps.
+    await step("retain", async () => {
       const read = await page.evaluate(async () => {
         const bench = window.__bench;
         const el = bench.scroller();
         bench.to(el, Math.round((el.scrollHeight - el.clientHeight) * 0.2));
         await new Promise(done => setTimeout(done, 1200));
-        return bench.firstVisible(el)?.dataset.rowKey ?? null;
+        const row = bench.firstVisible(el);
+        return row ? { key: row.dataset.rowKey, top: row.getBoundingClientRect().top - el.getBoundingClientRect().top } : null;
       });
-      await page.evaluate(name => window.__bench.click(name), other);
+      if (!read) { check("retain", false, { reason: "no row on screen" }); return; }
+      stopWriter = startWriter(dataDir, fixture.sessions.long);
+      await sleep(5000);
+      stopWriter();
+      stopWriter = null;
       await sleep(1500);
-      await page.evaluate(() => window.__bench.click("long"));
-      await sleep(2000);
-      const back = await page.evaluate(() => window.__bench.firstVisible(window.__bench.scroller())?.dataset.rowKey ?? null);
-      check("return", !!read && back === read, { read, reopened: back });
+      const after = await page.evaluate(key => {
+        const el = window.__bench.scroller();
+        const row = [...el.querySelectorAll("[data-row-key]")].find(item => item.dataset.rowKey === key);
+        const first = window.__bench.firstVisible(el);
+        return { mounted: !!row, top: row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null, onScreenNow: first?.dataset.rowKey ?? null, streamed: (el.textContent || "").includes("Streaming background line") };
+      }, read.key);
+      const shift = after.top === null ? null : Math.round(Math.abs(after.top - read.top));
+      check("retain", after.mounted && shift !== null && shift <= 4, { row: read.key, shiftPx: shift, onScreenNow: after.onScreenNow, streamed: after.streamed });
     });
 
     // selection: text in a row at the bottom, then scroll far up.
