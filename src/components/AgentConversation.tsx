@@ -2471,17 +2471,25 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
   };
 
   // The first real layout: rows that measure, in a scroller that has a height.
-  // After the commit, so the scroller is attached; until then every row stays
-  // mounted, which is all jsdom ever sees.
+  // In the frame after a commit, so the scroller is attached and the opening
+  // frame has painted; until then every row stays mounted, which is all jsdom
+  // ever sees. A later commit retires the frame this one asked for.
   useEffect(() => {
-    if (virtual || typeof ResizeObserver === "undefined") return;
-    const el = scroller?.element();
-    const content = el?.firstElementChild;
-    if (!el || !el.clientHeight || !(content instanceof HTMLElement)) return;
-    const sample = content.querySelector<HTMLElement>(":scope > [data-row-key]");
-    if (!sample?.getBoundingClientRect().height) return;
-    measure(el, content);
-    setVirtual(true);
+    if (virtual || typeof ResizeObserver === "undefined" || typeof requestAnimationFrame === "undefined") return;
+    let live = true;
+    const handle = requestAnimationFrame(() => {
+      const el = scroller?.element();
+      const content = el?.firstElementChild;
+      if (!live || !el || !el.clientHeight || !(content instanceof HTMLElement)) return;
+      const sample = content.querySelector<HTMLElement>(":scope > [data-row-key]");
+      if (!sample?.getBoundingClientRect().height) return;
+      measure(el, content);
+      setVirtual(true);
+    });
+    return () => {
+      live = false;
+      cancelAnimationFrame(handle);
+    };
   });
 
   /** After a commit: measure and observe what mounted, hold the reader's row,
