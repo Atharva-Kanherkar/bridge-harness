@@ -153,7 +153,8 @@ export function InteractiveBlock(props: Props) {
   const content = props.app?.view ?? props.html;
   const kind = props.app ? "app" : "html";
   // A new document, block or relay is a new frame: nothing carries over.
-  const key = `${relay ?? "local"}\n${props.blockId}\n${kind}\n${content}`;
+  // So is one whose page turns out to be from outside the organization.
+  const key = `${relay ?? "local"}\n${props.blockId}\n${kind}\n${props.outside ? "outside" : "inside"}\n${content}`;
   const guardKey = useMemo(() => digestKey(kind, content), [kind, content]);
   return <GuardedBlock key={key} relay={relay} guardKey={guardKey} {...props} />;
 }
@@ -162,11 +163,14 @@ function GuardedBlock(props: Props & { relay: string | null; guardKey: string })
   const [paused, setPaused] = useState(() => pauseReason(blockGuard(props.guardKey), props.outside === true, props.relay === null));
   const [source, setSource] = useState(false);
   if (paused === null) return <BlockFrameView {...props} />;
+  // Each Run answers the card on screen. Running a block that froze does not
+  // okay it as outside content: that warning comes next, if it applies.
   const run = () => {
     const guard = blockGuard(props.guardKey);
-    guard.clearRunning();
-    if (props.outside) guard.okay();
-    setPaused(null);
+    if (paused === "froze") guard.clearRunning();
+    else guard.okay();
+    setSource(false);
+    setPaused(pauseReason(guard, props.outside === true, props.relay === null));
   };
   return (
     <div className={cn("my-3 rounded-md border border-border px-3 py-2.5 text-meta", props.className)} data-interactive-block={props.blockId} data-paused={paused}>

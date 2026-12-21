@@ -332,6 +332,29 @@ describe("freeze guard and pause (A15)", () => {
     expect(running()).toBe("1");
   });
 
+  it("shows the outside warning after Run on a frozen outside block, and okays it only from that warning", () => {
+    localStorage.setItem(`bridge:block-running:${guardKey("html", "<button>+1</button>")}`, "1");
+    render({ outside: true });
+    expect(container.querySelector("[data-paused]")?.getAttribute("data-paused")).toBe("froze");
+    clickButton("Run");
+    expect(container.querySelector("[data-paused]")?.getAttribute("data-paused")).toBe("outside");
+    expect(localStorage.getItem("bridge:block-run-ok")).toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    clickButton("Run");
+    expect(container.querySelector("iframe")).not.toBeNull();
+    expect(localStorage.getItem("bridge:block-run-ok")).toContain(guardKey("html", "<button>+1</button>"));
+  });
+
+  it("pauses a running block when its page turns out to be from outside the organization", () => {
+    render();
+    expect(container.querySelector("iframe")).not.toBeNull();
+    act(() => {
+      root.render(<InteractiveBlock html="<button>+1</button>" blockId="calc" frame="local" storage={storage()} consent={null} theme="dark" outside />);
+    });
+    expect(container.querySelector("[data-paused=outside]")).not.toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+  });
+
   it("opens a block from outside the organization paused, and remembers the reader ran it", () => {
     render({ outside: true });
     expect(container.querySelector("[data-interactive-block=calc]")?.getAttribute("data-paused")).toBe("outside");
