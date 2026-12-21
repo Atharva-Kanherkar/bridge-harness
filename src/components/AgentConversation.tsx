@@ -2374,6 +2374,8 @@ function sameInUse(left: InUse, right: InUse): boolean {
 const TRANSCRIPT_LEAD = ":scope > [data-transcript-spacer], :scope > [data-row-key]";
 /** How long after the last scroll event the reader counts as at rest. */
 const SCROLL_IDLE_MS = 150;
+/** How long after a scroll the transcript's height may not drop. */
+const FLOOR_MS = 600;
 
 /** Whether a row draws, or holds, the entry with this id. */
 function rowHoldsEntry(entry: Rendered, entryId: string): boolean {
@@ -2671,6 +2673,7 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     const el = scroller?.element();
     if (!virtual || !el || !scroller) return;
     let idle = 0;
+    let lift = 0;
     // At rest: the spacer on top back to its rows' heights, and the reader's
     // row held by the offset instead.
     // At the top edge the reader asked for the top: they get the chat's first
@@ -2685,21 +2688,28 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
       else scroller.holdView();
       refresh(true);
     };
-    const onScroll = () => {
+    const onMove = () => {
       lastScroll.current = performance.now();
+      schedule();
+      window.clearTimeout(idle);
+      idle = window.setTimeout(rest, SCROLL_IDLE_MS);
+    };
+    const onScroll = () => {
       // The floor `refresh` sets, from the scroll on: what a scroll sets off
       // in the chat (history retention trimming rows above a reader who came
       // down to the newest message) commits through the same swap.
       const content = el.firstElementChild;
       if (content instanceof HTMLElement && !content.style.minHeight) content.style.minHeight = `${content.getBoundingClientRect().height}px`;
-      schedule();
-      window.clearTimeout(idle);
-      idle = window.setTimeout(rest, SCROLL_IDLE_MS);
+      // Lifted a while after the scrolling stops, when no commit has: a group
+      // that closes must not leave blank space under the last row.
+      window.clearTimeout(lift);
+      lift = window.setTimeout(() => { if (content instanceof HTMLElement) content.style.minHeight = ""; }, FLOOR_MS);
+      onMove();
     };
     // The opening placement may have scrolled before this listened.
     schedule();
     el.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
+    window.addEventListener("resize", onMove);
     const unsubscribe = scroller.subscribe(() => refresh(false));
     const rowOf = (node: Node | null | undefined): string | undefined => {
       const element = node instanceof Element ? node : node?.parentElement;
@@ -2729,11 +2739,12 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     document.addEventListener("selectionchange", onSelection);
     return () => {
       el.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
+      window.removeEventListener("resize", onMove);
       el.removeEventListener("focusin", onFocusIn);
       el.removeEventListener("focusout", onFocusOut);
       document.removeEventListener("selectionchange", onSelection);
       window.clearTimeout(idle);
+      window.clearTimeout(lift);
       unsubscribe();
     };
   }, [virtual, scroller, schedule, refresh]);
