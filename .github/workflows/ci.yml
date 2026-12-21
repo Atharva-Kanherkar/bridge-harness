@@ -42,7 +42,7 @@ jobs:
       - name: Typecheck + build (tsc -b && vite build)
         run: bun run build
 
-      - name: Lint ratchet (oxlint, design system and correctness)
+      - name: Lint ratchet (oxlint, design system, correctness and comment audit)
         run: bun run lint
 
       - name: Design gallery (coverage, geometry, themes and interactions)
