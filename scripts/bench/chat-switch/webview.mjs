@@ -447,11 +447,27 @@ async function checkBrowser(kind, playwright) {
         return row ? { key: row.dataset.rowKey, top: row.getBoundingClientRect().top - el.getBoundingClientRect().top } : null;
       });
       if (!read) { check("retain", false, { reason: "no row on screen" }); return; }
+      // Every change of the row on top, the offset and the rows held.
+      await page.evaluate(() => {
+        const bench = window.__bench;
+        const el = bench.scroller();
+        const t0 = performance.now();
+        const trace = window.__retainTrace = [];
+        let last = "";
+        window.__retainTimer = setInterval(() => {
+          const row = bench.firstVisible(el);
+          const point = [row?.dataset.rowKey ?? null, Math.round(el.scrollTop), bench.held(), bench.mounted()];
+          const text = JSON.stringify(point);
+          if (text !== last && trace.length < 40) trace.push([Math.round(performance.now() - t0), ...point]);
+          last = text;
+        }, 50);
+      });
       stopWriter = startWriter(dataDir, fixture.sessions.long);
       await sleep(5000);
       stopWriter();
       stopWriter = null;
       await sleep(1500);
+      const trace = await page.evaluate(() => { clearInterval(window.__retainTimer); return window.__retainTrace; });
       const after = await page.evaluate(key => {
         const el = window.__bench.scroller();
         const row = [...el.querySelectorAll("[data-row-key]")].find(item => item.dataset.rowKey === key);
@@ -459,7 +475,7 @@ async function checkBrowser(kind, playwright) {
         return { mounted: !!row, top: row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null, onScreenNow: first?.dataset.rowKey ?? null, streamed: (el.textContent || "").includes("Streaming background line") };
       }, read.key);
       const shift = after.top === null ? null : Math.round(Math.abs(after.top - read.top));
-      check("retain", after.mounted && shift !== null && shift <= 4, { row: read.key, shiftPx: shift, onScreenNow: after.onScreenNow, streamed: after.streamed });
+      check("retain", after.mounted && shift !== null && shift <= 4, { row: read.key, shiftPx: shift, onScreenNow: after.onScreenNow, streamed: after.streamed, ...(shift === null || shift > 4 ? { trace } : {}) });
     });
 
     // selection: text in a row at the bottom, then scroll far up.
