@@ -32,19 +32,27 @@ export interface OffboardTarget {
   managed: boolean;
   /** The person's own owners inside the organization (managed only). */
   ownerIds: string[];
+  /**
+   * When the person left (the event's first handling). Every change is
+   * bounded by it, so a replay never removes a grant, invite or share made
+   * after a re-add, and this event's audit rows are found by it.
+   */
+  at: string;
 }
 
 /** For the event's marker, so a repeated delivery can finish the work. */
 export function offboardDetail(target: OffboardTarget): Record<string, unknown> {
-  return { org_id: target.orgId, person_id: target.personId, managed: target.managed, owner_ids: target.ownerIds };
+  return { org_id: target.orgId, person_id: target.personId, managed: target.managed, owner_ids: target.ownerIds, at: target.at };
 }
 
 export function parseOffboard(value: unknown): OffboardTarget | null {
   if (typeof value !== "object" || value === null) return null;
   const raw = value as Record<string, unknown>;
-  if (typeof raw.org_id !== "string" || typeof raw.person_id !== "string" || typeof raw.managed !== "boolean") return null;
+  if (typeof raw.org_id !== "string" || typeof raw.person_id !== "string" || typeof raw.managed !== "boolean" || typeof raw.at !== "string") {
+    return null;
+  }
   const ownerIds = Array.isArray(raw.owner_ids) ? raw.owner_ids.filter((id): id is string => typeof id === "string") : [];
-  return { orgId: raw.org_id, personId: raw.person_id, managed: raw.managed, ownerIds };
+  return { orgId: raw.org_id, personId: raw.person_id, managed: raw.managed, ownerIds, at: raw.at };
 }
 
 /** Pages governed by the organization: their owner's organization, else the artifact's. */
@@ -52,7 +60,8 @@ const GOVERNED = "coalesce((SELECT ow.org_id FROM owners ow WHERE ow.id = a.owne
 
 type Touched = Pick<ArtifactRow, "id" | "page_id" | "public_token_hash">;
 
-export async function offboardArtifacts(env: Env, target: OffboardTarget, now: number): Promise<void> {
+export async function offboardArtifacts(env: Env, target: OffboardTarget): Promise<void> {
+  const now = Date.parse(target.at);
   const touched = new Map<string, Touched>();
   for (const row of await removeAccess(env, target, now)) touched.set(row.id, row);
   if (target.managed) {
@@ -70,8 +79,8 @@ export async function offboardArtifacts(env: Env, target: OffboardTarget, now: n
 
 /**
  * Statements that remove every grant `from` selects (alias `g`, binds `?1`
- * person, `?2` organization): one `artifact.unshare` row per grant naming its
- * real principal, the epoch bump, the delete. Set-based, so one batch holds
+ * person, `?2` organization, `?3` time): one `artifact.unshare` row per grant naming its
+ * real principal, the epoch bump, the delete. `?3` is the event's time. Set-based, so one batch holds
  * them whatever the count and nothing is split across D1 transactions.
  */
 function unshareStatements(db: D1Database, from: string, target: OffboardTarget, at: string): D1PreparedStatement[] {
@@ -87,14 +96,14 @@ function unshareStatements(db: D1Database, from: string, target: OffboardTarget,
     db
       .prepare(`UPDATE artifacts SET grant_epoch = grant_epoch + 1, updated_at = ?3 WHERE id IN (SELECT g.artifact_id ${from})`)
       .bind(target.personId, target.orgId, at),
-    db.prepare(`DELETE FROM artifact_grants WHERE rowid IN (SELECT g.rowid ${from})`).bind(target.personId, target.orgId),
+    db.prepare(`DELETE FROM artifact_grants WHERE rowid IN (SELECT g.rowid ${from})`).bind(target.personId, target.orgId, at),
   ];
 }
 
 async function touchedBy(db: D1Database, from: string, target: OffboardTarget): Promise<Touched[]> {
   const { results } = await db
     .prepare(`SELECT DISTINCT a.id, a.page_id, a.public_token_hash ${from}`)
-    .bind(target.personId, target.orgId)
+    .bind(target.personId, target.orgId, target.at)
     .all<Touched>();
   return results;
 }
@@ -107,10 +116,11 @@ async function removeAccess(env: Env, target: OffboardTarget, now: number): Prom
   const db = primary(env);
   const at = iso(now);
   const grants = `FROM artifact_grants g JOIN artifacts a ON a.id = g.artifact_id
-    WHERE g.principal_kind = 'person' AND g.principal_id = ?1 AND a.deleted_at IS NULL AND ${GOVERNED} = ?2`;
+    WHERE g.principal_kind = 'person' AND g.principal_id = ?1 AND g.granted_at <= ?3
+      AND a.deleted_at IS NULL AND ${GOVERNED} = ?2`;
   const invites = `FROM artifact_email_invites i JOIN artifacts a ON a.id = i.artifact_id
     WHERE (i.invited_by = ?1 OR i.email_lower = (SELECT lower(p.verified_email) FROM persons p WHERE p.id = ?1))
-      AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?3
+      AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.created_at <= ?3 AND i.expires_at > ?3
       AND a.deleted_at IS NULL AND ${GOVERNED} = ?2`;
   const touched = await touchedBy(db, grants, target);
   await db.batch([
@@ -139,7 +149,7 @@ async function removeGuestShares(env: Env, target: OffboardTarget, now: number):
     JOIN owners own ON own.id = a.owner_id AND own.kind = 'person' AND own.org_id IS NOT ?2
     JOIN memberships m ON m.owner_id = own.id AND m.person_id = ?1
     LEFT JOIN owners t ON g.principal_kind = 'team' AND t.id = g.principal_id
-    WHERE a.deleted_at IS NULL
+    WHERE a.deleted_at IS NULL AND g.granted_at <= ?3
       AND ((g.principal_kind = 'organization' AND g.principal_id = ?2) OR (g.principal_kind = 'team' AND t.org_id = ?2))`;
   const touched = await touchedBy(db, shares, target);
   await db.batch(unshareStatements(db, shares, target, iso(now)));

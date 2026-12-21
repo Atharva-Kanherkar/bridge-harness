@@ -338,7 +338,7 @@ async function planOffboard(
     detail,
     wipeOwnerIds: ownOwners,
     wipePersonIds: managed ? [personId] : [],
-    offboard: { orgId: org.id, personId, managed, ownerIds: ownOwners },
+    offboard: { orgId: org.id, personId, managed, ownerIds: ownOwners, at: now },
   };
 }
 

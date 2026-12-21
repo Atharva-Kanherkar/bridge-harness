@@ -121,8 +121,8 @@ async function finish(
   offboard: OffboardTarget | null,
   now: string,
 ): Promise<void> {
-  // Shared pages first: a page that moves takes images the wipe would drop.
-  if (offboard) await offboardArtifacts(env, offboard, Date.parse(now));
+  // Shared pages first, so a failure leaves the person's owner to retry them.
+  if (offboard) await offboardArtifacts(env, offboard);
   for (const ownerId of wipeOwnerIds) await storeFor(env, ownerId).wipe(now);
   for (const personId of wipePersonIds) await hubForPerson(env, personId).wipe();
 }

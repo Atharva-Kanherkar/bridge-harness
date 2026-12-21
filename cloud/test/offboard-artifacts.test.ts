@@ -317,6 +317,38 @@ describe("anyone who leaves", () => {
   });
 });
 
+describe("a repeated delivery", () => {
+  it("keeps a grant, invite and share made after the person came back", async () => {
+    const org = await fixture.organization();
+    const ben = await guest(org);
+    const team = await artifact(org.teamAdmin, org.teamA);
+    const own = await artifact(ben, ben.ownerId);
+    const event = await leave(org, ben);
+    await join(org, ben, org.ownerId);
+    const later = new Date(Date.now() + 1_000).toISOString();
+    await env.DB.prepare(
+      "INSERT INTO artifact_grants (artifact_id, principal_kind, principal_id, role, granted_by, granted_at) VALUES (?1, 'person', ?2, 'viewer', ?3, ?4), (?5, 'organization', ?6, 'viewer', ?2, ?4)",
+    )
+      .bind(team.id, ben.sub, org.teamAdmin.sub, later, own.id, org.id)
+      .run();
+    const sent = await invite(team.id, ben.sub);
+    await env.DB.prepare("UPDATE artifact_email_invites SET created_at = ?2 WHERE id = ?1").bind(sent, later).run();
+
+    const again = await deliver(
+      "organization_membership.deleted",
+      { id: fixture.next("om"), user_id: ben.sub, organization_id: await workosId(org), status: "active" },
+      { id: event },
+    );
+
+    expect(again.body).toMatchObject({ duplicate: true });
+    const { results } = await env.DB.prepare("SELECT artifact_id, principal_kind FROM artifact_grants WHERE artifact_id IN (?1, ?2)")
+      .bind(team.id, own.id)
+      .all();
+    expect(results).toHaveLength(2);
+    expect(await revokedAt(sent)).toBeNull();
+  });
+});
+
 describe("a guest leaves", () => {
   it("keeps their own page and drops only the share with the organization", async () => {
     const org = await fixture.organization();
