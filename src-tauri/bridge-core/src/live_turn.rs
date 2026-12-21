@@ -13015,11 +13015,17 @@ fn prepare_input(
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
 
-    let dispatch = slash::dispatch_for_project(
+    let advertised = if sanitized_input.text.contains('/') {
+        slash::advertised_commands(&state.db.lock().unwrap(), Some(session_id), &session_harness)
+    } else {
+        Vec::new()
+    };
+    let dispatch = slash::dispatch_for_session(
         &sanitized_input.text,
         &session_harness,
         &available,
         cwd.as_deref().map(Path::new),
+        &advertised,
     );
     if !allow_session_control && session_input::requires_idle_session(&dispatch) {
         return Err(BridgeError::Invalid(

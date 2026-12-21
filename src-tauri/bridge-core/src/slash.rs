@@ -19,6 +19,181 @@ pub struct SlashCommand {
     pub kind: String,
 }
 
+/// A command an agent advertised itself, over the Agent Client Protocol's
+/// `available_commands_update`. Bridge stores the latest list as a
+/// `commands.updated` entry and reads it back here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentCommand {
+    pub name: String,
+    pub description: String,
+}
+
+/// A harness with no native command profile in Bridge: an agent that speaks
+/// the Agent Client Protocol (Antigravity, Cursor, Grok, any ACP Registry
+/// agent) and advertises its own commands.
+pub fn is_agent_protocol_harness(harness: &str) -> bool {
+    !harness.is_empty() && harness != "bridge" && CapabilityHarness::from_id(harness).is_none()
+}
+
+/// The commands in one stored `commands.updated` payload.
+pub fn parse_advertised_commands(payload: &str) -> Vec<AgentCommand> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return Vec::new();
+    };
+    let commands = value
+        .pointer("/data/availableCommands")
+        .or_else(|| value.pointer("/data/update/availableCommands"))
+        .and_then(serde_json::Value::as_array);
+    let mut out: Vec<AgentCommand> = Vec::new();
+    for command in commands.into_iter().flatten() {
+        let Some(name) = command
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(|name| name.trim().trim_start_matches('/'))
+            .filter(|name| !name.is_empty() && !name.chars().any(char::is_whitespace))
+        else {
+            continue;
+        };
+        if out.iter().any(|known| known.name.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        let description = command
+            .get("description")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .chars()
+            .take(140)
+            .collect();
+        out.push(AgentCommand { name: name.to_owned(), description });
+    }
+    out
+}
+
+/// The commands an agent last advertised in this chat. A chat whose agent has
+/// not started yet borrows the list from the newest chat on the same agent, so
+/// a fresh chat's `/` menu is not empty until its first reply.
+pub fn advertised_commands(
+    db: &rusqlite::Connection,
+    session_id: Option<&str>,
+    harness: &str,
+) -> Vec<AgentCommand> {
+    if !is_agent_protocol_harness(harness) {
+        return Vec::new();
+    }
+    let latest = |session: &str| -> Option<String> {
+        db.query_row(
+            "SELECT payload FROM session_entries WHERE session_id=?1 AND kind='commands.updated' ORDER BY sequence DESC LIMIT 1",
+            rusqlite::params![session],
+            |row| row.get(0),
+        )
+        .ok()
+    };
+    let mut payload = session_id.and_then(latest);
+    if payload.is_none() {
+        let mut recent: Vec<String> = Vec::new();
+        if let Ok(mut statement) =
+            db.prepare("SELECT id FROM sessions WHERE harness=?1 ORDER BY started_at DESC LIMIT 5")
+        {
+            if let Ok(rows) = statement.query_map(rusqlite::params![harness], |row| row.get::<_, String>(0)) {
+                recent.extend(rows.flatten());
+            }
+        }
+        payload = recent
+            .iter()
+            .filter(|id| Some(id.as_str()) != session_id)
+            .find_map(|id| latest(id));
+    }
+    payload.map(|payload| parse_advertised_commands(&payload)).unwrap_or_default()
+}
+
+/// Where an agent with no native profile finds skills: the open Agent Skills
+/// layout (`.agents/skills`) and Claude's, in the project and at home. Claude
+/// and Codex expand the same skills, so an ACP chat can too.
+fn agent_skill_roots(home: &Path, project: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(project) = project {
+        roots.extend([project.join(".agents/skills"), project.join(".claude/skills")]);
+    }
+    roots.push(home.join(".agents/skills"));
+    roots.extend(skill_discovery_roots(CapabilityHarness::Claude, home, None));
+    let mut seen = std::collections::HashSet::new();
+    roots.retain(|root| seen.insert(root.clone()));
+    roots
+}
+
+/// Names Bridge answers itself on every harness, before any catalog lookup.
+fn handled_by_bridge(name: &str) -> bool {
+    is_bridge_local(name) || name.eq_ignore_ascii_case("voice")
+}
+
+/// An agent's own commands and the skills Bridge can expand for it, under the
+/// agent's harness id. An advertised name that is also a skill on disk is a
+/// skill, so it can be used inline; the rest are leading-only commands.
+fn agent_catalog(harness: &str, advertised: &[AgentCommand], project: Option<&Path>) -> Vec<SlashCommand> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let skills: Vec<(String, PathBuf)> = agent_skill_roots(&home, project)
+        .iter()
+        .flat_map(|root| collect_skills(root))
+        .collect();
+    let mut out = Vec::new();
+    for command in advertised {
+        if handled_by_bridge(&command.name) {
+            continue;
+        }
+        let on_disk = skills.iter().find(|(name, _)| name.eq_ignore_ascii_case(&command.name));
+        out.push(SlashCommand {
+            name: command.name.clone(),
+            description: if command.description.is_empty() {
+                on_disk.map(|(_, path)| read_md_description(path)).unwrap_or_default()
+            } else {
+                command.description.clone()
+            },
+            harness: harness.into(),
+            kind: if on_disk.is_some() { "skill" } else { "builtin" }.into(),
+        });
+    }
+    for (name, path) in skills {
+        if handled_by_bridge(&name) || advertised.iter().any(|command| command.name.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        out.push(SlashCommand {
+            name,
+            description: read_md_description(&path),
+            harness: harness.into(),
+            kind: "skill".into(),
+        });
+    }
+    out
+}
+
+/// The catalog one chat can use: every native harness's commands, plus, for a
+/// chat on an ACP agent, that agent's advertised commands and the skills
+/// Bridge expands for it. Agent entries carry the chat's own harness only, so
+/// no other chat is ever offered (or switched to) an ACP agent by name.
+pub fn list_commands_for_session(
+    available: &std::collections::HashSet<String>,
+    project: Option<&Path>,
+    session_harness: Option<&str>,
+    advertised: &[AgentCommand],
+) -> Vec<SlashCommand> {
+    let mut out = list_commands_for_project(available, project);
+    let Some(harness) = session_harness.filter(|harness| is_agent_protocol_harness(harness)) else {
+        return out;
+    };
+    out.extend(agent_catalog(harness, advertised, project));
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|command| seen.insert((command.harness.clone(), command.name.to_ascii_lowercase())));
+    out.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.harness.cmp(&b.harness))
+    });
+    out
+}
+
 #[derive(Clone, Debug)]
 pub enum SlashDispatch {
     /// Send `text` to the provider as-is (already harness-matched).
@@ -231,9 +406,22 @@ pub fn dispatch_for_project(
     available: &std::collections::HashSet<String>,
     project: Option<&Path>,
 ) -> SlashDispatch {
+    dispatch_for_session(text, session_harness, available, project, &[])
+}
+
+/// [`dispatch_for_project`] for a chat whose agent advertised `advertised`.
+/// A command the agent advertised is the agent's to run, so it is forwarded
+/// as typed; a skill it did not advertise is expanded, as for Claude and Codex.
+pub fn dispatch_for_session(
+    text: &str,
+    session_harness: &str,
+    available: &std::collections::HashSet<String>,
+    project: Option<&Path>,
+    advertised: &[AgentCommand],
+) -> SlashDispatch {
     let trimmed = text.trim();
     let Some(rest) = trimmed.strip_prefix('/') else {
-        return expand_inline_commands(text, session_harness, available, project)
+        return expand_inline_commands(text, session_harness, available, project, advertised)
             .map(|text| SlashDispatch::Expand { text })
             .unwrap_or_else(|| SlashDispatch::Forward { text: text.to_string() });
     };
@@ -290,7 +478,7 @@ pub fn dispatch_for_project(
         _ => {}
     }
 
-    let catalog = list_commands_for_project(available, project);
+    let catalog = list_commands_for_session(available, project, Some(session_harness), advertised);
     let matches: Vec<_> = catalog
         .iter()
         .filter(|command| command.name.eq_ignore_ascii_case(name))
@@ -318,13 +506,21 @@ pub fn dispatch_for_project(
         };
     }
 
+    let agent_runs_it = is_agent_protocol_harness(session_harness)
+        && advertised.iter().any(|command| command.name.eq_ignore_ascii_case(&chosen.name));
+    if agent_runs_it {
+        return SlashDispatch::Forward {
+            text: text.to_string(),
+        };
+    }
+
     match chosen.kind.as_str() {
         "skill" | "command" | "prompt" => {
             if let Some(body) = load_expandable_body(&chosen.harness, &chosen.name, project) {
                 let mut expanded = format!("# /{}\n\n{}\n", chosen.name, body.trim());
                 if let Some(args) = args {
                     expanded.push('\n');
-                    expanded.push_str(&expand_inline_commands(args, session_harness, available, project).unwrap_or_else(|| args.to_owned()));
+                    expanded.push_str(&expand_inline_commands(args, session_harness, available, project, advertised).unwrap_or_else(|| args.to_owned()));
                     expanded.push('\n');
                 }
                 return SlashDispatch::Expand { text: expanded };
@@ -359,6 +555,7 @@ fn expand_inline_commands(
     session_harness: &str,
     available: &std::collections::HashSet<String>,
     project: Option<&Path>,
+    advertised: &[AgentCommand],
 ) -> Option<String> {
     let mut in_code = false;
     let mut names = Vec::new();
@@ -375,7 +572,7 @@ fn expand_inline_commands(
         }
     }
     if names.is_empty() { return None; }
-    let catalog = list_commands_for_project(available, project);
+    let catalog = list_commands_for_session(available, project, Some(session_harness), advertised);
     let mut expanded = String::new();
     for name in names {
         let Some(command) = catalog.iter().find(|command| command.harness == session_harness
@@ -461,34 +658,31 @@ fn is_forwardable_builtin(harness: &str, name: &str) -> bool {
             name,
             "models" | "sessions" | "new" | "undo" | "redo" | "share" | "help"
         ),
-        _ => false,
+        // An agent-protocol harness's only builtins are the commands the agent
+        // advertised itself, so every one of them is the agent's to run.
+        other => is_agent_protocol_harness(other),
     }
 }
 
 fn load_expandable_body(harness: &str, name: &str, project: Option<&Path>) -> Option<String> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let capability_harness = CapabilityHarness::from_id(harness)?;
-    let mut candidates = command_discovery_roots(capability_harness, &home, project)
-        .into_iter()
+    let (command_roots, skill_roots) = match CapabilityHarness::from_id(harness) {
+        Some(capability_harness) => (
+            command_discovery_roots(capability_harness, &home, project),
+            skill_discovery_roots(capability_harness, &home, project),
+        ),
+        None if is_agent_protocol_harness(harness) => (Vec::new(), agent_skill_roots(&home, project)),
+        None => return None,
+    };
+    let mut candidates = command_roots
+        .iter()
         .map(|root| root.join(format!("{name}.md")))
         .collect::<Vec<_>>();
-    candidates.extend(
-        skill_discovery_roots(capability_harness, &home, project)
-            .into_iter()
-            .map(|root| root.join(name).join("SKILL.md")),
-    );
+    candidates.extend(skill_roots.iter().map(|root| root.join(name).join("SKILL.md")));
     if name.contains(':') {
         let relative = name.replace(':', "/");
-        candidates.extend(
-            command_discovery_roots(capability_harness, &home, project)
-                .into_iter()
-                .map(|root| root.join(format!("{relative}.md"))),
-        );
-        candidates.extend(
-            skill_discovery_roots(capability_harness, &home, project)
-                .into_iter()
-                .map(|root| root.join(&relative).join("SKILL.md")),
-        );
+        candidates.extend(command_roots.iter().map(|root| root.join(format!("{relative}.md"))));
+        candidates.extend(skill_roots.iter().map(|root| root.join(&relative).join("SKILL.md")));
     };
     for path in candidates {
         if path.is_file() {
@@ -946,6 +1140,118 @@ mod tests {
             assert!(matches!(dispatch_for_project(literal, "codex", &available, Some(project.path())), SlashDispatch::Forward { text } if text == literal), "{literal}");
         }
         assert!(matches!(dispatch_for_project(text, "claude", &available, Some(project.path())), SlashDispatch::Forward { .. }));
+    }
+
+    fn agent_project() -> tempfile::TempDir {
+        let project = tempfile::tempdir().unwrap();
+        for (root, name, body) in [
+            (".claude/skills", "hunt-bugs", "---\ndescription: Hunt for bugs\n---\n\nFollow the hunt method."),
+            (".agents/skills", "review-gate", "---\ndescription: Gate the review\n---\n\nRun the review gate."),
+        ] {
+            let skill = project.path().join(root).join(name);
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), body).unwrap();
+        }
+        project
+    }
+
+    fn advertised(names: &[&str]) -> Vec<AgentCommand> {
+        names
+            .iter()
+            .map(|name| AgentCommand { name: (*name).into(), description: format!("{name} from the agent") })
+            .collect()
+    }
+
+    #[test]
+    fn an_acp_chat_lists_its_agents_commands_and_the_skills_bridge_can_expand() {
+        let project = agent_project();
+        let available = HashSet::from(["claude".into(), "antigravity-acp".into()]);
+        let commands = advertised(&["goal", "review-gate", "usage"]);
+        let catalog = list_commands_for_session(&available, Some(project.path()), Some("antigravity-acp"), &commands);
+        let entry = |name: &str| catalog.iter().find(|command| command.name == name && command.harness == "antigravity-acp");
+        assert_eq!(entry("goal").map(|command| command.kind.as_str()), Some("builtin"));
+        assert_eq!(entry("goal").map(|command| command.description.as_str()), Some("goal from the agent"));
+        assert_eq!(entry("review-gate").map(|command| command.kind.as_str()), Some("skill"), "an advertised skill on disk can be used inline");
+        assert_eq!(entry("hunt-bugs").map(|command| command.kind.as_str()), Some("skill"), "a Claude skill the agent does not know is still offered");
+        assert_eq!(entry("hunt-bugs").map(|command| command.description.as_str()), Some("Hunt for bugs"));
+        assert!(entry("usage").is_none(), "a name Bridge answers itself is never the agent's");
+
+        let elsewhere = list_commands_for_session(&available, Some(project.path()), Some("claude"), &commands);
+        assert!(
+            elsewhere.iter().all(|command| command.harness != "antigravity-acp"),
+            "another chat is never offered an ACP agent's commands, so it is never switched to one"
+        );
+    }
+
+    #[test]
+    fn an_acp_chat_forwards_its_agents_commands_and_expands_the_skills_it_lacks() {
+        let project = agent_project();
+        let available = HashSet::from(["antigravity-acp".into()]);
+        let commands = advertised(&["goal", "review-gate"]);
+        let dispatch = |text: &str| dispatch_for_session(text, "antigravity-acp", &available, Some(project.path()), &commands);
+
+        assert!(matches!(dispatch("/goal ship the release"), SlashDispatch::Forward { text } if text == "/goal ship the release"));
+        assert!(
+            matches!(dispatch("/review-gate now"), SlashDispatch::Forward { text } if text == "/review-gate now"),
+            "the agent runs a skill it advertised itself"
+        );
+        assert!(
+            matches!(dispatch("/hunt-bugs on checkout"), SlashDispatch::Expand { text }
+                if text.starts_with("# /hunt-bugs") && text.contains("Follow the hunt method.") && text.contains("on checkout")),
+            "a skill the agent does not know is expanded, as for Claude and Codex"
+        );
+        assert!(
+            matches!(dispatch("Target: /hunt-bugs and /review-gate"), SlashDispatch::Expand { text }
+                if text.contains("Follow the hunt method.") && text.contains("Run the review gate.") && text.ends_with("Target: /hunt-bugs and /review-gate")),
+            "inline skills expand on an ACP chat too"
+        );
+        assert!(matches!(dispatch("/usage"), SlashDispatch::Usage));
+        assert!(matches!(dispatch("/unknown-thing"), SlashDispatch::Forward { .. }));
+        assert!(
+            !matches!(
+                dispatch_for_session("/goal ship", "antigravity-acp", &available, Some(project.path()), &[]),
+                SlashDispatch::Unsupported { .. }
+            ),
+            "an agent's own command is never refused as unsupported"
+        );
+    }
+
+    #[test]
+    fn advertised_commands_come_from_the_chat_then_the_newest_chat_on_that_agent() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, harness TEXT, started_at TEXT);
+             CREATE TABLE session_entries (session_id TEXT, sequence INTEGER, kind TEXT, payload TEXT);",
+        )
+        .unwrap();
+        let payload = |names: &[&str]| {
+            serde_json::json!({
+                "protocolVersion": 1,
+                "data": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": names.iter().map(|name| serde_json::json!({"name": name, "description": "d"})).collect::<Vec<_>>(),
+                },
+            })
+            .to_string()
+        };
+        db.execute("INSERT INTO sessions VALUES ('old', 'antigravity-acp', '2026-12-01')", []).unwrap();
+        db.execute("INSERT INTO sessions VALUES ('new', 'antigravity-acp', '2026-12-20')", []).unwrap();
+        db.execute("INSERT INTO session_entries VALUES ('old', 3, 'commands.updated', ?1)", [payload(&["goal", "plan"])]).unwrap();
+        db.execute("INSERT INTO session_entries VALUES ('old', 9, 'commands.updated', ?1)", [payload(&["goal", "plan", "learn"])]).unwrap();
+
+        let names = |commands: Vec<AgentCommand>| commands.into_iter().map(|command| command.name).collect::<Vec<_>>();
+        assert_eq!(names(advertised_commands(&db, Some("old"), "antigravity-acp")), ["goal", "plan", "learn"]);
+        assert_eq!(
+            names(advertised_commands(&db, Some("new"), "antigravity-acp")),
+            ["goal", "plan", "learn"],
+            "a chat whose agent has not spoken yet borrows the newest list on that agent"
+        );
+        assert!(advertised_commands(&db, Some("old"), "claude").is_empty());
+        assert_eq!(
+            names(parse_advertised_commands(&payload(&["/goal", "goal", "has space", ""]))),
+            ["goal"],
+            "names are trimmed, deduplicated, and a name with whitespace is not a command"
+        );
     }
 
     #[test]
