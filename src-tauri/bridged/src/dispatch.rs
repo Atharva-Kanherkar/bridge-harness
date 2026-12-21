@@ -1312,6 +1312,14 @@ pub fn dispatch(
         MethodName::ListMyPlaybooks => { let p:wire::ListMyPlaybooksParams=decode(method,params)?; reply(api::list_my_playbooks(core,&p)) },
         MethodName::ListPlaybookDrafts => reply(api::list_playbook_drafts(core)),
         MethodName::ResolvePlaybookDraft => { let p:wire::ResolvePlaybookDraftParams=decode(method,params)?; reply(api::resolve_playbook_draft(core,&p)) },
+        MethodName::GetOrgChange => {
+            let p: wire::GetOrgChangeParams = decode(method, params)?;
+            reply(api::get_org_change(core, &p))
+        }
+        MethodName::DecideOrgChange => {
+            let p: wire::DecideOrgChangeParams = decode(method, params)?;
+            reply(api::decide_org_change(core, &p))
+        }
         MethodName::ListCompanions => reply(api::list_companions(core)),
         MethodName::BeginCompanionPairing => reply(api::begin_companion_pairing(core)),
         MethodName::RemoveCompanion => { let p:wire::RemoveCompanionParams=decode(method,params)?; reply(api::remove_companion(core,&p)) },

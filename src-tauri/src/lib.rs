@@ -2603,6 +2603,18 @@ async fn remove_shared_page(page_id: String, core: State<'_, Arc<BridgeCore>>) -
 }
 
 #[tauri::command]
+async fn get_org_change(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::OrgChange, BridgeError> {
+    let core = core.inner().clone();
+    blocking("read an agent's organization change", move || api::get_org_change(&core, &bridge_protocol::messages::GetOrgChangeParams { id })).await
+}
+
+#[tauri::command]
+async fn decide_org_change(id: String, decision: bridge_protocol::messages::ArtifactAccessDecision, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::OrgChange, BridgeError> {
+    let core = core.inner().clone();
+    blocking("decide an agent's organization change", move || api::decide_org_change(&core, &bridge_protocol::messages::DecideOrgChangeParams { id, decision })).await
+}
+
+#[tauri::command]
 async fn get_agent_artifact_change(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AgentArtifactChange, BridgeError> {
     let core = core.inner().clone();
     blocking("read an agent's share request", move || api::get_agent_artifact_change(&core, &bridge_protocol::messages::GetAgentArtifactChangeParams { id })).await
@@ -5953,6 +5965,8 @@ pub fn run() -> i32 {
             copy_shared_page,
             get_agent_artifact_change,
             decide_agent_artifact_change,
+            get_org_change,
+            decide_org_change,
             create_database,
             update_schema,
             save_view,

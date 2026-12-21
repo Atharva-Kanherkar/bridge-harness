@@ -424,3 +424,56 @@ mod tests {
         assert!(serde_json::to_value(&playbook).unwrap().get("ruleKind").is_none());
     }
 }
+
+/// One value an agent's organization change sets: what it is now and what it
+/// becomes (#1554).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgChangeRow {
+    pub label: String,
+    pub before: String,
+    pub after: String,
+}
+
+/// A change to the organization an agent asked for through a `bridge-org`
+/// write tool (#1554). Nothing reached Bridge Cloud: only the person's
+/// Approve in Bridge sends it, with their own token, to the route the
+/// console uses. Held in memory for 10 minutes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgChange {
+    pub id: String,
+    /// The chat that asked.
+    pub session_id: String,
+    pub org_id: String,
+    pub org_name: String,
+    /// The `bridge-org` tool, such as `policy_change`.
+    pub tool: String,
+    /// The change in a few words ("Create the team Payments").
+    pub title: String,
+    /// The agent's harness, for "Claude asks to change Acme".
+    pub harness: String,
+    /// Each value before and after, read from Bridge Cloud when the agent asked.
+    pub rows: Vec<OrgChangeRow>,
+    /// `pending`, `approved`, `declined`, `expired`, `moved` (the value
+    /// changed since the card was shown, so nothing was sent) or `failed`.
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetOrgChangeParams {
+    pub id: String,
+}
+
+/// The person's answer to an [`OrgChange`]. Approve sends it once; deny
+/// drops it. A decided change cannot be decided again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecideOrgChangeParams {
+    pub id: String,
+    pub decision: super::ArtifactAccessDecision,
+}
