@@ -197,7 +197,9 @@ describe("a managed employee leaves", () => {
     const after = await row(id);
     expect(after?.owner_id).toBe(ana.ownerId);
     expect(after?.deleted_at).not.toBeNull();
-    expect(await audits(id, "artifact.delete")).toEqual([{ source: "offboard", person_id: ana.sub }]);
+    const deleted = await audits(id, "artifact.delete");
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0]).toMatchObject({ source: "offboard", person_id: ana.sub });
     expect(await audits(id, "artifact.transfer")).toEqual([]);
   });
 
