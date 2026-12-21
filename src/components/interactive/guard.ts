@@ -27,29 +27,63 @@ function write(name: string, on: boolean, local: Storage | null) {
   }
 }
 
-/** Blocks of each content key running in this window. A marker for one of
- *  them is its own, not one left by a freeze: the same block shown twice, or
- *  remounted in place before the old frame's cleanup, must not pause itself. */
-const live = new Map<string, number>();
+/** Runs of each content key in this window, per storage: how many are
+ *  mounted, and how many of those have not answered yet. A marker for a key
+ *  with a live run is that run's own, not one left by a freeze; it goes once
+ *  no run of the key is still unanswered. */
+type Runs = { live: number; unanswered: number };
+const runsByStorage = new WeakMap<Storage, Map<string, Runs>>();
+
+function runsOf(local: Storage | null): Map<string, Runs> | null {
+  if (!local) return null;
+  let runs = runsByStorage.get(local);
+  if (!runs) {
+    runs = new Map();
+    runsByStorage.set(local, runs);
+  }
+  return runs;
+}
+
+/** One mounted copy of a block. Each step counts once, whatever calls it. */
+export interface BlockRun {
+  /** It answered its ping: Bridge was responding after it started. */
+  answered(): void;
+  /** It unmounted, failed, or its window hid. */
+  stopped(): void;
+}
 
 export function blockGuard(key: string, local: Storage | null = safeLocalStorage()) {
+  const runs = runsOf(local);
   return {
     /** The block was running when Bridge last stopped without unmounting it. */
-    wasRunning: () => !live.has(key) && read(RUNNING + key, local),
-    markRunning: () => {
-      live.set(key, (live.get(key) ?? 0) + 1);
+    wasRunning: () => !(runs?.get(key)?.live) && read(RUNNING + key, local),
+    /** Marks the block running until this copy answers or stops. */
+    start: (): BlockRun => {
+      const count = runs?.get(key) ?? { live: 0, unanswered: 0 };
+      count.live += 1;
+      count.unanswered += 1;
+      runs?.set(key, count);
       write(RUNNING + key, true, local);
-    },
-    /** This frame answered: no freeze to remember, whatever else still runs. */
-    answered: () => write(RUNNING + key, false, local),
-    /** This frame is gone; the marker goes once no other copy runs. */
-    stopped: () => {
-      const left = (live.get(key) ?? 1) - 1;
-      if (left > 0) live.set(key, left);
-      else {
-        live.delete(key);
-        write(RUNNING + key, false, local);
-      }
+      let answered = false;
+      let stopped = false;
+      const settle = () => {
+        count.unanswered -= 1;
+        if (count.unanswered === 0) write(RUNNING + key, false, local);
+      };
+      return {
+        answered: () => {
+          if (answered || stopped) return;
+          answered = true;
+          settle();
+        },
+        stopped: () => {
+          if (stopped) return;
+          stopped = true;
+          if (!answered) settle();
+          count.live -= 1;
+          if (count.live === 0 && runs?.get(key) === count) runs.delete(key);
+        },
+      };
     },
     /** The reader chose to run it again. */
     clearRunning: () => write(RUNNING + key, false, local),

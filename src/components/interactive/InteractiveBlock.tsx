@@ -205,8 +205,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
     let live = true;
     // Written before the block can run, cleared once it answers: a marker
     // still here at the next mount means it froze Bridge (A15).
-    const guard = blockGuard(guardKey);
-    guard.markRunning();
+    const run = blockGuard(guardKey).start();
     let pinged = false;
     // Only a pong that echoes this ping's nonce counts: a block cannot
     // answer a ping it has not been sent.
@@ -268,7 +267,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
       if (pong && pong.bridge === 1 && pong.method === "host.pong") {
         if (pending !== null && pong.params?.nonce === pending) {
           pending = null;
-          guard.answered();
+          run.answered();
         }
         return;
       }
@@ -321,7 +320,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
       live = false;
       clearTimeout(pingTimer);
       // Unmounted, so Bridge was still responding.
-      guard.stopped();
+      run.stopped();
       window.removeEventListener("message", onReady);
       clearTimeout(timer);
       channel.port1.onmessage = null;
