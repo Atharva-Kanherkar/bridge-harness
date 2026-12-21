@@ -212,6 +212,26 @@ describe("a managed employee leaves", () => {
     expect((await usage(org.teamA))?.asset_bytes).toBe(before + pic.size);
   });
 
+  it("moves a page whose image object is missing, and leaves that image's row where it was", async () => {
+    const org = await fixture.organization();
+    const ana = await employee(org);
+    const lost = await image(ana.ownerId, ana.sub, "lost");
+    await env.PAGES_BUCKET.delete(assetKey(ana.ownerId, lost.sha));
+    const { id } = await artifact(ana, ana.ownerId);
+    await env.DB.prepare("INSERT INTO artifact_assets (artifact_id, sha256, owner_id, ref_count) VALUES (?1, ?2, ?3, 1)")
+      .bind(id, lost.sha, ana.ownerId)
+      .run();
+    await grant(id, "team", org.teamA, ana.sub);
+
+    await leave(org, ana);
+
+    expect((await row(id))?.owner_id).toBe(org.teamA);
+    expect(await env.DB.prepare("SELECT 1 FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2").bind(org.teamA, lost.sha).first()).toBeNull();
+    expect(
+      (await env.DB.prepare("SELECT owner_id FROM artifact_assets WHERE artifact_id = ?1").bind(id).first())?.owner_id,
+    ).toBe(ana.ownerId);
+  });
+
   it("moves a page shared with the organization, or with two teams, to the organization's owner", async () => {
     const org = await fixture.organization();
     const ana = await employee(org);

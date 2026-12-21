@@ -225,10 +225,17 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
     .bind(from, to, artifact.id, JSON.stringify(refs))
     .all<{ sha256: string; mime: string; size_bytes: number; uploaded_by: string }>();
   const copied: typeof images = [];
+  // Already broken at the source: their rows keep pointing there rather than
+  // at a key that was never written.
+  const missing: string[] = [];
   for (const image of images) {
     const object = await env.PAGES_BUCKET.get(assetKey(from, image.sha256));
-    if (!object) continue;
-    await env.PAGES_BUCKET.put(assetKey(to, image.sha256), await object.arrayBuffer(), { httpMetadata: object.httpMetadata });
+    if (!object) {
+      missing.push(image.sha256);
+      continue;
+    }
+    // Streamed: an image can be 20 MiB.
+    await env.PAGES_BUCKET.put(assetKey(to, image.sha256), object.body, { httpMetadata: object.httpMetadata });
     copied.push(image);
   }
   const at = iso(now);
@@ -237,7 +244,9 @@ async function transfer(env: Env, target: OffboardTarget, artifact: ArtifactRow,
     db
       .prepare(`SELECT CASE WHEN EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND owner_id = ?2 AND deleted_at IS NULL) THEN 1 ELSE ${ABORT} END`)
       .bind(artifact.id, from),
-    db.prepare("UPDATE artifact_assets SET owner_id = ?2 WHERE artifact_id = ?1").bind(artifact.id, to),
+    db
+      .prepare("UPDATE artifact_assets SET owner_id = ?2 WHERE artifact_id = ?1 AND sha256 NOT IN (SELECT value FROM json_each(?3))")
+      .bind(artifact.id, to, JSON.stringify(missing)),
     db.prepare("UPDATE artifacts SET owner_id = ?2, grant_epoch = grant_epoch + 1, updated_at = ?3 WHERE id = ?1").bind(artifact.id, to, at),
     db.prepare("UPDATE cloud_pages SET owner_id = ?2 WHERE page_id = ?1 AND owner_id = ?3").bind(artifact.page_id, to, from),
     db
