@@ -8106,7 +8106,16 @@ fn put_chat_away(
         }
         tx.commit()?;
     }
-    for id in &family {
+    finish_chat_archive(core, session_id, &family, reclaim)
+}
+
+fn finish_chat_archive(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    family: &[String],
+    reclaim: Option<worktree_registry::WorktreeReclaimResult>,
+) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
+    for id in family {
         crate::org_changes::expire_for_session(id);
     }
     {
