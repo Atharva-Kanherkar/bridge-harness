@@ -2295,6 +2295,39 @@ Plan note: bridge://p/01a2970e-6724-7811-a20f-173e0b99ae7a.
 - A repeated delivery of the same event changes nothing more and writes no
   new transfer rows.
 
+### A11 part 4 review amendments (PR #1669 review, locked before the fixes)
+
+- Manual removal from the organization (`DELETE /v1/owners/:org/members/:person`
+  and `POST /v1/owners/:org/leave`) runs the same offboarding as a guest
+  leaving: person grants, open invites, and shares with the organization or
+  its teams go.
+- Every offboarding change is bounded by the event's time (`offboard.at`):
+  a replay never removes a grant, invite or share made after it.
+- Removal is set-based: one batch per step whatever the count, so no unit
+  is split across D1 transactions. One `artifact.unshare` row per removed
+  grant, naming its real principal.
+- Open invites addressed to the leaver's verified email go too; expired
+  invites and deleted artifacts are left alone.
+- Purges, live rechecks and room moves are driven by this event's audit rows
+  (`org_id`, `at`, indexed), so a replay after a failure finishes them;
+  `purgePeople` runs once access is gone.
+- A move: images are copied by stream and committed under the new owner in
+  chunked batches first (a pending row there is promoted; `asset_bytes` grows
+  only when a row really changed; a queued R2 delete for that key is dropped);
+  then one fixed-size batch flips the owner, guarded by the source still
+  owning it, the destination being live, and every published image being
+  committed under the destination. A failed guard recomputes the destination
+  and retries. `org_id` is set on the artifact, the cloud page and the room.
+- `PageRoom.imageRefs` reads only `Y.Text("body")`, applies chunks one by one
+  and stops past 24 MiB; `ownerUsage` counts only this artifact's versions;
+  `transferOwner` sets `org_id`, cancels open agent dispatches, and flushes
+  the catalog only when it moved the room.
+- Tests: grants and invites past 100 statements, team-only guest share audit,
+  invites to the leaver's email, a replay after a re-grant, a failed first
+  run then a replay, a pending image on the team, a page made before the
+  person was managed, a note with a `Y.Map` root, bundle bytes moving, and
+  manual removal.
+
 ## A12: quotas, abuse, cost (#1468)
 
 - Parallel uploads or publishes at `max_artifacts`, `max_total_bytes` or the
