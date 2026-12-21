@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import type { Api, Me, Role, TelemetryAccess } from "./api";
 import { CreateOrganizationPage, NewOrganizationDialog } from "./CreateOrganization";
 import { navigate, usePath } from "./router";
+import { ArtifactsScreen } from "./screens/ArtifactsScreen";
 import { AuditScreen } from "./screens/AuditScreen";
 import { MyUsageScreen } from "./screens/MyUsageScreen";
 import { OverviewScreen } from "./screens/OverviewScreen";
@@ -65,8 +66,10 @@ export interface ScreenProps {
  * like People, and so are Budgets (#1434) and Insights (#1437); Teams manages
  * the teams themselves. Playbooks (#1440) is for everyone: admins publish and
  * decide, members propose. Outcomes (#1441) is for those who run the telemetry,
- * like Repositories. Skills (#1483) lists what members shared, for admins to
- * remove.
+ * like Repositories.
+ * Artifacts (#1467) lists the organization's shared pages and their reports,
+ * for org owners and admins. Skills (#1483) lists what members shared, for
+ * admins to remove.
  */
 export const SCREENS = [
   { slug: "overview", label: "Overview", Screen: OverviewScreen, admin: false },
@@ -85,6 +88,7 @@ export const SCREENS = [
   { slug: "ingest-keys", label: "Ingest keys", Screen: IngestKeysScreen, admin: true },
   { slug: "decisions", label: "Plan decisions", Screen: DecisionsScreen, admin: true },
   { slug: "sign-in", label: "Sign-in and directory", Screen: SignInScreen, admin: true },
+  { slug: "artifacts", label: "Artifacts", Screen: ArtifactsScreen, admin: true },
   { slug: "policy", label: "Policy", Screen: PolicyScreen, admin: true },
   { slug: "rules", label: "Rules", Screen: RulesScreen, admin: true },
   { slug: "skills", label: "Skills", Screen: SkillsScreen, admin: true },

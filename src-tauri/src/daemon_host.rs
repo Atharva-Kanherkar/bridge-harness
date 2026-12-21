@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// Parallel daemon connections for invokes. The daemon serves each connection
@@ -385,7 +385,8 @@ fn pick_lane(
 /// dead connection clear it too, so the supervisor reconnects promptly.
 #[derive(Default)]
 pub struct DaemonProxy {
-    link: RwLock<Option<Arc<Link>>>,
+    link: Mutex<Option<Arc<Link>>>,
+    link_ready: Condvar,
     next: AtomicUsize,
     active_invokes: AtomicUsize,
     active_inputs: AtomicUsize,
@@ -477,7 +478,7 @@ impl DaemonProxy {
     }
 
     pub fn attached(&self) -> bool {
-        self.link.read().unwrap().is_some()
+        self.link.lock().unwrap().is_some()
     }
 
     pub fn disconnect(&self) {
@@ -485,26 +486,26 @@ impl DaemonProxy {
     }
 
     fn wait_for_link(&self, timeout: Duration) -> Option<Arc<Link>> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if let Some(link) = self.link.read().unwrap().as_ref() {
-                return Some(link.clone());
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let guard = self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (guard, _) = self
+            .link_ready
+            .wait_timeout_while(guard, timeout, |link| link.is_none())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.as_ref().cloned()
     }
 
     fn install(&self, clients: Vec<Arc<DaemonClient>>) {
-        *self.link.write().unwrap() = Some(Arc::new(Link { clients }));
+        *self.link.lock().unwrap() = Some(Arc::new(Link { clients }));
+        self.link_ready.notify_all();
     }
 
     /// Clear the link a failed call went through — unless a reconnect already
     /// replaced it, in which case the newer link stays.
     fn invalidate(&self, seen: &Arc<Link>) {
-        let mut link = self.link.write().unwrap();
+        let mut link = self.link.lock().unwrap();
         if link
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current, seen))
@@ -514,7 +515,7 @@ impl DaemonProxy {
     }
 
     fn invalidate_all(&self) {
-        *self.link.write().unwrap() = None;
+        *self.link.lock().unwrap() = None;
     }
 }
 
@@ -2077,6 +2078,26 @@ mod tests {
             "replacement binary was never started: {error}"
         );
         assert!(launcher.child.is_none());
+    }
+
+    #[test]
+    fn wait_for_link_wakes_on_install_and_times_out_when_empty() {
+        let proxy = Arc::new(DaemonProxy::default());
+        let started = Instant::now();
+        assert!(proxy.wait_for_link(Duration::from_millis(40)).is_none());
+        assert!(started.elapsed() >= Duration::from_millis(30));
+
+        let waiter_proxy = Arc::clone(&proxy);
+        let waiter = std::thread::spawn(move || {
+            let started = Instant::now();
+            let link = waiter_proxy.wait_for_link(Duration::from_secs(2));
+            (link.is_some(), started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        proxy.install(Vec::new());
+        let (attached, elapsed) = waiter.join().unwrap();
+        assert!(attached);
+        assert!(elapsed < Duration::from_millis(500), "wait_for_link took {elapsed:?}");
     }
 }
 

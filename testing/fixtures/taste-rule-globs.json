@@ -1,0 +1,31 @@
+{
+  "about": "How a team rule's path_globs match repository paths. Bridge core (taste::chat_rules::glob_covers) and the Claude sidecar's commit hook (sidecar/claude-agent/commit-rules.mjs) both run every case.",
+  "cases": [
+    { "glob": "src/**/*.tsx", "path": "src/a.tsx", "matches": true },
+    { "glob": "src/**/*.tsx", "path": "src/components/ui/button.tsx", "matches": true },
+    { "glob": "src/**/*.tsx", "path": "lib/a.tsx", "matches": false },
+    { "glob": "src/**/*.tsx", "path": "src/a.ts", "matches": false },
+    { "glob": "src/*.ts", "path": "src/a.ts", "matches": true },
+    { "glob": "src/*.ts", "path": "src/deep/a.ts", "matches": false },
+    { "glob": "src/**", "path": "src/x/y/z.rs", "matches": true },
+    { "glob": "src/**", "path": "srcs/a.rs", "matches": false },
+    { "glob": "**/test_*.py", "path": "tests/unit/test_a.py", "matches": true },
+    { "glob": "**/test_*.py", "path": "test_a.py", "matches": true },
+    { "glob": "**/test_*.py", "path": "tests/a_test.py", "matches": false },
+    { "glob": "*.tsx", "path": "src/app/page.tsx", "matches": true },
+    { "glob": "*.tsx", "path": "page.tsx", "matches": true },
+    { "glob": "*.tsx", "path": "src/page.ts", "matches": false },
+    { "glob": "Cargo.toml", "path": "crates/core/Cargo.toml", "matches": true },
+    { "glob": "Cargo.toml", "path": "Cargo.lock", "matches": false },
+    { "glob": "a?.rs", "path": "src/ab.rs", "matches": true },
+    { "glob": "a?.rs", "path": "src/abc.rs", "matches": false },
+    { "glob": "docs/*.md", "path": "docs/guide/intro.md", "matches": false },
+    { "glob": "docs/*.md", "path": "docs/intro.md", "matches": true },
+    { "glob": "./src/**", "path": "src/a.rs", "matches": true },
+    { "glob": "  src/**  ", "path": "src/a.rs", "matches": true },
+    { "glob": "cloud/src/*-routes.ts", "path": "cloud/src/budget-routes.ts", "matches": true },
+    { "glob": "cloud/src/*-routes.ts", "path": "cloud/src/routes.ts", "matches": false },
+    { "glob": "", "path": "src/a.rs", "matches": false },
+    { "glob": "src/**", "path": "", "matches": false }
+  ]
+}

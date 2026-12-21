@@ -84,6 +84,15 @@ import {
   updatePolicyHandler,
   updateTeamHandler,
 } from "./orgs";
+import {
+  listOrgArtifactsHandler,
+  listOrgReportsHandler,
+  orgClearTakedownHandler,
+  orgDeleteHandler,
+  orgTakedownHandler,
+  orgUnpublishHandler,
+  resolveOrgReportHandler,
+} from "./org-artifacts";
 import type { Env } from "./env";
 import type { ChangeResult, Page } from "./owner-store";
 import {
@@ -191,6 +200,7 @@ import {
   strictQuery,
   type Refusal,
 } from "./validate";
+import { listReportsHandler, resolveReportHandler } from "./ops-reports";
 
 export interface Context {
   request: Request;
@@ -216,6 +226,8 @@ export interface Route {
   device: "any" | "registered";
   /** A page token (A6) may call it, for its own page, instead of a WorkOS token. */
   pageToken?: true;
+  /** An edge rate limit, keyed by the signed-in person or the artifact in the path (A12). */
+  limit?: { name: "RL_INVITE" | "RL_TOKEN_MINT"; key: "person" };
   handle: (ctx: Context) => Promise<Response>;
 }
 
@@ -228,6 +240,8 @@ export interface PublicRoute {
   pattern: RegExp;
   name: string;
   public: true;
+  /** Answers the plain 404 to a wrong method too, so its path is never confirmed (the ops routes). */
+  hidden?: true;
   handle: (ctx: PublicContext) => Promise<Response>;
 }
 
@@ -627,6 +641,55 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/telemetry:erase",
     device: "registered",
     handle: telemetryEraseHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts$/,
+    name: "/v1/organizations/:org_id/artifacts",
+    device: "registered",
+    handle: listOrgArtifactsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts\/([^/]+)\/unpublish$/,
+    name: "/v1/organizations/:org_id/artifacts/:id/unpublish",
+    device: "registered",
+    handle: orgUnpublishHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts\/([^/]+)\/takedown$/,
+    name: "/v1/organizations/:org_id/artifacts/:id/takedown",
+    device: "registered",
+    handle: orgTakedownHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts\/([^/]+)\/takedown:clear$/,
+    name: "/v1/organizations/:org_id/artifacts/:id/takedown:clear",
+    device: "registered",
+    handle: orgClearTakedownHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/artifacts/:id",
+    device: "registered",
+    handle: orgDeleteHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifact-reports$/,
+    name: "/v1/organizations/:org_id/artifact-reports",
+    device: "registered",
+    handle: listOrgReportsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifact-reports\/([^/]+)\/resolve$/,
+    name: "/v1/organizations/:org_id/artifact-reports/:id/resolve",
+    device: "registered",
+    handle: resolveOrgReportHandler,
   },
   {
     method: "GET",
@@ -1348,6 +1411,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/tokens$/,
     name: "/v1/pages/:page_id/tokens",
     device: "registered",
+    limit: { name: "RL_TOKEN_MINT", key: "person" },
     handle: mintPageTokenHandler,
   },
   {
@@ -1453,6 +1517,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/artifacts\/([^/]+)\/invites$/,
     name: "/v1/artifacts/:artifact_id/invites",
     device: "registered",
+    limit: { name: "RL_INVITE", key: "person" },
     handle: createInviteHandler,
   },
   {
@@ -1467,6 +1532,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/artifact-invites\/accept$/,
     name: "/v1/artifact-invites/accept",
     device: "registered",
+    limit: { name: "RL_INVITE", key: "person" },
     handle: acceptInviteHandler,
   },
   {
@@ -1474,6 +1540,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/artifacts\/([^/]+)\/access-requests$/,
     name: "/v1/artifacts/:artifact_id/access-requests",
     device: "registered",
+    limit: { name: "RL_INVITE", key: "person" },
     handle: requestAccessHandler,
   },
   {
@@ -1531,6 +1598,15 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/artifacts/:artifact_id/versions/:hash",
     device: "registered",
     handle: deleteVersionHandler,
+  },
+  { method: "GET", pattern: /^\/v1\/ops\/artifact-reports$/, name: "/v1/ops/artifact-reports", public: true, hidden: true, handle: listReportsHandler },
+  {
+    method: "POST",
+    pattern: /^\/v1\/ops\/artifact-reports\/([^/]+)\/resolve$/,
+    name: "/v1/ops/artifact-reports/:report_id/resolve",
+    public: true,
+    hidden: true,
+    handle: resolveReportHandler,
   },
   { method: "POST", pattern: /^\/v1\/companion\/pair$/, name: "/v1/companion/pair", public: true, handle: pairPhone },
   { method: "GET", pattern: /^\/v1\/companion$/, name: "/v1/companion", public: true, handle: getPhone },

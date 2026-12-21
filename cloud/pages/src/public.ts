@@ -1,3 +1,4 @@
+import { recordEvent } from "../../src/artifact-events";
 import { tokenHash } from "../../src/artifact-tokens";
 import { CONTENT_HASH, PUBLIC_TOKEN } from "../../src/artifact-ids";
 import { parsePolicy } from "../../src/directory";
@@ -5,6 +6,7 @@ import { linkCounts } from "../../src/page-access";
 import { publicPolicy } from "../../src/policy";
 import type { PagesEnv } from "./env";
 import { cardText, fallbackImage, ogImage, renderShell, viewerTemplate } from "./html";
+import { reportPage } from "./report";
 import { ASSET_CSP, DATA_CSP, EMBED_CSP, PUBLIC_CACHE, SECURITY_HEADERS, publicNotFound, sandboxOrigin, viewerCsp } from "./http";
 
 /**
@@ -33,7 +35,7 @@ function primary(env: PagesEnv): D1Database {
   return (db.withSession ? db.withSession("first-primary") : db) as D1Database;
 }
 
-async function openLink(env: PagesEnv, token: string): Promise<PublicArtifact | null> {
+export async function openLink(env: PagesEnv, token: string): Promise<PublicArtifact | null> {
   if (!PUBLIC_TOKEN.test(token)) return null;
   const hash = await tokenHash(token);
   const row = await primary(env)
@@ -75,6 +77,7 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
   }
   const [token, kind, file, extra] = parts;
   if (extra !== undefined || token === undefined) return publicNotFound();
+  if (kind === "report" && file === undefined) return reportPage(request, env, url, token);
   const artifact = await openLink(env, token);
   if (!artifact || artifact.current_version === null) return publicNotFound();
   const version = artifact.current_version;
@@ -104,6 +107,8 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
       card: { title: cardText(artifact.published_title, 120) || "Untitled", description: cardText(artifact.published_summary, 200), image: artifact.og_image_hash ? ogImage(origin, token, artifact.og_image_hash) : fallbackImage(origin) },
       boot: { mode: "public", title: artifact.published_title, currentVersion: version, sandboxOrigin: sandbox, ...(embed ? { embed: true } : {}) },
     });
+    // This code ran, so the cache missed (a cached page never reaches it).
+    recordEvent(env, "public_cache_miss", { owner: artifact.owner_id, org: artifact.g_org, status: 200, bytesOut: html.length });
     return new Response(request.method === "HEAD" ? null : html, { headers });
   }
   if (kind === "pointer" && file === undefined) {

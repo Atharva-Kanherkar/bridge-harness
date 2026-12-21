@@ -160,6 +160,9 @@ pub struct ClaudeRuntime {
     request_id: AtomicU64,
     stopped: bool,
     stderr_tail: crate::adapters::StderrTail,
+    /// The `commit_rules` frame last written, so an unchanged list is not
+    /// written again every turn.
+    commit_rules: Mutex<Option<String>>,
 }
 
 pub struct StartedClaude {
@@ -804,6 +807,7 @@ pub(crate) fn spawn_prepared(
             request_id: AtomicU64::new(1),
             stopped: false,
             stderr_tail,
+            commit_rules: Mutex::new(None),
         },
         reader,
         startup_messages,
@@ -1097,6 +1101,18 @@ pub fn supports_native_resume() -> bool {
     node_executable().is_some() && sidecar_entry().is_ok()
 }
 
+/// The `commit_rules` frame to write, given the one last written: none when
+/// the list is unchanged, or empty and never sent (the sidecar starts with
+/// no rules). An emptied list is sent, so the hook stops citing old rules.
+fn commit_rules_frame(last: Option<&str>, rules: &[Value]) -> Option<(Value, String)> {
+    let frame = json!({ "type": "commit_rules", "rules": rules });
+    let encoded = frame.to_string();
+    if last == Some(encoded.as_str()) || (last.is_none() && rules.is_empty()) {
+        return None;
+    }
+    Some((frame, encoded))
+}
+
 /// The stream-json user frame for a turn: one text block, then one Anthropic
 /// image block per attachment, in order. Pure so the exact wire bytes are
 /// unit-testable without a provider process.
@@ -1299,6 +1315,17 @@ impl AdapterRuntime for ClaudeRuntime {
     }
     fn app_control(&self, id: &str, request: &Value) -> Result<(), BridgeError> {
         write_value(&self.writer, &serde_json::json!({"type": "app_control", "id": id, "request": request}))
+    }
+    /// See `sidecar/claude-agent/commit-rules.mjs`: the sidecar keeps the
+    /// list for its `git commit` and `gh pr create` hook.
+    fn set_commit_rules(&self, rules: &[Value]) -> Result<(), BridgeError> {
+        let mut last = self.commit_rules.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((frame, encoded)) = commit_rules_frame(last.as_deref(), rules) else {
+            return Ok(());
+        };
+        write_value(&self.writer, &frame)?;
+        *last = Some(encoded);
+        Ok(())
     }
     /// The streaming-input frame is an array of content blocks, so Bridge's
     /// trusted context rides as its own blocks ahead of the user's text —
@@ -2021,6 +2048,17 @@ mod tests {
         ] {
             assert_eq!(sdk_supports_direct_tool_calls(version), supported, "{version:?}");
         }
+    }
+
+    #[test]
+    fn the_commit_rules_frame_is_written_only_when_the_list_changes() {
+        let rules = vec![json!({"id": "pbk_a", "line": "[pbk_a] team rule: Prefer: x", "globs": ["src/**"]})];
+        assert_eq!(commit_rules_frame(None, &[]), None, "a chat with no rules writes nothing");
+        let (frame, sent) = commit_rules_frame(None, &rules).expect("the first list goes");
+        assert_eq!(frame, json!({"type": "commit_rules", "rules": rules}));
+        assert_eq!(commit_rules_frame(Some(&sent), &rules), None, "unchanged: not written every turn");
+        let (emptied, _) = commit_rules_frame(Some(&sent), &[]).expect("an emptied list is sent");
+        assert_eq!(emptied["rules"], json!([]));
     }
 
     #[test]

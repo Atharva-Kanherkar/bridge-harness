@@ -1,5 +1,7 @@
 export type DevCaptureStatus = "inbox" | "discussing" | "tracked" | "fixed" | "dismissed";
 
+export type DevCaptureKind = "screenshot" | "video";
+
 export interface CaptureRegion {
   x: number;
   y: number;
@@ -48,6 +50,7 @@ export interface DevCaptureRecord {
   id: string;
   createdAt: string;
   updatedAt: string;
+  kind?: DevCaptureKind;
   note: string;
   status: DevCaptureStatus;
   region: CaptureRegion;
@@ -56,6 +59,11 @@ export interface DevCaptureRecord {
   thumbnailDataUri: string | null;
   hasAnnotated: boolean;
   hasCrop: boolean;
+  hasVideo?: boolean;
+  videoFilename?: string | null;
+  videoMediaType?: string | null;
+  videoDurationSec?: number | null;
+  videoPath?: string | null;
   sessionId: string | null;
   sessionIds?: string[];
   issueNumber: number | null;
@@ -68,8 +76,34 @@ export interface WindowSnapshot {
   gitBranch: string | null;
 }
 
+export interface StartedRecording {
+  recordingId: string;
+  startedAt: string;
+  gitSha: string | null;
+  gitBranch: string | null;
+}
+
+export interface StoppedRecording {
+  recordingId: string;
+  recordingToken: string;
+  filename: string;
+  mediaType: string;
+  durationSec: number;
+  sizeBytes: number;
+  gitSha: string | null;
+  gitBranch: string | null;
+}
+
+export interface VideoPayload {
+  dataBase64: string;
+  mediaType: string;
+  filename: string;
+  sizeBytes: number;
+}
+
 export interface SaveDevCapturePayload {
   id?: string;
+  kind?: DevCaptureKind;
   note: string;
   status?: DevCaptureStatus;
   region: CaptureRegion;
@@ -78,6 +112,8 @@ export interface SaveDevCapturePayload {
   annotatedDataUri?: string | null;
   cropDataUri?: string | null;
   thumbnailDataUri?: string | null;
+  recordingToken?: string | null;
+  videoDurationSec?: number | null;
   sessionId?: string | null;
 }
 

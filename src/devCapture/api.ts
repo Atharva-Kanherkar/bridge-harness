@@ -4,7 +4,10 @@ import type {
   FileGithubIssueRequest,
   FiledGithubIssue,
   SaveDevCapturePayload,
+  StartedRecording,
+  StoppedRecording,
   UpdateDevCapturePatch,
+  VideoPayload,
   WindowSnapshot,
 } from "./types";
 
@@ -87,6 +90,28 @@ export async function captureWindow(repoPath?: string | null): Promise<WindowSna
   return invoke<WindowSnapshot>("dev_capture_window", { repoPath: repoPath ?? null });
 }
 
+export async function startDevCaptureRecording(
+  repoPath?: string | null,
+  fullScreen = false,
+): Promise<StartedRecording> {
+  return invoke<StartedRecording>("dev_capture_start_recording", {
+    repoPath: repoPath ?? null,
+    fullScreen,
+  });
+}
+
+export async function stopDevCaptureRecording(): Promise<StoppedRecording> {
+  return invoke<StoppedRecording>("dev_capture_stop_recording");
+}
+
+export async function cancelDevCaptureRecording(): Promise<void> {
+  return invoke<void>("dev_capture_cancel_recording");
+}
+
+export async function discardPendingDevRecording(recordingToken: string): Promise<void> {
+  return invoke<void>("dev_capture_discard_pending_recording", { recordingToken });
+}
+
 export async function listDevCaptures(): Promise<DevCaptureRecord[]> {
   if (!isTauriShell()) return [];
   return invoke<DevCaptureRecord[]>("dev_capture_list");
@@ -106,6 +131,24 @@ export async function deleteDevCapture(id: string): Promise<void> {
 
 export async function readDevCaptureImage(id: string, kind: "annotated" | "crop"): Promise<string> {
   return invoke<string>("dev_capture_read_image", { id, kind });
+}
+
+export async function readDevCaptureVideo(id: string): Promise<VideoPayload> {
+  return invoke<VideoPayload>("dev_capture_read_video", { id });
+}
+
+export async function readPendingDevCaptureVideo(recordingToken: string): Promise<VideoPayload> {
+  return invoke<VideoPayload>("dev_capture_read_pending_video", { recordingToken });
+}
+
+export function videoPayloadToBlobUrl(payload: VideoPayload): string {
+  const binary = atob(payload.dataBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: payload.mediaType || "video/mp4" });
+  return URL.createObjectURL(blob);
 }
 
 export async function fileDevCaptureGithubIssue(request: FileGithubIssueRequest): Promise<FiledGithubIssue> {

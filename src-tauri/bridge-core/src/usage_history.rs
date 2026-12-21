@@ -12,6 +12,16 @@ use std::time::Instant;
 /// The most records one scan call will import per source.
 pub const MAX_RECORDS_PER_SCAN: usize = 10_000;
 
+/// The most records saved per hold of the database lock. A whole batch in
+/// one transaction held the lock for seconds on a first import; five hundred
+/// records stays near a tenth of that in a debug build.
+pub const WRITE_CHUNK: usize = 500;
+
+/// One scan at a time across the process. Two overlapping scans would each
+/// plan against cursors the other is about to move, and the loser would parse
+/// its whole batch again under the lock.
+static SCAN_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A discovered source with the importer's standing on it. Discovery says
 /// what is on disk and whether the importer understands it; the
 /// `agent_usage_sources` row, when one exists, says what has been indexed.
@@ -120,17 +130,20 @@ pub fn list_history_sources(
 }
 
 /// One bounded pass over the chosen sources (all of them when `source_ids`
-/// is `None`). Discovery, the transcript walk and, for Claude and Codex, the
-/// parse of every changed transcript run without the database lock: the
-/// parse reads its cursors on a read connection, and the writer holds the
-/// lock only to check those cursors did not move and save the batch, so
-/// other callers are not stalled behind a large transcript directory.
+/// is `None`). Discovery, the file walk and the parse of everything that
+/// changed run without the database lock: the plan reads its cursors on a
+/// read connection. The writer then holds the lock only in short steps:
+/// to bring the source row up to date before planning, to save the records
+/// a chunk at a time, and to check the cursors did not move and save them
+/// with the last chunk. With the read pool off every source is parsed under
+/// the lock, as before.
 pub fn scan_history(
     core: &BridgeCore,
     env: &SourceEnv,
     max_records: Option<usize>,
     source_ids: Option<&[String]>,
 ) -> Result<ScanReport, BridgeError> {
+    let _one_at_a_time = SCAN_GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let started = Instant::now();
     let max_records = max_records.unwrap_or(MAX_RECORDS_PER_SCAN).clamp(1, MAX_RECORDS_PER_SCAN);
     let discovered = usage_import::discover_sources(env);
@@ -187,13 +200,31 @@ pub fn scan_history(
             let listing = usage_import::list_source_files(&source);
             // With the read pool off, planning would only parse under the
             // primary lock twice; the scan then parses once, as before.
-            let plan = core
-                .reads
-                .path()
-                .and_then(|_| core.with_read(|read| usage_import::plan_listed(read, &request, listing.as_deref())));
+            let pooled = core.reads.path().is_some();
+            if pooled {
+                // A row an older importer wrote is wiped here, before the
+                // plan reads it, so the plan is not thrown away at the save.
+                // A failure is left for the save to report.
+                let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                usage_import::prepare_source(&db, &source).ok();
+            }
+            let mut plan = pooled
+                .then(|| core.with_read(|read| usage_import::plan_listed(read, &request, listing.as_deref())))
+                .flatten();
+            let mut prewritten = usage_import::scan::Prewritten::default();
+            while plan.as_ref().is_some_and(|plan| plan.pending_records() > WRITE_CHUNK) {
+                let saved = {
+                    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    plan.as_mut()
+                        .map(|plan| usage_import::write_plan_chunk(&db, &request, plan, WRITE_CHUNK, &mut prewritten))
+                };
+                if !matches!(saved, Some(Ok(true))) {
+                    plan = None;
+                }
+            }
             let result = {
-                let db = core.db.lock().unwrap();
-                usage_import::scan_planned(&db, &request, env, listing, plan)
+                let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                usage_import::scan_planned_after(&db, &request, env, listing, plan, prewritten)
             };
             match result {
                 Ok(result) => {
@@ -215,4 +246,133 @@ pub fn scan_history(
     }
     report.duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::usage_import::claude::fixtures::assistant_line;
+    use crate::usage_import::scan::parsed_under_lock;
+    use std::io::Write;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    fn transcript(path: &Path, session: &str, range: std::ops::Range<usize>) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+        for i in range {
+            let line = assistant_line(
+                session,
+                &format!("msg_{session}_{i}"),
+                &format!("req_{session}_{i}"),
+                "claude-sonnet-5",
+                &format!("2026-08-24T11:{:02}:{:02}.000Z", (i / 60) % 60, i % 60),
+                10,
+                100,
+                1000,
+                50,
+                "",
+            );
+            writeln!(file, "{line}").unwrap();
+        }
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        file.set_modified(later).unwrap();
+    }
+
+    fn claude_source_id(env: &SourceEnv) -> String {
+        let source = usage_import::discover_sources(env).into_iter().find(|s| s.agent == "claude").unwrap();
+        usage_import::source_id_for(&source)
+    }
+
+    fn count(core: &BridgeCore, sql: &str) -> i64 {
+        core.db.lock().unwrap().query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
+    fn claude_home(dir: &Path) -> (SourceEnv, std::path::PathBuf) {
+        let env = SourceEnv::for_home(dir.join("home"));
+        let projects = env.claude_projects_dir().join("-Users-x-proj");
+        (env, projects)
+    }
+
+    fn claude_outcome(report: &ScanReport) -> &SourceScanOutcome {
+        report.sources.iter().find(|source| source.agent == "claude").unwrap()
+    }
+
+    #[test]
+    fn scan_history_writes_a_large_batch_in_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = BridgeCore::for_tests_on_disk(dir.path(), true);
+        let (env, projects) = claude_home(dir.path());
+        let records = WRITE_CHUNK * 2 + 500;
+        transcript(&projects.join("a.jsonl"), "a", 0..records);
+
+        let report = scan_history(&core, &env, None, None).unwrap();
+
+        assert_eq!(claude_outcome(&report).records_imported, records);
+        assert_eq!(count(&core, "SELECT COUNT(*) FROM agent_usage_observations"), records as i64);
+        assert_eq!(count(&core, "SELECT COUNT(*) FROM agent_usage_file_cursors"), 1, "the cursor is saved");
+        assert_eq!(parsed_under_lock(&claude_source_id(&env)), 0);
+        let writes: u64 = core
+            .db
+            .site_holds()
+            .into_iter()
+            .filter(|(label, _, _)| label.contains("usage_history.rs"))
+            .map(|(_, calls, _)| calls)
+            .sum();
+        // Per source: the row step and the last save, plus two chunks of
+        // Claude's records before that last save.
+        assert!(writes >= 2 + 2, "the records went in chunks: {writes} lock holds");
+    }
+
+    #[test]
+    fn an_importer_version_bump_keeps_the_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = BridgeCore::for_tests_on_disk(dir.path(), true);
+        let (env, projects) = claude_home(dir.path());
+        transcript(&projects.join("a.jsonl"), "a", 0..30);
+        scan_history(&core, &env, None, None).unwrap();
+        transcript(&projects.join("a.jsonl"), "a", 30..40);
+        core.db.lock().unwrap().execute("UPDATE agent_usage_sources SET importer_version='0'", []).unwrap();
+
+        let report = scan_history(&core, &env, None, None).unwrap();
+
+        assert_eq!(claude_outcome(&report).records_imported, 40, "the wiped source is read from the start");
+        assert_eq!(count(&core, "SELECT COUNT(*) FROM agent_usage_observations"), 40);
+        assert_eq!(parsed_under_lock(&claude_source_id(&env)), 0, "the plan read the wiped state and was kept");
+    }
+
+    #[test]
+    fn overlapping_scans_never_parse_under_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::for_tests_on_disk(dir.path(), true));
+        let (env, projects) = claude_home(dir.path());
+        transcript(&projects.join("a.jsonl"), "a", 0..400);
+        transcript(&projects.join("b.jsonl"), "b", 0..300);
+
+        let scans: Vec<_> = (0..2)
+            .map(|_| {
+                let core = Arc::clone(&core);
+                let env = env.clone();
+                std::thread::spawn(move || scan_history(&core, &env, None, None).unwrap())
+            })
+            .collect();
+        let imported: usize = scans.into_iter().map(|scan| claude_outcome(&scan.join().unwrap()).records_imported).sum();
+
+        assert_eq!(imported, 700, "every record is imported by exactly one of the scans");
+        assert_eq!(count(&core, "SELECT COUNT(*) FROM agent_usage_observations"), 700);
+        assert_eq!(parsed_under_lock(&claude_source_id(&env)), 0);
+    }
+
+    #[test]
+    fn with_the_read_pool_off_every_source_is_parsed_under_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = BridgeCore::for_tests_on_disk(dir.path(), false);
+        let (env, projects) = claude_home(dir.path());
+        transcript(&projects.join("a.jsonl"), "a", 0..20);
+
+        let report = scan_history(&core, &env, None, None).unwrap();
+
+        assert_eq!(claude_outcome(&report).records_imported, 20);
+        assert_eq!(parsed_under_lock(&claude_source_id(&env)), 1);
+    }
 }

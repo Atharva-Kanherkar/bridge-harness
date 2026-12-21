@@ -52,6 +52,7 @@ import {
   telemetryPart,
   type TelemetryLevel,
   artifactPart,
+  retentionShortened,
 } from "./policy";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { enqueuePurge, purgePeople } from "./artifact-tokens";
@@ -95,7 +96,7 @@ import {
 } from "./workos";
 
 const iso = (ms: number) => new Date(ms).toISOString();
-const ORG_ADMIN_ROLES: readonly Role[] = ["org_owner", "org_admin"];
+export const ORG_ADMIN_ROLES: readonly Role[] = ["org_owner", "org_admin"];
 
 function storeFor(env: Env, ownerId: string) {
   return env.OWNER_STORE.get(env.OWNER_STORE.idFromName(ownerId));
@@ -315,8 +316,12 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
     const after = { ...before, ...patch };
     if (samePolicy(before, after)) return json(200, { policy: before });
     // Who may delete telemetry, and how soon it goes, are the org owner's to widen (#1436).
+    // So is how soon artifacts expire (A11).
     const ownerOnly =
-      after.telemetry_self_delete !== before.telemetry_self_delete || after.telemetry_retention_days < before.telemetry_retention_days;
+      after.telemetry_self_delete !== before.telemetry_self_delete ||
+      after.telemetry_retention_days < before.telemetry_retention_days ||
+      retentionShortened(before.artifact_retention_days_private, after.artifact_retention_days_private) ||
+      retentionShortened(before.artifact_retention_days_shared, after.artifact_retention_days_shared);
     if (ownerOnly && access.role !== "org_owner") throw new HttpError(403, "role_required");
     const audits: { action: "policy.update" | "policy.telemetry_changed"; before: object; after: object }[] = [];
     const [syncBefore, syncAfter] = [nonTelemetryPart(before), nonTelemetryPart(after)];
@@ -348,7 +353,9 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
              '$.artifact_people_outside_org', json(?14),
              '$.artifact_agent_publish', ?15,
              '$.artifact_agent_comments', ?16,
-             '$.telemetry_self_delete', json(?18)),
+             '$.telemetry_self_delete', json(?18),
+             '$.artifact_retention_days_private', json(?19),
+             '$.artifact_retention_days_shared', json(?20)),
              policy_epoch = policy_epoch + ?17
            WHERE id = ?1 AND deleted_at IS NULL AND policy = ?2`,
         )
@@ -371,6 +378,8 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
           after.artifact_agent_comments,
           artifactsChanged ? 1 : 0,
           JSON.stringify(after.telemetry_self_delete),
+          JSON.stringify(after.artifact_retention_days_private),
+          JSON.stringify(after.artifact_retention_days_shared),
         ),
       // Each row is written only if the statement before it wrote: the
       // update, then the first row.

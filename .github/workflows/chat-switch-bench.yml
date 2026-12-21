@@ -1,0 +1,132 @@
+name: Chat switch bench
+
+# Switching chats in a real browser against a real daemon, the merge base and
+# this branch in the same job on the same fixture. scripts/bench/chat-switch
+# has the fixture, the runner and what each scenario means.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/App.tsx'
+      - 'src/api.ts'
+      - 'src/sessionHistory.ts'
+      - 'src/forestCache.ts'
+      - 'src/earlierHistory.ts'
+      - 'src/chatViewState.ts'
+      - 'src/components/AgentConversation.tsx'
+      - 'src-tauri/bridge-core/src/store.rs'
+      - 'src-tauri/bridge-core/src/sessions.rs'
+      - 'src-tauri/bridged/src/dispatch.rs'
+      - 'scripts/bench/chat-switch/**'
+      - '.github/workflows/chat-switch-bench.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chat-switch-bench-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: Compare chat switching
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # node:sqlite and a global WebSocket for the seeder and the runner.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+
+      - name: Install Linux dependencies
+        run: |
+          sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d | xargs -r sudo rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Prepare the merge base
+        shell: bash
+        run: |
+          base=$(git merge-base origin/main HEAD)
+          BASE_DIR="$RUNNER_TEMP/base"
+          REPORT_DIR="$RUNNER_TEMP/chat-switch"
+          printf 'BASE_DIR=%s\nREPORT_DIR=%s\n' "$BASE_DIR" "$REPORT_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$REPORT_DIR"
+          git worktree add --detach "$BASE_DIR" "$base"
+          printf 'Base %s\nHead %s\n' "$base" "$(git rev-parse HEAD)" | tee "$REPORT_DIR/revisions.txt"
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: chat-switch-bench
+
+      - name: Build both sides
+        shell: bash
+        run: |
+          # A target directory per side. Cargo leaves the source path out of
+          # a workspace crate's fingerprint, so one shared directory would call
+          # the second side fresh and hand back the first side's daemon.
+          build() {
+            local side=$1 checkout=$2 target=$3
+            (
+              cd "$checkout"
+              bun install --frozen-lockfile
+              bunx vite build --outDir "$RUNNER_TEMP/dist-$side" --emptyOutDir
+              CARGO_TARGET_DIR="$target" cargo build --release --locked --manifest-path src-tauri/Cargo.toml -p bridged
+            )
+            cp "$target/release/bridged" "$RUNNER_TEMP/bridged-$side"
+            sha256sum "$RUNNER_TEMP/bridged-$side" | tee -a "$REPORT_DIR/revisions.txt"
+          }
+          build head "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/src-tauri/target"
+          build base "$BASE_DIR" "$RUNNER_TEMP/target-base"
+          if cmp -s "$RUNNER_TEMP/bridged-head" "$RUNNER_TEMP/bridged-base"; then
+            echo "::error::base and head daemons are byte-identical"; exit 1
+          fi
+
+      - name: Seed the fixture
+        run: node scripts/bench/chat-switch/seed.mjs --bridged "$RUNNER_TEMP/bridged-head" --out "$RUNNER_TEMP/fixture" --log "$REPORT_DIR/seed-bridged.log"
+
+      - name: Measure base and head, interleaved
+        shell: bash
+        run: |
+          chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          echo "Chrome: $chrome ($("$chrome" --version))" | tee -a "$REPORT_DIR/revisions.txt"
+          nproc | sed 's/^/CPUs: /' | tee -a "$REPORT_DIR/revisions.txt"
+          # Two passes each, alternating, so neither side always runs on a
+          # warmer machine.
+          for pass in 1 2; do
+            for side in base head; do
+              node scripts/bench/chat-switch/run.mjs --label "$side-$pass" \
+                --bridged "$RUNNER_TEMP/bridged-$side" --dist "$RUNNER_TEMP/dist-$side" \
+                --fixture "$RUNNER_TEMP/fixture" --chrome "$chrome" \
+                --artifacts "$REPORT_DIR/$side-$pass" --out "$REPORT_DIR/$side-$pass.json" || echo "::warning::$side pass $pass failed"
+            done
+          done
+          node scripts/bench/chat-switch/report.mjs "$REPORT_DIR" | tee "$REPORT_DIR/summary.md"
+          cat "$REPORT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chat-switch-bench
+          path: |
+            ${{ runner.temp }}/chat-switch/**/*.json
+            ${{ runner.temp }}/chat-switch/**/*.md
+            ${{ runner.temp }}/chat-switch/**/*.txt
+            ${{ runner.temp }}/chat-switch/**/*.png
+            ${{ runner.temp }}/chat-switch/**/*.log
+          if-no-files-found: warn

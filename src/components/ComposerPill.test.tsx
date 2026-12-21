@@ -707,4 +707,29 @@ describe("ComposerPill text selection", () => {
       vi.useRealTimers();
     }
   });
+
+  it("applies caretRequest once on text commit, notifies owner to clear it, and does not replay on remount", () => {
+    const onCaretRequestApplied = vi.fn();
+    render({ value: "/" });
+    textarea().blur();
+    expect(document.activeElement).not.toBe(textarea());
+
+    render({
+      value: "/compact ",
+      caretRequest: { text: "/compact ", caret: 9, nonce: 1 },
+      onCaretRequestApplied,
+    });
+    expect(document.activeElement).toBe(textarea());
+    expect(textarea().selectionStart).toBe(9);
+    expect(textarea().selectionEnd).toBe(9);
+    expect(onCaretRequestApplied).toHaveBeenCalledTimes(1);
+
+    // Owner clears caretRequest in response to onCaretRequestApplied; remounting
+    // the pill later must not steal focus or replay the old command.
+    act(() => root.unmount());
+    root = createRoot(container);
+    render({ value: "/compact ", caretRequest: undefined, onCaretRequestApplied });
+    expect(document.activeElement).not.toBe(textarea());
+    expect(onCaretRequestApplied).toHaveBeenCalledTimes(1);
+  });
 });

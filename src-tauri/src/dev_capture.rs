@@ -6,21 +6,59 @@
 use base64::Engine as _;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 pub const COMMANDS: &[&str] = &[
     "dev_capture_window",
+    "dev_capture_start_recording",
+    "dev_capture_stop_recording",
+    "dev_capture_cancel_recording",
+    "dev_capture_discard_pending_recording",
     "dev_capture_list",
     "dev_capture_save",
     "dev_capture_update",
     "dev_capture_delete",
     "dev_capture_read_image",
+    "dev_capture_read_video",
+    "dev_capture_read_pending_video",
     "dev_capture_file_github_issue",
 ];
+
+fn default_capture_kind() -> String {
+    "screenshot".to_string()
+}
+
+struct ActiveRecording {
+    id: String,
+    child: Child,
+    temp_path: PathBuf,
+    started_at: Instant,
+    repo_path: Option<String>,
+}
+
+struct PendingRecording {
+    path: PathBuf,
+    filename: String,
+    media_type: String,
+    duration_sec: f64,
+}
+
+fn active_recording_slot() -> &'static Mutex<Option<ActiveRecording>> {
+    static SLOT: OnceLock<Mutex<Option<ActiveRecording>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn pending_recordings_map() -> &'static Mutex<HashMap<String, PendingRecording>> {
+    static MAP: OnceLock<Mutex<HashMap<String, PendingRecording>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +118,8 @@ pub struct DevCaptureRecord {
     pub id: String,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default = "default_capture_kind")]
+    pub kind: String,
     pub note: String,
     pub status: String,
     pub region: CaptureRegion,
@@ -88,6 +128,16 @@ pub struct DevCaptureRecord {
     pub thumbnail_data_uri: Option<String>,
     pub has_annotated: bool,
     pub has_crop: bool,
+    #[serde(default)]
+    pub has_video: bool,
+    #[serde(default)]
+    pub video_filename: Option<String>,
+    #[serde(default)]
+    pub video_media_type: Option<String>,
+    #[serde(default)]
+    pub video_duration_sec: Option<f64>,
+    #[serde(default)]
+    pub video_path: Option<String>,
     pub session_id: Option<String>,
     #[serde(default)]
     pub session_ids: Vec<String>,
@@ -103,10 +153,42 @@ pub struct WindowSnapshot {
     pub git_branch: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartedRecording {
+    pub recording_id: String,
+    pub started_at: String,
+    pub git_sha: Option<String>,
+    pub git_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoppedRecording {
+    pub recording_id: String,
+    pub recording_token: String,
+    pub filename: String,
+    pub media_type: String,
+    pub duration_sec: f64,
+    pub size_bytes: u64,
+    pub git_sha: Option<String>,
+    pub git_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoPayload {
+    pub data_base64: String,
+    pub media_type: String,
+    pub filename: String,
+    pub size_bytes: u64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveDevCapturePayload {
     pub id: Option<String>,
+    pub kind: Option<String>,
     pub note: String,
     pub status: Option<String>,
     pub region: CaptureRegion,
@@ -115,6 +197,8 @@ pub struct SaveDevCapturePayload {
     pub annotated_data_uri: Option<String>,
     pub crop_data_uri: Option<String>,
     pub thumbnail_data_uri: Option<String>,
+    pub recording_token: Option<String>,
+    pub video_duration_sec: Option<f64>,
     pub session_id: Option<String>,
 }
 
@@ -186,6 +270,30 @@ fn validate_status(status: &str) -> Result<(), String> {
     }
 }
 
+fn validate_kind(kind: &str) -> Result<(), String> {
+    if matches!(kind, "screenshot" | "video") {
+        Ok(())
+    } else {
+        Err(format!("Unsupported capture kind: {kind}"))
+    }
+}
+
+fn format_screencapture_rect(x: f64, y: f64, width: f64, height: f64) -> Result<String, String> {
+    let w = width.round() as i64;
+    let h = height.round() as i64;
+    if w <= 0 || h <= 0 {
+        return Err("Window size is too small to record.".into());
+    }
+    Ok(format!("{},{},{},{}", x.round() as i64, y.round() as i64, w, h))
+}
+
+fn safe_video_filename(filename: &str) -> Option<&str> {
+    match filename {
+        "recording.mp4" | "recording.mov" => Some(filename),
+        _ => None,
+    }
+}
+
 fn dedupe_session_ids(ids: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for raw in ids {
@@ -246,9 +354,14 @@ fn decode_data_uri(data_uri: &str) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("Could not decode image data URI: {error}"))
 }
 
-fn encode_png_data_uri(bytes: &[u8]) -> String {
+fn encode_image_data_uri(bytes: &[u8]) -> String {
+    let media_type = if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else {
+        "image/png"
+    };
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    format!("data:image/png;base64,{encoded}")
+    format!("data:{media_type};base64,{encoded}")
 }
 
 fn read_git_info(repo_path: Option<&str>) -> (Option<String>, Option<String>) {
@@ -351,7 +464,7 @@ async fn dev_capture_window(
             let bytes = capture_macos_window_png(window_id)?;
             let (git_sha, git_branch) = read_git_info(repo_path.as_deref());
             Ok(WindowSnapshot {
-                data_uri: encode_png_data_uri(&bytes),
+                data_uri: encode_image_data_uri(&bytes),
                 git_sha,
                 git_branch,
             })
@@ -364,6 +477,407 @@ async fn dev_capture_window(
         let _ = (window, repo_path);
         Err("Native window screenshot capture is currently supported on macOS only.".into())
     }
+}
+
+#[cfg(target_os = "macos")]
+fn main_window_logical_rect(window: &tauri::WebviewWindow) -> Result<String, String> {
+    let scale = window
+        .scale_factor()
+        .map_err(|error| format!("Could not read window scale factor: {error}"))?;
+    let pos = window
+        .outer_position()
+        .map_err(|error| format!("Could not read window position: {error}"))?
+        .to_logical::<f64>(scale);
+    let size = window
+        .outer_size()
+        .map_err(|error| format!("Could not read window size: {error}"))?
+        .to_logical::<f64>(scale);
+    format_screencapture_rect(pos.x, pos.y, size.width, size.height)
+}
+
+#[cfg(target_os = "macos")]
+fn send_sigint(pid: u32) {
+    let _ = Command::new("/bin/kill")
+        .args(["-INT", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(target_os = "macos")]
+fn wait_for_recording_exit(child: &mut Child, max_wait: Duration) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + max_wait;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn remux_mov_to_mp4(mov_path: &Path) -> Option<PathBuf> {
+    let mp4_path = mov_path.with_extension("mp4");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+        ])
+        .arg(mov_path)
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(&mp4_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?;
+    if status.success()
+        && fs::metadata(&mp4_path)
+            .map(|meta| meta.len() > 0)
+            .unwrap_or(false)
+    {
+        fs::remove_file(mov_path).ok();
+        Some(mp4_path)
+    } else {
+        fs::remove_file(&mp4_path).ok();
+        None
+    }
+}
+
+const MAX_INLINE_VIDEO_BYTES: u64 = 150 * 1024 * 1024;
+
+fn read_video_payload(path: &Path, filename: String, media_type: String) -> Result<VideoPayload, String> {
+    let meta = fs::metadata(path)
+        .map_err(|error| format!("Could not read recorded video metadata: {error}"))?;
+    let size_bytes = meta.len();
+    if size_bytes == 0 {
+        return Err("Recorded video file is empty.".into());
+    }
+    if size_bytes > MAX_INLINE_VIDEO_BYTES {
+        return Err(format!(
+            "Recorded video is too large to preview inline ({:.1} MB).",
+            size_bytes as f64 / (1024.0 * 1024.0)
+        ));
+    }
+    let bytes = fs::read(path)
+        .map_err(|error| format!("Could not read recorded video: {error}"))?;
+    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(VideoPayload {
+        data_base64,
+        media_type,
+        filename,
+        size_bytes,
+    })
+}
+
+#[tauri::command]
+async fn dev_capture_start_recording(
+    window: tauri::WebviewWindow,
+    repo_path: Option<String>,
+    full_screen: Option<bool>,
+) -> Result<StartedRecording, String> {
+    #[cfg(target_os = "macos")]
+    {
+        {
+            let guard = active_recording_slot()
+                .lock()
+                .map_err(|_| "Recording state lock poisoned".to_string())?;
+            if guard.is_some() {
+                return Err("A screen recording is already in progress.".into());
+            }
+        }
+
+        let rect_arg = if full_screen.unwrap_or(false) {
+            None
+        } else {
+            Some(main_window_logical_rect(&window)?)
+        };
+
+        tauri::async_runtime::spawn_blocking(move || {
+            let id = Uuid::new_v4().to_string();
+            let temp_path = std::env::temp_dir().join(format!("bridge-dev-rec-{id}.mov"));
+            let mut cmd = Command::new("/usr/sbin/screencapture");
+            cmd.args(["-v", "-x", "-C", "-k"]);
+            if let Some(rect) = rect_arg.as_deref() {
+                cmd.args(["-R", rect]);
+            }
+            cmd.arg(&temp_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+
+            let mut child = cmd
+                .spawn()
+                .map_err(|error| format!("Failed to start screen recording: {error}"))?;
+
+            std::thread::sleep(Duration::from_millis(180));
+            if let Ok(Some(status)) = child.try_wait() {
+                let mut stderr_text = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    use std::io::Read as _;
+                    let _ = stderr.read_to_string(&mut stderr_text);
+                }
+                fs::remove_file(&temp_path).ok();
+                let trimmed = stderr_text.trim();
+                let detail = if trimmed.is_empty() {
+                    format!(
+                        "screencapture exited early ({status}). Grant Screen Recording permission in System Settings → Privacy & Security → Screen Recording, then retry."
+                    )
+                } else {
+                    format!("{trimmed} — grant Screen Recording permission in System Settings if needed.")
+                };
+                return Err(format!("Screen recording failed to start: {detail}"));
+            }
+
+            let started_at_iso = Utc::now().to_rfc3339();
+            let (git_sha, git_branch) = read_git_info(repo_path.as_deref());
+
+            let mut guard = active_recording_slot()
+                .lock()
+                .map_err(|_| "Recording state lock poisoned".to_string())?;
+            if guard.is_some() {
+                send_sigint(child.id());
+                let _ = wait_for_recording_exit(&mut child, Duration::from_secs(2));
+                fs::remove_file(&temp_path).ok();
+                return Err("A screen recording is already in progress.".into());
+            }
+            *guard = Some(ActiveRecording {
+                id: id.clone(),
+                child,
+                temp_path,
+                started_at: Instant::now(),
+                repo_path,
+            });
+
+            Ok(StartedRecording {
+                recording_id: id,
+                started_at: started_at_iso,
+                git_sha,
+                git_branch,
+            })
+        })
+        .await
+        .map_err(|error| format!("Recording worker panicked: {error}"))?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, repo_path, full_screen);
+        Err("Native screen recording is currently supported on macOS only.".into())
+    }
+}
+
+#[tauri::command]
+async fn dev_capture_stop_recording() -> Result<StoppedRecording, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let active = {
+            let mut guard = active_recording_slot()
+                .lock()
+                .map_err(|_| "Recording state lock poisoned".to_string())?;
+            guard
+                .take()
+                .ok_or_else(|| "No screen recording is currently running.".to_string())?
+        };
+
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut child = active.child;
+            let duration_sec = active.started_at.elapsed().as_secs_f64().max(0.1);
+
+            if matches!(child.try_wait(), Ok(None)) {
+                send_sigint(child.id());
+                if wait_for_recording_exit(&mut child, Duration::from_secs(8)).is_none() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+
+            let mut stderr_text = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                use std::io::Read as _;
+                let _ = stderr.read_to_string(&mut stderr_text);
+            }
+
+            let mov_size = fs::metadata(&active.temp_path)
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            if mov_size == 0 {
+                fs::remove_file(&active.temp_path).ok();
+                let trimmed = stderr_text.trim();
+                let detail = if trimmed.is_empty() {
+                    "Grant Screen Recording permission in System Settings → Privacy & Security → Screen Recording, then retry."
+                        .to_string()
+                } else {
+                    trimmed.to_string()
+                };
+                return Err(format!("Screen recording produced an empty file: {detail}"));
+            }
+
+            let (final_path, filename, media_type) = match remux_mov_to_mp4(&active.temp_path) {
+                Some(mp4_path) => (mp4_path, "recording.mp4".to_string(), "video/mp4".to_string()),
+                None => (
+                    active.temp_path.clone(),
+                    "recording.mov".to_string(),
+                    "video/quicktime".to_string(),
+                ),
+            };
+
+            let size_bytes = fs::metadata(&final_path)
+                .map_err(|error| format!("Could not stat recorded video: {error}"))?
+                .len();
+            let (git_sha, git_branch) = read_git_info(active.repo_path.as_deref());
+            let token = Uuid::new_v4().to_string();
+
+            {
+                let mut map = pending_recordings_map()
+                    .lock()
+                    .map_err(|_| "Pending recordings lock poisoned".to_string())?;
+                map.insert(
+                    token.clone(),
+                    PendingRecording {
+                        path: final_path,
+                        filename: filename.clone(),
+                        media_type: media_type.clone(),
+                        duration_sec,
+                    },
+                );
+            }
+
+            Ok(StoppedRecording {
+                recording_id: active.id,
+                recording_token: token,
+                filename,
+                media_type,
+                duration_sec,
+                size_bytes,
+                git_sha,
+                git_branch,
+            })
+        })
+        .await
+        .map_err(|error| format!("Recording stop worker panicked: {error}"))?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Native screen recording is currently supported on macOS only.".into())
+    }
+}
+
+#[tauri::command]
+async fn dev_capture_cancel_recording() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let active = {
+            let mut guard = active_recording_slot()
+                .lock()
+                .map_err(|_| "Recording state lock poisoned".to_string())?;
+            guard.take()
+        };
+        let Some(active) = active else {
+            return Ok(());
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut child = active.child;
+            if matches!(child.try_wait(), Ok(None)) {
+                send_sigint(child.id());
+                if wait_for_recording_exit(&mut child, Duration::from_secs(2)).is_none() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            fs::remove_file(&active.temp_path).ok();
+            fs::remove_file(active.temp_path.with_extension("mp4")).ok();
+        })
+        .await
+        .map_err(|error| format!("Recording cancel worker panicked: {error}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn dev_capture_discard_pending_recording(recording_token: String) -> Result<(), String> {
+    let pending = pending_recordings_map()
+        .lock()
+        .map_err(|_| "Pending recordings lock poisoned".to_string())?
+        .remove(&recording_token);
+    if let Some(pending) = pending {
+        fs::remove_file(&pending.path).ok();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn dev_capture_read_pending_video(recording_token: String) -> Result<VideoPayload, String> {
+    let (path, filename, media_type) = {
+        let map = pending_recordings_map()
+            .lock()
+            .map_err(|_| "Pending recordings lock poisoned".to_string())?;
+        let pending = map
+            .get(&recording_token)
+            .ok_or_else(|| "Recorded video is no longer available.".to_string())?;
+        (
+            pending.path.clone(),
+            pending.filename.clone(),
+            pending.media_type.clone(),
+        )
+    };
+    tauri::async_runtime::spawn_blocking(move || read_video_payload(&path, filename, media_type))
+        .await
+        .map_err(|error| format!("Video reader panicked: {error}"))?
+}
+
+#[tauri::command]
+async fn dev_capture_read_video(app: AppHandle, id: String) -> Result<VideoPayload, String> {
+    validate_capture_id(&id)?;
+    let root = captures_root(&app)?;
+    let records = load_index(&root)?;
+    let item_dir = root.join(&id);
+    let record = records.into_iter().find(|item| item.id == id);
+
+    let (filename, media_type) = if let Some(ref rec) = record {
+        if let Some(name) = rec.video_filename.as_deref().and_then(safe_video_filename) {
+            let media = rec
+                .video_media_type
+                .clone()
+                .unwrap_or_else(|| {
+                    if name.ends_with(".mp4") {
+                        "video/mp4".to_string()
+                    } else {
+                        "video/quicktime".to_string()
+                    }
+                });
+            (name.to_string(), media)
+        } else if item_dir.join("recording.mp4").exists() {
+            ("recording.mp4".to_string(), "video/mp4".to_string())
+        } else if item_dir.join("recording.mov").exists() {
+            ("recording.mov".to_string(), "video/quicktime".to_string())
+        } else {
+            return Err(format!("Capture {id} does not have a recorded video."));
+        }
+    } else if item_dir.join("recording.mp4").exists() {
+        ("recording.mp4".to_string(), "video/mp4".to_string())
+    } else if item_dir.join("recording.mov").exists() {
+        ("recording.mov".to_string(), "video/quicktime".to_string())
+    } else {
+        return Err(format!("Capture {id} does not have a recorded video."));
+    };
+
+    let path = item_dir.join(&filename);
+    tauri::async_runtime::spawn_blocking(move || read_video_payload(&path, filename, media_type))
+        .await
+        .map_err(|error| format!("Video reader panicked: {error}"))?
 }
 
 #[tauri::command]
@@ -403,6 +917,42 @@ fn dev_capture_save(
         has_crop = true;
     }
 
+    let mut has_video = false;
+    let mut video_filename = None;
+    let mut video_media_type = None;
+    let mut video_duration_sec = payload.video_duration_sec;
+    let mut video_path = None;
+    if let Some(token) = payload.recording_token.as_deref() {
+        let pending = pending_recordings_map()
+            .lock()
+            .map_err(|_| "Pending recordings lock poisoned".to_string())?
+            .remove(token)
+            .ok_or_else(|| "Recorded video expired or was already saved.".to_string())?;
+        let safe_name = safe_video_filename(&pending.filename)
+            .ok_or_else(|| format!("Unsupported video filename: {}", pending.filename))?
+            .to_string();
+        let dest = item_dir.join(&safe_name);
+        if fs::rename(&pending.path, &dest).is_err() {
+            fs::copy(&pending.path, &dest)
+                .map_err(|error| format!("Could not save recorded video: {error}"))?;
+            fs::remove_file(&pending.path).ok();
+        }
+        has_video = true;
+        video_filename = Some(safe_name);
+        video_media_type = Some(pending.media_type);
+        video_duration_sec = video_duration_sec.or(Some(pending.duration_sec));
+        video_path = Some(dest.to_string_lossy().to_string());
+    }
+
+    let kind = if let Some(explicit) = payload.kind {
+        validate_kind(&explicit)?;
+        explicit
+    } else if has_video {
+        "video".to_string()
+    } else {
+        default_capture_kind()
+    };
+
     let now = Utc::now().to_rfc3339();
     let session_ids = payload
         .session_id
@@ -414,6 +964,7 @@ fn dev_capture_save(
         id: id.clone(),
         created_at: now.clone(),
         updated_at: now,
+        kind,
         note: payload.note,
         status,
         region: payload.region,
@@ -422,6 +973,11 @@ fn dev_capture_save(
         thumbnail_data_uri: payload.thumbnail_data_uri,
         has_annotated,
         has_crop,
+        has_video,
+        video_filename,
+        video_media_type,
+        video_duration_sec,
+        video_path,
         session_id,
         session_ids,
         issue_number: None,
@@ -510,7 +1066,7 @@ fn dev_capture_read_image(app: AppHandle, id: String, kind: String) -> Result<St
     let path = captures_root(&app)?.join(&id).join(filename);
     let bytes = fs::read(&path)
         .map_err(|error| format!("Could not read {filename} for capture {id}: {error}"))?;
-    Ok(encode_png_data_uri(&bytes))
+    Ok(encode_image_data_uri(&bytes))
 }
 
 fn normalize_parent_issue(parent: Option<&str>) -> Option<String> {
@@ -550,6 +1106,10 @@ async fn dev_capture_file_github_issue(
     let item_dir = root.join(&request.id);
     let annotated_path = item_dir.join("annotated.png");
     let crop_path = item_dir.join("crop.png");
+    let video_path = ["recording.mp4", "recording.mov"]
+        .into_iter()
+        .map(|name| item_dir.join(name))
+        .find(|path| path.exists());
 
     let body_tmp = std::env::temp_dir().join(format!("bridge-dev-issue-{}.md", Uuid::new_v4()));
     fs::write(&body_tmp, &request.body)
@@ -579,13 +1139,18 @@ async fn dev_capture_file_github_issue(
             args.push(trimmed.to_string());
         }
     }
-    if annotated_path.exists() {
+    if let Some(video_path) = video_path {
         args.push("--attach".into());
-        args.push(format!("{}#Annotated Bridge capture", annotated_path.display()));
-    }
-    if request.include_crop && crop_path.exists() {
-        args.push("--attach".into());
-        args.push(format!("{}#Cropped region", crop_path.display()));
+        args.push(format!("{}#Bridge screen recording", video_path.display()));
+    } else {
+        if annotated_path.exists() {
+            args.push("--attach".into());
+            args.push(format!("{}#Annotated Bridge capture", annotated_path.display()));
+        }
+        if request.include_crop && crop_path.exists() {
+            args.push("--attach".into());
+            args.push(format!("{}#Cropped region", crop_path.display()));
+        }
     }
 
     let cwd = request
@@ -643,11 +1208,17 @@ pub fn commands(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
     let handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             dev_capture_window,
+            dev_capture_start_recording,
+            dev_capture_stop_recording,
+            dev_capture_cancel_recording,
+            dev_capture_discard_pending_recording,
             dev_capture_list,
             dev_capture_save,
             dev_capture_update,
             dev_capture_delete,
             dev_capture_read_image,
+            dev_capture_read_video,
+            dev_capture_read_pending_video,
             dev_capture_file_github_issue,
         ]);
     handler(invoke)
@@ -684,7 +1255,7 @@ mod tests {
     #[test]
     fn decodes_and_encodes_png_data_uris() {
         let original = b"\x89PNG\r\n\x1a\nhello";
-        let uri = encode_png_data_uri(original);
+        let uri = encode_image_data_uri(original);
         assert!(uri.starts_with("data:image/png;base64,"));
         let decoded = decode_data_uri(&uri).expect("decodes");
         assert_eq!(decoded, original);
@@ -701,5 +1272,26 @@ mod tests {
             prepend_session_id(&initial, "s-3"),
             vec!["s-3".to_string(), "s-1".to_string(), "s-2".to_string()]
         );
+    }
+
+    #[test]
+    fn validates_capture_kinds_and_video_filenames() {
+        assert!(validate_kind("screenshot").is_ok());
+        assert!(validate_kind("video").is_ok());
+        assert!(validate_kind("audio").is_err());
+
+        assert_eq!(safe_video_filename("recording.mp4"), Some("recording.mp4"));
+        assert_eq!(safe_video_filename("recording.mov"), Some("recording.mov"));
+        assert_eq!(safe_video_filename("../recording.mp4"), None);
+        assert_eq!(safe_video_filename("other.mp4"), None);
+    }
+
+    #[test]
+    fn formats_screencapture_window_rect() {
+        assert_eq!(
+            format_screencapture_rect(120.4, 44.6, 1380.2, 860.8).unwrap(),
+            "120,45,1380,861"
+        );
+        assert!(format_screencapture_rect(0.0, 0.0, 0.0, 400.0).is_err());
     }
 }

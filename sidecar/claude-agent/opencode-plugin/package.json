@@ -1,0 +1,6 @@
+{
+  "name": "bridge-team-rules",
+  "private": true,
+  "type": "module",
+  "main": "index.mjs"
+}

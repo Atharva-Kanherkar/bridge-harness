@@ -1232,9 +1232,9 @@ describe("tasks and Start", () => {
     const labels = (await openMenuItem(host, "More", "Export as Markdown")) ? menuItems().map(item => item.textContent?.trim()) : [];
     expect(labels).toEqual(expect.arrayContaining(["Export as Markdown", "Export as HTML", "Print or save as PDF"]));
     await act(async () => { menuItems().find(item => item.textContent?.trim() === "Export as Markdown")!.click(); });
-    await settle(60);
+    // Saving what was typed comes first, so wait for the export instead of a fixed delay.
+    await vi.waitFor(() => expect(clicked).toHaveLength(1));
     expect(exported).toHaveBeenCalledWith(mockIdOf(ONBOARDING));
-    expect(clicked).toHaveLength(1);
     expect(clicked[0]).toMatch(/\.md$/);
     anchor.mockRestore();
   });
@@ -1535,6 +1535,37 @@ describe("the list's saved views", () => {
     await act(async () => { release(); });
     await settle(60);
     expect(host.querySelector("section[aria-label='Pages']")?.textContent).toContain("Findings");
+  });
+
+  it("keeps the open note on transient refresh errors and reports once until a refresh succeeds", async () => {
+    const onError = vi.fn();
+    await render({ onError });
+    await openNote("Local-first sync libraries");
+    const pageId = mockIdOf("Local-first sync libraries");
+
+    const realRead = bridgeApi.readNotePage.bind(bridgeApi);
+    let shouldFail = true;
+    vi.spyOn(bridgeApi, "readNotePage").mockImplementation(async id => {
+      if (id === pageId && shouldFail) throw new Error("daemon temporarily unreachable");
+      return realRead(id);
+    });
+
+    // Two consecutive live updates fail with a non-gone error: note stays open, error reported once.
+    mockNotesAgentWrite(pageId, "first update");
+    await settle(60);
+    mockNotesAgentWrite(pageId, "second update");
+    await settle(60);
+    expect(host.textContent).toContain("Local-first sync libraries");
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // A successful refresh clears the reported flag so a later failure reports again.
+    shouldFail = false;
+    mockNotesAgentWrite(pageId, "third update");
+    await settle(60);
+    shouldFail = true;
+    mockNotesAgentWrite(pageId, "fourth update");
+    await settle(60);
+    expect(onError).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -13,7 +13,7 @@
 //! across under the same ids, so the 2.x pass skips any id `message` still
 //! holds; every message is read once, from the table that wrote it.
 
-use super::scan::{finish_source, persist_records};
+use super::scan::{finish_source, persist_records, Prewritten};
 use super::{
     json_count, location_fingerprint, microusd_from_usd, millis_to_rfc3339, ParsedUsage, SourceEnv,
 };
@@ -22,7 +22,7 @@ use crate::analytics::{
     ImporterCapability, NumericUsagePayload, TokenUsage,
 };
 use crate::BridgeError;
-use rusqlite::{params, Connection, OpenFlags, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -91,14 +91,60 @@ struct MessageRow {
     directory: Option<String>,
 }
 
-pub(crate) fn scan(
-    tx: &Transaction<'_>,
+/// What one pass read from the history: the parsed records in cursor order,
+/// where the cursor ends up, and the counts.
+pub(crate) struct OpenCodeBatch {
+    pub(crate) records: Vec<(ParsedUsage, String)>,
+    cursor_json: String,
+    skipped: usize,
+    truncated: bool,
+}
+
+/// A pass planned with no lock held: the source row's stored cursor as the
+/// plan read it, and the batch read from there.
+pub(crate) struct OpenCodePlan {
+    seen: Option<String>,
+    pub(crate) batch: OpenCodeBatch,
+}
+
+impl OpenCodePlan {
+    /// Whether the stored cursor is still the one the plan read.
+    pub(crate) fn still_seen(&self, db: &Connection, source_id: &str) -> Result<bool, BridgeError> {
+        Ok(stored_cursor(db, source_id)? == self.seen)
+    }
+}
+
+fn stored_cursor(db: &Connection, source_id: &str) -> Result<Option<String>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT scan_cursor FROM agent_usage_sources WHERE id=?1",
+            params![source_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Read and parse the next batch on `read`, a read connection, with no lock
+/// held. `request_cursor` overrides the stored one, as in [`scan`].
+pub(crate) fn plan(
+    read: &Connection,
     source_id: &str,
+    source: &DiscoveredAnalyticsSource,
+    request_cursor: Option<&str>,
+    max_records: usize,
+) -> Result<OpenCodePlan, BridgeError> {
+    let seen = stored_cursor(read, source_id)?;
+    let cursor_text = request_cursor.map(str::to_owned).or_else(|| seen.clone());
+    let batch = read_batch(source, cursor_text.as_deref(), max_records)?;
+    Ok(OpenCodePlan { seen, batch })
+}
+
+fn read_batch(
     source: &DiscoveredAnalyticsSource,
     cursor_text: Option<&str>,
     max_records: usize,
-    _env: &SourceEnv,
-) -> Result<AnalyticsScanResult, BridgeError> {
+) -> Result<OpenCodeBatch, BridgeError> {
     let mut cursor: OpenCodeCursor = cursor_text
         .and_then(|text| serde_json::from_str(text).ok())
         .unwrap_or_default();
@@ -125,15 +171,41 @@ pub(crate) fn scan(
             None => skipped += 1,
         }
     }
-    let persisted = persist_records(tx, source_id, AGENT, records, true)?;
+    let cursor_json =
+        serde_json::to_string(&cursor).map_err(|error| BridgeError::Invalid(error.to_string()))?;
+    Ok(OpenCodeBatch { records, cursor_json, skipped, truncated })
+}
+
+/// Read the history and save the batch, all inside `tx`: the pass when no
+/// current plan was made.
+pub(crate) fn scan(
+    tx: &Transaction<'_>,
+    source_id: &str,
+    source: &DiscoveredAnalyticsSource,
+    cursor_text: Option<&str>,
+    max_records: usize,
+    _env: &SourceEnv,
+) -> Result<AnalyticsScanResult, BridgeError> {
+    let batch = read_batch(source, cursor_text, max_records)?;
+    apply(tx, source_id, batch, Prewritten::default())
+}
+
+/// Save `batch` and move the cursor, after any records `prewritten` already
+/// saved from it.
+pub(crate) fn apply(
+    tx: &Transaction<'_>,
+    source_id: &str,
+    batch: OpenCodeBatch,
+    prewritten: Prewritten,
+) -> Result<AnalyticsScanResult, BridgeError> {
+    let OpenCodeBatch { records, cursor_json, mut skipped, truncated } = batch;
+    let persisted = prewritten.joined(persist_records(tx, source_id, AGENT, records, true)?);
     skipped += persisted.ignored;
     let coverage = if truncated {
         CoverageState::Partial
     } else {
         CoverageState::Complete
     };
-    let cursor_json =
-        serde_json::to_string(&cursor).map_err(|error| BridgeError::Invalid(error.to_string()))?;
     finish_source(
         tx,
         source_id,

@@ -22,6 +22,9 @@ import type { Context } from "./routes";
 import { enqueuePurge, openPublicToken } from "./artifact-tokens";
 import { publicPolicy, type PublicPolicy } from "./policy";
 import { queryInt, readBody, readJson, strictObject, strictQuery } from "./validate";
+import { rateLimit } from "./rate-limit";
+import { recordEvent } from "./artifact-events";
+import { currentUsage, ensureUsageRow, QuotaExceededError, releaseOwnerBytes, reserveOwnerBytes, resolveOwnerQuota } from "./quotas";
 
 /**
  * Published artifacts and their versions (A2). A version is a deterministic
@@ -111,7 +114,7 @@ export async function loadGoverned(db: D1Database, artifactId: string): Promise<
   };
 }
 
-const artifactPrefix = (artifactId: string) => `artifacts/${artifactId}/`;
+export const artifactPrefix = (artifactId: string) => `artifacts/${artifactId}/`;
 const versionKey = (artifactId: string, hash: string) => `${artifactPrefix(artifactId)}versions/${hash}.json`;
 
 /** In a publish's UPDATE (title ?4, summary ?5): drop the image when either changes. */
@@ -461,7 +464,7 @@ export async function reread(env: Env, ctx: Context, artifactId: string): Promis
 // ---------------------------------------------------------------- bookkeeping
 
 /** D1 statements that release removed versions: image refs, bundle bytes, and delayed R2 cleanup. */
-function releaseStatements(db: D1Database, artifact: ArtifactRow, removed: RemovedVersion[], now: number): D1PreparedStatement[] {
+export function releaseStatements(db: D1Database, artifact: ArtifactRow, removed: RemovedVersion[], now: number): D1PreparedStatement[] {
   const at = iso(now);
   const statements: D1PreparedStatement[] = [];
   for (const version of removed) {
@@ -505,6 +508,10 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   }
   const owner = await ownerAccess(db, ctx.caller.personId, page.owner_id);
   if (!atLeast(inheritedRole(owner), "editor")) throw notFound();
+  // A takedown outlives the artifact: deleting it and making a new one on the
+  // same page would otherwise mint a fresh link past the operator.
+  const takenDown = await db.prepare("SELECT 1 AS down FROM artifacts WHERE page_id = ? AND takedown_at IS NOT NULL LIMIT 1").bind(pageId).first();
+  if (takenDown) throw new HttpError(403, "takedown_active");
   const policy = await artifactPolicy(db, await governingOrg(db, page.owner_id, page.org_id));
   requireArtifactsOn(policy);
   requireAgentAllowed(ctx, policy);
@@ -514,18 +521,23 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   // The unique live-per-page index settles a race: the loser's insert is skipped.
   // A new link shares the latest version: an edit reaches it without another
   // Publish. Pinning a version, or turning it off, freezes the link.
+  // The quota gates the INSERT directly inside the same batch, so a parallel
+  // burst never leaves more artifacts than the limit and no ghost row is written.
+  const quota = await resolveOwnerQuota(db, page.owner_id);
   const results = await db.batch([
+    ensureUsageRow(db, page.owner_id, at),
     db
       .prepare(
         `INSERT INTO artifacts (id, page_id, owner_id, org_id, created_by, created_at, updated_at, share_latest)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1) ON CONFLICT DO NOTHING`,
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, 1
+         WHERE (SELECT artifact_count FROM owner_usage WHERE owner_id = ?3) + 1 <= ?7
+         ON CONFLICT DO NOTHING`,
       )
-      .bind(id, pageId, page.owner_id, page.org_id, ctx.caller.personId, at),
+      .bind(id, pageId, page.owner_id, page.org_id, ctx.caller.personId, at, quota.maxArtifacts),
     db
       .prepare(
-        `INSERT INTO owner_usage (owner_id, artifact_count, updated_at)
-         SELECT ?1, 1, ?2 WHERE EXISTS (SELECT 1 FROM artifacts WHERE id = ?3)
-         ON CONFLICT (owner_id) DO UPDATE SET artifact_count = artifact_count + 1, updated_at = ?2`,
+        `UPDATE owner_usage SET artifact_count = artifact_count + 1, updated_at = ?2
+         WHERE owner_id = ?1 AND EXISTS (SELECT 1 FROM artifacts WHERE id = ?3)`,
       )
       .bind(page.owner_id, at, id),
     db
@@ -535,10 +547,17 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
       )
       .bind(newAuditId(), created.org_id, ctx.caller.personId, ctx.deviceId, id, JSON.stringify({ page_id: pageId }), at),
   ]);
-  const winner = (results[0]?.meta.changes ?? 0) > 0
+  const inserted = (results[1]?.meta.changes ?? 0) > 0;
+  const winner = inserted
     ? id
     : (await db.prepare("SELECT id FROM artifacts WHERE page_id = ? AND deleted_at IS NULL").bind(pageId).first<{ id: string }>())?.id;
-  if (!winner) throw notFound();
+  if (!winner) {
+    const used = await currentUsage(db, page.owner_id);
+    if (used.artifacts >= quota.maxArtifacts) {
+      throw new QuotaExceededError("artifacts", quota.maxArtifacts, used.artifacts, quota.ownerKind);
+    }
+    throw notFound();
+  }
   const access = await artifactAccess(ctx.env, ctx.caller.personId, winner, "editor");
   return json(winner === id ? 201 : 200, { artifact: await artifactView(ctx.env, access) });
 }
@@ -677,6 +696,9 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   const hash = ctx.params[1] ?? "";
   if (!HASH.test(hash)) throw notFound();
   const access = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "editor");
+  // Counted only for someone who may publish here, so a stranger who knows
+  // the id cannot use up the artifact's publish budget.
+  await rateLimit(ctx.env.RL_PUBLISH, "RL_PUBLISH", `art:${artifactId}`);
   const { artifact } = access;
   if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
   requireArtifactsOn(access.policy);
@@ -705,25 +727,81 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   }
   const prefix = artifactPrefix(artifactId);
   const key = versionKey(artifactId, hash);
-  await ctx.env.PAGES_BUCKET.put(key, bytes, {
-    sha256: hash,
-    httpMetadata: { contentType: "application/json" },
-    customMetadata: { title, summary },
-  });
-  const recorded = await room(ctx.env, artifact.page_id).recordVersion(artifact.owner_id, prefix, {
-    hash,
-    roomSeq,
-    r2Key: key,
-    sizeBytes: bytes.byteLength,
-    name,
-    authorPersonId: ctx.caller.personId,
-    actor,
-    createdAt: iso(ctx.now),
-    images,
-  });
-  if (!recorded) throw notFound();
+  const pageRoom = room(ctx.env, artifact.page_id);
+  // Idempotent fast path: an already-recorded version succeeds even at or over quota.
+  const existing = await pageRoom.getVersion(artifact.owner_id, prefix, hash);
+  if (existing) {
+    return json(200, { created: false, version: versionView(existing, artifact) });
+  }
+  const at = iso(ctx.now);
+  // Reserved before anything reaches R2; given back when a racing publish
+  // already recorded it or when recording is confirmed not to have committed.
+  await reserveOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
+  let putSucceeded = false;
+  let recorded: { created: boolean; version: VersionRow } | null;
+  try {
+    await ctx.env.PAGES_BUCKET.put(key, bytes, {
+      sha256: hash,
+      httpMetadata: { contentType: "application/json" },
+      customMetadata: { title, summary },
+    });
+    putSucceeded = true;
+    recorded = await pageRoom.recordVersion(artifact.owner_id, prefix, {
+      hash,
+      roomSeq,
+      r2Key: key,
+      sizeBytes: bytes.byteLength,
+      name,
+      authorPersonId: ctx.caller.personId,
+      actor,
+      createdAt: at,
+      images,
+    });
+  } catch (error) {
+    let committedInRoom = false;
+    if (putSucceeded) {
+      try {
+        committedInRoom = (await pageRoom.getVersion(artifact.owner_id, prefix, hash)) !== null;
+      } catch {
+        // Unknown room state: keep reservation rather than risk double-decrement on later delete.
+        committedInRoom = true;
+      }
+    }
+    if (!committedInRoom) {
+      try {
+        await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
+      } catch {
+        // Keep the original error.
+      }
+      if (putSucceeded) {
+        try {
+          await db
+            .prepare(
+              `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+               VALUES (?1, ?2, 'version', ?3, ?4, ?5) ON CONFLICT (r2_key) DO NOTHING`,
+            )
+            .bind(key, artifact.owner_id, bytes.byteLength, iso(ctx.now + ROOM_LIMITS.versionGraceMs), at)
+            .run();
+        } catch {
+          // Best-effort cleanup queue; keep the original error.
+        }
+      }
+    }
+    throw error;
+  }
+  if (!recorded) {
+    await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
+    await db
+      .prepare(
+        `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+         VALUES (?1, ?2, 'version', ?3, ?4, ?5) ON CONFLICT (r2_key) DO NOTHING`,
+      )
+      .bind(key, artifact.owner_id, bytes.byteLength, iso(ctx.now + ROOM_LIMITS.versionGraceMs), at)
+      .run();
+    throw notFound();
+  }
+  if (!recorded.created) await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
   if (recorded.created) {
-    const at = iso(ctx.now);
     await db.batch([
       db.prepare("DELETE FROM r2_gc_queue WHERE r2_key = ?1").bind(key),
       ...images.map((sha) =>
@@ -734,14 +812,9 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
           )
           .bind(artifactId, sha, artifact.owner_id),
       ),
-      db
-        .prepare(
-          `INSERT INTO owner_usage (owner_id, bundle_bytes, updated_at) VALUES (?1, ?2, ?3)
-           ON CONFLICT (owner_id) DO UPDATE SET bundle_bytes = bundle_bytes + ?2, updated_at = ?3`,
-        )
-        .bind(artifact.owner_id, bytes.byteLength, at),
     ]);
   }
+  if (recorded.created) recordEvent(ctx.env, "bundle_publish", { owner: artifact.owner_id, org: artifact.org_id, status: 201, bytesIn: bytes.byteLength });
   return json(recorded.created ? 201 : 200, { created: recorded.created, version: versionView(recorded.version, artifact) });
 }
 

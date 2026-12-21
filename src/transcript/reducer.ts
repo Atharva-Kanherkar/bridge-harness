@@ -219,12 +219,21 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
     fold.userOpenedTurn = true;
   }
 
-  // The compaction maintenance window. A checkpoint round trip is Bridge
-  // talking to the model on the user's behalf; its prose is not conversation.
-  if (event.type === "compaction" && event.phase === "requested") fold.compacting = true;
+  // The compaction maintenance window. A foreground checkpoint round trip is
+  // Bridge talking to the model on the user's behalf; its prose is not
+  // conversation. A background model-switch request runs on a detached outgoing
+  // runtime, so it never opens a window on this stream. Both a settled
+  // compaction (`compaction` / `compaction.failed`) and a standalone
+  // `checkpoint` (written by a background handoff) close the window, matching
+  // `CompactionController::pending` on the backend.
+  if (event.type === "compaction" && event.phase === "requested" && !event.background) {
+    fold.compacting = true;
+  }
   const internalProse = (event.type === "message.delta" || event.type === "message.completed")
     && (fold.compacting || isInternalCompactionEnvelope("", envelope.providerData));
-  if (event.type === "compaction" && event.phase !== "requested") fold.compacting = false;
+  if ((event.type === "compaction" && event.phase !== "requested") || event.type === "checkpoint") {
+    fold.compacting = false;
+  }
 
   switch (event.type) {
     case "usage":
@@ -262,6 +271,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       item.text += event.text;
       item.status = "streaming";
       item.eventId = envelope.eventId;
+      if (envelope.itemId) item.itemId = envelope.itemId;
       if (item.role !== "user") fold.assistantCandidates.update(item);
       if (internalProse) fold.internal.add(item);
       return;

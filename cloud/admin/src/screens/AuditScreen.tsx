@@ -72,9 +72,11 @@ export function AuditScreen({ api, org }: ScreenProps) {
   }, [loadFirst]);
 
   const nameOf = (personId: string | null, action?: string) => {
-    // No person: the nightly plan rules, retention/erase jobs, or the identity provider's directory.
+    // No person: the nightly plan rules, retention/erase jobs, artifact expiry, or the identity provider's directory.
     if (!personId) {
-      return action === "decision.run" || action === "telemetry.retention_run" || action === "telemetry.erased" ? "Bridge" : "Directory";
+      return action === "decision.run" || action === "telemetry.retention_run" || action === "telemetry.erased" || action === "artifact.expire"
+        ? "Bridge"
+        : "Directory";
     }
     const person = people.find((row) => row.person_id === personId);
     return person?.name || person?.email || personId;

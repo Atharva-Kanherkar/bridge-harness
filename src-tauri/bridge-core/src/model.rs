@@ -884,6 +884,24 @@ pub struct EarlierSessionEntries {
     pub trimmed_payloads: i64,
 }
 
+/// One page of a chat's history and nothing else: the first thing a chat
+/// paints from. Mirrors `bridge_protocol::messages::GetSessionHistoryResult`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHistoryPage {
+    pub session_id: String,
+    pub head: Option<SessionHead>,
+    /// Moves when the chat's entries or head move, and only then.
+    pub revision: String,
+    /// Whole turns, oldest first.
+    pub entries: Vec<SessionEntry>,
+    /// Pass back for the page just older than this one; absent at the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_cursor: Option<String>,
+    /// Entries whose payload had oversized strings shortened for display.
+    pub trimmed_payloads: i64,
+}
+
 /// How much of a session's history the snapshot actually carries.
 ///
 /// A snapshot is a bounded frame, not the whole ledger, so the UI has to be

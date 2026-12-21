@@ -9,6 +9,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { toBase64, updateIdOf } from "../src/bytes";
 import { decodeFrame, encodeFrame, KIND, type Frame } from "../src/live-frames";
 import { LIVE_LIMITS, type LiveAttachment, type PageRoom } from "../src/page-room";
+import { loadGoverned } from "../src/artifacts";
+import { takedownArtifact } from "../src/takedown";
 import { call, callJson, FakeWorkOS, makeKey, type SignedIn, type SigningKey } from "./helpers";
 import { orgFixture, type Org } from "./org-fixture";
 import { hlc, newPageId, Page, pullPage, pushPage, wireUpdate } from "./pages-fixture";
@@ -377,6 +379,23 @@ describe("revocation", () => {
     await editor.closed;
     expect(editor.closeCode()).toBe(4403);
     expect(owner.closeCode()).toBeNull();
+    owner.ws.close(1000);
+  });
+
+  it("closes a shared editor 4403 on a takedown, refuses them again, and keeps the owner", async () => {
+    const { org, pageId, artifactId } = await teamPage();
+    expect((await grant(org, artifactId, org.member.sub, "editor")).status).toBe(200);
+    const owner = await connect(org.teamAdmin, pageId);
+    const editor = await connect(org.member, pageId);
+    const loaded = await loadGoverned(env.DB, artifactId);
+    if (!loaded) throw new Error("no artifact");
+    expect(await takedownArtifact(env, loaded, { personId: null, label: "ops" }, "phishing", Date.now())).toBe(true);
+    await editor.closed;
+    expect(editor.closeCode()).toBe(4403);
+    expect(owner.closeCode()).toBeNull();
+    expect((await upgrade(org.member, pageId)).status).toBe(404);
+    const audit = await env.DB.prepare("SELECT org_id FROM audit_events WHERE action = 'artifact.takedown' AND target_id = ?").bind(artifactId).first<{ org_id: string }>();
+    expect(audit?.org_id).toBe(org.id);
     owner.ws.close(1000);
   });
 

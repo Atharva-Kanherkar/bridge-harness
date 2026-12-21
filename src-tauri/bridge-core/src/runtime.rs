@@ -563,6 +563,10 @@ pub struct BridgeCore {
     /// that interrupt provokes are dropped while the turn's end is kept, since
     /// that end is the boundary that delivers the steer.
     pub steer_requested: Mutex<std::collections::HashSet<String>>,
+    /// Team rules a chat's last send reminded it of, until the provider
+    /// starts that turn. A Codex `turn/start` can still be refused after the
+    /// write succeeded; then they are owed again (`taste::rule_reminders`).
+    pub unaccepted_rule_reminders: Mutex<std::collections::HashMap<String, Vec<String>>>,
     /// Last heartbeat copied into `worker_runtime.updated_at` for live UI
     /// visibility. Kept separate so frequent streaming frames only write to
     /// SQLite at a bounded cadence.
@@ -951,6 +955,7 @@ impl BridgeCore {
             user_stop_requested: Mutex::new(std::collections::HashSet::new()),
             background_stops: Mutex::new(std::collections::HashSet::new()),
             steer_requested: Mutex::new(std::collections::HashSet::new()),
+            unaccepted_rule_reminders: Mutex::new(std::collections::HashMap::new()),
             events: EventBus::new(),
             notes: Arc::new(crate::notes::service::NotesService::open(scratch, Arc::new(|_: &str| false)).unwrap()),
             realtime: Default::default(),
@@ -1190,6 +1195,7 @@ impl BridgeCore {
             user_stop_requested: Mutex::new(std::collections::HashSet::new()),
             background_stops: Mutex::new(std::collections::HashSet::new()),
             steer_requested: Mutex::new(std::collections::HashSet::new()),
+            unaccepted_rule_reminders: Mutex::new(std::collections::HashMap::new()),
             events,
             notes,
             realtime,

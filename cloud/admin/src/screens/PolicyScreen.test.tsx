@@ -5,7 +5,7 @@ import { ApiError, type Policy } from "../api";
 import type { OrgView } from "../Console";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, render, type } from "../test/harness";
 import { TELEMETRY_LEVELS } from "../telemetry";
-import { changeSentences, PolicyScreen, policyChanges } from "./PolicyScreen";
+import { changeSentences, pageRetentionShorter, PolicyScreen, policyChanges } from "./PolicyScreen";
 import { EXPORT_MAX_DAYS, exportRangeProblem, exportTooLarge } from "./TelemetryData";
 
 const OPEN: Policy = {
@@ -25,6 +25,8 @@ const OPEN: Policy = {
   artifact_people_outside_org: false,
   artifact_agent_publish: "ask",
   artifact_agent_comments: "off",
+  artifact_retention_days_private: null,
+  artifact_retention_days_shared: null,
 };
 
 function cloudWith(policy: Policy) {
@@ -252,6 +254,55 @@ describe("agent telemetry", () => {
       "Pages may be shared with no one.",
       "No page may have a public link.",
     ]);
+  });
+
+  it("saves page retention as a number, and null when the field is emptied", async () => {
+    const fake = cloudWith({ ...OPEN, artifact_retention_days_shared: 90 });
+    await render(<PolicyScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+    const privateDays = document.querySelector<HTMLInputElement>('[aria-label="Days to keep private pages"]')!;
+    const sharedDays = document.querySelector<HTMLInputElement>('[aria-label="Days to keep shared pages"]')!;
+    expect(privateDays.value).toBe("");
+    expect(sharedDays.value).toBe("90");
+    await type(privateDays, "6");
+    expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(true);
+    expect(document.querySelector("#page-retention-hint")?.textContent).toBe("Keep pages between 7 and 3650 days, or leave the field empty to keep them.");
+    await type(privateDays, "1 year");
+    expect(privateDays.value).toBe("1 year");
+    expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(true);
+    await type(privateDays, "30");
+    await type(sharedDays, "");
+    await click(byText("Review changes"));
+    const items = [...document.querySelectorAll('[aria-label="What changes"] li')].map((li) => li.textContent);
+    expect(items).toEqual([
+      "Private pages are deleted 30 days after their last change, then erased for good 30 days later.",
+      "Shared pages are kept until their owners delete them.",
+    ]);
+    await click(saveButton());
+    expect(fake.writes().map((sent) => sent.body)).toEqual([{ artifact_retention_days_private: 30, artifact_retention_days_shared: null }]);
+  });
+
+  it("leaves deleting pages sooner to org owners", async () => {
+    await render(
+      <PolicyScreen api={apiFor(cloudWith({ ...OPEN, artifact_retention_days_shared: 90 }))} org={{ ...ORG, role: "org_admin" }} selfId="p_self" reload={noReload} />,
+    );
+    const sharedDays = document.querySelector<HTMLInputElement>('[aria-label="Days to keep shared pages"]')!;
+    await type(sharedDays, "30");
+    expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(true);
+    expect(document.querySelector("#page-retention-hint")?.textContent).toBe("Only org owners can delete pages sooner. You can keep them longer.");
+    // Only the field that shortens is marked.
+    expect(sharedDays.getAttribute("aria-invalid")).toBe("true");
+    expect(document.querySelector('[aria-label="Days to keep private pages"]')?.getAttribute("aria-invalid")).toBeNull();
+    await type(sharedDays, "");
+    expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(false);
+    const privateDays = document.querySelector<HTMLInputElement>('[aria-label="Days to keep private pages"]')!;
+    await type(privateDays, "365");
+    expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(true);
+    expect(pageRetentionShorter(null, Number.NaN)).toBe(false);
+    await type(privateDays, "not a number");
+    expect(privateDays.value).toBe("not a number");
+    await click(byText("Discard"));
+    expect(privateDays.value).toBe("");
+    expect(sharedDays.value).toBe("90");
   });
 
   it("sends the published-pages audiences in a fixed order", async () => {

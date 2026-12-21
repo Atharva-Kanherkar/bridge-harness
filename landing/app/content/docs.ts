@@ -91,6 +91,12 @@ export const docGroups: DocGroup[] = [
         summary: "Supervising one approved tab while the browser stays the credential boundary.",
       },
       {
+        slug: "team-rules",
+        file: "team-rules.md",
+        title: "Team rules",
+        summary: "When an admin's rule reaches the agent, the one-time pause at commit, and the line Bridge adds to your Codex config.",
+      },
+      {
         slug: "memory-ledger",
         file: "memory-ledger.md",
         title: "Account memory ledger",

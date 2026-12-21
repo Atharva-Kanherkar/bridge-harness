@@ -245,6 +245,7 @@ describe("console shell", () => {
       "Ingest keys",
       "Plan decisions",
       "Sign-in and directory",
+      "Artifacts",
       "Policy",
       "Rules",
       "Skills",

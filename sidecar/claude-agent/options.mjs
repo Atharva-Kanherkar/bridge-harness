@@ -231,7 +231,7 @@ function connectorsOffOptions() {
   };
 }
 
-export function buildOptions({ sessionId, model, cwd, resume, instructions, writeMode, networkAllowed = false, outputDir = null, plugins = [], mcpServers = {}, briefing = null, effort = null, speed = null, projectTrusted = false, toolSelection = null, incognito = false }, ask = null) {
+export function buildOptions({ sessionId, model, cwd, resume, instructions, writeMode, networkAllowed = false, outputDir = null, plugins = [], mcpServers = {}, briefing = null, effort = null, speed = null, projectTrusted = false, toolSelection = null, incognito = false }, ask = null, commitRules = null) {
   // Only a chat applies its tool choice. A briefing or a workflow keeps the
   // authority that Bridge compiled for it.
   const selection = isBriefing({ briefing }) ? null : chatToolSelection(toolSelection);
@@ -265,6 +265,13 @@ export function buildOptions({ sessionId, model, cwd, resume, instructions, writ
   if (!isBriefing({ briefing }) && (mcpServers.bridge || mcpServers["bridge-org"])) {
     const existing = authority.hooks ?? {};
     authority.hooks = { ...existing, PreToolUse: [...(existing.PreToolUse ?? []), { hooks: [makeTopLevelOnlyHook()] }] };
+  }
+  // A chat's team rules, checked again at `git commit` and `gh pr create`
+  // (commit-rules.mjs): the first commit a rule covers is denied once with
+  // the rules, so the agent checks before it commits; the retry runs.
+  if (!isBriefing({ briefing }) && commitRules?.hook) {
+    const existing = authority.hooks ?? {};
+    authority.hooks = { ...existing, PreToolUse: [...(existing.PreToolUse ?? []), { matcher: "Bash", hooks: [commitRules.hook] }] };
   }
   // Reasoning effort is handled natively by the SDK; low/medium are honoured
   // rather than dropped the way the old thinking-budget mapping dropped them.
