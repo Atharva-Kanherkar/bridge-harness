@@ -11,6 +11,7 @@ import {
   dropPendingInvite,
   ensurePerson,
   getMemberRole,
+  agentStampOf,
   getMembershipSource,
   getOrgAccess,
   getOrgPolicy,
@@ -104,7 +105,7 @@ function storeFor(env: Env, ownerId: string) {
 }
 
 function actorOf(ctx: Context): Actor {
-  return { personId: ctx.caller.personId, deviceId: ctx.deviceId };
+  return { personId: ctx.caller.personId, deviceId: ctx.deviceId, agent: agentStampOf(ctx.request) };
 }
 
 async function requireOrgAccess(ctx: Context): Promise<OrgAccess> {

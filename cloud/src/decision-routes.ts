@@ -1,4 +1,4 @@
-import { auditStatement, getOrgAccess, type OrgAccess } from "./directory";
+import { agentStampOf, auditStatement, getOrgAccess, type OrgAccess } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { SETTING_KEYS } from "./decision-rules";
 import { REQUEST_KINDS, type RequestKind } from "./decision-store";
@@ -67,7 +67,7 @@ async function memberStore(ctx: Context): Promise<{ access: OrgAccess; orgId: st
 }
 
 async function audit(ctx: Context, orgOwnerId: string, action: DecisionAction, detail: Record<string, unknown>) {
-  await auditStatement(ctx.env.DB, { action, targetId: orgOwnerId, detail }, { personId: ctx.caller.personId, deviceId: ctx.deviceId }, nowIso(ctx), "1 = 1").run();
+  await auditStatement(ctx.env.DB, { action, targetId: orgOwnerId, detail }, { personId: ctx.caller.personId, deviceId: ctx.deviceId, agent: agentStampOf(ctx.request) }, nowIso(ctx), "1 = 1").run();
 }
 
 function refused(refusal: DecisionRefusal): never {

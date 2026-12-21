@@ -415,6 +415,25 @@ describe("policy", () => {
     expect(JSON.stringify((await readPolicy(org, org.member)).body)).not.toMatch(/pending_invites|team_share_approval|inv_keep/);
   });
 
+  it("an agent's approved change is audited as the person, stamped via bridge-org and the chat (#1554)", async () => {
+    const org = await organization();
+    const write = (headers: Record<string, string>, body: unknown) =>
+      callJson<{ policy: Record<string, unknown> }>(`/v1/organizations/${org.id}/policy`, { method: "PATCH", token: org.admin.token, device: org.admin.device, headers, body });
+    for (const bad of [{ "x-bridge-via": "someone-else", "x-bridge-chat": "chat-1" }, { "x-bridge-via": "bridge-org" }, { "x-bridge-via": "bridge-org", "x-bridge-chat": "no spaces" }, { "x-bridge-chat": "chat-1" }]) {
+      expect((await write(bad, { personal_sync: "off" })).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect((await readLog(org, org.owner, "?action=policy.update")).body.events).toHaveLength(0);
+    const stamped = await write({ "x-bridge-via": "bridge-org", "x-bridge-chat": "chat-0123" }, { personal_sync: "off" });
+    expect(stamped.status).toBe(200);
+    const [row] = (await readLog(org, org.owner, "?action=policy.update")).body.events;
+    expect(row?.actor_person_id).toBe(org.admin.sub);
+    expect(row?.detail).toMatchObject({ via: "bridge-org", chat_id: "chat-0123" });
+    // A person's own change carries no stamp.
+    expect((await write({}, { about_me_memory: "off" })).status).toBe(200);
+    const [own] = (await readLog(org, org.owner, "?action=policy.update")).body.events;
+    expect(own?.detail).not.toHaveProperty("via");
+  });
+
   it("me_carries_policy_on_org_owners", async () => {
     const org = await organization();
     type MeOwner = { id: string; kind: string; policy?: PolicyView };

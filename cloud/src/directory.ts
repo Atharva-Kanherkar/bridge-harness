@@ -1,4 +1,5 @@
 import type { AuditAction } from "./audit";
+import { badRequest } from "./http";
 import {
   effectiveTelemetry,
   publicPolicy,
@@ -392,15 +393,47 @@ export async function ownerAccess(
 // ---------------------------------------------------------------- org mode
 
 /** Who made a change, for its audit row. */
+/**
+ * A change an agent proposed in a Bridge chat and the person approved there
+ * (#1554). The person is still the actor; this only says where it came from.
+ */
+export interface AgentStamp {
+  via: "bridge-org";
+  chatId: string;
+}
+
 export interface Actor {
   personId: string;
   deviceId: string | null;
+  agent?: AgentStamp | null;
 }
 
 /** An actor as an audit row holds it: no person for a change the directory made. */
 export interface AuditActor {
   personId: string | null;
   deviceId: string | null;
+  agent?: AgentStamp | null;
+}
+
+const CHAT_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+/**
+ * The agent stamp a request carries (`x-bridge-via: bridge-org` and
+ * `x-bridge-chat`), or null for a person's own change. A malformed stamp is
+ * refused rather than dropped, so an audit row never claims less than was sent.
+ */
+export function agentStampOf(request: Request): AgentStamp | null {
+  const via = request.headers.get("x-bridge-via");
+  const chat = request.headers.get("x-bridge-chat");
+  if (via === null && chat === null) return null;
+  if (via !== "bridge-org") throw badRequest("x-bridge-via: bridge-org");
+  if (chat === null || !CHAT_ID.test(chat)) throw badRequest("x-bridge-chat: a chat id");
+  return { via, chatId: chat };
+}
+
+/** An audit row's detail with the agent stamp, when the change came through one. */
+export function stampedDetail(detail: Record<string, unknown>, actor: AuditActor): Record<string, unknown> {
+  return actor.agent ? { ...detail, via: actor.agent.via, chat_id: actor.agent.chatId } : detail;
 }
 
 export function newAuditId(): string {
@@ -431,7 +464,7 @@ export function auditStatement(
       actor.personId,
       actor.deviceId,
       event.action,
-      JSON.stringify(event.detail),
+      JSON.stringify(stampedDetail(event.detail, actor)),
       now,
       event.targetId,
     );
@@ -1261,12 +1294,17 @@ export async function recordPendingInvite(
         input.orgId,
         actor.personId,
         actor.deviceId,
-        JSON.stringify({
-          invitation_id: input.invite.invitation_id,
-          role: input.invite.role,
-          team_owner_id: input.invite.team_owner_id,
-          team_role: input.invite.team_owner_id ? input.invite.team_role : null,
-        }),
+        JSON.stringify(
+          stampedDetail(
+            {
+              invitation_id: input.invite.invitation_id,
+              role: input.invite.role,
+              team_owner_id: input.invite.team_owner_id,
+              team_role: input.invite.team_owner_id ? input.invite.team_role : null,
+            },
+            actor,
+          ),
+        ),
         now,
       ),
   ]);
