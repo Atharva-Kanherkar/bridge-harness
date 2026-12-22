@@ -18,6 +18,10 @@
     "src/themes/vscode.ts",
     "src/themes/finder.ts",
     "src/themes/packs.ts",
+    "src/themes/chatDraft.ts",
+    "src/themes/trying.ts",
+    "src/transcript/themeDraft.ts",
+    "src/transcript/bridgeTool.ts",
     "src/appearance.ts",
     "scripts/theme-fades.mjs"
   ],
