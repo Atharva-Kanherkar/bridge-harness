@@ -989,6 +989,13 @@
       "resultSchema": "theme-draft.json"
     },
     {
+      "command": "share_theme",
+      "domain": "config",
+      "method": "config/share_theme",
+      "paramsSchema": "share-theme-params.json",
+      "resultSchema": "artifact.json"
+    },
+    {
       "command": "resolve_chat_settings",
       "domain": "sessions",
       "method": "sessions/resolve_chat_settings",
@@ -3973,7 +3980,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 130
+    "minor": 131
   },
   "reserved": {
     "cancel": "$/cancel",
