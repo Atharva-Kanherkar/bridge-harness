@@ -22,7 +22,13 @@ let root: Root;
 let stop: () => void;
 let made = 0;
 const drafts = new Map<string, ThemeDraft>();
-const settle = (ms = 5) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
+/** A moment, and as long as a card needs to load. */
+const settle = async () => {
+  for (let tries = 0; tries < 400; tries += 1) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    if (!container.querySelector('[aria-label="Loading the theme"]')) return;
+  }
+};
 const cafe = { appearance: "dark", background: "#2a1f1a", accent: "#d9a066" } as const;
 const night: ThemeFile = { version: 1, id: "night", name: "Night", appearance: "dark", colors: { canvas: "#101418" } };
 function drafted(more: Partial<ThemeDraft> = {}): ThemeDraft {
