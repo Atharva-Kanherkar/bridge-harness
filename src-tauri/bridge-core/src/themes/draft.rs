@@ -9,7 +9,8 @@
 //! editor (`src/themes/chatDraft.ts`), so a color that is changed in a chat
 //! takes the same others along as one that is changed by hand.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
 
 use bridge_protocol::messages::{GetThemeDraftParams, ThemeAppearance, ThemeDraft, ThemeDraftStep, ThemeFile, ThemePreference};
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
@@ -26,6 +27,34 @@ pub const PREFIX: &str = "themes_";
 pub const READ_TOOL: &str = "themes_read";
 pub const DRAFT_TOOL: &str = "themes_draft";
 pub const TOOLS: [&str; 2] = [READ_TOOL, DRAFT_TOOL];
+
+/// The agents with a passing run of `scripts/eval-themes.mjs`, and what it
+/// scored. An agent that is not in here is not offered the tools.
+static PASSED: LazyLock<HashMap<String, Passed>> =
+    LazyLock::new(|| serde_json::from_str(include_str!("../../../../testing/evals/themes/passed.json")).expect("the passed agents are valid"));
+
+/// A run in full: 40 requests for Bridge, 60 for something else, 20 changes.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Passed {
+    model: String,
+    on: String,
+    used: u32,
+    left_alone: u32,
+    changed: u32,
+}
+
+impl Passed {
+    fn holds(&self) -> bool {
+        self.used >= 37 && self.left_alone == 60 && self.changed >= 18 && !self.model.is_empty() && !self.on.is_empty()
+    }
+}
+
+/// Whether a chat with this agent gets the theme tools. A debug build offers
+/// them to all while the evals measure (`BRIDGE_THEME_EVALS`).
+pub fn offered(harness: &str) -> bool {
+    PASSED.get(harness).is_some_and(Passed::holds) || (cfg!(debug_assertions) && std::env::var_os("BRIDGE_THEME_EVALS").is_some())
+}
 
 pub(super) const DRAFT: &str = "theme_draft_v1";
 /// The newest drafts, over all chats. An older card says that it is gone.

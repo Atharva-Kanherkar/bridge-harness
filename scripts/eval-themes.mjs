@@ -150,7 +150,7 @@ const file = join(out, "results.json");
 const results = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
 const save = () => { writeFileSync(file, JSON.stringify(results, null, 1)); writeFileSync(join(out, "report.md"), markdownReport(results)); };
 
-const daemon = spawn(BRIDGED_BIN, ["--data-dir", data, "--health-addr", "none"], { stdio: "ignore" });
+const daemon = spawn(BRIDGED_BIN, ["--data-dir", data, "--health-addr", "none"], { stdio: "ignore", env: { ...process.env, BRIDGE_THEME_EVALS: "1" } });
 const bridge = await loadBridge();
 try {
   let health;

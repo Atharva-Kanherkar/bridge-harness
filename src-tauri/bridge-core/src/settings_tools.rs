@@ -34,7 +34,7 @@ pub const TOOLS: [&str; 2] = [READ_TOOL, CHANGE_TOOL];
 pub const NOT_HERE: &str = "Default access (Ask or Full access), permissions, API keys, accounts, budgets, worker limits and approvals are not settings you can change: an agent must never widen its own authority. Tell the person to change those in Bridge Settings.";
 
 /// A color theme replaces every color, so a chat only proposes one.
-const THEMES: &str = " For a color theme call themes_draft: it shows the person a draft.";
+const THEMES: &str = " If you have themes_draft, call it for a color theme: it shows the person a draft.";
 
 /// Most models a harness lists before `search` is needed to see the rest.
 const MODEL_LIST_CAP: usize = 40;
