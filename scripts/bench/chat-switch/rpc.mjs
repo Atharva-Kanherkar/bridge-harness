@@ -76,16 +76,33 @@ export class RpcClient {
   close() { this.socket.end(); }
 }
 
-export async function connect(dataDir, { minor = protocolMinor(), name = "chat-switch-bench" } = {}) {
-  const client = new RpcClient(join(dataDir, "bridged.sock"));
-  await client.ready;
-  const authToken = readFileSync(join(dataDir, "daemon.token"), "utf8").trim();
-  await client.call("protocol/handshake", {
-    protocolVersion: { major: 1, minor },
-    client: { name, version: "0" },
-    authToken,
-  });
-  return client;
+export async function connect(dataDir, { minor, name = "chat-switch-bench" } = {}) {
+  const tryMinor = async (version) => {
+    const client = new RpcClient(join(dataDir, "bridged.sock"));
+    await client.ready;
+    const authToken = readFileSync(join(dataDir, "daemon.token"), "utf8").trim();
+    try {
+      await client.call("protocol/handshake", {
+        protocolVersion: { major: 1, minor: version },
+        client: { name, version: "0" },
+        authToken,
+      });
+      return client;
+    } catch (error) {
+      client.close();
+      throw error;
+    }
+  };
+  const requested = minor ?? protocolMinor();
+  try {
+    return await tryMinor(requested);
+  } catch (error) {
+    // `run.mjs` from head drives the merge base's daemon too; step down to the
+    // daemon's own minor when head bumped the protocol.
+    const match = minor === undefined && String(error?.message ?? "").match(/server speaks 1\.(\d+)/);
+    if (match && Number(match[1]) < requested) return tryMinor(Number(match[1]));
+    throw error;
+  }
 }
 
 /** The environment a bench daemon runs in: its own HOME, and a PATH holding

@@ -161,6 +161,10 @@ fn a_long_chat_pages_its_newest_entries_and_still_serves_the_full_window() {
     let digest = client.call("sessions/get_session_forest_digest", json!({"sessionId": "long"}));
     let again = client.call("sessions/get_session_forest_digest", json!({"sessionId": "long"}));
     assert_eq!(digest["result"], again["result"]);
+    let full_token = digest["result"]["digest"].as_str().expect("digest string");
+    let history_token = digest["result"]["historyDigest"].as_str().expect("historyDigest string");
+    assert!(!history_token.is_empty());
+    assert!(full_token.starts_with(history_token), "full digest {full_token} extends historyDigest {history_token}");
 
     drop(client);
     daemon.state.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);

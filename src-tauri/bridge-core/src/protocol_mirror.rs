@@ -1515,7 +1515,12 @@ fn result_payloads_mirror_core() {
         },
     });
     assert_mirrors::<wire::SessionForestDigestResult>(&crate::api::ForestDigest {
-        digest: "v1:42:2026-08-20T00:00:00Z".into(),
+        digest: "v2:42:2026-08-20T00:00:00Z:0:0/:0/:0/0/:0".into(),
+        history_digest: Some("v2:42:2026-08-20T00:00:00Z".into()),
+    });
+    assert_mirrors::<wire::SessionForestDigestResult>(&crate::api::ForestDigest {
+        digest: "v2:42:2026-08-20T00:00:00Z".into(),
+        history_digest: None,
     });
     assert_mirrors::<wire::GetContextWindowsParams>(&wire::GetContextWindowsParams {
         session_id: "s-1".into(),
