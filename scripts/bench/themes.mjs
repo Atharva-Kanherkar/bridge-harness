@@ -194,7 +194,11 @@ async function drafts() {
     let holding = true;
     const hold = () => { if (!holding) return; scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" }); requestAnimationFrame(hold); };
     hold();
+    // What six streaming chats cost on this machine without any draft.
     await new Promise(resolve => setTimeout(resolve, 500));
+    stalls.length = 0;
+    await new Promise(resolve => setTimeout(resolve, 10_000));
+    const before = stalls.splice(0);
     window.dispatchEvent(new Event("bridge.mockDrafts"));
     const end = performance.now() + 60_000;
     const fromEnd = [];
@@ -205,12 +209,13 @@ async function drafts() {
     holding = false;
     clearInterval(beat);
     const answers = performance.getEntriesByType("mark").filter(({ name }) => name.startsWith("Theme "));
-    return { elements: document.querySelectorAll("*").length, stalls, fromEnd, answers: answers.length, waits: answers.filter(({ name }) => drawn.get(name) > 0).map(({ name, startTime }) => drawn.get(name) - startTime) };
+    return { elements: document.querySelectorAll("*").length, stalls, before, fromEnd, answers: answers.length, waits: answers.filter(({ name }) => drawn.get(name) > 0).map(({ name, startTime }) => drawn.get(name) - startTime) };
   });
   check("the chat is long enough", seen.elements >= 2000, `${seen.elements} elements`);
   const shot = arg("shot");
   if (shot) await page.screenshot({ path: shot });
   console.log(`     px from the end of the chat: ${line(seen.fromEnd)}, first ${seen.fromEnd.slice(0, 12).join(" ")}`);
+  console.log(`     stalls in the 10 s before the first draft: ${line(seen.before)}`);
   check("D5 drafts with a card", seen.waits.length === 100, `${seen.waits.length} of ${seen.answers}`);
   check("D5 answer to card, p95 at most 200 ms", at(seen.waits, 0.95) <= 200, line(seen.waits));
   check("D5 longest stall, at most 100 ms", Math.max(...seen.stalls) <= 100, line(seen.stalls));
