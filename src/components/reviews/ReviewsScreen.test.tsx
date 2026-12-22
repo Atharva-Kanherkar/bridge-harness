@@ -196,6 +196,18 @@ describe("ReviewsScreen", () => {
 describe("ReviewsScreen: activity, handoff and settings", () => {
   const detailOf = (id: string) => async () => ({ job: overview().jobs.find(item => item.id === id)!, passes: [], findings: [] });
 
+  it("says from which commit a reviewer continued", async () => {
+    await mount(overview());
+    const pass = { jobId: "done", harness: "codex", status: "done" as const, attempt: 1, slot: 0, tokensIn: 1, tokensOut: 1, costMicrousd: 0, deniedRequests: 0 };
+    vi.spyOn(bridgeApi, "getReview").mockImplementation(async id => ({
+      ...(await detailOf(id)()), passes: [{ ...pass, id: "p1", resumedFromSha: "abc1234def" }, { ...pass, id: "p2", harness: "opencode" }],
+    }));
+    await act(async () => { host!.querySelector<HTMLButtonElement>('[data-job-row="done"] button')!.click(); await flush(); });
+    const passes = host!.querySelector('[aria-label="Passes"]')!.querySelectorAll("li");
+    expect(passes[0].textContent).toContain("Continued its review of abc1234");
+    expect(passes[1].textContent).not.toContain("Continued");
+  });
+
   it("opens a running review on what it is doing, and a draft on what it found", async () => {
     await mount(overview());
     vi.spyOn(bridgeApi, "getReview").mockImplementation(async id => detailOf(id)());

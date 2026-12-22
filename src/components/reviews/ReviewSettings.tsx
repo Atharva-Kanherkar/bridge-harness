@@ -27,7 +27,7 @@ const normalizeJobs = (settings: ReviewJobSettings): JobForm => ({
   secondOpinion: settings.secondOpinion ?? false,
   autoReview: settings.autoReview ?? "off",
   skipDraftPrs: settings.skipDraftPrs ?? true,
-  incremental: settings.incremental ?? false,
+  incremental: settings.incremental ?? true,
   handoff: settings.handoff ?? "off",
   hideRepeatDrops: settings.hideRepeatDrops ?? true,
   followTasteRules: settings.followTasteRules ?? true,
@@ -92,9 +92,9 @@ function ReviewJobSettingsGroup({ adapters }: { adapters: AdapterDescriptor[] })
     <SettingsRow label="Skip draft PRs" saved={isFlashed("skipDraftPrs")}
       description={stored.autoReview === "off" ? "Applies once auto-review is on." : stored.skipDraftPrs ? "A draft is reviewed once it is marked ready for review." : "Drafts are reviewed like any other pull request."}
       control={<Switch label="Skip draft PRs" disabled={busy || stored.autoReview === "off"} checked={stored.skipDraftPrs} onChange={skipDraftPrs => void save({ skipDraftPrs }, "skipDraftPrs")} />} />
-    <SettingsRow label="Incremental re-review" saved={isFlashed("incremental")}
-      description={stored.incremental ? "A later review looks at the commits since the last posted review, remembers what was kept, dropped or resolved, and does not repeat it." : "Every review looks at the whole pull request."}
-      control={<Switch label="Incremental re-review" disabled={busy} checked={stored.incremental} onChange={incremental => void save({ incremental }, "incremental")} />} />
+    <SettingsRow label="Remember earlier reviews" saved={isFlashed("incremental")}
+      description={stored.incremental ? "A later review looks at the commits since the last posted review, remembers what was kept, dropped or resolved, and does not repeat it. Claude and Codex continue the same review session." : "Every review looks at the whole pull request."}
+      control={<Switch label="Remember earlier reviews" disabled={busy} checked={stored.incremental} onChange={incremental => void save({ incremental }, "incremental")} />} />
     <SettingsRow label="Hide findings you keep dropping" saved={isFlashed("hideRepeatDrops")}
       description={stored.hideRepeatDrops ? "A finding like ones you dropped at least three times on two pull requests arrives hidden, with the reason, one click from coming back. It never posts unless you keep it, and critical or security findings are never hidden." : "Every finding shows in the draft."}
       control={<Switch label="Hide findings you keep dropping" disabled={busy} checked={stored.hideRepeatDrops} onChange={hideRepeatDrops => void save({ hideRepeatDrops }, "hideRepeatDrops")} />} />
