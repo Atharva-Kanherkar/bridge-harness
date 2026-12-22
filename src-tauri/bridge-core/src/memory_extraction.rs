@@ -1636,33 +1636,78 @@ pub(crate) fn likely_related_claim(left: &str, right: &str) -> bool {
     dense_overlap || (overlap >= 1 && (has_relational_marker(left) || has_relational_marker(right)))
 }
 
+/// Values that rule each other out, as [`subject_term`] spells them.
+const OPPOSITES: &[(&str, &str)] = &[
+    ("automatic", "manual"),
+    ("casual", "formal"),
+    ("compact", "spacious"),
+    ("dark", "light"),
+    ("horizontal", "vertical"),
+    ("left", "right"),
+    ("long", "short"),
+    ("lowercase", "uppercase"),
+    ("narrow", "wide"),
+    ("space", "tab"),
+];
+
+/// One spelling for words that name the same thing in a preference, so "dark
+/// mode" and "light theme" are seen to be about one setting.
+fn subject_term(term: String) -> String {
+    match term.as_str() {
+        "appearance" | "mode" | "scheme" => "theme".into(),
+        "answer" | "response" => "reply".into(),
+        "brief" | "concise" | "terse" => "short".into(),
+        "detailed" | "lengthy" | "verbose" => "long".into(),
+        "informal" => "casual".into(),
+        "tabs" => "tab".into(),
+        _ => term,
+    }
+}
+
+fn hold_opposite_values(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
+    OPPOSITES.iter().any(|(one, other)| {
+        (left.contains(*one) && right.contains(*other)) || (left.contains(*other) && right.contains(*one))
+    })
+}
+
 /// Whether two claims are close enough that they may contradict, for a claim a
 /// model has already reviewed. [`likely_related_claim`] takes one shared word
 /// as enough when both open with the same kind of verb, so every pair of
 /// decisions about one product conflicts. Here the overlap has to be a real
-/// part of the smaller claim. Numbers do not count, since two claims stated on
-/// the same day are not about the same thing, and neither does the "never" or
-/// "only" that sets one claim against another.
+/// part of the smaller claim, and how large a part depends on how likely the
+/// two are to replace each other: opposite values need least, then two
+/// preferences or two facts of one kind, then two decisions. Dates and the
+/// "stated" beside them do not count, since two claims stated on the same day
+/// are not about the same thing, and neither does the "never" or "only" that
+/// sets one claim against another.
 pub(crate) fn may_contradict(left: &str, right: &str) -> bool {
     let subject = |text: &str| {
         lexical_terms(text)
             .into_iter()
             .filter(|term| !term.chars().all(|character| character.is_ascii_digit()))
-            .filter(|term| !RELATIONAL_MARKERS.contains(&term.as_str()))
+            .filter(|term| term != "stated" && !RELATIONAL_MARKERS.contains(&term.as_str()))
+            .map(subject_term)
             .collect::<BTreeSet<_>>()
     };
     let (left_terms, right_terms) = (subject(left), subject(right));
     let smaller = left_terms.len().min(right_terms.len());
     let overlap = left_terms.intersection(&right_terms).count();
-    let same_relation = relation_family(left).is_some_and(|family| relation_family(right) == Some(family));
-    if same_relation && left_terms.len() <= 1 && right_terms.len() <= 1 {
+    let relation = relation_family(left).filter(|family| relation_family(right) == Some(family));
+    if relation.is_some() && left_terms.len() <= 1 && right_terms.len() <= 1 {
         return true;
     }
     if overlap == 0 {
         return false;
     }
-    let opposable = same_relation || has_relational_marker(left) || has_relational_marker(right);
-    overlap * 3 >= smaller * 2 || (opposable && overlap * 2 >= smaller)
+    if hold_opposite_values(&left_terms, &right_terms) {
+        return overlap * 4 >= smaller;
+    }
+    match relation {
+        Some("choose") => overlap * 2 >= smaller,
+        Some(_) => overlap * 3 >= smaller,
+        None if has_relational_marker(left) || has_relational_marker(right) => overlap * 2 >= smaller,
+        None => overlap * 3 >= smaller * 2,
+    }
 }
 
 /// The user message a proposal's rationale names, in the chat the proposal

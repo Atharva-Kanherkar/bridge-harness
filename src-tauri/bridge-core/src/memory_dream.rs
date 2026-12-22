@@ -1962,9 +1962,23 @@ mod tests {
             waiting(&db, "Decided (2026-12-16) to use the wide layout for reports in Orbit"),
             waiting(&db, "Decided (2026-12-17) that Orbit mobile ships on Android first"),
             waiting(&db, "Decided (2026-12-20) that Orbit servers should use a network allowlist"),
+            waiting(&db, "Decided (2026-12-20) that Orbit opens in dark mode for new accounts"),
         ];
         let report = approve_all(&db, &claims.iter().collect::<Vec<_>>());
-        assert_eq!(report.applied(), 3, "{report:?}");
+        assert_eq!(report.applied(), 4, "{report:?}");
+    }
+
+    #[test]
+    fn long_preferences_about_one_product_do_not_conflict() {
+        let (_dir, db) = open();
+        automatic(&db);
+        pin(&db, "Wants the Orbit recipe page to always list allergens for every dish, with short labels and a serving size (stated 2026-12-17)");
+        let claims = [
+            waiting(&db, "Wants Orbit shopping lists grouped by aisle, with long brand notes moved to a separate screen (stated 2026-12-17)"),
+            waiting(&db, "Wants every Orbit photo cropped square and compressed before upload, so galleries always load fast (stated 2026-12-19)"),
+        ];
+        let report = approve_all(&db, &claims.iter().collect::<Vec<_>>());
+        assert_eq!(report.applied(), 2, "{report:?}");
     }
 
     #[test]
@@ -1976,6 +1990,12 @@ mod tests {
             ("Never use em dashes", "Likes em dashes in titles"),
             ("Never push to main", "Pushes straight to main for docs"),
             ("Decided (2026-11-02) to ship the wide layout in Orbit", "Decided (2026-12-16) to ship the narrow layout in Orbit"),
+            ("Prefers dark mode in Orbit", "Prefers light theme in Orbit"),
+            ("Prefers dark mode", "Prefers light themes"),
+            ("Prefers dark mode in Orbit", "Prefers the Solarized palette in Orbit"),
+            ("Uses the dark theme in Orbit at night", "Prefers light mode for every Orbit window"),
+            ("Prefers short replies in chat threads", "Wants long, detailed answers with examples"),
+            ("Decided (2026-11-02) that Orbit opens in dark mode", "Decided (2026-12-16) on a light theme for new Orbit accounts"),
         ] {
             let (_dir, db) = open();
             automatic(&db);
@@ -2109,6 +2129,17 @@ mod tests {
         let merged = memory_ledger::merge_proposals(&db, &own, "Writes all commit messages in English", "preference", &at).unwrap();
         let merged = memory_ledger::load_record(&db, &merged).unwrap().unwrap();
         assert_eq!(approve_all(&db, &[&merged]).applied(), 1, "a merge of the person's own claims can still be saved");
+    }
+
+    #[test]
+    fn an_opposite_of_a_pin_is_not_approved() {
+        let (_dir, db) = open();
+        automatic(&db);
+        let pinned = pin(&db, "Prefers dark mode in Orbit");
+        let proposal = waiting(&db, "Prefers light theme in Orbit");
+        let report = approve_all(&db, &[&proposal]);
+        assert_eq!(report.refused.get("conflict"), Some(&1), "{report:?}");
+        assert_eq!((status(&db, &pinned.id), status(&db, &proposal.id)), ("active".into(), "proposed".into()));
     }
 
     #[test]
