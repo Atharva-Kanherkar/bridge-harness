@@ -375,6 +375,13 @@ criterion.
   `allow-top-navigation`), a `MessageChannel` bound to `iframe.contentWindow`,
   and `connect-src 'none'`. Connector approval is pinned to the block's content
   hash and is asked again when it changes.
+- A15 slice 3: a note opens beside the chat that writes it, in the dock's Page
+  pane (`src/components/notes/PagePane.tsx`, `src/chatPages.ts`), found from
+  the chat in the change's actor. A block reports its first error or library
+  that did not load (`host.error`); Bridge shows one line, and **Fix** sends it
+  as quoted page data to the chat that wrote the note (`src/blockFix.ts`),
+  never for content from outside the organization. `bridge.copy(text)`
+  (`host.copy`) copies at most 100 KB while the reader is in the block.
 - A15 slice 1b: an HTML block's relay is `/frame/v1/html` (in Bridge, the
   srcdoc relay with the same policy), whose `HTML_POLICY` also allows scripts
   from cdnjs.cloudflare.com, cdn.jsdelivr.net/npm/, cdn.tailwindcss.com,

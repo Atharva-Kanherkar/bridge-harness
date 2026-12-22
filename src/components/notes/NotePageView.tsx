@@ -112,6 +112,9 @@ export interface NotePageViewProps {
   /** A shared page's editable copy from outside the reader's organization:
    *  its blocks open paused (A15). Null while that is being worked out. */
   blocksOutside?: boolean | null;
+  /** Drawn in the dock beside a chat (A15): the page and its comments, without
+   *  properties, passes, tasks and backlinks, which stay in Notes. */
+  beside?: boolean;
   /** Sends a broken block's error to the chat that wrote the page. */
   blockFix?: NoteBlockFix;
 }
@@ -133,7 +136,7 @@ function moveTargetsOf(notes: Note[] | undefined, self: string): Note[] {
 }
 
 export function NotePageView(props: NotePageViewProps) {
-  const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy, blocksOutside = false, blockFix } = props;
+  const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy, blocksOutside = false, beside = false, blockFix } = props;
   const { note } = page;
   const propertiesId = useId();
   const presence = useLivePage(note.id);
@@ -252,7 +255,7 @@ export function NotePageView(props: NotePageViewProps) {
 
   return <div ref={sheet} className="relative flex min-h-full flex-col">
     {/* The open comment rail pushes the page into the margin the outline uses. */}
-    {!commentsOpen && <NoteOutline area={sheet} />}
+    {!commentsOpen && !beside && <NoteOutline area={sheet} />}
     {/* The screen's toolbar holds the page's actions; the page keeps them,
         because publishing and moving store what was typed first. */}
     {toolbar && createPortal(<>
@@ -287,7 +290,7 @@ export function NotePageView(props: NotePageViewProps) {
       </MetaLine>
       <TitleField note={note} onCommit={title => void update({ id: note.id, title })} onEnter={() => editor.current?.focus("start")} />
 
-      <div className="mt-3 flex flex-wrap items-center gap-y-1">
+      {!beside && <div className="mt-3 flex flex-wrap items-center gap-y-1">
         <Button variant="ghost" aria-expanded={propertiesOpen} aria-controls={propertiesId} onClick={toggleProperties} className="-ml-2.5"><SlidersHorizontal aria-hidden="true" />Properties<ChevronDown aria-hidden="true" className={propertiesOpen ? "rotate-180 transition-transform" : "transition-transform"} /></Button>
         <ToolbarSeparator />
         <FilterMenu<"words" | "structured"> label="View" tone="ghost" value={view} onChange={setView}
@@ -305,9 +308,9 @@ export function NotePageView(props: NotePageViewProps) {
           </PopoverAction>}
           {note.sessionIds.length > 0 && <Pill onClick={() => onOpenChat(note.sessionIds[note.sessionIds.length - 1])}>Open chat</Pill>}
         </div>
-      </div>
+      </div>}
 
-      {propertiesOpen && <dl id={propertiesId} aria-label="Properties" className="m-0 mt-2 border-y border-foreground/8 py-2">
+      {propertiesOpen && !beside && <dl id={propertiesId} aria-label="Properties" className="m-0 mt-2 border-y border-foreground/8 py-2">
         <Property label="Status">
           <PropertyMenu label="Status" value={<span className="inline-flex items-center gap-1.5"><StatusGlyph state={note.state} />{capital(note.state)}</span>}>
             {close => <OptionList label="Status">{NOTE_STATES.map(state => <Option key={state} selected={note.state === state} leading={<StatusGlyph state={state} />} onSelect={() => { close(); void update({ id: note.id, state }); }}>{capital(state)}</Option>)}</OptionList>}
@@ -396,7 +399,7 @@ export function NotePageView(props: NotePageViewProps) {
         </ul>
       </section>}
 
-      <NoteTasks
+      {!beside && <NoteTasks
         tasks={page.tasks}
         drafts={tasksText === null ? [] : streamingTasks(tasksText)}
         adapters={adapters}
@@ -409,9 +412,9 @@ export function NotePageView(props: NotePageViewProps) {
         onOpenChat={onOpenChat}
         onOpen={task => onOpenPage(task.id)}
         onSetState={(task, state) => void update({ id: task.id, state })}
-      />
+      />}
 
-      {page.backlinks.length > 0 && <section aria-label="Backlinks" className="my-12">
+      {!beside && page.backlinks.length > 0 && <section aria-label="Backlinks" className="my-12">
         <div className="flex items-baseline gap-2 border-b border-foreground/8 pb-2">
           <h3 className="m-0 text-body font-semibold text-foreground">Backlinks</h3>
           <span className="text-meta text-muted-foreground">{page.backlinks.length}</span>
