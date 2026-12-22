@@ -6,6 +6,7 @@ import { ChatToolsControl } from "./components/ChatToolsControl";
 import type { ActiveTurnInput, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
+import { createChatPrefetch, type HistoryRead } from "./chatPrefetch";
 import { ForestCache } from "./forestCache";
 import { decideForestPoll, EMPTY_FOREST_KEYS, SAFETY_NET_POLL_INTERVAL, type ForestDigestPair, type ForestPollKeys } from "./forestPoll";
 import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
@@ -742,34 +743,32 @@ function AppContent() {
   // A cold chat's first history read, started at the moment it is selected:
   // the selection commit of an app this size takes tens of milliseconds, and
   // the read runs beside it rather than after it. The open path takes it once.
-  const earlyHistoryRef = useRef<{ sessionId: string; read: Promise<{ page?: SessionHistoryPage; error?: unknown }> } | null>(null);
+  const earlyHistoryRef = useRef<{ sessionId: string; read: HistoryRead } | null>(null);
+  // Pointing at a chat in the sidebar reads its newest turns into the cache,
+  // so the click that usually follows paints from memory. History alone: no
+  // Git, workspace rows or adoptions, so the open still reads its details.
+  const [chatPrefetch] = useState(() => createChatPrefetch({
+    skip: id => id === selectedSessionIdRef.current || earlyHistoryRef.current?.sessionId === id
+      || forestCacheRef.current.has(id) || !forestCacheRef.current.hasRoomToWarm(),
+    digests: id => bridgeApi.sessionForestDigests(id),
+    history: id => bridgeApi.sessionHistory(id, FIRST_HISTORY_PAGE),
+    store: (id, page, digest) => {
+      historyCursorsRef.current.remember(id, page);
+      forestCacheRef.current.warm(id, forestFromHistory(id, page.entries, page.head ?? null, undefined, page.trimmedPayloads), digest?.historyDigest);
+    },
+  }));
+  const prefetchSession = useCallback((sessionId: string) => {
+    chatPrefetch.want(sessionId);
+    return () => chatPrefetch.cancel(sessionId);
+  }, [chatPrefetch]);
   const startHistoryRead = useCallback((sessionId: string) => {
+    const warming = chatPrefetch.take(sessionId);
     if (sessionId === selectedSessionIdRef.current || forestCacheRef.current.has(sessionId) || earlyHistoryRef.current?.sessionId === sessionId) return;
     earlyHistoryRef.current = {
       sessionId,
-      read: bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE).then(page => ({ page }), error => ({ error })),
+      read: warming ?? bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE).then(page => ({ page }), error => ({ error })),
     };
-  }, []);
-  // Pointing at a chat in the sidebar reads its newest turns into the cache,
-  // so the click that usually follows paints from memory. One read per chat
-  // at a time; never over anything already cached, and never for the open
-  // chat. History alone: no Git, workspace rows or adoptions. Cached without
-  // a digest, so the open still reads the chat's details once.
-  const prefetchingRef = useRef(new Set<string>());
-  const prefetchSession = useCallback((sessionId: string) => {
-    if (sessionId === selectedSessionIdRef.current || forestCacheRef.current.has(sessionId) || prefetchingRef.current.has(sessionId)) return;
-    prefetchingRef.current.add(sessionId);
-    void (async () => {
-      try {
-        const page = await bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE).catch(() => undefined);
-        if (!page || forestCacheRef.current.has(sessionId) || sessionId === selectedSessionIdRef.current) return;
-        historyCursorsRef.current.remember(sessionId, page);
-        forestCacheRef.current.set(sessionId, forestFromHistory(sessionId, page.entries, page.head ?? null, undefined, page.trimmedPayloads));
-      } finally {
-        prefetchingRef.current.delete(sessionId);
-      }
-    })();
-  }, []);
+  }, [chatPrefetch]);
   // Durable frames the live channel dropped, put back from each session's
   // cursor. The forest poll alone was too slow to be the only recovery.
   const [liveReplay] = useState(() => createLiveReplay({
@@ -2350,9 +2349,11 @@ function AppContent() {
     setForest(cached?.value);
     // A forest cached with its details under a known digest needs no reread
     // while the digest holds: reopening an unchanged chat costs one digest read.
-    forestKeyRef.current = cached && !cached.partial && cached.digest
-      ? { digest: cached.digest, ...(cached.historyDigest !== undefined ? { historyDigest: cached.historyDigest } : {}) }
+    // One warmed from the sidebar holds its history but no details yet.
+    forestKeyRef.current = cached && !cached.partial
+      ? { digest: cached.digest ?? "", ...(cached.historyDigest !== undefined ? { historyDigest: cached.historyDigest } : {}) }
       : EMPTY_FOREST_KEYS;
+    if (cached) liveReplay.seed(sessionId, newestHistorySequence(cached.value.entries));
     let active = true;
     let pollsSinceFullFetch = 0;
     let opening = true;
@@ -2361,7 +2362,7 @@ function AppContent() {
     let shown: SessionForestSnapshot | undefined = cached?.value;
     let latestDetails: SessionForestSnapshot | undefined;
     const cursors = historyCursorsRef.current;
-    const readHistory = async (early?: Promise<{ page?: SessionHistoryPage; error?: unknown }>): Promise<{ page: SessionHistoryPage; entries: SessionEntry[]; details?: SessionForestSnapshot }> => {
+    const readHistory = async (early?: HistoryRead): Promise<{ page: SessionHistoryPage; entries: SessionEntry[]; details?: SessionForestSnapshot }> => {
       let page: SessionHistoryPage;
       try {
         const started = early ? await early : undefined;

@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MotionGlobalConfig } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session, Workspace } from "../types";
-import { BridgeSidebar, type BridgeSidebarProps } from "./BridgeSidebar";
+import { BridgeSidebar, PREFETCH_INTENT_MS, type BridgeSidebarProps } from "./BridgeSidebar";
 import { CHAT_VIEW_KEY, importedSubagents } from "./sidebarChats";
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
 
@@ -550,5 +550,58 @@ describe("sidebar trail button", () => {
     expect(container.querySelector("[data-sidebar-trail]")).toBeNull();
     mount({ trails: [{ ...trail, sessionIds: [...trail.sessionIds], harnesses: [...trail.harnesses] }] });
     expect(container.querySelector("[data-sidebar-trail]")).toBeNull();
+  });
+});
+
+describe("warming the chat being pointed at", () => {
+  const row = () => container.querySelector<HTMLButtonElement>('button[data-tip^="Japan relocation"]')!;
+  const pointer = (type: "pointerover" | "pointerout") => act(() => { row().dispatchEvent(new MouseEvent(type, { bubbles: true })); });
+  const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+  let callOff: ReturnType<typeof vi.fn<() => void>>;
+  let onPrefetchSession: ReturnType<typeof vi.fn<(id: string) => () => void>>;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    callOff = vi.fn<() => void>();
+    onPrefetchSession = vi.fn<(id: string) => () => void>(() => callOff);
+    mount({ onPrefetchSession });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("waits for the pointer to rest, and calls it off when the pointer leaves", () => {
+    pointer("pointerover");
+    wait(PREFETCH_INTENT_MS - 1);
+    expect(onPrefetchSession).not.toHaveBeenCalled();
+    wait(1);
+    expect(onPrefetchSession.mock.calls).toEqual([["plain"]]);
+    expect(callOff).not.toHaveBeenCalled();
+    pointer("pointerout");
+    expect(callOff).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing for a pointer or a focus that only passes over the row", () => {
+    pointer("pointerover");
+    pointer("pointerout");
+    act(() => row().focus());
+    wait(PREFETCH_INTENT_MS - 1);
+    act(() => row().blur());
+    wait(PREFETCH_INTENT_MS * 2);
+    expect(onPrefetchSession).not.toHaveBeenCalled();
+  });
+
+  it("waits for keyboard focus to rest too, and calls it off on blur", () => {
+    act(() => row().focus());
+    expect(onPrefetchSession).not.toHaveBeenCalled();
+    wait(PREFETCH_INTENT_MS);
+    expect(onPrefetchSession.mock.calls).toEqual([["plain"]]);
+    act(() => row().blur());
+    expect(callOff).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls it off when the row goes away", () => {
+    pointer("pointerover");
+    wait(PREFETCH_INTENT_MS);
+    mount({ onPrefetchSession, chats: [] });
+    expect(callOff).toHaveBeenCalledTimes(1);
   });
 });

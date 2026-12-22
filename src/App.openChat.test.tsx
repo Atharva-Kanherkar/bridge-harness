@@ -80,7 +80,7 @@ beforeEach(async () => {
   });
   const state: BridgeState = { projects: [], workspaces: [], sessions: [chat("Alpha"), chat("Beta")], events: [] };
   vi.spyOn(bridgeApi, "state").mockImplementation(async () => state);
-  vi.spyOn(bridgeApi, "sessionForestDigest").mockImplementation(async id => `digest-${id}-${total}`);
+  vi.spyOn(bridgeApi, "sessionForestDigests").mockImplementation(async id => ({ digest: `digest-${id}-${total}`, historyDigest: `history-${id}-${total}` }));
   vi.spyOn(bridgeApi, "pendingWorkerAdoptions").mockResolvedValue([]);
   forestCalls = [];
   historyCalls = [];
@@ -296,6 +296,49 @@ it("warms a chat the pointer rests on from its history, so the click paints from
   expect(container.textContent).toContain(`Beta message ${TOTAL}`);
   expect(skeleton()).toBeNull();
   await settle();
-  // The open read its details once, never the full snapshot.
+  // The open read its details once, never the full snapshot, and never the
+  // history it already held.
   expect(forestCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", 1]]);
+  expect(historyCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", undefined]]);
+});
+
+const pointAt = async (name: string) => {
+  await act(async () => { row(name)!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })); });
+  await settle(PREFETCH_INTENT_MS + 30);
+};
+
+it("rereads a warmed chat that moved before it was opened", async () => {
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  await pointAt("Beta");
+  total = TOTAL + 2;
+  await act(async () => row("Beta")!.click());
+  await settle();
+  expect(container.textContent).toContain(`Beta message ${total}`);
+  expect(historyCalls.filter(([id]) => id === "Beta")).toHaveLength(2);
+});
+
+it("opens a chat from the read already out for it, rather than a second one", async () => {
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  holdHistory.add("Beta");
+  await pointAt("Beta");
+  await act(async () => row("Beta")!.click());
+  await settle();
+  expect(skeleton()).not.toBeNull();
+  await release("Beta");
+  expect(container.textContent).toContain(`Beta message ${TOTAL}`);
+  expect(historyCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", undefined]]);
+});
+
+it("warms a chat without marking it seen or opening it", async () => {
+  const seen = vi.spyOn(bridgeApi, "markAttentionSeen");
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  seen.mockClear();
+  await pointAt("Beta");
+  expect(historyCalls.some(([id]) => id === "Beta")).toBe(true);
+  expect(seen).not.toHaveBeenCalled();
+  expect(row("Alpha")!.getAttribute("aria-current")).toBe("page");
+  expect(row("Beta")!.getAttribute("aria-current")).toBeNull();
 });
