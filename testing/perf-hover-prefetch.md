@@ -33,7 +33,7 @@ Verification runs in GitHub Actions only (no local test runs for this branch).
   - a failed read caches nothing and lets the next target run;
   - a skipped chat (open, cached) reads nothing.
 - `src/forestCache.test.ts`: two warmed at most; warming never evicts a visited chat, by count or bytes; warmed go first under byte pressure; opening promotes; `hasRoomToWarm`.
-- `scripts/test/history-capture.test.mjs` (new), the bench's own accounting: a landed page the click reuses is a hit; an error, a discarded page followed by a second read, a read still out, an older page and another chat's page are not; bytes are UTF-8.
+- `scripts/test/history-capture.test.mjs` (new), the bench's own accounting: a page the click reuses, landed or still out; an error, a discarded page followed by a second read, an older page and another chat's page are misses; bytes are UTF-8.
 - `src/forestPoll.test.ts`: a history held without details reads details only while `historyDigest` holds, both otherwise.
 
 ## Integration / Functional Tests
@@ -56,7 +56,7 @@ Verification runs in GitHub Actions only (no local test runs for this branch).
 
 Chat-switch bench (CI, base against head), new `hover` scenarios with a real pointer:
 
-- `hover`: rest 300 ms on a cold chat, then click. Click latency, hit rate, history reads and bytes per open. A hit is a history page that landed for this chat before the click, with no newest-page read for it after the click.
+- `hover`: rest 300 ms on a cold chat, then click. Click latency, pages reused, history reads and bytes per open. A page is reused when it was asked for before the click, was answered, and the click asked for no newest page of its own. It was ready if it had landed at the click.
 - `hover-early`: click about 100 ms after the pointer arrives, just after the 90 ms rest.
 - `evicted` is the same chats clicked with no hover, which is the "without prefetch" number.
 - `sweep`: pointer over every row at 30 ms and at 150 ms a row, and keyboard focus at 30 ms a row, with no click. History reads, most reads out at once, wasted bytes.

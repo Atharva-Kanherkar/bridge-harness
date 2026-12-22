@@ -33,15 +33,20 @@ export function createHistoryCapture() {
     },
     /**
      * Marks the click on a chat. The function it returns, called once the open
-     * has settled, says whether the click reused a page: one landed for this
-     * chat before the click, and the open read no newest page of its own. A
-     * page the app refused or dropped shows up as that second read.
+     * has settled, says whether the click `reused` a page: one asked for before
+     * the click was answered, and the open read no newest page of its own. A
+     * page the app refused or dropped shows up as that second read. `ready` is
+     * a reused page that had already landed at the click; the rest were taken
+     * over while still out.
      */
     click(sessionId) {
-      const before = reads.length;
       const newest = read => read.sessionId === sessionId && read.newest;
-      const landed = reads.some(read => newest(read) && read.landed);
-      return () => landed && !reads.slice(before).some(newest);
+      const asked = reads.filter(newest);
+      const landed = asked.some(read => read.landed);
+      return () => {
+        const reused = asked.some(read => read.landed) && reads.filter(newest).length === asked.length;
+        return { reused, ready: reused && landed };
+      };
     },
     totals: () => ({ reads: reads.length, mostAtOnce, bytes }),
   };

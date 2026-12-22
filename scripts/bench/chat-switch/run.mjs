@@ -450,12 +450,11 @@ async function main() {
           await movePointer(point);
           await pause(restMs);
         }
-        const reused = historyCapture.click(fixture.sessions[name]);
+        const outcome = historyCapture.click(fixture.sessions[name]);
         const sample = await open(name);
-        const hit = reused();
         const read = historyCapture.totals();
         await parkPointer();
-        return { ...sample, hit, historyReads: read.reads, historyBytes: read.bytes };
+        return { ...sample, ...outcome(), historyReads: read.reads, historyBytes: read.bytes };
       };
       const sweep = async (stepMs, visit) => {
         await freshPage();
