@@ -573,6 +573,15 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       (await callJson(`/v1/owners/${orgOwner.id}/members`, { token: outsider.token, device: outsider.device })).status,
     ).toBe(404);
 
+    // A team admin reads who is in the organization, by name and email: the approval card for a team add needs it.
+    await env.DB.prepare("UPDATE persons SET name = 'Mem Ber', email = 'mem@roster.test' WHERE id = ?1").bind(member.sub).run();
+    const roster = await callJson<{ members: { person_id: string; name: string | null; email: string | null }[] }>(
+      `/v1/owners/${orgOwner.id}/members`,
+      { token: lead.token, device: lead.device },
+    );
+    expect(roster.status).toBe(200);
+    expect(roster.body.members).toContainEqual(expect.objectContaining({ person_id: member.sub, name: "Mem Ber", email: "mem@roster.test" }));
+
     // Member can list members, cannot create team, cannot edit team, cannot invite, cannot change roles.
     expect(
       (await callJson<{ members: unknown[] }>(`/v1/owners/${team.id}/members`, {

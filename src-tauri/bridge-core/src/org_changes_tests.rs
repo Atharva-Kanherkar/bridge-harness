@@ -3,6 +3,7 @@ use super::*;
 const ORG: &str = "org_0123456789abcdef0123456789abcdef";
 const TEAM: &str = "own_0123456789abcdef0123456789abcdef";
 const TEAM_2: &str = "own_fedcba9876543210fedcba9876543210";
+const ORG_OWNER: &str = "own_33333333333333333333333333333333";
 const ALICE: &str = "user_alice";
 const BOB: &str = "user_bob";
 
@@ -32,6 +33,11 @@ impl Fake {
         self
     }
 
+    /// The organization's member list, which every member may read.
+    fn with_org_members(self) -> Self {
+        self.with_path(Method::GET, &format!("/v1/owners/{ORG_OWNER}/members"), 200, json!({"members": [{"person_id": "user_bo", "name": "Bo Lee", "email": "bo@example.org", "role": "member"}]}))
+    }
+
     fn with_path(mut self, method: Method, path: &str, status: u16, body: Value) -> Self {
         self.answers.insert((method, path.to_owned()), (status, body));
         self
@@ -58,7 +64,7 @@ fn org() -> OrgRef {
 }
 
 fn admin_scope() -> OrgScope {
-    OrgScope { org_role: "org_admin".into(), admin_teams: HashSet::new() }
+    OrgScope { org_role: "org_admin".into(), org_owner_id: Some(ORG_OWNER.into()), admin_teams: HashSet::new() }
 }
 
 fn propose_with_scope(store: &PendingStore, cloud: &mut Fake, scope: &OrgScope, session: &str, tool: &str, args: Value) -> (u16, Value) {
@@ -143,7 +149,7 @@ fn a_write_tool_only_proposes_and_shows_before_and_after() {
     assert_eq!(change.status, "pending");
     assert_eq!(change.org_name, "Acme");
     // A setting already at its value is left out.
-    assert_eq!(change.rows, vec![row("telemetry level", "2", "1")]);
+    assert_eq!(change.rows, vec![row("telemetry level", "Activity (level 2)", "Usage (level 1)")]);
 }
 
 #[test]
@@ -266,6 +272,7 @@ fn each_tool_builds_the_console_request() {
     let mut cloud = Fake::default()
         .with(Method::GET, "/teams", 200, teams)
         .with_path(Method::GET, &format!("/v1/owners/{TEAM}/members"), 200, json!({"members": []}))
+        .with_org_members()
         .with(Method::GET, "/people", 200, json!({"people": [{"person_id": "user_bo", "email": "bo@example.org", "teams": []}]}))
         .with(Method::GET, "/invitations", 200, json!({"invitations": [{"email": "cy@example.org"}]}))
         .with(
@@ -339,6 +346,7 @@ fn team_references_reject_rename_and_disambiguate_duplicate_names() {
     let mut cloud = Fake::default()
         .with(Method::GET, "/teams", 200, dup_teams)
         .with_path(Method::GET, &format!("/v1/owners/{TEAM}/members"), 200, json!({"members": []}))
+        .with_org_members()
         .with(Method::GET, "/people", 200, json!({"people": [{"person_id": "user_bo", "email": "bo@example.org", "teams": []}]}))
         .with(Method::GET, "/invitations", 200, json!({"invitations": []}))
         .with(Method::GET, "/budgets", 200, budgets_before);
@@ -359,6 +367,7 @@ fn team_references_reject_rename_and_disambiguate_duplicate_names() {
     let mut after_rename = Fake::default()
         .with(Method::GET, "/teams", 200, renamed_teams)
         .with_path(Method::GET, &format!("/v1/owners/{TEAM}/members"), 200, json!({"members": []}))
+        .with_org_members()
         .with(Method::GET, "/people", 200, json!({"people": [{"person_id": "user_bo", "email": "bo@example.org", "teams": []}]}))
         .with(Method::GET, "/invitations", 200, json!({"invitations": []}))
         .with(Method::GET, "/budgets", 200, budgets_renamed);
@@ -390,7 +399,8 @@ fn team_admin_checks_team_roster_and_refuses_when_roster_is_unavailable() {
     // Absent from roster -> card offered; if the person joins before approve -> moved, nothing sent.
     let mut absent = Fake::default()
         .with(Method::GET, "/teams", 200, json!({"teams": [{"id": TEAM, "name": "Platform"}]}))
-        .with_path(Method::GET, &format!("/v1/owners/{TEAM}/members"), 200, json!({"members": []}));
+        .with_path(Method::GET, &format!("/v1/owners/{TEAM}/members"), 200, json!({"members": []}))
+        .with_org_members();
     let (status, answer) = propose_in(&store, &mut absent, "chat-ta", "team_member_add", json!({"team": "Platform", "person": "user_bo"}));
     assert_eq!(status, 200, "{answer}");
 
@@ -633,7 +643,7 @@ fn policy_validation_rejects_version_bad_values_no_ops_and_owner_only_changes() 
     ] {
         assert_eq!(propose_in(&store, &mut cloud, "chat-pol", "policy_change", owner_only.clone()).0, 403, "{owner_only}");
     }
-    let owner_scope = OrgScope { org_role: "org_owner".into(), admin_teams: HashSet::new() };
+    let owner_scope = OrgScope { org_role: "org_owner".into(), org_owner_id: Some(ORG_OWNER.into()), admin_teams: HashSet::new() };
     let (status, answer) = propose_with_scope(
         &store,
         &mut cloud,
@@ -663,6 +673,7 @@ fn team_scope_directory_limits_and_input_validation_fail_upfront() {
     let mut cloud = Fake::default()
         .with(Method::GET, "/teams", 200, teams)
         .with_path(Method::GET, &format!("/v1/owners/{TEAM}/members"), 200, json!({"members": []}))
+        .with_org_members()
         .with_path(Method::GET, &format!("/v1/owners/{TEAM_2}/members"), 200, json!({"members": []}))
         .with(Method::GET, "/budgets", 200, json!({"may_create": {"org": true, "team": true, "person": true}, "choices": {"teams": [], "people": []}, "budgets": []}))
         .with(
@@ -673,7 +684,7 @@ fn team_scope_directory_limits_and_input_validation_fail_upfront() {
         );
 
     // Team admin of TEAM cannot add members to sibling TEAM_2 even if its roster is readable.
-    let ta_scope = OrgScope { org_role: "member".into(), admin_teams: HashSet::from([TEAM.to_owned()]) };
+    let ta_scope = OrgScope { org_role: "member".into(), org_owner_id: Some(ORG_OWNER.into()), admin_teams: HashSet::from([TEAM.to_owned()]) };
     assert_eq!(propose_with_scope(&store, &mut cloud, &ta_scope, "chat-val", "team_member_add", json!({"team": TEAM_2, "person": "user_bo"})).0, 403);
     assert_eq!(propose_with_scope(&store, &mut cloud, &ta_scope, "chat-val", "team_member_add", json!({"team": TEAM, "person": "user_bo"})).0, 200);
     // Directory-managed teams refuse member adds, invites and child team creation.
@@ -728,4 +739,77 @@ fn in_flight_guard_recovers_after_panic_and_archived_chat_cannot_propose() {
     }
     let (status, body) = propose(&core, &Caller { session_id: "archived-chat", harness: "claude" }, "policy_change", &json!({"changes": {"telemetry_level": 1}}));
     assert_eq!(status, 409, "{body}");
+}
+
+#[test]
+fn cards_name_the_person_and_the_telemetry_level() {
+    let store = PendingStore::default();
+    let bo = "Bo Lee (bo@example.org)";
+    let decision = |person: Value| json!({"decisions": [change_decision("max5x", None, 100_000_000, "pro", None)], "people": person});
+    let mut cloud = policy(0)
+        .with(Method::GET, "/teams", 200, json!({"teams": [{"id": TEAM, "name": "Platform"}]}))
+        .with_path(Method::GET, &format!("/v1/owners/{TEAM}/members"), 200, json!({"members": []}))
+        .with_org_members()
+        .with(
+            Method::GET,
+            "/budgets",
+            200,
+            json!({"may_create": {"person": true}, "choices": {"teams": [], "people": [{"person_id": "user_bo", "name": "Bo Lee", "email": "bo@example.org"}]}, "budgets": []}),
+        )
+        .with(Method::GET, "/decisions?status=open", 200, decision(json!({"user_bo": {"name": "Bo Lee", "email": "bo@example.org"}})));
+    let card = |cloud: &mut Fake, scope: &OrgScope, tool: &str, args: Value| {
+        let (status, answer) = propose_with_scope(&store, cloud, scope, "chat-names", tool, args);
+        assert_eq!(status, 200, "{answer}");
+        get_in(&store, Some(ALICE), &id_of(&answer)).unwrap()
+    };
+
+    // A team admin cannot read `/people`; the organization's member list still names the person.
+    let team_admin = OrgScope { org_role: "member".into(), org_owner_id: Some(ORG_OWNER.into()), admin_teams: HashSet::from([TEAM.to_owned()]) };
+    let member = card(&mut cloud, &team_admin, "team_member_add", json!({"team": TEAM, "person": "user_bo", "role": "team_admin"}));
+    assert_eq!(member.title, format!("Add {bo} to Platform"));
+    assert_eq!(member.rows, vec![row(format!("{bo} in Platform"), "Not a member", "Team admin")]);
+
+    let budget = card(&mut cloud, &admin_scope(), "budget_create", json!({"target_kind": "person", "target": "user_bo", "month_usd": 50}));
+    assert_eq!(budget.title, format!("Set a monthly budget for {bo}"));
+    let approval = card(&mut cloud, &admin_scope(), "decision_approve", json!({"decision_id": "dec_1"}));
+    assert!(approval.rows.contains(&row("For", "", format!("change, claude, {bo}"))), "{:?}", approval.rows);
+    let telemetry = card(&mut cloud, &admin_scope(), "policy_change", json!({"changes": {"telemetry_level": 4}}));
+    assert_eq!(telemetry.rows, vec![row("telemetry level", "Off (level 0)", "Transcripts (level 4)")]);
+
+    // The request still names the person by id.
+    let sent = store.lock().values().find(|entry| entry.tool == "team_member_add").cloned().unwrap();
+    assert_eq!(sent.body, json!({"person_id": "user_bo", "role": "team_admin"}));
+
+    // No card when Bridge cannot say who would be added.
+    let unreadable = &mut cloud.with_path(Method::GET, &format!("/v1/owners/{ORG_OWNER}/members"), 404, json!({"error": "not_found"}));
+    assert!(propose_in(&store, unreadable, "chat-unnamed", "team_member_add", json!({"team": TEAM, "person": "user_bo"})).0 >= 400);
+    let unsynced = OrgScope { org_owner_id: None, ..admin_scope() };
+    assert_eq!(propose_with_scope(&store, unreadable, &unsynced, "chat-unnamed", "team_member_add", json!({"team": TEAM, "person": "user_bo"})).0, 503);
+}
+
+#[test]
+fn a_person_is_named_as_fully_as_cloud_can() {
+    assert_eq!(person_text(&json!({"name": "Bo Lee", "email": null}), "user_bo"), "Bo Lee (user_bo)");
+    assert_eq!(person_text(&json!({"name": " ", "email": "bo@example.org"}), "user_bo"), "bo@example.org");
+    assert_eq!(person_text(&Value::Null, "user_bo"), "user_bo");
+    assert_eq!(person_text(&json!({"name": "Bo\n\u{202e}Lee", "email": "bo@example.org"}), "user_bo"), "Bo Lee (bo@example.org)");
+}
+
+#[test]
+fn the_scope_reads_the_organizations_own_owner_id() {
+    let scratch = tempfile::tempdir().unwrap();
+    let core = Arc::new(BridgeCore::for_tests(scratch.path()));
+    let db = core.db.lock().unwrap();
+    let user = wire::AccountUser { id: ALICE.into(), email: "alice@example.com".into(), name: "Alice".into(), avatar_url: None, organization_id: None };
+    crate::bridge_account::store_user(&db, &user).unwrap();
+    db.execute_batch(&format!(
+        "INSERT INTO sync_owners(person_id, owner_id, kind, name, org_id, parent_owner_id, role, workos_organization_id, updated_at)
+         VALUES('{ALICE}','{ORG_OWNER}','org','Acme','{ORG}',NULL,'member',NULL,'2026-12-15T00:00:00Z'),
+               ('{ALICE}','{TEAM}','team','Platform','{ORG}','{ORG_OWNER}','team_admin',NULL,'2026-12-15T00:00:00Z'),
+               ('{ALICE}','{TEAM_2}','team','Elsewhere','org_other',NULL,'team_admin',NULL,'2026-12-15T00:00:00Z');"
+    ))
+    .unwrap();
+    let scope = scope_for(&db, &org());
+    assert_eq!(scope.org_owner_id.as_deref(), Some(ORG_OWNER));
+    assert_eq!(scope.admin_teams, HashSet::from([TEAM.to_owned()]));
 }

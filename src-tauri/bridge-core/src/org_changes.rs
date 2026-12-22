@@ -69,6 +69,8 @@ const POLICY_KEYS: [&str; 17] = [
     "artifact_retention_days_private",
     "artifact_retention_days_shared",
 ];
+/// What each `telemetry_level` is called in Settings and the console.
+const TELEMETRY_LEVELS: [&str; 5] = ["Off", "Usage", "Activity", "Prompts", "Transcripts"];
 const ARTIFACT_AUDIENCES: [&str; 4] = ["people", "team", "organization", "public_link"];
 
 const NOT_SET_UP: &str = "Bridge Cloud is not set up in this version of Bridge, so the organization cannot be changed.";
@@ -105,6 +107,8 @@ fn writes_for(db: &rusqlite::Connection, orgs: &[OrgRef], org_id: Option<&str>) 
 #[derive(Debug, Clone)]
 struct OrgScope {
     org_role: String,
+    /// The organization's own owner, whose member list any member may read.
+    org_owner_id: Option<String>,
     admin_teams: HashSet<String>,
 }
 
@@ -123,16 +127,17 @@ impl OrgScope {
 }
 
 fn scope_for(db: &rusqlite::Connection, org: &OrgRef) -> OrgScope {
-    let admin_teams = crate::bridge_account::stored_user(db)
+    let owners = crate::bridge_account::stored_user(db)
         .ok()
         .flatten()
         .and_then(|user| crate::cloud_sync::store::list_owners(db, &user.id).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|owner| owner.kind == "team" && owner.role == "team_admin" && owner.org_id.as_deref() == Some(org.org_id.as_str()))
-        .map(|owner| owner.owner_id)
-        .collect();
-    OrgScope { org_role: org.role.clone(), admin_teams }
+        .unwrap_or_default();
+    let in_org = || owners.iter().filter(|owner| owner.org_id.as_deref() == Some(org.org_id.as_str()));
+    OrgScope {
+        org_role: org.role.clone(),
+        org_owner_id: in_org().find(|owner| owner.kind == "org").map(|owner| owner.owner_id.clone()),
+        admin_teams: in_org().filter(|owner| owner.kind == "team" && owner.role == "team_admin").map(|owner| owner.owner_id.clone()).collect(),
+    }
 }
 
 fn session_open(core: &BridgeCore, session_id: &str) -> bool {
@@ -568,6 +573,10 @@ fn decision_snapshot(row: &Value) -> Value {
     })
 }
 
+fn open_decision<'a>(decisions: &'a Value, id: &str) -> Option<&'a Value> {
+    decisions["decisions"].as_array()?.iter().find(|row| row["decision_id"] == json!(id))
+}
+
 /// What a check reads now. Equal snapshots mean nothing moved.
 fn snapshot(cloud: &mut dyn OrgCloud, org_id: &str, check: &Check) -> Result<Value, (u16, String)> {
     let base = format!("/v1/organizations/{org_id}");
@@ -610,8 +619,7 @@ fn snapshot(cloud: &mut dyn OrgCloud, org_id: &str, check: &Check) -> Result<Val
         }
         Check::Decision { id } => {
             let decisions = get(cloud, &format!("{base}/decisions?status=open"))?;
-            let found = decisions["decisions"].as_array().into_iter().flatten().find(|row| row["decision_id"] == json!(id));
-            Ok(found.map(decision_snapshot).unwrap_or(Value::Null))
+            Ok(open_decision(&decisions, id).map_or(Value::Null, decision_snapshot))
         }
     }
 }
@@ -825,6 +833,10 @@ fn shown(value: &Value) -> String {
 
 fn shown_policy(key: &str, value: &Value) -> String {
     match key {
+        "telemetry_level" => match whole_i64(value).and_then(|level| usize::try_from(level).ok()).and_then(|level| Some((level, TELEMETRY_LEVELS.get(level)?))) {
+            Some((level, name)) => format!("{name} (level {level})"),
+            None => shown(value),
+        },
         "telemetry_scope" => match value.get("repositories") {
             Some(Value::Null) => "All repositories".into(),
             Some(Value::Array(items)) if items.is_empty() => "No repositories".into(),
@@ -916,6 +928,25 @@ fn person_arg(value: &str) -> Result<&str, (u16, String)> {
         Ok(value)
     } else {
         Err((400, "person must be a person_id from list_people".into()))
+    }
+}
+
+/// Text a person chose, on one line and unable to reorder what follows it.
+fn plain_text(value: &str) -> String {
+    let reorders = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let spaced: String = value.chars().filter(|c| !reorders(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A person as the card names them: `name (email)`. An id alone tells the
+/// approver nothing, so it stands in only for what Cloud does not have.
+fn person_text(row: &Value, id: &str) -> String {
+    let field = |key: &str| row[key].as_str().map(plain_text).filter(|text| !text.is_empty());
+    match (field("name"), field("email")) {
+        (Some(name), Some(email)) => format!("{name} ({email})"),
+        (Some(name), None) => format!("{name} ({id})"),
+        (None, Some(email)) => email,
+        (None, None) => id.to_owned(),
     }
 }
 
@@ -1049,16 +1080,17 @@ fn plan_team_member_add(cloud: &mut dyn OrgCloud, org_id: &str, scope: &OrgScope
     if !seen["role"].is_null() {
         return Err((409, format!("{person} is already in {}.", team_ref.display)));
     }
-    // Org admins can also verify org membership upfront; team admins get 404 here and rely on the team roster above.
-    if let Ok((200..=299, people)) = cloud.call(Method::GET, &format!("{base}/people"), None, &[]) {
-        let in_org = people["people"].as_array().into_iter().flatten().any(|row| row["person_id"] == json!(person));
-        if !in_org {
-            return Err((400, format!("{person} is not a member of this organization. Invite them first with member_invite.")));
-        }
-    }
+    let Some(org_owner_id) = scope.org_owner_id.as_deref() else {
+        return Err((503, "Bridge has not synced this organization yet, so it cannot show who would be added. Try again after a sync.".into()));
+    };
+    let roster = get(cloud, &format!("/v1/owners/{org_owner_id}/members"))?;
+    let Some(member) = roster["members"].as_array().into_iter().flatten().find(|row| row["person_id"] == json!(person)) else {
+        return Err((400, format!("{person} is not a member of this organization. Invite them first with member_invite.")));
+    };
+    let who = person_text(member, &person);
     Ok(Plan {
-        title: format!("Add {person} to {}", team_ref.display),
-        rows: vec![row(format!("{person} in {}", team_ref.display), "Not a member", if role == "team_admin" { "Team admin" } else { "Member" })],
+        title: format!("Add {who} to {}", team_ref.display),
+        rows: vec![row(format!("{who} in {}", team_ref.display), "Not a member", if role == "team_admin" { "Team admin" } else { "Member" })],
         method: Method::POST,
         path: format!("{base}/teams/{}/members", team_ref.id),
         body: json!({"person_id": person, "role": role}),
@@ -1147,15 +1179,11 @@ fn plan_budget_create(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, args: 
                 return Err((403, "This person may not set member budgets.".into()));
             }
             let person = person_arg(required(args, "target")?)?.to_owned();
-            let in_choices = budgets["choices"]["people"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|row| row["person_id"] == json!(person));
-            if !in_choices {
+            let Some(member) = budgets["choices"]["people"].as_array().into_iter().flatten().find(|row| row["person_id"] == json!(person)) else {
                 return Err((403, format!("{person} is not in your budget scope.")));
-            }
-            (person.clone(), person)
+            };
+            let who = person_text(member, &person);
+            (person, who)
         }
         _ => return Err((400, "target_kind must be org, team or person".into())),
     };
@@ -1215,16 +1243,18 @@ fn plan_decision_approve(cloud: &mut dyn OrgCloud, org_id: &str, tool: &str, arg
         other => other,
     };
     let check = Check::Decision { id: id.to_owned() };
-    let seen = snapshot(cloud, org_id, &check)?;
-    if seen.is_null() {
+    let decisions = get(cloud, &format!("{base}/decisions?status=open"))?;
+    let Some(decision) = open_decision(&decisions, id) else {
         return Err((404, format!("No open decision {id}. Read the open ones with the decisions tool.")));
-    }
+    };
+    let seen = decision_snapshot(decision);
     let kind = check_decision_defaults(&seen)?;
     let mut body = json!({});
     if let Some(text) = comment {
         body["comment"] = json!(text);
     }
-    let what = [seen["kind"].as_str(), seen["harness"].as_str(), seen["person_id"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    let who = seen["person_id"].as_str().map(|person| person_text(&decisions["people"][person], person));
+    let what = [seen["kind"].as_str(), seen["harness"].as_str(), who.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(", ");
     let mut rows = vec![row(format!("Decision {id}"), shown(&seen["status"]), "Approved")];
     if !what.is_empty() {
         rows.push(row("For", "", what));
@@ -1352,7 +1382,7 @@ pub fn definitions() -> Vec<Value> {
             "policy_change",
             "Change the organization's policy",
             "Change organization policy settings, such as telemetry_level or artifacts. Pass only the settings to change, with their new values, as the console's policy page names them.",
-            json!({"changes": {"type": "object", "description": "Setting name to new value, such as {\"telemetry_level\": 2}."}}),
+            json!({"changes": {"type": "object", "description": "Setting name to new value, such as {\"telemetry_level\": 2}. telemetry_level is 0 Off, 1 Usage, 2 Activity, 3 Prompts, 4 Transcripts."}}),
             &["changes"],
         ),
         tool(

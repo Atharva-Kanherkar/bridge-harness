@@ -19,6 +19,7 @@ Locked before implementation. Each line names the test that proves it.
 - Team admins check membership against the team roster (`GET /v1/owners/:id/members`) and refuse when it is unavailable. `team_admin_checks_team_roster_and_refuses_when_roster_is_unavailable`
 - Budget proposals enforce Cloud's `may_create` and `choices` at proposal time and on approval. `budget_proposals_check_cloud_may_create_and_choices`
 - Decision approvals display current and proposed plan, custom label and comment, recheck seat details on approval, and direct `new_seat` or unpriced decisions to the console. `decision_approval_shows_plan_label_comment_and_refuses_new_seat`
+- Cards name the person as `name (email)`, for team admins too, and the telemetry level by its name; with no readable member list there is no card. `cards_name_the_person_and_the_telemetry_level`, `a_person_is_named_as_fully_as_cloud_can`, `the_scope_reads_the_organizations_own_owner_id`, `cloud/test/orgs.test.ts`
 - A cloud refusal fails the proposal with its reason. `a_cloud_refusal_fails_the_change_with_its_reason`
 
 ## Who gets the tools
