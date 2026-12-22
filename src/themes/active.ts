@@ -11,6 +11,8 @@
 import { useSyncExternalStore } from "react";
 import type { ThemeAppearance, ThemeFile, ThemeLibrary, ThemeWriteResult } from "../protocol/generated/protocol";
 import palettes from "./palettes.json";
+import { HALVES, halvesOf } from "./draft";
+import { themeText } from "./file";
 import { FADE_NAMES, paletteOf, type Palette } from "./tokens";
 
 /** Read by index.html too. */
@@ -18,7 +20,6 @@ export const PALETTE_STORAGE_KEY = "bridge.palette";
 const SHEET_ID = "bridge-palette";
 /** The variables a theme puts on <html>. Omarchy's skin has its own there. */
 const OURS = /^--(light|dark)-/;
-const HALVES = ["light", "dark"] as const;
 
 export const BUILT_IN_THEMES = palettes.builtIn as unknown as readonly ThemeFile[];
 
@@ -127,7 +128,7 @@ function worn(): Painted | null {
   return onPage;
 }
 
-/** Long enough for the new colors to be on screen, also on a slow Mac. */
+/** Long enough for the new colors to be on screen, and to tell a color that is being dragged from one that was picked. */
 const SETTLE_MS = 150;
 let settling: ReturnType<typeof setTimeout> | undefined;
 
@@ -149,29 +150,46 @@ function hangSheet(): void {
   if (element.textContent !== theSheet()) element.textContent = theSheet();
 }
 
-/** The colors of one theme on <html>, and none of another. */
-function setColors(painted: Painted | null): void {
+/** The key of the colors on <html>. Unknown until this window has put some there. */
+let colored: string | null | undefined;
+/** The colors of one theme on <html>, and none of another. False when they are there already. */
+function setColors(painted: Painted | null): boolean {
   const { style, dataset } = document.documentElement;
+  const key = painted?.key ?? null;
+  if (colored === key && (dataset.painted !== undefined) === (painted !== null)) return false;
+  colored = key;
   const values = painted?.values ?? {};
   for (const name of Array.from(style)) if (OURS.test(name) && !(name in values)) style.removeProperty(name);
   for (const [name, value] of Object.entries(values)) style.setProperty(name, value);
   if (painted) dataset.painted = Object.keys(painted.grounds).join(" ");
   else delete dataset.painted;
+  return true;
 }
 
-/** Put `painted` on the document. The colors go in before the attribute, so whoever hears the attribute reads the new ones. */
-export function paint(painted: Painted | null): void {
+/** The attribute, for the colors that are on the page. */
+function nameColors(): void {
+  const { dataset } = document.documentElement;
+  const key = onPage?.key ?? null;
+  if ((dataset.palette ?? null) === key) return;
+  if (key !== null) dataset.palette = key;
+  else delete dataset.palette;
+  hearing.forEach(listener => listener());
+}
+
+/**
+ * Put `painted` on the document. The colors go in before the attribute, so whoever hears the attribute reads the new ones.
+ * While a color is `dragged` CSS follows every frame, and the attribute only once the color rests: a terminal or a diagram is too slow to redraw that often.
+ */
+export function paint(painted: Painted | null, dragged = false): void {
   const root = document.documentElement;
   onPage = painted;
   if (painted) hangSheet();
-  if ((root.dataset.palette ?? null) === (painted?.key ?? null)) return;
-  root.dataset.still = "";
-  clearTimeout(settling);
-  settling = setTimeout(() => { delete root.dataset.still; }, SETTLE_MS);
-  setColors(painted);
-  if (painted) root.dataset.palette = painted.key;
-  else delete root.dataset.palette;
-  hearing.forEach(listener => listener());
+  if (setColors(painted)) {
+    root.dataset.still = "";
+    clearTimeout(settling);
+    settling = setTimeout(() => { delete root.dataset.still; nameColors(); }, SETTLE_MS);
+  }
+  if (!dragged || !painted || !root.dataset.palette) nameColors();
 }
 
 /** Another window painted: wear the same. */
@@ -182,6 +200,8 @@ export function paintFromStorage(): void {
 export interface ThemesApi {
   listThemes(): Promise<ThemeLibrary>;
   selectThemes(params: ThemeChoice & { expectedRevision: number }): Promise<ThemeWriteResult>;
+  saveTheme(params: { expectedRevision: number; theme: ThemeFile; replace?: boolean }): Promise<ThemeWriteResult>;
+  removeTheme(params: { expectedRevision: number; themeId: string }): Promise<ThemeWriteResult>;
   onThemesChanged(handler: () => void): Promise<() => void>;
 }
 
@@ -192,11 +212,28 @@ interface State {
   choice: ThemeChoice;
 }
 
+/** A theme that is being made: painted in this window only, over the choice, and never kept. */
+export interface ThemePreview {
+  theme: ThemeFile;
+  half: ThemeAppearance;
+}
+
+/** The saved theme is not the one the person was looking at. */
+export class ThemeMoved extends Error {
+  constructor(/** What is saved now, or null when it was deleted. */ readonly now: ThemeFile | null) {
+    super(now ? "This theme was changed somewhere else. Save again to replace that version." : "This theme was deleted somewhere else. Save again to keep it.");
+    this.name = "ThemeMoved";
+  }
+}
+
+const HOPELESS = "Your themes kept changing somewhere else. Try again.";
+
 /** Keeps one window's themes in step with the core. */
 export function createThemes(api: ThemesApi) {
   let library: ThemeLibrary | null = null;
   /** Picked here, not yet written. */
   let wanted: ThemeChoice = {};
+  let preview: ThemePreview | null = null;
   let state: State = { library, choice: {} };
   const listeners = new Set<() => void>();
   let running = false;
@@ -209,13 +246,22 @@ export function createThemes(api: ThemesApi) {
   let writing: Promise<unknown> = Promise.resolve();
   let waiting = 0;
 
+  /** What the document wears: the preview over the choice. */
+  const wear = (dragged = false) => {
+    const half = (each: ThemeAppearance) => {
+      if (preview?.half === each) return paletteFrom(preview.theme, each);
+      const theme = allThemes(library).find(({ id }) => id === state.choice[each]);
+      return theme ? paletteFrom(theme, each) : null;
+    };
+    paint(painting({ light: half("light"), dark: half("dark") }), dragged);
+  };
+
   const show = () => {
     state = { library, choice: { light: library?.state.light, dark: library?.state.dark, ...wanted } };
     // Before the first answer the other half is unknown, so only a full choice can be painted.
     if (library || ("light" in wanted && "dark" in wanted)) {
-      const painted = paintedFor(library, state.choice);
-      paint(painted);
-      writePainted(painted);
+      writePainted(paintedFor(library, state.choice));
+      wear();
     }
     listeners.forEach(listener => listener());
   };
@@ -253,27 +299,35 @@ export function createThemes(api: ThemesApi) {
     });
   }
 
-  /** Writes `change` over what the core has now. */
-  async function write(change: ThemeChoice): Promise<void> {
+  /** Asks for one write on top of what the core has now, again when someone else wrote first. */
+  async function write(ask: (now: ThemeLibrary) => Promise<ThemeWriteResult>, applied: (now: ThemeLibrary) => Partial<ThemeLibrary> = () => ({})): Promise<void> {
+    if (!library) await refresh();
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      if (!library) await refresh();
-      const { light, dark, revision } = library!.state;
-      const result = await api.selectThemes({ light, dark, ...change, expectedRevision: revision });
+      const now = library!;
+      const result = await ask(now);
       if (result.outcome === "applied") {
-        library = { ...library!, state: result.state };
+        // A read that came in meanwhile may know more already.
+        if (result.state.revision >= library!.state.revision) library = { ...now, ...applied(now), state: result.state };
         return;
       }
-      // Someone else wrote first. Read theirs, and change only the half picked here.
       await refresh();
     }
-    throw new Error("The theme choice kept changing somewhere else. Try again.");
+    throw new Error(HOPELESS);
+  }
+
+  /** Changes to the themes themselves, in the same line as the choices. */
+  function change(...args: Parameters<typeof write>): Promise<void> {
+    const done = writing.then(() => write(...args)).then(show);
+    writing = done.catch(() => {});
+    return done;
   }
 
   function choose(change: ThemeChoice): Promise<void> {
     waiting += 1;
     wanted = { ...wanted, ...change };
     show();
-    const done = writing.then(() => write(change));
+    // Only the half picked here changes. The other one stays what the core has.
+    const done = writing.then(() => write(({ state: { light, dark, revision } }) => api.selectThemes({ light, dark, ...change, expectedRevision: revision })));
     writing = done.catch(() => {});
     return done.finally(() => {
       waiting -= 1;
@@ -293,8 +347,24 @@ export function createThemes(api: ThemesApi) {
     refresh,
     /** Pick a theme for one half, or null for Bridge's own look. */
     pick: (half: ThemeAppearance, id: string | null) => choose({ [half]: id }),
+    /** Wear `theme` in every half it has. */
+    putOn: (theme: ThemeFile) => choose(Object.fromEntries(halvesOf(theme).map(half => [half, theme.id]))),
     /** Bridge's own look in both halves. */
     useDefault: () => choose({ light: null, dark: null }),
+    /** Draw a theme that is not saved, or stop with null. `dragged`: more is coming this moment. */
+    preview(next: ThemePreview | null, dragged = false): void {
+      if (!next && !preview) return;
+      preview = next;
+      wear(dragged);
+    },
+    /** Save `theme`. `over` is the saved version it takes the place of, as the person saw it: anything else saved there is not lost silently. */
+    save: (theme: ThemeFile, over: ThemeFile | null) => change(now => {
+      const saved = now.themes.find(({ id }) => id === theme.id) ?? null;
+      if (themeText(saved) !== themeText(over)) throw new ThemeMoved(saved);
+      return api.saveTheme({ expectedRevision: now.state.revision, theme, replace: over !== null });
+    }, ({ themes }) => ({ themes: over ? themes.map(saved => (saved.id === theme.id ? theme : saved)) : [...themes, theme] })),
+    /** Delete a saved theme. Whatever wore it goes back to Bridge's own look. */
+    remove: (themeId: string) => change(({ state: { revision } }) => api.removeTheme({ expectedRevision: revision, themeId }), ({ themes }) => ({ themes: themes.filter(({ id }) => id !== themeId) })),
     start(): () => void {
       running = true;
       void api.onThemesChanged(pull).then(stop => {

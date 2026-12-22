@@ -18,12 +18,12 @@ export type ExportOutcome = { saved: true; path: string | null } | { saved: fals
  * Save a file the person names. On the desktop the shell shows the save panel
  * and writes only where they choose; elsewhere the browser downloads it.
  */
-export async function saveExportFile(name: string, extension: "md" | "html", contents: string): Promise<ExportOutcome> {
+export async function saveExportFile(name: string, extension: "md" | "html" | "json", contents: string): Promise<ExportOutcome> {
   if (backendMode() === "tauri") {
-    const path = await invoke<string | null>("save_export_file", { name: name.replace(/\.(md|html)$/i, ""), extension, contents });
+    const path = await invoke<string | null>("save_export_file", { name: name.replace(/\.(md|html|json)$/i, ""), extension, contents });
     return path ? { saved: true, path } : { saved: false };
   }
-  download(name, extension === "md" ? "text/markdown;charset=utf-8" : "text/html;charset=utf-8", contents);
+  download(name, `${{ md: "text/markdown", html: "text/html", json: "application/json" }[extension]};charset=utf-8`, contents);
   return { saved: true, path: null };
 }
 
