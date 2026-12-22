@@ -805,12 +805,6 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
             Err(error) => reply(error.status, json!({"error": error.message})),
         };
     }
-    if tool.starts_with(crate::themes::draft::PREFIX) {
-        return match crate::themes::draft::run(&core, access == Access::Write, tool, &args) {
-            Ok(result) => reply(200, result),
-            Err(error) => reply(error.status, json!({"error": error.message})),
-        };
-    }
     if tool.starts_with("outgoing_") {
         let outcome = {
             let db = core.db.lock().unwrap();
@@ -839,13 +833,16 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
     }
 }
 
-/// The tools another module runs: Android devices, and a shared page's
+/// The tools another module runs: Android devices, theme drafts, and a shared page's
 /// comments (A8) and artifact (A10) as the chat's harness. None for any other
 /// tool.
 fn tool_module_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, actor: &str, tool: &str, args: &Value) -> Option<Result<Value, ToolError>> {
     if tool.starts_with(crate::device_tools::PREFIX) {
         let may_use = access == Access::Write || core.with_read(|db| crate::device_tools::worker_writes(db, session_id));
         return Some(crate::device_tools::run(core, may_use, tool, args));
+    }
+    if crate::themes::draft::TOOLS.contains(&tool) {
+        return Some(crate::themes::draft::run(core, access == Access::Write, tool, args));
     }
     let harness = actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent");
     if crate::cloud_sync::comments::READ_TOOLS.contains(&tool) || crate::cloud_sync::comments::WRITE_TOOLS.contains(&tool) {
