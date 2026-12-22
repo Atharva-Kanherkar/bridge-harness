@@ -245,7 +245,7 @@ async function main() {
       while (Date.now() - started < 60_000) {
         await cdp.evaluate(PAGE_SCRIPT);
         listed = await cdp.evaluate("window.__bench.rows()");
-        if (listed.length >= Object.keys(fixture.sessions).length - 1) break;
+        if (await cdp.evaluate(`window.__bench.listed(${Object.keys(fixture.sessions).length - 1})`)) break;
         await cdp.evaluate(`(() => {
           const labels = ['Use recommended defaults', 'Skip', 'Not now', 'Continue', 'Get started', 'Close'];
           const button = [...document.querySelectorAll('button')].find(item => labels.includes((item.textContent || '').trim()));

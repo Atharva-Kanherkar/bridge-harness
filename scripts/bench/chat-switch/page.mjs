@@ -34,9 +34,15 @@ window.__bench = {
   },
   /** Unfold the sidebar's "Show N more" rows. */
   more() {
-    const button = [...document.querySelectorAll('button')].find(item => /^Show \d+ more$/.test((item.textContent || '').trim()));
+    const button = [...document.querySelectorAll('button')].find(item => /^Show \\d+ more$/.test((item.textContent || '').trim()));
     if (button) button.click();
     return !!button;
+  },
+  /** Whether the sidebar has listed its chats: all of them, or its first ones
+   *  above a "Show N more". */
+  listed(total) {
+    const rows = this.rows().length;
+    return rows >= total || (rows > 0 && [...document.querySelectorAll('button')].some(item => /^Show \\d+ more$/.test((item.textContent || '').trim())));
   },
   click(name) {
     const button = this.row(name);
