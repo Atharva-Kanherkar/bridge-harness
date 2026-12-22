@@ -18,6 +18,14 @@
 //   warm     back and forth between two chats the cache holds
 // The same scenarios then run again while a writer appends to another chat
 // (`busy`), the daemon's database under write load.
+//
+// Last, on a page load of its own, the hover scenarios. A real pointer moves
+// to a chat's row before the click, over chats the cache does not hold:
+//   none         the click alone, the same chats without a pointer
+//   hover        the pointer rests on the row, then clicks
+//   hover-early  the click lands while the warm read is likely still out
+//   sweeps       the pointer or the keyboard crosses every row and clicks
+//                nothing, so every byte read is wasted
 
 import { spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -47,6 +55,10 @@ const SCROLL_TARGETS = String(flag("--scroll-rows", "100,1000")).split(",").map(
 const SWEEP_FRAMES = Number(flag("--sweep-frames", 120));
 const SWEEP_STEP = Number(flag("--sweep-step", 90));
 const IDLE_MS = Number(flag("--idle-ms", 60_000));
+const HOVER_ROUNDS = Number(flag("--hover-rounds", 2));
+const HOVER_REST_MS = 300;
+const HOVER_EARLY_MS = 100;
+const HISTORY_METHOD = "sessions/get_session_history";
 const artifacts = resolve(flag("--artifacts", join(tmpdir(), `chat-switch-${label}`)));
 const fixture = JSON.parse(readFileSync(join(fixtureDir, "fixture.json"), "utf8"));
 // Scratch space outside the artifacts: the data directory copy and the
@@ -173,6 +185,14 @@ async function main() {
   const results = { label, startedAt: new Date().toISOString(), machine: { cpus: cpus().length, cpuModel: cpus()[0]?.model, memoryGb: Math.round(totalmem() / 1e9), node: process.version }, fixture: fixture.sizes, scenarios: {}, samples: {} };
   let wsBytes = 0;
   let trafficCapture = null;
+  // History reads as the wire sees them: how many, how many out at once, and
+  // the bytes their answers carried.
+  let historyCapture = null;
+  const frameId = payload => {
+    try { return JSON.parse(payload).id; } catch { return undefined; }
+  };
+  const startHistoryCapture = () => { historyCapture = { reads: 0, most: 0, bytes: 0, out: new Set() }; };
+  const historyReads = () => ({ reads: historyCapture.reads, mostAtOnce: historyCapture.most, bytes: historyCapture.bytes });
   const failures = [];
   try {
     await cdp.send("Page.enable");
@@ -183,6 +203,9 @@ async function main() {
     cdp.on("Network.webSocketFrameReceived", params => {
       const payload = params.response?.payloadData ?? "";
       wsBytes += payload.length;
+      if (historyCapture?.out.size) {
+        if (historyCapture.out.delete(frameId(payload))) historyCapture.bytes += payload.length;
+      }
       if (!trafficCapture) return;
       trafficCapture.rxBytes += Buffer.byteLength(payload, "utf8");
       try {
@@ -195,6 +218,11 @@ async function main() {
     cdp.on("Network.webSocketFrameSent", params => {
       const payload = params.response?.payloadData ?? "";
       wsBytes += payload.length;
+      if (historyCapture && payload.includes(HISTORY_METHOD)) {
+        historyCapture.reads += 1;
+        historyCapture.out.add(frameId(payload));
+        historyCapture.most = Math.max(historyCapture.most, historyCapture.out.size);
+      }
       if (!trafficCapture) return;
       trafficCapture.txBytes += Buffer.byteLength(payload, "utf8");
       try {
@@ -208,25 +236,28 @@ async function main() {
 
     const token = readFileSync(join(dataDir, "daemon.token"), "utf8").trim();
     const link = `${APP_ORIGIN}/#bridge-daemon=${encodeURIComponent(`ws://127.0.0.1:${DAEMON_PORT}`)}&bridge-token=${encodeURIComponent(token)}`;
-    await cdp.send("Page.navigate", { url: link });
-
     // Wait for the sidebar to list the fixture chats, clearing first-run
     // screens on the way.
-    const started = Date.now();
-    let rows = [];
-    while (Date.now() - started < 60_000) {
-      await cdp.evaluate(PAGE_SCRIPT);
-      rows = await cdp.evaluate("window.__bench.rows()");
-      if (rows.length >= Object.keys(fixture.sessions).length - 1) break;
-      await cdp.evaluate(`(() => {
-        const labels = ['Use recommended defaults', 'Skip', 'Not now', 'Continue', 'Get started', 'Close'];
-        const button = [...document.querySelectorAll('button')].find(item => labels.includes((item.textContent || '').trim()));
-        if (button) button.click();
-        return !!button;
-      })()`);
-      await new Promise(done => setTimeout(done, 500));
-    }
-    if (!rows.length) throw new Error("the sidebar never listed the fixture chats");
+    const loadApp = async () => {
+      await cdp.send("Page.navigate", { url: link });
+      const started = Date.now();
+      let listed = [];
+      while (Date.now() - started < 60_000) {
+        await cdp.evaluate(PAGE_SCRIPT);
+        listed = await cdp.evaluate("window.__bench.rows()");
+        if (listed.length >= Object.keys(fixture.sessions).length - 1) break;
+        await cdp.evaluate(`(() => {
+          const labels = ['Use recommended defaults', 'Skip', 'Not now', 'Continue', 'Get started', 'Close'];
+          const button = [...document.querySelectorAll('button')].find(item => labels.includes((item.textContent || '').trim()));
+          if (button) button.click();
+          return !!button;
+        })()`);
+        await new Promise(done => setTimeout(done, 500));
+      }
+      if (!listed.length) throw new Error("the sidebar never listed the fixture chats");
+      return listed;
+    };
+    const rows = await loadApp();
     console.log(`${label}: sidebar lists ${rows.length} bench chats`);
 
     const markerFor = name => `[[bench:${name}:last]]`;
@@ -407,6 +438,77 @@ async function main() {
       } catch (error) {
         results.idle.error = String(error?.message ?? error);
       }
+    }
+    if (HOVER_ROUNDS > 0) {
+      const mediums = cycle.filter(name => name !== "long");
+      const pause = ms => new Promise(done => setTimeout(done, ms));
+      const movePointer = point => cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+      // Off the sidebar, over the transcript.
+      const parkPointer = () => movePointer({ x: 900, y: 450 });
+      // Navigating to the same link only changes the hash, so leave it first.
+      const freshPage = async () => {
+        await cdp.send("Page.navigate", { url: "about:blank" });
+        await pause(300);
+        await loadApp();
+        for (let folds = 0; folds < 5 && await cdp.evaluate("window.__bench.more()"); folds += 1) await pause(300);
+        await parkPointer();
+        await cdp.evaluate(`window.__bench.click("new")`);
+        await pause(SETTLE_MS);
+      };
+      const hoverOpen = async (name, restMs) => {
+        startHistoryCapture();
+        if (restMs) {
+          const point = await cdp.evaluate(`window.__bench.point(${JSON.stringify(name)})`);
+          if (!point) throw new Error(`no sidebar row for ${name}`);
+          await movePointer(point);
+          await pause(restMs);
+        }
+        const sample = await open(name);
+        const read = historyReads();
+        await parkPointer();
+        return { ...sample, historyReads: read.reads, historyBytes: read.bytes };
+      };
+      const sweep = async (stepMs, visit) => {
+        await freshPage();
+        startHistoryCapture();
+        await cdp.evaluate("window.__bench.startFrames()");
+        for (const name of mediums) {
+          await visit(name);
+          await pause(stepMs);
+        }
+        await parkPointer();
+        await cdp.evaluate("document.activeElement?.blur()");
+        await pause(SETTLE_MS);
+        const frames = await cdp.evaluate("window.__bench.stopFrames()");
+        return { rows: mediums.length, ...historyReads(), ...frames };
+      };
+      const pointAt = async name => movePointer(await cdp.evaluate(`window.__bench.point(${JSON.stringify(name)})`));
+      const focusOn = name => cdp.evaluate(`window.__bench.focus(${JSON.stringify(name)})`);
+      const hoverScenarios = async () => {
+        const samples = { none: [], hover: [], "hover-early": [] };
+        await freshPage();
+        for (let round = 0; round < HOVER_ROUNDS; round += 1) {
+          for (const [kind, restMs] of [["none", 0], ["hover", HOVER_REST_MS], ["hover-early", HOVER_EARLY_MS]]) {
+            for (const name of mediums) samples[kind].push(await hoverOpen(name, restMs));
+          }
+        }
+        const sweeps = {
+          "pointer, 30 ms a row": await sweep(30, pointAt),
+          "pointer, 150 ms a row": await sweep(150, pointAt),
+          "keyboard, 30 ms a row": await sweep(30, focusOn),
+        };
+        return { samples, sweeps };
+      };
+      results.hover = {};
+      try {
+        results.hover.quiet = await hoverScenarios();
+        const stopHoverWriter = startWriter(dataDir, fixture.sessions.busy);
+        try { results.hover["+writer"] = await hoverScenarios(); } finally { stopHoverWriter(); }
+        console.log(`${label}: hover scenarios done`);
+      } catch (error) {
+        results.hover.error = String(error?.message ?? error);
+      }
+      historyCapture = null;
     }
   } catch (error) {
     failures.push(String(error?.stack ?? error));

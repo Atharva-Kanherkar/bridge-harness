@@ -46,6 +46,35 @@ window.__bench = {
   rows() {
     return [...document.querySelectorAll('button[data-tip]')].map(button => button.dataset.tip || '').filter(tip => tip.startsWith('Bench '));
   },
+  /** The middle of a chat's row, on screen, for a real pointer to rest on. */
+  point(name) {
+    const button = this.row(name);
+    if (!button) return null;
+    button.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    const box = button.getBoundingClientRect();
+    return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+  },
+  focus(name) {
+    const button = this.row(name);
+    if (button) button.focus();
+    return !!button;
+  },
+  /** Frame times from here until \`stopFrames\`. */
+  startFrames() {
+    const watch = this.watch = { frames: [], on: true };
+    let last = performance.now();
+    const tick = () => {
+      const now = performance.now();
+      watch.frames.push(now - last);
+      last = now;
+      if (watch.on) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  },
+  stopFrames() {
+    this.watch.on = false;
+    return { longFrames: this.watch.frames.filter(ms => ms > 1000 / 60 * 1.5).length, worstFrame: Math.round(Math.max(0, ...this.watch.frames)) };
+  },
   open(name, marker, timeoutMs, settleMs) {
     const button = this.row(name);
     if (!button) return Promise.resolve({ error: 'no sidebar row for ' + name });
@@ -62,11 +91,12 @@ window.__bench = {
       requestAnimationFrame(tick);
       let dom = null;
       let shown = null;
+      let inClick = false;
       const finish = (extra) => {
         setTimeout(() => {
           watching = false;
           const long = frames.filter(ms => ms > 1000 / 60 * 1.5);
-          resolve({ dom, shown, longFrames: long.length, worstFrame: Math.max(0, ...frames), ...extra });
+          resolve({ dom, shown, inClick, longFrames: long.length, worstFrame: Math.max(0, ...frames), ...extra });
         }, settleMs);
       };
       const found = () => {
@@ -87,7 +117,7 @@ window.__bench = {
       const t0 = performance.now();
       button.click();
       // A cache hit commits inside the click.
-      if (document.body.textContent.includes(marker)) found();
+      if (document.body.textContent.includes(marker)) { inClick = true; found(); }
     });
   },
   /** Scroll at once. The transcript's scroller scrolls smoothly by default,
