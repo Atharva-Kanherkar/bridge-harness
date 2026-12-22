@@ -156,17 +156,34 @@ describe("createChatPrefetch", () => {
 
 describe("adoptWarming", () => {
   const pair = (historyDigest?: string) => ({ digest: "w", historyDigest });
-  const warmed: HistoryRead = Promise.resolve({ page: page("warm") });
-  const now: HistoryRead = Promise.resolve({ page: page("now") });
+  const landed = { page: page("warm") };
+  const now = { page: page("now") };
+  let reads: number;
+  const adopt = (read: Awaited<HistoryRead>, before: ReturnType<typeof pair> | undefined, after: ReturnType<typeof pair> | undefined) => {
+    reads = 0;
+    return adoptWarming({ read: Promise.resolve(read), digest: before }, after, async () => { reads += 1; return now; }, error => error === "missing");
+  };
 
-  it("keeps the read while the chat's history has not moved, whatever its workspace did", () => {
-    expect(adoptWarming({ read: warmed, digest: pair("h1") }, { digest: "w2", historyDigest: "h1" }, () => now)).toBe(warmed);
+  it("keeps the read while the chat's history has not moved, whatever its workspace did", async () => {
+    await expect(adopt(landed, pair("h1"), { digest: "w2", historyDigest: "h1" })).resolves.toBe(landed);
+    expect(reads).toBe(0);
   });
 
-  it("reads the current page when the history moved, or either digest is unknown", () => {
-    expect(adoptWarming({ read: warmed, digest: pair("h1") }, pair("h2"), () => now)).toBe(now);
-    expect(adoptWarming({ read: warmed, digest: undefined }, pair("h1"), () => now)).toBe(now);
-    expect(adoptWarming({ read: warmed, digest: pair("h1") }, undefined, () => now)).toBe(now);
-    expect(adoptWarming({ read: warmed, digest: pair() }, pair(), () => now)).toBe(now);
+  it("reads the current page when the history moved, or either digest is unknown", async () => {
+    await expect(adopt(landed, pair("h1"), pair("h2"))).resolves.toBe(now);
+    await expect(adopt(landed, undefined, pair("h1"))).resolves.toBe(now);
+    await expect(adopt(landed, pair("h1"), undefined)).resolves.toBe(now);
+    await expect(adopt(landed, pair(), pair())).resolves.toBe(now);
+  });
+
+  it("does not wait for a read it will not use", async () => {
+    await expect(adoptWarming({ read: new Promise(() => {}), digest: pair("h1") }, pair("h2"), async () => now, () => false)).resolves.toBe(now);
+  });
+
+  it("reads a failed read again once, unless the daemon has no such method", async () => {
+    await expect(adopt({ error: "locked" }, pair("h1"), pair("h1"))).resolves.toBe(now);
+    expect(reads).toBe(1);
+    await expect(adopt({ error: "missing" }, pair("h1"), pair("h1"))).resolves.toEqual({ error: "missing" });
+    expect(reads).toBe(0);
   });
 });

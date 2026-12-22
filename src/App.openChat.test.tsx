@@ -47,7 +47,7 @@ let historyCalls: Array<[string, string | undefined]>;
 let heldDetails: Array<() => void>;
 let holdDetails: boolean;
 /** Held history reads by chat, released by the test. */
-let heldHistory: Map<string, Array<() => void>>;
+let heldHistory: Map<string, Array<(error?: Error) => void>>;
 let holdHistory: Set<string>;
 let failHistory: Set<string>;
 /** Chats whose daemon has no history pages, and chats whose snapshot fails too. */
@@ -106,8 +106,8 @@ beforeEach(async () => {
     if (failHistory.has(id)) { failHistory.delete(id); return Promise.reject(new Error("database is locked")); }
     const page = historyPage(id, options.cursor, options.maxEntries);
     if (!holdHistory.has(id)) return Promise.resolve(page);
-    return new Promise(resolve => {
-      heldHistory.set(id, [...heldHistory.get(id) ?? [], () => resolve(page)]);
+    return new Promise((resolve, reject) => {
+      heldHistory.set(id, [...heldHistory.get(id) ?? [], error => error ? reject(error) : resolve(page)]);
     });
   });
   container = document.createElement("div");
@@ -130,10 +130,10 @@ const windowNotice = () => [...container.querySelectorAll('[role="status"]')].fi
 const skeleton = () => container.querySelector('[aria-label="Loading conversation"]');
 /** Reads of a chat's newest page, not the older pages scrolled back for. */
 const newestReads = (id: string) => historyCalls.filter(([chat, cursor]) => chat === id && cursor === undefined).length;
-const release = async (id: string) => {
+const release = async (id: string, error?: Error) => {
   const waiting = heldHistory.get(id) ?? [];
   heldHistory.delete(id);
-  await act(async () => waiting.forEach(resolve => resolve()));
+  await act(async () => waiting.forEach(finish => finish(error)));
   await settle();
 };
 
@@ -353,6 +353,39 @@ it("shows what a chat gained while its warm read was still out, without waiting 
   await settle();
   expect(container.textContent).toContain(`Beta message ${total}`);
   expect(newestReads("Beta")).toBe(2);
+});
+
+it("reads a chat again when its hover read fails under the click, rather than wait on Git", async () => {
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  holdHistory.add("Beta");
+  await pointAt("Beta");
+  holdHistory.delete("Beta");
+  holdDetails = true;
+  await act(async () => row("Beta")!.click());
+  await settle();
+  expect(skeleton()).not.toBeNull();
+  await release("Beta", new Error("database is locked"));
+  expect(container.textContent).toContain(`Beta message ${TOTAL}`);
+  expect(skeleton()).toBeNull();
+  expect(newestReads("Beta")).toBe(2);
+  // Only the details read is out, still waiting on Git.
+  expect(forestCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", 1]]);
+  await act(async () => heldDetails.forEach(resolve => resolve()));
+  await settle();
+});
+
+it("goes straight to the snapshot when a hover read finds no history method", async () => {
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  holdHistory.add("Beta");
+  await pointAt("Beta");
+  await act(async () => row("Beta")!.click());
+  await settle();
+  await release("Beta", new Error("Method not found: sessions/get_session_history"));
+  expect(container.textContent).toContain(`Beta message ${TOTAL}`);
+  expect(newestReads("Beta")).toBe(1);
+  expect(forestCalls).toContainEqual(["Beta", 160]);
 });
 
 it("warms a chat without marking it seen or opening it", async () => {

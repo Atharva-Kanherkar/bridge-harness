@@ -26,7 +26,7 @@ import { Activity, Bot, Braces, Bug, Check, Clock3, FileCode2, FileDiff, FolderG
 import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
 import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
 import { WarmStartDialog } from "./components/WarmStartDialog";
-import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, watchDaemonConnection } from "./api";
+import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, isMissingMethod, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
 import { pickPath } from "./pathPicker";
@@ -2481,7 +2481,7 @@ function AppContent() {
       void started?.catch(() => undefined);
       const digest = await bridgeApi.sessionForestDigests(sessionId).catch(() => undefined);
       if (!active) return;
-      const history = started ?? readHistory(warming && adoptWarming(warming, digest, () => readNewestPage(sessionId)));
+      const history = started ?? readHistory(warming && adoptWarming(warming, digest, () => readNewestPage(sessionId), isMissingMethod));
       await readBoth(history, digest, (read, details) => detailsMatchHistory(details, read.page));
     };
     const refresh = async () => {

@@ -314,7 +314,7 @@ export type PrewarmChatAnswer = PrewarmChatResult & { unsupported?: true };
 const MISSING_METHOD = /method_not_found|unknown method|unknown command|not found/i;
 
 /** Whether a rejection says the host does not have the method. */
-function isMissingMethod(error: unknown): boolean {
+export function isMissingMethod(error: unknown): boolean {
   return MISSING_METHOD.test(errorMessage(error));
 }
 

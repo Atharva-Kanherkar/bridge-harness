@@ -80,9 +80,12 @@ export function createChatPrefetch({ skip, digests, history, store }: ChatPrefet
 /**
  * The page an open draws when a warm read was out at the click. The read began
  * before the click, so it stands only while the chat's history has not moved
- * since; otherwise `readNow` reads the current page.
+ * since; otherwise `readNow` reads the current page. A failed warm read is read
+ * again too, because the open's own fallback waits on Git, unless the daemon
+ * has no such method.
  */
-export function adoptWarming(warming: WarmingRead, digest: ForestDigestPair | undefined, readNow: () => HistoryRead): HistoryRead {
+export function adoptWarming(warming: WarmingRead, digest: ForestDigestPair | undefined, readNow: () => HistoryRead, missingMethod: (error: unknown) => boolean): HistoryRead {
   const current = digest?.historyDigest !== undefined && digest.historyDigest === warming.digest?.historyDigest;
-  return current ? warming.read : readNow();
+  if (!current) return readNow();
+  return warming.read.then(result => result.error === undefined || missingMethod(result.error) ? result : readNow());
 }
