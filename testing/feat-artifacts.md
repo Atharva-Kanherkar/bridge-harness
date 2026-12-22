@@ -2929,7 +2929,7 @@ eval is slice 2b.
 - `notes_read` replaces each block's source with a marker and lists
   `htmlBlocks: [{ block, title, bytes, text }]` (text clipped at 600
   characters). `notes_read { id, block, offset }` returns that block's
-  source, 16 KB at a time, with the next offset.
+  source, 12 KB at a time, with the next offset.
 - `notes_create`, `notes_append` and `notes_edit` answer `htmlProblems`
   for each `html` block they leave on the page with a problem.
 - Guidance in the `notes_` paragraph, `notes_create`, `notes_draw` and
@@ -2951,6 +2951,27 @@ eval is slice 2b.
 - `html_render` test: the Rust block policy equals `HTML_POLICY`.
 - `notes_tools` test: the guidance words are in the descriptions.
 - `notesBrief.test.ts`: the block becomes a marker.
+
+### A15 slice 2 review fixes
+
+- A page that stops answering after it starts to load is refused, with a real
+  browser as well as a fake one. A browser slow to start, or a library slow to
+  load, never counts as an endless loop.
+- The preview draws a block as its frame in the note does: the same base
+  style, no gutter, storage and cookies that throw, dialogs that do nothing,
+  `window.bridge` with nothing saved. A page that tries to navigate away is
+  stopped, and the console says so. `html_preview` stops it too.
+- A block in a note gets every variable the tool names (`--background`,
+  `--chart-1` and the rest), beside the MCP Apps names. App blocks keep only
+  the MCP Apps names.
+- A change to a block keeps its fence's info string, so `id=` still names its
+  saved data.
+- A null argument counts as left out. A new block is refused when the page
+  ends inside an open code block.
+- The answer says when a block is taller than the 1200 px a note shows, and
+  reports `htmlProblems` for blocks that a new neighbor breaks.
+- `notesBrief.ts` counts blocks by the core's fence rules, so both give a
+  block the same number.
 
 ## A13: browser editing (#1469)
 

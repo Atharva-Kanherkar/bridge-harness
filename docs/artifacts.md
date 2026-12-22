@@ -226,8 +226,8 @@ How A6 (#1462) built it:
 
 - **Revisions.** `notes_read` answers `rev` (`<seq>:<first 8 hex of the
   update id>`) and `isShared`. On a shared page (a team, org or shared space,
-  or a page with an artifact) an agent's `notes_edit`, `notes_set` and
-  `notes_draw` need `ifRev`; without it they answer 409 `rev_required`. With an
+  or a page with an artifact) an agent's `notes_edit`, `notes_set`,
+  `notes_draw` and `notes_html` (to change a block) need `ifRev`; without it they answer 409 `rev_required`. With an
   older one, a change to a block, field or drawing that also changed since
   answers 409 `stale` with what changed and who changed it, and nothing is
   written; disjoint changes merge. The check runs inside the write
