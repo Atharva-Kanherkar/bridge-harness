@@ -341,13 +341,13 @@ function useOnlyBlock(editor: ReactNodeViewProps["editor"], getPos: ReactNodeVie
 function InteractiveFence({ html, blockId, blockNumber, blocks, page }: { html: string; blockId: string; blockNumber: () => number | null; blocks: NonNullable<EditorPages["interactiveBlocks"]>; page: boolean }) {
   const dark = useDarkTheme();
   if (blocks.outside === null) return <div data-block-waiting="" className="my-3 h-24 rounded-md bg-muted/40" />;
-  const send = blocks.fix?.send;
+  const chat = blocks.fix;
   // Counted when Fix is pressed: a block added above since has moved this one.
-  const fix = send ? { send: async (problem: string) => {
+  const fix = chat && { send: async (problem: string) => {
     const number = blockNumber();
     if (number === null) throw new Error("This block is no longer on the page.");
-    return send(number, problem);
-  } } : blocks.fix;
+    return chat.send(number, problem);
+  } };
   const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} fill={page} outside={blocks.outside === true} fix={fix} />;
   // A page that is only this block is a plain artifact: the block takes the
   // reading area's height, so its own `100vh` means the reading area.

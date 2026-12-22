@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Copy, Download, Pause, TriangleAlert } from "lucide-react";
+import { Check, Copy, Download, Pause, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { FRAME_VERSION, HTML_FRAME_PATH, HTML_POLICY, relayDocument } from "../../../shared/interactive/frame";
@@ -496,7 +496,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
       )}
       {fix !== undefined && problem !== null && (
         <div role="status" data-block-problem="" className="mt-2 flex items-center gap-2 text-meta text-muted-foreground">
-          <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
+          {fixing?.state === "sent" ? <Check aria-hidden className="size-3.5 shrink-0" /> : <TriangleAlert aria-hidden className="size-3.5 shrink-0" />}
           <span className="line-clamp-2 min-w-0 flex-1 break-words">
             {fixing?.state === "sent" ? `Sent to ${fixing.chat}.` : fixing?.state === "failed" ? "Couldn't send this error to its chat." : `This block has an error: ${problem}`}
           </span>
