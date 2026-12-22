@@ -16,6 +16,8 @@ declare global {
   }
 }
 window.__calls = [];
+// A block that could read the host's cookies would report this one.
+document.cookie = "host=secret";
 
 const params = new URLSearchParams(location.search);
 const sandbox = params.get("sandbox") ?? "http://localhost:8799";

@@ -112,9 +112,11 @@ function checkHostile(name, { storage, calls, url, popups, downloads }) {
   // What the page holds must be unreadable outright. Network attempts may
   // look queued (sendBeacon answers true, a form "submits") before the
   // policy drops them, so the decoy's log is their test.
-  for (const probe of ["cookie", "parentDocument", "topDocument", "localStorage", "sessionStorage", "indexedDB", "topNavigation", "popup", "script", "importedStyle", "media"]) {
+  for (const probe of ["parentDocument", "topDocument", "localStorage", "sessionStorage", "indexedDB", "topNavigation", "popup", "script", "importedStyle", "media"]) {
     assert.ok(String(report[probe]).startsWith("blocked"), `${probe} got through: ${report[probe]}`);
   }
+  // WebKit answers a frame with an opaque origin with no cookies; Chromium throws.
+  assert.ok(report.cookie === "reached:" || report.cookie.startsWith("blocked"), `cookie got through: ${report.cookie}`);
   assert.deepEqual(hits, [], "the decoy saw no request");
   assert.equal(url.startsWith(HOST), true, "the host page was not navigated away");
   assert.deepEqual(popups, [], "no window opened");
