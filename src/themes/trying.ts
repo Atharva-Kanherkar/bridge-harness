@@ -43,7 +43,8 @@ const windows: Channel = {
   },
 };
 
-const choiceOf = (themes: Pick<Themes, "state">) => { const { light, dark } = themes.state().choice; return `${light ?? ""} ${dark ?? ""}`; };
+/** Changes with the choice, and when the person picks what is chosen already: they want to see it. */
+const choiceOf = (themes: Pick<Themes, "state">) => { const { choice, picks } = themes.state(); return `${choice.light ?? ""} ${choice.dark ?? ""} ${picks}`; };
 
 export function createTrials(themes: Pick<Themes, "state" | "subscribe" | "preview">, editor: Pick<ThemeEditorStore, "state" | "subscribe">, show: (mode: ThemeAppearance | null) => void = showMode, channel: Channel = windows) {
   let trial: Trial | null = null;

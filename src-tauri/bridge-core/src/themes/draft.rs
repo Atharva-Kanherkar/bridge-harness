@@ -50,7 +50,8 @@ struct Content {
 
 impl Content {
     fn hash(&self) -> Result<String, BridgeError> {
-        let digest = Sha256::digest(serde_json::to_vec(self)?);
+        let text = serde_json::to_vec(self).map_err(|error| BridgeError::Invalid(error.to_string()))?;
+        let digest = Sha256::digest(text);
         Ok(format!("sha256:{digest:x}"))
     }
 }
