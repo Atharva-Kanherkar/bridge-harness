@@ -23,7 +23,7 @@ const browserName = arg("browser") ?? "webkit";
 const palettes = JSON.parse(readFileSync(path.join(root, "src/themes/palettes.json"), "utf8"));
 const DARK = ["grove", "ocean", "ember", "iris"];
 const at = (values, share) => [...values].sort((a, b) => a - b)[Math.ceil(share * values.length) - 1];
-const line = values => `p50 ${at(values, 0.5).toFixed(1)}  p95 ${at(values, 0.95).toFixed(1)}  max ${at(values, 1).toFixed(1)} ms  (n=${values.length})`;
+const line = values => !values.length ? "none" : `p50 ${at(values, 0.5).toFixed(1)}  p95 ${at(values, 0.95).toFixed(1)}  max ${at(values, 1).toFixed(1)} ms  (n=${values.length})`;
 let failed = false;
 const check = (what, good, seen) => { console.log(`${good ? "ok  " : "FAIL"} ${what}: ${seen}`); if (!good) failed = true; };
 
@@ -189,12 +189,21 @@ async function drafts() {
     new MutationObserver(look).observe(document.body, { childList: true, subtree: true });
     window.dispatchEvent(new Event("bridge.mockDrafts"));
     const end = performance.now() + 60_000;
-    while (!(drawn.get("Theme 100") > 0) && performance.now() < end) await new Promise(resolve => setTimeout(resolve, 100));
+    // How far the chat is from its end: a card below the fold is not drawn yet.
+    const scroller = [...document.querySelectorAll("div")].find(each => each.className.includes?.("overscroll-y-none"));
+    const fromEnd = [];
+    while (!(drawn.get("Theme 100") > 0) && performance.now() < end) {
+      fromEnd.push(Math.round(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight));
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
     clearInterval(beat);
     const answers = performance.getEntriesByType("mark").filter(({ name }) => name.startsWith("Theme "));
-    return { elements: document.querySelectorAll("*").length, stalls, answers: answers.length, waits: answers.filter(({ name }) => drawn.get(name) > 0).map(({ name, startTime }) => drawn.get(name) - startTime) };
+    return { elements: document.querySelectorAll("*").length, stalls, fromEnd, answers: answers.length, waits: answers.filter(({ name }) => drawn.get(name) > 0).map(({ name, startTime }) => drawn.get(name) - startTime) };
   });
   check("the chat is long enough", seen.elements >= 2000, `${seen.elements} elements`);
+  const shot = arg("shot");
+  if (shot) await page.screenshot({ path: shot });
+  console.log(`     px from the end of the chat: ${line(seen.fromEnd)}, first ${seen.fromEnd.slice(0, 12).join(" ")}`);
   check("D5 drafts with a card", seen.waits.length === 100, `${seen.waits.length} of ${seen.answers}`);
   check("D5 answer to card, p95 at most 200 ms", at(seen.waits, 0.95) <= 200, line(seen.waits));
   check("D5 longest stall, at most 100 ms", Math.max(...seen.stalls) <= 100, line(seen.stalls));
