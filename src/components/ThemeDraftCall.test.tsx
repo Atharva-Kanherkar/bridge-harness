@@ -72,6 +72,55 @@ afterEach(async () => {
 });
 
 describe("a theme a chat proposes", () => {
+  it("E5: leaves no style sheet, listener or timer behind after 100 drafts, tries and closes", async () => {
+    const listeners = new Map<string, number>();
+    const targets: [string, EventTarget][] = [["window", window], ["document", document], ["html", document.documentElement], ["body", document.body]];
+    for (const [name, target] of targets) {
+      // One entry per type, function and phase, as the browser keeps them.
+      const kept = new Map<unknown, Set<string>>();
+      const key = (type: string, options: unknown) => `${name} ${type} ${typeof options === "object" && options ? !!(options as AddEventListenerOptions).capture : !!options}`;
+      const [add, remove] = [target.addEventListener, target.removeEventListener];
+      vi.spyOn(target, "addEventListener").mockImplementation(function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) {
+        const at = key(type, options);
+        const known = kept.get(listener) ?? new Set<string>();
+        if (!known.has(at)) listeners.set(at, (listeners.get(at) ?? 0) + 1);
+        kept.set(listener, known.add(at));
+        add.call(target, type, listener, options as AddEventListenerOptions);
+      });
+      vi.spyOn(target, "removeEventListener").mockImplementation(function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: unknown) {
+        const at = key(type, options);
+        if (kept.get(listener)?.delete(at)) listeners.set(at, listeners.get(at)! - 1);
+        remove.call(target, type, listener, options as EventListenerOptions);
+      });
+    }
+    const intervals = new Set<unknown>();
+    const [start, end] = [globalThis.setInterval, globalThis.clearInterval];
+    vi.stubGlobal("setInterval", (...args: Parameters<typeof setInterval>) => { const id = start(...args); intervals.add(id); return id; });
+    vi.stubGlobal("clearInterval", (id: Parameters<typeof clearInterval>[0]) => { intervals.delete(id); end(id); });
+    const count = () => ({
+      styles: document.querySelectorAll("style, link[rel=stylesheet]").length,
+      listeners: Object.fromEntries([...listeners].filter(([, number]) => number)),
+      intervals: intervals.size,
+      rules: document.getElementById("bridge-palette")?.textContent ?? null,
+      onPage: container.childElementCount,
+    });
+    const once = async () => {
+      await show([call(drafted())]);
+      await click("Try it");
+      expect(sheet()).not.toBeNull();
+      await click("Stop trying");
+      await show([]);
+    };
+    await once();
+    const before = count();
+    for (let run = 0; run < 100; run += 1) await once();
+    expect(count()).toEqual(before);
+    // The count does see one that stays.
+    window.addEventListener("resize", ask);
+    expect(count()).not.toEqual(before);
+    window.removeEventListener("resize", ask);
+  });
+
   it("changes nothing until a person clicks", async () => {
     await show([call(drafted())]);
     expect(cards()[0].textContent).toContain("Nothing has changed yet.");
