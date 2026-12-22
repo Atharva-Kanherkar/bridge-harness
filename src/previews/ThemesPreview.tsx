@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { ThemeAppearance } from "../protocol/generated/protocol";
 import { useDarkTheme } from "../appearance";
 import { HtmlRenderFrame } from "../components/HtmlRenderCall";
@@ -43,7 +43,6 @@ export function ThemesPreview() {
   const dark = useDarkTheme();
   const mode = dark ? "dark" : "light";
   const state = useThemesState(themes);
-  const [ready, setReady] = useState(false);
   useEffect(() => {
     const stop = themes.start();
     Object.assign(window, {
@@ -52,10 +51,9 @@ export function ThemesPreview() {
         pick: (half: ThemeAppearance, id: string | null) => themes.pick(half, id),
       },
     });
-    setReady(true);
     return stop;
   }, []);
-  return <main data-ready={ready && !!state.library} className="grid min-h-screen grid-cols-2 gap-6 bg-background p-6 text-foreground">
+  return <main data-ready={!!state.library} className="grid min-h-screen grid-cols-2 gap-6 bg-background p-6 text-foreground">
     <div className="space-y-4">
       <Terminal />
       <div data-surface="html"><HtmlRenderFrame html={PAGE} title="HTML reply" className="h-20" /></div>

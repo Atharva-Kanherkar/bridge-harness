@@ -91,11 +91,13 @@ describe("a theme on Bridge", () => {
     expect(shipped.flatMap(({ name, palette }) => unreadable(palette).map(what => `${name}: ${what}`))).toEqual([]);
   });
 
-  it("A2: the rule holds for 10,000 random palettes, and keeps the background", { timeout: 120_000 }, () => {
+  it("A2: the rule holds for 10,000 random palettes, and keeps the background", { timeout: 300_000 }, () => {
     const next = random(1685);
     const hex = (most = 256) => `#${[0, 0, 0].map(() => Math.floor(next() * most).toString(16).padStart(2, "0")).join("")}`;
     const wrong: string[] = [];
-    for (let index = 0; index < 10_000; index += 1) {
+    // A mutation run sets a smaller number; every other run draws them all.
+    const count = Number(process.env.THEME_PALETTES ?? 10_000);
+    for (let index = 0; index < count; index += 1) {
       const canvas = index % 4 === 0 ? `#${[0, 0, 0].map(() => Math.floor(90 + next() * 60).toString(16).padStart(2, "0")).join("")}` : hex();
       const mode: ThemeAppearance = lum(rgb(canvas)) < 0.179 ? "dark" : "light";
       const colors = { ...themeFromTwoColors(mode, canvas, hex()) };

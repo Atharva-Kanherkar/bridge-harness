@@ -8,7 +8,12 @@
   },
   "mutate": [
     "src/themes/check.ts",
-    "src/themes/open.ts"
+    "src/themes/open.ts",
+    "src/themes/tokens.ts",
+    "src/themes/readable.ts",
+    "src/themes/active.ts",
+    "src/appearance.ts",
+    "scripts/theme-fades.mjs"
   ],
   "ignorePatterns": [
     "/src-tauri",
