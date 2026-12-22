@@ -60,11 +60,10 @@ export function drawDraft(draft: ThemeDraft): DrawnDraft {
   const all = versions(draft);
   // Under a new name it is a new theme, and the one it started from stays.
   const id = draft.base && !draft.base.collection && draft.base.name === draft.name ? draft.base.id : null;
-  const known = new Set(all.slice(draft.base || draft.builtIn ? 0 : 1).map(colorsOf));
   return {
     theme: asSaved({ ...all[all.length - 1], name: draft.name }, id),
     half: draft.steps.at(-1)?.appearance ?? all[all.length - 1].appearance,
-    knows: saved => known.has(colorsOf(saved)),
+    knows: saved => all.slice(draft.base || draft.builtIn ? 0 : 1).some(each => colorsOf(each) === colorsOf(saved)),
   };
 }
 

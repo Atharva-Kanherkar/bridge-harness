@@ -27,9 +27,17 @@ type Loaded = { draft: ThemeDraft; drawn: DrawnDraft };
 const kept = new Map<string, Loaded>();
 const MAX_KEPT = 100;
 
+/** Lets a waiting key press or frame go first. */
+const giveWay = () => new Promise(resolve => setTimeout(resolve, 0));
+
 async function load(reference: Reference): Promise<Loaded> {
   const draft = await bridgeApi.getThemeDraft(reference);
+  // The colors take longer than the card: they are worked out in steps of their own, and never while it renders.
+  await giveWay();
   const loaded = { draft, drawn: drawDraft(draft) };
+  await giveWay();
+  previewColors(loaded.drawn.theme, loaded.drawn.half);
+  await giveWay();
   kept.set(reference.contentHash, loaded);
   if (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value!);
   return loaded;
