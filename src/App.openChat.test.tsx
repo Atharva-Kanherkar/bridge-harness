@@ -333,6 +333,28 @@ it("opens a chat from the read already out for it, rather than a second one", as
   expect(newestReads("Beta")).toBe(1);
 });
 
+it("shows what a chat gained while its warm read was still out, without waiting on Git or the old page", async () => {
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  holdHistory.add("Beta");
+  await pointAt("Beta");
+  // The held page was cut before these two entries.
+  total = TOTAL + 2;
+  holdHistory.delete("Beta");
+  holdDetails = true;
+  await act(async () => row("Beta")!.click());
+  await settle();
+  expect(container.textContent).toContain(`Beta message ${total}`);
+  expect(skeleton()).toBeNull();
+  expect(newestReads("Beta")).toBe(2);
+
+  await release("Beta");
+  await act(async () => heldDetails.forEach(resolve => resolve()));
+  await settle();
+  expect(container.textContent).toContain(`Beta message ${total}`);
+  expect(newestReads("Beta")).toBe(2);
+});
+
 it("warms a chat without marking it seen or opening it", async () => {
   const seen = vi.spyOn(bridgeApi, "markAttentionSeen");
   await act(async () => row("Alpha")!.click());

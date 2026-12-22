@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { createChatPrefetch, type ChatPrefetch } from "./chatPrefetch";
+import { adoptWarming, createChatPrefetch, type ChatPrefetch, type HistoryRead } from "./chatPrefetch";
 import type { SessionHistoryPage } from "./types";
 
 const page = (id: string) => ({ sessionId: id, entries: [], head: null, revision: "", olderCursor: null, trimmedPayloads: 0 }) as SessionHistoryPage;
@@ -102,12 +102,13 @@ describe("createChatPrefetch", () => {
     expect(calls).toEqual(["digest a", "digest a", "history a"]);
   });
 
-  it("hands a read that is out to the open, and does not keep it as warmed", async () => {
+  it("hands a read that is out to the open with the digest read before it, and does not keep it as warmed", async () => {
     prefetch.want("a");
     await flush();
-    const read = prefetch.take("a");
+    const warming = prefetch.take("a");
+    expect(warming?.digest).toEqual({ digest: "a:w", historyDigest: "a" });
     histories.get("a")!.land();
-    await expect(read).resolves.toEqual({ page: page("a") });
+    await expect(warming?.read).resolves.toEqual({ page: page("a") });
     await flush();
     expect(calls).toEqual(["digest a", "history a"]);
     expect(stored).toEqual([]);
@@ -150,5 +151,22 @@ describe("createChatPrefetch", () => {
     prefetch.want("a");
     await flush();
     expect(calls).toEqual([]);
+  });
+});
+
+describe("adoptWarming", () => {
+  const pair = (historyDigest?: string) => ({ digest: "w", historyDigest });
+  const warmed: HistoryRead = Promise.resolve({ page: page("warm") });
+  const now: HistoryRead = Promise.resolve({ page: page("now") });
+
+  it("keeps the read while the chat's history has not moved, whatever its workspace did", () => {
+    expect(adoptWarming({ read: warmed, digest: pair("h1") }, { digest: "w2", historyDigest: "h1" }, () => now)).toBe(warmed);
+  });
+
+  it("reads the current page when the history moved, or either digest is unknown", () => {
+    expect(adoptWarming({ read: warmed, digest: pair("h1") }, pair("h2"), () => now)).toBe(now);
+    expect(adoptWarming({ read: warmed, digest: undefined }, pair("h1"), () => now)).toBe(now);
+    expect(adoptWarming({ read: warmed, digest: pair("h1") }, undefined, () => now)).toBe(now);
+    expect(adoptWarming({ read: warmed, digest: pair() }, pair(), () => now)).toBe(now);
   });
 });

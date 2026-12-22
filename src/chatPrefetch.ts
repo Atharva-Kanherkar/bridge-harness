@@ -3,6 +3,12 @@ import type { SessionHistoryPage } from "./types";
 
 export type HistoryRead = Promise<{ page?: SessionHistoryPage; error?: unknown }>;
 
+/** A read that was out when its chat was opened, with the digest read before it. */
+export interface WarmingRead {
+  read: HistoryRead;
+  digest: ForestDigestPair | undefined;
+}
+
 export interface ChatPrefetchDeps {
   /** Nothing to warm: the chat is open, cached, being opened, or there is no room. */
   skip(sessionId: string): boolean;
@@ -17,8 +23,8 @@ export interface ChatPrefetch {
   want(sessionId: string): void;
   /** The reader moved off it: a read not started is dropped, and one that is out is not kept. */
   cancel(sessionId: string): void;
-  /** The reader opened a chat. Returns its history read when one is out, for the open to adopt. */
-  take(sessionId: string): HistoryRead | undefined;
+  /** The reader opened a chat. Returns its history read when one is out, for `adoptWarming`. */
+  take(sessionId: string): WarmingRead | undefined;
 }
 
 /**
@@ -27,7 +33,7 @@ export interface ChatPrefetch {
  * pointer crossing the sidebar never queues work ahead of a real open.
  */
 export function createChatPrefetch({ skip, digests, history, store }: ChatPrefetchDeps): ChatPrefetch {
-  let running: { sessionId: string; keep: boolean; read?: HistoryRead } | undefined;
+  let running: { sessionId: string; keep: boolean; warming?: WarmingRead } | undefined;
   let waiting: string | undefined;
 
   const run = async (sessionId: string) => {
@@ -35,8 +41,9 @@ export function createChatPrefetch({ skip, digests, history, store }: ChatPrefet
     running = current;
     const digest = await digests(sessionId).catch(() => undefined);
     if (current.keep) {
-      current.read = history(sessionId).then(page => ({ page }), error => ({ error }));
-      const { page } = await current.read;
+      const read: HistoryRead = history(sessionId).then(page => ({ page }), error => ({ error }));
+      current.warming = { read, digest };
+      const { page } = await read;
       if (page && current.keep && !skip(sessionId)) store(sessionId, page, digest);
     }
     running = undefined;
@@ -49,7 +56,7 @@ export function createChatPrefetch({ skip, digests, history, store }: ChatPrefet
     want(sessionId) {
       if (skip(sessionId)) return;
       if (!running) { void run(sessionId); return; }
-      if (running.sessionId === sessionId && (running.keep || running.read)) {
+      if (running.sessionId === sessionId && (running.keep || running.warming)) {
         running.keep = true;
         waiting = undefined;
         return;
@@ -65,7 +72,17 @@ export function createChatPrefetch({ skip, digests, history, store }: ChatPrefet
       waiting = undefined;
       if (!running) return undefined;
       running.keep = false;
-      return running.sessionId === sessionId ? running.read : undefined;
+      return running.sessionId === sessionId ? running.warming : undefined;
     },
   };
+}
+
+/**
+ * The page an open draws when a warm read was out at the click. The read began
+ * before the click, so it stands only while the chat's history has not moved
+ * since; otherwise `readNow` reads the current page.
+ */
+export function adoptWarming(warming: WarmingRead, digest: ForestDigestPair | undefined, readNow: () => HistoryRead): HistoryRead {
+  const current = digest?.historyDigest !== undefined && digest.historyDigest === warming.digest?.historyDigest;
+  return current ? warming.read : readNow();
 }
