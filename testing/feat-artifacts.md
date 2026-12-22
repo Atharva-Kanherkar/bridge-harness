@@ -2984,6 +2984,8 @@ eval is slice 2b.
   at most once per note per turn, so closing it sticks until the next turn.
   Not while the focus is inside the dock, not when the dock would cover the
   chat (sheet), not outside the chat view. The chat still gets its Page tab.
+- A database row shows as its database, not as a page. While the focus is in
+  the pane, another note does not take its place.
 - **What it shows.** `NotePageView` beside the chat: title, words (editable),
   comments, and the page menu. Properties, passes, tasks and backlinks stay in
   Notes, one **Open in Notes** away. A page that is gone or unreadable says so.
