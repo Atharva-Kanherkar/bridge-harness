@@ -64,7 +64,7 @@ async function switches() {
   }
   await page.getByText("Back to app", { exact: true }).click();
   await page.waitForTimeout(1500);
-  const { elements, times } = await page.evaluate(async sheets => {
+  const { elements, times, plain } = await page.evaluate(async sheets => {
     const frame = () => new Promise(resolve => requestAnimationFrame(() => { const { port1, port2 } = new MessageChannel(); port1.onmessage = resolve; port2.postMessage(0); }));
     const times = [];
     for (let index = 0; index < 200; index += 1) {
@@ -75,8 +75,21 @@ async function switches() {
       await frame();
       times.push(performance.now() - start);
     }
-    return { elements: document.querySelectorAll("*").length, times };
+    // What this machine needs for a change Bridge always had: light to dark, without a theme.
+    const root = document.documentElement;
+    document.getElementById("bridge-palette").textContent = "";
+    delete root.dataset.palette;
+    const plain = [];
+    for (let index = 0; index < 200; index += 1) {
+      await frame();
+      const start = performance.now();
+      root.classList.toggle("dark");
+      await frame();
+      plain.push(performance.now() - start);
+    }
+    return { elements: document.querySelectorAll("*").length, times, plain };
   }, sheets);
+  console.log(`     light to dark and back without a theme: ${line(plain)}`);
   check("the chat is long enough", elements >= 2000, `${elements} elements (${before} before)`);
   check("A6 switch to painted, p95 at most 100 ms", at(times, 0.95) <= 100, line(times));
 }
