@@ -1863,12 +1863,16 @@ mod tests {
         reading_list(&notes);
         let page = notes.capture("a page", "person").unwrap();
         let actor = "agent:codex:worker-1";
-        for bad_offset in [json!(-1), json!(1.5), json!("3"), json!(null), json!(true), json!([1])] {
+        for bad_offset in [json!(-1), json!(1.5), json!("3"), json!(true), json!([1])] {
             for (tool, mut args) in [("notes_search", json!({})), ("notes_search", json!({"database": "Reading list"})), ("notes_read", json!({"id": page.id}))] {
                 args["offset"] = bad_offset.clone();
                 let error = run(&notes, Access::ReadOnly, actor, tool, &args).unwrap_err();
                 assert_eq!((error.status, error.message.as_str()), (400, "offset must be a non-negative integer"), "{tool} {args}");
             }
+        }
+        // A harness that fills in every optional field sends null for one left out.
+        for (tool, args) in [("notes_search", json!({"offset": null})), ("notes_read", json!({"id": page.id, "offset": null}))] {
+            run(&notes, Access::ReadOnly, actor, tool, &args).unwrap();
         }
     }
 
