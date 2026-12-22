@@ -10,6 +10,8 @@ Verification runs in GitHub Actions only (no local test runs for this branch).
 2. **One at a time.** At most one speculative history read is out. While it is, only the newest target waits. Older waiting targets are forgotten.
 3. **Obsolete results.** A read whose row was left before it landed is not cached.
 4. **A click goes first.** Opening a chat whose warm read is out adopts that read, so its history is read once. Opening any other chat starts its own read at once and drops the waiting target.
+   - The read is adopted only while the session's `historyDigest` still matches the one read before it. If it moved, or either digest is missing, the open reads the current page at once and never draws the old one. This never waits on Git.
+   - An adopted read that failed is read again once, before the snapshot fallback (Git). A daemon without the method goes straight to the fallback.
 5. **Memory.** At most two warmed chats are cached beside the visited ones, inside the same 48 MB limit. A warmed chat never evicts a visited one. Opening a warmed chat makes it visited. With no room left, nothing is read.
 6. **Revalidation.** The warm read takes the session digest before the history.
    - Opened with `historyDigest` unchanged: details and adoptions are read, history is not.
@@ -26,9 +28,12 @@ Verification runs in GitHub Actions only (no local test runs for this branch).
   - a click adopts the read that is out, and is not cached by the prefetch;
   - a click before the history read started gets nothing to adopt;
   - a click elsewhere drops the waiting target;
+  - the read handed over carries the digest read before it;
+  - adopting: same history keeps the read; moved or unknown history reads again; a failure reads again once; a missing method does not;
   - a failed read caches nothing and lets the next target run;
   - a skipped chat (open, cached) reads nothing.
 - `src/forestCache.test.ts`: two warmed at most; warming never evicts a visited chat, by count or bytes; warmed go first under byte pressure; opening promotes; `hasRoomToWarm`.
+- `scripts/test/history-capture.test.mjs` (new), the bench's own accounting: a landed page the click reuses is a hit; an error, a discarded page followed by a second read, a read still out, an older page and another chat's page are not; bytes are UTF-8.
 - `src/forestPoll.test.ts`: a history held without details reads details only while `historyDigest` holds, both otherwise.
 
 ## Integration / Functional Tests
@@ -38,6 +43,9 @@ Verification runs in GitHub Actions only (no local test runs for this branch).
   - a warmed chat paints on click, reads history once in total and details once;
   - a chat that moved after warming rereads its history;
   - a click during the warm read issues no second history read;
+  - a chat that changed while its warm read was held shows the new turns on click, with Git held, and the old page landing later changes nothing;
+  - a held warm read that fails after the click is read again and painted with every Git read held;
+  - a held warm read refused as a missing method falls back to the snapshot without a second history read;
   - warming never calls `markAttentionSeen` or `sessionForest`.
 
 ## Smoke Tests
@@ -48,7 +56,7 @@ Verification runs in GitHub Actions only (no local test runs for this branch).
 
 Chat-switch bench (CI, base against head), new `hover` scenarios with a real pointer:
 
-- `hover`: rest 300 ms on a cold chat, then click. Click latency, hit rate, history reads and bytes per open.
+- `hover`: rest 300 ms on a cold chat, then click. Click latency, hit rate, history reads and bytes per open. A hit is a history page that landed for this chat before the click, with no newest-page read for it after the click.
 - `hover-early`: click about 100 ms after the pointer arrives, just after the 90 ms rest.
 - `evicted` is the same chats clicked with no hover, which is the "without prefetch" number.
 - `sweep`: pointer over every row at 30 ms and at 150 ms a row, and keyboard focus at 30 ms a row, with no click. History reads, most reads out at once, wasted bytes.
