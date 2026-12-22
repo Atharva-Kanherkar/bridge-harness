@@ -195,7 +195,7 @@ async function main() {
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     cdp.on("Network.webSocketFrameReceived", params => {
       const payload = params.response?.payloadData ?? "";
-      wsBytes += payload.length;
+      wsBytes += Buffer.byteLength(payload, "utf8");
       historyCapture?.received(payload);
       if (!trafficCapture) return;
       trafficCapture.rxBytes += Buffer.byteLength(payload, "utf8");
@@ -208,7 +208,7 @@ async function main() {
     });
     cdp.on("Network.webSocketFrameSent", params => {
       const payload = params.response?.payloadData ?? "";
-      wsBytes += payload.length;
+      wsBytes += Buffer.byteLength(payload, "utf8");
       historyCapture?.sent(payload);
       if (!trafficCapture) return;
       trafficCapture.txBytes += Buffer.byteLength(payload, "utf8");
