@@ -28,7 +28,7 @@ const MAX_DEPTH: usize = 64;
 pub const BUILT_IN_IDS: &[&str] = &["grove", "ocean", "ember", "iris"];
 
 /// Ids a saved theme cannot take: T3's list, so a file means the same in both.
-const RESERVED_IDS: &[&str] = &[
+pub(super) const RESERVED_IDS: &[&str] = &[
     "system", "light", "dark", "t3-chat", "grove", "ocean", "ember", "iris", "t3-chat-dark", "t3-grove", "t3-ocean", "t3-ember", "t3-iris",
 ];
 

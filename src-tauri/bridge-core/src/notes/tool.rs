@@ -149,6 +149,7 @@ impl Access {
                 .chain(crate::outgoing_tools::WRITE_TOOLS.iter())
                 .chain(std::iter::once(&NOTIFY_USER))
                 .chain(crate::settings_tools::TOOLS.iter())
+                .chain(crate::themes::draft::TOOLS.iter())
                 // Another chat's history is the person's to share with the
                 // chat they are talking to, not with a worker it spawned.
                 .chain(crate::history_tools::TOOLS.iter())
@@ -800,6 +801,12 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
     }
     if tool.starts_with("settings_") {
         return match crate::settings_tools::run(&core, access == Access::Write, tool, &args) {
+            Ok(result) => reply(200, result),
+            Err(error) => reply(error.status, json!({"error": error.message})),
+        };
+    }
+    if tool.starts_with(crate::themes::draft::PREFIX) {
+        return match crate::themes::draft::run(&core, access == Access::Write, tool, &args) {
             Ok(result) => reply(200, result),
             Err(error) => reply(error.status, json!({"error": error.message})),
         };

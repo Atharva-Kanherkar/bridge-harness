@@ -12713,6 +12713,9 @@ pub fn search_open_vsx(params: &wire::SearchOpenVsxParams) -> Result<wire::OpenV
 pub fn download_open_vsx_pack(params: &wire::DownloadOpenVsxPackParams) -> Result<wire::OpenVsxPack, BridgeError> {
     crate::themes::open_vsx::open_vsx().and_then(|open_vsx| open_vsx.download(&params.extension_id)).map_err(BridgeError::Invalid)
 }
+pub fn get_theme_draft(core: &Arc<BridgeCore>, params: &wire::GetThemeDraftParams) -> Result<wire::ThemeDraft, BridgeError> {
+    core.with_read(|db| crate::themes::draft::get(db, params))
+}
 fn write_themes(core: &Arc<BridgeCore>, write: impl FnOnce(&Connection) -> Result<wire::ThemeWriteResult, BridgeError>) -> Result<wire::ThemeWriteResult, BridgeError> {
     let result = write(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
     if result.outcome == wire::ThemeWriteOutcome::Applied {

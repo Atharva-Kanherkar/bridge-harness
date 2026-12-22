@@ -1,6 +1,6 @@
 // The theme methods without a core, for `bun run dev` and component tests.
 // Same answers as src-tauri/bridge-core/src/themes.rs; nothing is kept.
-import type { OpenVsxPack, OpenVsxSearchResult, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, ThemeAppearance, ThemeFile, ThemeLibrary, ThemeWriteOutcome, ThemeWriteResult } from "../protocol/generated/protocol";
+import type { GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, ThemeAppearance, ThemeDraft, ThemeFile, ThemeLibrary, ThemeWriteOutcome, ThemeWriteResult } from "../protocol/generated/protocol";
 import { checkTheme } from "./check";
 
 const BUILT_IN_IDS = ["grove", "ocean", "ember", "iris"];
@@ -93,5 +93,19 @@ export const mockOpenVsx = {
     const pack = SAMPLES.find(each => each.extension.id === extensionId);
     if (!pack) throw new Error("Bridge cannot reach Open VSX right now.");
     return structuredClone(pack);
+  },
+};
+
+/** What a chat drafted, without a core: one theme made for this. */
+export const MOCK_THEME_DRAFT: ThemeDraft = {
+  draftId: "draft-0123456789ab",
+  contentHash: `sha256:${"c".repeat(64)}`,
+  name: "Coffee shop",
+  steps: [{ appearance: "dark", background: "#2a1f1a", accent: "#d9a066" }],
+};
+export const mockThemeDrafts = {
+  get({ contentHash }: GetThemeDraftParams): ThemeDraft {
+    if (contentHash !== MOCK_THEME_DRAFT.contentHash) throw new Error("This draft is no longer kept. Ask for it again.");
+    return structuredClone(MOCK_THEME_DRAFT);
   },
 };

@@ -18,8 +18,8 @@ import { mockArrangeProjects, mockCreateProjectGroup, mockDeleteProjectGroup, mo
 import { projectWorld } from "./projectLayoutRules";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
-import type { AppPreferences, AppPreferenceValues, OpenVsxPack, OpenVsxSearchResult, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, ThemeLibrary, ThemeWriteResult } from "./protocol/generated/protocol";
-import { createMockThemes, mockOpenVsx } from "./themes/mockThemes";
+import type { AppPreferences, AppPreferenceValues, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, ThemeDraft, ThemeLibrary, ThemeWriteResult } from "./protocol/generated/protocol";
+import { createMockThemes, mockOpenVsx, mockThemeDrafts } from "./themes/mockThemes";
 import type { UnavailableKind } from "./protocol/generated/protocol";
 import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus, CloudOwners, MyPlaybooks, Playbook, PlaybookDrafts, ProposePlaybookParams, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult, ShareTasteRuleResult, SyncDevices, SyncStatus, DraftOrgPlaybookParams, UsageDraftOrgPlaybookResult } from "./protocol/generated/protocol";
 import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
@@ -2832,6 +2832,8 @@ export const bridgeApi = {
   searchOpenVsx: async (params: SearchOpenVsxParams): Promise<OpenVsxSearchResult> => hasBackend() ? call("config/search_open_vsx", params) : mockOpenVsx.search(params),
   /** The colors of one extension. Saves nothing. */
   downloadOpenVsxPack: async (extensionId: string): Promise<OpenVsxPack> => hasBackend() ? call("config/download_open_vsx_pack", { extensionId }) : mockOpenVsx.download(extensionId),
+  /** The theme behind a `themes_draft` card. It is not saved. */
+  getThemeDraft: async (params: GetThemeDraftParams): Promise<ThemeDraft> => hasBackend() ? call("config/get_theme_draft", params) : mockThemeDrafts.get(params),
   /** Refetch hint: a theme was saved, removed or chosen. Carries nothing. */
   onThemesChanged: async (handler: () => void): Promise<UnlistenFn> => hasBackend() ? subscribe("config/themes_changed", () => handler()) : mockThemes.onChanged(handler),
   getChatDefaults: async (projectId?: string | null): Promise<ChatDefaultsView> => hasBackend() ? call("config/get_chat_defaults", { projectId: projectId ?? null }) : Promise.resolve(mockDefaultsView(mockState, projectId)),

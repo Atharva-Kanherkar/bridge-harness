@@ -30,26 +30,26 @@ fn count(db: &Connection, kind: &str) -> usize {
 }
 
 /// Seeded, so a failure can be run again.
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut mixed = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         mixed ^ (mixed >> 31)
     }
-    fn below(&mut self, count: u64) -> u64 {
+    pub(super) fn below(&mut self, count: u64) -> u64 {
         self.next() % count
     }
-    fn chance(&mut self) -> bool {
+    pub(super) fn chance(&mut self) -> bool {
         self.below(2) == 0
     }
-    fn color(&mut self) -> Value {
+    pub(super) fn color(&mut self) -> Value {
         let color = self.next();
         if self.below(5) == 0 { format!("#{:08x}", color as u32) } else { format!("#{:06x}", color & 0xff_ffff) }.into()
     }
-    fn colors(&mut self) -> Value {
+    pub(super) fn colors(&mut self) -> Value {
         const ROLES: &[&str] = &["canvas", "text", "border", "accent", "sidebar", "terminalCursor", "codeBackground", "messageSurface"];
         let mut colors = serde_json::Map::new();
         colors.insert("surface".into(), self.color());
@@ -60,11 +60,11 @@ impl Random {
         }
         colors.into()
     }
-    fn words(&mut self, max: u64) -> String {
+    pub(super) fn words(&mut self, max: u64) -> String {
         const LETTERS: &[&str] = &["a", "Z", "é", "夜", "🌙", "ب", "\"", "\\", "/", "<", "0", "-", "'", "\u{200d}"];
         (0..1 + self.below(max)).map(|_| LETTERS[self.below(LETTERS.len() as u64) as usize]).collect()
     }
-    fn theme(&mut self, id: &str) -> Value {
+    pub(super) fn theme(&mut self, id: &str) -> Value {
         let (appearance, other) = if self.chance() { ("dark", "light") } else { ("light", "dark") };
         let mut theme = json!({"version": 1, "id": id, "name": self.words(24), "appearance": appearance, "colors": self.colors()});
         if self.chance() {

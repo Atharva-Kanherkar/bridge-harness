@@ -39,6 +39,7 @@ pub fn forwards_to_core(name: &str) -> bool {
         || name.starts_with("memory_")
         || name.starts_with("outgoing_")
         || name.starts_with("settings_")
+        || name.starts_with(crate::themes::draft::PREFIX)
         || name.starts_with(crate::device_tools::PREFIX)
         || name.starts_with(crate::history_tools::PREFIX)
         || name == crate::notes::tool::NOTIFY_USER

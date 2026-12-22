@@ -1,0 +1,402 @@
+use super::*;
+use crate::themes::tests::Random;
+use bridge_protocol::messages::ThemeLibrary;
+
+fn core() -> (tempfile::TempDir, Arc<BridgeCore>) {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(BridgeCore::for_tests(dir.path()));
+    (dir, core)
+}
+
+fn draft(core: &Arc<BridgeCore>, args: Value) -> Value {
+    run(core, true, DRAFT_TOOL, &args).unwrap()
+}
+
+fn refused(core: &Arc<BridgeCore>, args: Value) -> String {
+    let error = run(core, true, DRAFT_TOOL, &args).unwrap_err();
+    assert_eq!(error.status, 400, "{}", error.message);
+    error.message
+}
+
+fn wanted(answer: &Value) -> GetThemeDraftParams {
+    GetThemeDraftParams { draft_id: answer["draftId"].as_str().unwrap().into(), content_hash: answer["contentHash"].as_str().unwrap().into() }
+}
+
+fn stored(core: &Arc<BridgeCore>, answer: &Value) -> ThemeDraft {
+    get(&core.db.lock().unwrap(), &wanted(answer)).unwrap()
+}
+
+fn library(core: &Arc<BridgeCore>) -> ThemeLibrary {
+    crate::themes::library(&core.db.lock().unwrap()).unwrap().unwrap()
+}
+
+fn save(core: &Arc<BridgeCore>, theme: Value) {
+    let revision = library(core).state.revision;
+    crate::themes::save(&core.db.lock().unwrap(), revision, &theme, false).unwrap();
+}
+
+fn select(core: &Arc<BridgeCore>, light: Option<&str>, dark: Option<&str>) {
+    let revision = library(core).state.revision;
+    crate::themes::select(&core.db.lock().unwrap(), revision, light, dark).unwrap();
+}
+
+fn mode(core: &Arc<BridgeCore>, value: &str) {
+    crate::settings_tools::run(core, true, "settings_change", &json!({"key": "appearance.theme", "value": value})).unwrap();
+}
+
+fn saved(id: &str, name: &str) -> Value {
+    json!({"version": 1, "id": id, "name": name, "appearance": "dark", "colors": {"canvas": "#101418"}})
+}
+
+fn cafe() -> Value {
+    json!({"name": "Cafe", "appearance": "dark", "background": "#2a1f1a", "accent": "#d9a066"})
+}
+
+#[test]
+fn a_worker_can_neither_read_nor_draft() {
+    let (_dir, core) = core();
+    for tool in TOOLS {
+        assert_eq!(run(&core, false, tool, &cafe()).unwrap_err().status, 403);
+    }
+    assert_eq!(run(&core, true, "themes_apply", &json!({})).unwrap_err().status, 404);
+}
+
+#[test]
+fn a_new_draft_keeps_what_was_asked_and_answers_with_its_identity() {
+    let (_dir, core) = core();
+    let answer = draft(&core, cafe());
+    assert!(answer["draftId"].as_str().unwrap().starts_with("draft-"));
+    assert!(answer["note"].as_str().unwrap().contains("Nothing in Bridge has changed"));
+    let draft = stored(&core, &answer);
+    assert_eq!((draft.name.as_str(), draft.built_in, draft.base), ("Cafe", None, None));
+    let step = ThemeDraftStep { appearance: ThemeAppearance::Dark, background: Some("#2a1f1a".into()), accent: Some("#d9a066".into()), colors: Default::default() };
+    assert_eq!(draft.steps, [step]);
+}
+
+#[test]
+fn a_new_theme_needs_a_name_a_mode_and_a_background_in_hex() {
+    let (_dir, core) = core();
+    assert!(refused(&core, json!({"appearance": "dark", "background": "#2a1f1a"})).starts_with("name:"));
+    assert!(refused(&core, json!({"name": 7, "appearance": "dark", "background": "#2a1f1a"})).starts_with("name:"));
+    assert!(refused(&core, json!({"name": "Cafe", "background": "#2a1f1a"})).starts_with("appearance:"));
+    assert!(refused(&core, json!({"name": "Cafe", "appearance": "dim", "background": "#2a1f1a"})).starts_with("appearance:"));
+    assert!(refused(&core, json!({"name": "Cafe", "appearance": "dark", "accent": "#d9a066"})).starts_with("background:"));
+    for relative in [
+        json!({"name": "Cafe", "appearance": "dark", "background": "darker"}),
+        json!({"name": "Cafe", "appearance": "dark", "background": "#2a1f1a", "accent": "lighter"}),
+        json!({"name": "Cafe", "appearance": "dark", "background": "#2a1f1a", "colors": {"sidebar": "darker"}}),
+    ] {
+        assert!(refused(&core, relative).contains("need a base"));
+    }
+    assert!(run(&core, true, DRAFT_TOOL, &json!("Cafe")).is_err());
+    assert!(refused(&core, json!({"base": 4, "accent": "#d9a066"})).starts_with("base:"));
+}
+
+#[test]
+fn an_error_names_the_field_at_fault() {
+    let (_dir, core) = core();
+    let with = |field: &str, value: Value| {
+        let mut args = cafe();
+        args[field] = value;
+        refused(&core, args)
+    };
+    assert!(with("background", json!("brown")).starts_with("background: use # and 6 or 8"));
+    assert!(with("background", json!(7)).starts_with("background:"));
+    assert!(with("accent", json!("#D9A066")).starts_with("accent:"));
+    assert!(with("colors", json!({"sidebar": "blue"})).starts_with("colors.sidebar:"));
+    assert!(with("colors", json!({"sidebarFont": "#ffffff"})).starts_with("colors.sidebarFont:"));
+    assert!(with("colors", json!([])).starts_with("colors:"));
+    assert!(with("css", json!("body{}")).starts_with("css:"));
+    assert!(with("name", json!("")).starts_with("name:"));
+    for taken in ["Ocean", "t3 chat", " Dark "] {
+        assert!(with("name", json!(taken)).contains("taken by Bridge"), "{taken}");
+    }
+}
+
+#[test]
+fn a_change_makes_a_new_draft_and_leaves_the_old_card_alone() {
+    let (_dir, core) = core();
+    let first = draft(&core, cafe());
+    let second = draft(&core, json!({"base": first["draftId"], "background": "darker", "colors": {"sidebar": "lighter"}}));
+    assert_ne!((&first["draftId"], &first["contentHash"]), (&second["draftId"], &second["contentHash"]));
+    assert_eq!(stored(&core, &first).steps.len(), 1);
+    let changed = stored(&core, &second);
+    assert_eq!((changed.name.as_str(), changed.steps.len()), ("Cafe", 2));
+    assert_eq!(changed.steps[1].appearance, ThemeAppearance::Dark, "the mode of the draft it changes");
+    assert_eq!((changed.steps[1].background.as_deref(), changed.steps[1].colors["sidebar"].as_str()), (Some("darker"), "lighter"));
+    let light = draft(&core, json!({"base": second["draftId"], "appearance": "light", "background": "#faf3ea"}));
+    let after = draft(&core, json!({"base": light["draftId"], "accent": "darker"}));
+    assert_eq!(stored(&core, &after).steps[3].appearance, ThemeAppearance::Light, "the mode that was changed last");
+}
+
+#[test]
+fn a_name_alone_is_a_change_and_nothing_at_all_is_not() {
+    let (_dir, core) = core();
+    let first = draft(&core, cafe());
+    let named = draft(&core, json!({"base": first["draftId"], "name": "Espresso"}));
+    let content = stored(&core, &named);
+    assert_eq!((content.name.as_str(), content.steps.len()), ("Espresso", 1));
+    assert!(refused(&core, json!({"base": first["draftId"]})).contains("at least one color"));
+}
+
+#[test]
+fn a_draft_starts_from_a_theme_without_touching_it() {
+    let (_dir, core) = core();
+    save(&core, saved("night", "Night"));
+    let mut packed = saved("pack-dusk", "Dusk");
+    packed["collection"] = json!({"id": "vsx:a.b", "label": "A pack"});
+    save(&core, packed);
+    let before = library(&core);
+
+    let built_in = stored(&core, &draft(&core, json!({"base": "ocean", "accent": "#ff8800"})));
+    assert_eq!((built_in.name.as_str(), built_in.built_in.as_deref(), built_in.base), ("My Ocean", Some("ocean"), None));
+    let own = stored(&core, &draft(&core, json!({"base": "night", "accent": "#ff8800"})));
+    assert_eq!((own.name.as_str(), own.base.map(|theme| theme.id)), ("Night", Some("night".into())));
+    let from_pack = stored(&core, &draft(&core, json!({"base": "pack-dusk", "accent": "#ff8800"})));
+    assert_eq!(from_pack.name, "My Dusk", "a theme of a pack stays as its author made it");
+    assert!(refused(&core, json!({"base": "nothing", "accent": "#ff8800"})).contains(READ_TOOL));
+    assert_eq!(library(&core), before);
+}
+
+#[test]
+fn my_name_fits_in_the_length_a_name_may_have() {
+    assert_eq!(mine("Ocean"), "My Ocean");
+    let long = mine(&"é".repeat(48));
+    assert_eq!(long.encode_utf16().count(), 48);
+    assert_eq!(mine(&format!("{} b", "a".repeat(44))), format!("My {}", "a".repeat(44)), "no space at the end");
+}
+
+#[test]
+fn current_is_the_theme_that_is_showing() {
+    let (_dir, core) = core();
+    let current = |args: Value| stored(&core, &draft(&core, args));
+    assert!(refused(&core, json!({"base": "current", "background": "darker"})).contains("follows the system"));
+    let plain = current(json!({"base": "current", "appearance": "dark", "background": "darker"}));
+    assert_eq!((plain.name.as_str(), plain.built_in, plain.base), ("My Bridge", None, None));
+
+    save(&core, saved("night", "Night"));
+    select(&core, Some("ember"), Some("night"));
+    mode(&core, "dark");
+    let dark = current(json!({"base": "current", "background": "darker"}));
+    assert_eq!((dark.base.map(|theme| theme.id), dark.steps[0].appearance), (Some("night".into()), ThemeAppearance::Dark));
+    mode(&core, "light");
+    let light = current(json!({"base": "current", "background": "darker"}));
+    assert_eq!((light.built_in.as_deref(), light.steps[0].appearance), (Some("ember"), ThemeAppearance::Light));
+    let asked = current(json!({"base": "current", "appearance": "dark", "background": "darker"}));
+    assert_eq!(asked.steps[0].appearance, ThemeAppearance::Dark, "what was asked for goes first");
+}
+
+#[test]
+fn read_lists_the_themes_and_gives_the_colors_of_one() {
+    let (_dir, core) = core();
+    save(&core, saved("night", "Night"));
+    select(&core, None, Some("night"));
+    let all = run(&core, true, READ_TOOL, &json!({})).unwrap();
+    let ids: Vec<&str> = all["themes"].as_array().unwrap().iter().map(|theme| theme["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["grove", "ocean", "ember", "iris", "night"]);
+    assert_eq!((&all["mode"], &all["light"], &all["dark"]), (&json!("system"), &Value::Null, &json!("night")));
+    mode(&core, "light");
+    assert_eq!(run(&core, true, READ_TOOL, &json!({})).unwrap()["mode"], "light");
+
+    let night = run(&core, true, READ_TOOL, &json!({"theme": "night"})).unwrap();
+    assert_eq!(night["colors"], json!({"dark": {"canvas": "#101418"}}));
+    let ocean = run(&core, true, READ_TOOL, &json!({"theme": "ocean"})).unwrap();
+    assert!(ocean["colors"]["light"]["canvas"].is_string() && ocean["colors"]["dark"]["canvas"].is_string());
+    assert_eq!(run(&core, true, READ_TOOL, &json!({"theme": "gone"})).unwrap_err().status, 400);
+}
+
+#[test]
+fn a_card_gets_only_the_draft_it_stands_for() {
+    let (_dir, core) = core();
+    let first = wanted(&draft(&core, cafe()));
+    let second = wanted(&draft(&core, json!({"base": first.draft_id, "accent": "#ff8800"})));
+    let db = core.db.lock().unwrap();
+    let mixed = GetThemeDraftParams { draft_id: first.draft_id, content_hash: second.content_hash };
+    assert!(get(&db, &mixed).unwrap_err().to_string().contains("does not match"));
+    let gone = GetThemeDraftParams { draft_id: "draft-000000000000".into(), content_hash: mixed.content_hash };
+    assert!(get(&db, &gone).unwrap_err().to_string().contains("no longer kept"));
+}
+
+#[test]
+fn drafts_stay_within_their_limits() {
+    let (_dir, core) = core();
+    let first = draft(&core, cafe());
+    let mut last = first.clone();
+    for _ in 1..MAX_STEPS {
+        last = draft(&core, json!({"base": last["draftId"], "accent": "darker"}));
+    }
+    assert!(refused(&core, json!({"base": last["draftId"], "accent": "darker"})).contains("40 changes"));
+    for _ in 0..MAX_DRAFTS {
+        last = draft(&core, cafe());
+    }
+    let db = core.db.lock().unwrap();
+    let kept: usize = db.query_row("SELECT count(*) FROM configuration_entries WHERE kind=?1", [DRAFT], |row| row.get(0)).unwrap();
+    assert_eq!(kept, MAX_DRAFTS);
+    assert!(get(&db, &wanted(&last)).is_ok(), "the newest stays");
+    assert!(get(&db, &wanted(&first)).is_err(), "the oldest goes");
+}
+
+// D7
+#[test]
+fn a_card_shows_the_same_draft_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let cards: Vec<_> = {
+        let core = Arc::new(BridgeCore::for_tests_on_disk(dir.path(), false));
+        let name = |index: usize| json!({"name": format!("Theme {index}"), "appearance": "dark", "background": format!("#10{:02}20", 10 + index)});
+        (0..20).map(|index| wanted(&draft(&core, name(index)))).collect()
+    };
+    let again = BridgeCore::for_tests_on_disk(dir.path(), false);
+    for (index, card) in cards.iter().enumerate() {
+        let draft = get(&again.db.lock().unwrap(), card).unwrap();
+        assert_eq!((draft.content_hash.as_str(), draft.name), (card.content_hash.as_str(), format!("Theme {index}")));
+    }
+}
+
+/// A call as an agent might make it, half of the time with something wrong.
+fn any_call(random: &mut Random, drafts: &[String]) -> Value {
+    let mut args = Map::new();
+    let broken = [json!("blue"), json!(3), json!(null), json!("#12"), json!("#ABCDEF"), json!({"a": 1})];
+    let color = |random: &mut Random| match random.below(12) {
+        0 => broken[random.below(broken.len() as u64) as usize].clone(),
+        1 => json!("darker"),
+        2 => json!("lighter"),
+        _ => random.color(),
+    };
+    if random.below(4) > 0 {
+        args.insert("name".into(), [json!("Cafe"), json!("My theme"), json!(""), json!("Ocean")][random.below(4) as usize].clone());
+    }
+    if random.below(4) > 0 {
+        args.insert("appearance".into(), [json!("dark"), json!("light"), json!("dark"), json!("both")][random.below(4) as usize].clone());
+    }
+    if random.chance() {
+        let mut bases = vec!["current", "ocean", "night", "nothing"];
+        bases.extend(drafts.iter().map(String::as_str));
+        args.insert("base".into(), json!(bases[random.below(bases.len() as u64) as usize]));
+    }
+    for field in ["background", "accent"] {
+        if random.below(4) > 0 {
+            args.insert(field.into(), color(random));
+        }
+    }
+    if random.chance() {
+        let role = ["sidebar", "text", "canvas", "nothing"][random.below(4) as usize];
+        args.insert("colors".into(), json!({role: color(random)}));
+    }
+    args.into()
+}
+
+// D1
+#[test]
+fn no_sequence_of_calls_applies_or_saves_a_theme() {
+    let (_dir, core) = core();
+    save(&core, saved("night", "Night"));
+    select(&core, Some("ember"), Some("night"));
+    let before = library(&core);
+    let mut random = Random(1688);
+    let (mut accepted, mut turned_down) = (0, 0);
+    for sequence in 0..10_000 {
+        let mut drafts = Vec::new();
+        for _ in 0..=random.below(5) {
+            match random.below(6) {
+                0 => {
+                    let theme = [json!({}), json!({"theme": "night"}), json!({"theme": 4}), json!({"theme": "gone"})][random.below(4) as usize].clone();
+                    let _ = run(&core, true, READ_TOOL, &theme);
+                }
+                1 => {
+                    let key = ["appearance.theme", "appearance.skin", "appearance.palette", "appearance.colorTheme", "theme"][random.below(5) as usize];
+                    let value = ["light", "dark", "system", "ocean", "night", "vibrancy"][random.below(6) as usize];
+                    let _ = crate::settings_tools::run(&core, true, "settings_change", &json!({"key": key, "value": value}));
+                }
+                _ => match run(&core, true, DRAFT_TOOL, &any_call(&mut random, &drafts)) {
+                    Ok(answer) => {
+                        accepted += 1;
+                        drafts.push(answer["draftId"].as_str().unwrap().to_owned());
+                    }
+                    Err(_) => turned_down += 1,
+                },
+            }
+        }
+        if sequence % 50 == 0 {
+            assert_eq!(library(&core), before, "sequence {sequence}");
+        }
+    }
+    assert_eq!(library(&core), before);
+    assert!(accepted > 2_000 && turned_down > 2_000, "{accepted} accepted, {turned_down} refused");
+}
+
+#[test]
+fn a_setting_for_a_color_theme_points_to_the_draft_tool() {
+    let (_dir, core) = core();
+    for (key, value) in [("appearance.colorTheme", "ocean"), ("theme", "ocean"), ("appearance.theme", "ocean")] {
+        let error = crate::settings_tools::run(&core, true, "settings_change", &json!({"key": key, "value": value})).unwrap_err();
+        assert!(error.message.contains(DRAFT_TOOL), "{key}: {}", error.message);
+    }
+    let other = crate::settings_tools::run(&core, true, "settings_change", &json!({"key": "budget", "value": 4})).unwrap_err();
+    assert!(!other.message.contains(DRAFT_TOOL));
+}
+
+// D4
+#[test]
+fn a_chat_and_a_file_get_the_same_verdict() {
+    let (_dir, core) = core();
+    let mut random = Random(4);
+    let (mut good, mut bad) = (0, 0);
+    for index in 0..10_000 {
+        let mut args = Map::new();
+        args.insert("name".into(), json!("Cafe"));
+        args.insert("appearance".into(), json!("dark"));
+        args.insert("background".into(), random.color());
+        args.insert("accent".into(), random.color());
+        args.insert("colors".into(), random.colors());
+        if random.chance() {
+            let wrong = [json!("blue"), json!(3), json!("#12"), json!("#ABCDEF"), json!("rgb(1,2,3)"), json!(""), json!([])][random.below(7) as usize].clone();
+            match random.below(6) {
+                0 => drop(args.insert("name".into(), [json!(" Cafe"), json!(""), json!("a\u{202e}b"), json!("x".repeat(49))][random.below(4) as usize].clone())),
+                1 => drop(args.insert("appearance".into(), json!("dim"))),
+                2 => drop(args.insert("background".into(), wrong)),
+                3 => drop(args.insert("accent".into(), wrong)),
+                4 => args["colors"]["sidebar"] = wrong,
+                _ => args["colors"]["sidebarFont"] = json!("#ffffff"),
+            }
+        }
+        let mut file = json!({"version": 1, "id": "cafe", "name": args["name"], "appearance": args["appearance"], "canvas": args["background"], "accent": args["accent"], "colors": args["colors"]});
+        // A chat may leave space around a name; it is taken off before the check.
+        file["name"] = json!(args["name"].as_str().unwrap().trim());
+        let imported = check::check_text(&file.to_string()).is_ok();
+        let drafted = run(&core, true, DRAFT_TOOL, &Value::Object(args)).is_ok();
+        assert_eq!(drafted, imported, "{index}: {file}");
+        if imported { good += 1 } else { bad += 1 }
+    }
+    assert!(good > 4_000 && bad > 4_000, "{good} good, {bad} broken");
+}
+
+// D5
+#[test]
+fn a_hundred_drafts_are_answered_in_time() {
+    let (_dir, core) = core();
+    let mut base = draft(&core, cafe())["draftId"].clone();
+    let mut times: Vec<_> = (0..100)
+        .map(|index| {
+            let start = std::time::Instant::now();
+            let args = if index % 10 == 0 { cafe() } else { json!({"base": base, "accent": "lighter"}) };
+            base = draft(&core, args)["draftId"].clone();
+            start.elapsed()
+        })
+        .collect();
+    times.sort();
+    println!("D5 call to answer: p50 {:?}, p95 {:?}, max {:?}", times[49], times[94], times[99]);
+    assert!(times[94].as_millis() <= 100);
+}
+
+// D6
+#[test]
+fn the_tools_are_cheap_for_every_other_chat() {
+    let bytes: usize = crate::mcp_apps::notes_tools::all_definitions()
+        .iter()
+        .filter(|tool| tool["name"].as_str().is_some_and(|name| TOOLS.contains(&name)))
+        .map(|tool| ["name", "title", "description", "inputSchema"].iter().map(|part| tool[part].to_string().len()).sum::<usize>())
+        .sum();
+    println!("D6 both tools: {bytes} bytes");
+    assert!((1..=2_400).contains(&bytes), "{bytes} bytes");
+    assert!(cafe().to_string().len() <= 1_024);
+}
