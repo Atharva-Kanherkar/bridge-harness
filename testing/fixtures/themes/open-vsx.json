@@ -1,0 +1,306 @@
+{
+ "about": "The 60 most downloaded extensions in the Themes category of open-vsx.org.",
+ "on": "2026-12-22",
+ "extensions": [
+  {
+   "id": "PKief.material-icon-theme",
+   "version": "5.41.0",
+   "sha256": "80dde1f393b9be78f372eab9056ade2333c675dee3f48d43d1dbd081236a97d2"
+  },
+  {
+   "id": "ms-vscode.powershell",
+   "version": "2025.4.0",
+   "sha256": "458eef45b6110e3d9867d23943b843ca4a9d0d96d1672db5ad156bc178f6b283"
+  },
+  {
+   "id": "vscode-icons-team.vscode-icons",
+   "version": "13.0.0",
+   "sha256": "89aa767f87f09dc966efe2e70bed20321d5cb5b2f43fd413598fb6913a9f99c5"
+  },
+  {
+   "id": "zhuangtongfa.material-theme",
+   "version": "3.20.7",
+   "sha256": "7d672be680049324c68b333065b370ecc001d0df0d233eba2b80fb301cdfbf05"
+  },
+  {
+   "id": "Catppuccin.catppuccin-vsc",
+   "version": "3.19.0",
+   "sha256": "ebf347664837edbe91c9920ff3d14c96d4a28beeec0b95137c76058326329780"
+  },
+  {
+   "id": "GitHub.github-vscode-theme",
+   "version": "6.7.0",
+   "sha256": "39e0062ad5159d175a773cf65ec5c895cccd1c808d1ffc7527ac691f2c74ccdf"
+  },
+  {
+   "id": "ms-vscode.cpptools-themes",
+   "version": "2.0.0",
+   "sha256": "ea51b10ea399b540db727a7f2714eee1a10be03099e42c69f2fab7554a645f18"
+  },
+  {
+   "id": "dracula-theme.theme-dracula",
+   "version": "2.25.1",
+   "sha256": "f4d8c28fc64874b1b959cc90dbd39c84d5d35c9cf203e32b7a758dc9abf5b1cb"
+  },
+  {
+   "id": "gitpod.gitpod-theme",
+   "version": "0.0.2",
+   "sha256": "09cc5ee29b956d9339d18cfed175fbf595c4c67ab4855e636f674102c732d832"
+  },
+  {
+   "id": "monokai.theme-monokai-pro-vscode",
+   "version": "2.0.18",
+   "sha256": "127cfb7c453c26a42325a0cddc1221c4c22ead9c6d25a6d673cd23f1cd5568cb"
+  },
+  {
+   "id": "vscode.vscode-theme-seti",
+   "version": "1.95.3",
+   "sha256": "42aa976b88c2876848c949b2710bf239f334033bbc5e72944ee6ecf68d420399"
+  },
+  {
+   "id": "vscode.theme-defaults",
+   "version": "1.95.3",
+   "sha256": "a29acc604af7a46baf4419d3c51f62c0c4ac8a896ae86f5f4dc8d762d3e4968a"
+  },
+  {
+   "id": "vscode.theme-monokai-dimmed",
+   "version": "1.95.3",
+   "sha256": "49ca2e81c05fa8961fb2399ab10bb1e3f52174dcdd63ca2bf50c7e2aecc9c060"
+  },
+  {
+   "id": "vscode.theme-monokai",
+   "version": "1.95.3",
+   "sha256": "5ae2191ce767a7106a11825c18e5fd3006d916615dc360857053e20277e004dd"
+  },
+  {
+   "id": "vscode.theme-quietlight",
+   "version": "1.95.3",
+   "sha256": "c84470fca1173bed1df6ce450425850210662ccf721400d9324d9db26c535b85"
+  },
+  {
+   "id": "vscode.theme-solarized-dark",
+   "version": "1.95.3",
+   "sha256": "0dc33529a7dceb5b971a582e671f6285008483fb3283a197461714e43ac3b68a"
+  },
+  {
+   "id": "vscode.theme-red",
+   "version": "1.95.3",
+   "sha256": "ef841a6773efb554c4e8422f4510ff5e9fd6ff306c8bd8f88828297d4871430a"
+  },
+  {
+   "id": "vscode.theme-kimbie-dark",
+   "version": "1.95.3",
+   "sha256": "a42d2f47d5c23647231e85c4b990c70bccfb332f96c9034d417cbb300bb8d777"
+  },
+  {
+   "id": "vscode.theme-abyss",
+   "version": "1.95.3",
+   "sha256": "030aedc8d2845cb40150c02a88a555637c2e50d286cf09d30d65403073affe91"
+  },
+  {
+   "id": "vscode.theme-tomorrow-night-blue",
+   "version": "1.95.3",
+   "sha256": "842d3b6419490ca633272fd470cbafbd11dc6e5de5c230f3f0650dc17fdb620c"
+  },
+  {
+   "id": "fisheva.eva-theme",
+   "version": "2.9.1",
+   "sha256": "6b346381fe88763e0f7de2a97e28d5ec0dde5a15251616a37e9b3df27ea5385e"
+  },
+  {
+   "id": "teabyii.ayu",
+   "version": "1.6.0",
+   "sha256": "d4f31659bdb31deb6c877709cff0d7446da0c4bb1e934696cb70496aabe78e3e"
+  },
+  {
+   "id": "jdinhlife.gruvbox",
+   "version": "1.29.2",
+   "sha256": "9961716a5636b6f4c5725bd9c01873dded8c2f667ccb2227e8d11e12dc964d7b"
+  },
+  {
+   "id": "vscode.theme-solarized-light",
+   "version": "1.95.3",
+   "sha256": "77ab803b50be8f85adf176b1e21cdb2410485658b4d7e040de517bc59cf94ecd"
+  },
+  {
+   "id": "Catppuccin.catppuccin-vsc-icons",
+   "version": "1.26.0",
+   "sha256": "57566136d0a8ba8d040eb6e5be866c88ccbb04f3d219d3a7e52a19978900ff3d"
+  },
+  {
+   "id": "akamud.vscode-theme-onedark",
+   "version": "2.3.0",
+   "sha256": "46b7471523cc2c0fcf526ed63b87b502e4102f3c3cde68d9f2eae9c9887a2e85"
+  },
+  {
+   "id": "enkia.tokyo-night",
+   "version": "1.1.2",
+   "sha256": "79aaf590d5ad65ef1aac809b0e1981aa72e4992bf6a4e54bf9087e70f8aad264"
+  },
+  {
+   "id": "emmanuelbeziat.vscode-great-icons",
+   "version": "2.1.125",
+   "sha256": "c3ae028bb08318968918465291a24011f6a9fba67141e97e2cd2a148cea6138c"
+  },
+  {
+   "id": "BeardedBear.beardedtheme",
+   "version": "10.1.0",
+   "sha256": "ecc92f2c469dce007b69fd3595889b10ea879fd6efce5a603131228900651330"
+  },
+  {
+   "id": "thang-nm.flow-icons",
+   "version": "2.0.10",
+   "sha256": "bd3f5cd93e2123831829ea112f98cae2dbb11a7c267c305d308d276f3b264076"
+  },
+  {
+   "id": "Dracula-2.dracula-2",
+   "version": "0.3.8",
+   "sha256": "c1cf2f50f673a7bc19645b0f724b8baed0f8fe82bcef30460c9984ff7b3d5fd0"
+  },
+  {
+   "id": "bastndev.lynx-theme",
+   "version": "5.4.0",
+   "sha256": "0c2d9bd7b7a2b95daa81830d6d270076d5d116771ee5fcdf1f5d10a4e6a5d96d"
+  },
+  {
+   "id": "PKief.material-product-icons",
+   "version": "1.7.1",
+   "sha256": "f3479a09637d17fe3ef3a4862bc0e94ee2eed2b1a168a829952023db53a10d8a"
+  },
+  {
+   "id": "illixion.vscode-vibrancy-continued",
+   "version": "1.7.1",
+   "sha256": "efebea6985d29acd6aae0fd6e7d45a9549cc57290dc4cf56e15d507abf3d51d4"
+  },
+  {
+   "id": "mvllow.rose-pine",
+   "version": "2.15.2",
+   "sha256": "cd0b96b878258a0ec49aefb67a55e6a3d1b9304355b91582c0c73b3d9c4478ae"
+  },
+  {
+   "id": "miguelsolorio.fluent-icons",
+   "version": "0.0.19",
+   "sha256": "4536d7b495736eb6308de6751d3e10ffd4019de9ef11eb8013f23509da725a24"
+  },
+  {
+   "id": "sdras.night-owl",
+   "version": "2.1.1",
+   "sha256": "5ddeaad8d4afedbd1d6d514ed3641c92963270db558119401de5e1cc6f3bc1e3"
+  },
+  {
+   "id": "beem.monochromator",
+   "version": "0.39.0",
+   "sha256": "1f4b261aa281c6611a6b609edfd5c17d79cfdf549ef8b0f92fe897a64728bbb5"
+  },
+  {
+   "id": "akamud.vscode-theme-onelight",
+   "version": "2.3.0",
+   "sha256": "63175d5437ec48531898b26017162ae243d03bae21f747f5a7523b953b5a9e11"
+  },
+  {
+   "id": "vira.vsc-vira-theme",
+   "version": "2026.9.8",
+   "sha256": "a6bb664c03050ac1960dc74a7192d00cf6a92d098203b3f60a4558c6d1bef1e5"
+  },
+  {
+   "id": "arcticicestudio.nord-visual-studio-code",
+   "version": "0.19.0",
+   "sha256": "7f0b03922471232b07b14e0b46dcfa6f8c67dfd4293b167e4ccec608cc6fbe1d"
+  },
+  {
+   "id": "yusifaliyevpro.vscicons",
+   "version": "1.3.0",
+   "sha256": "f251d090855f0ac9fea541f015a4bf775f1156df2c56307f7cfb925560463b49"
+  },
+  {
+   "id": "ahmadawais.shades-of-purple",
+   "version": "7.3.6",
+   "sha256": "dd3238066e1dc9d7cc1cd2f7f5e37d2bc944788c33f13c08584002f83558ec9c"
+  },
+  {
+   "id": "LaurentTreguier.vscode-simple-icons",
+   "version": "1.16.0",
+   "sha256": "80eb934c5e75d240a7de459964f6e76b5bde5a7021582d8b90f8befddb180d35"
+  },
+  {
+   "id": "GulajavaMinistudio.mayukaithemevsc",
+   "version": "3.3.0",
+   "sha256": "b7e4fbe7620eb6becd6177a0075be285658cec8a1ee1af1389c5929f1f265f22"
+  },
+  {
+   "id": "RobbOwen.synthwave-vscode",
+   "version": "0.1.20",
+   "sha256": "223278311ceaf2b721747f2c24538e94c840aa544ae1a854deee693ff15baa45"
+  },
+  {
+   "id": "BeardedBear.beardedicons",
+   "version": "1.22.0",
+   "sha256": "0e64b0dd54585077a0bb5e19fc5a6038543e672fe5bbb1d44d930dad575e5da9"
+  },
+  {
+   "id": "johnpapa.winteriscoming",
+   "version": "1.5.0",
+   "sha256": "0c980aa43c89cf819b8d13d284af798bdb4f4d75f63f7ba2c236f368676dfff0"
+  },
+  {
+   "id": "xscriptor.xscriptor-themes",
+   "version": "1.1.6",
+   "sha256": "188334650bbe7202515e7a9af6ac500dd894b529001fc7e810cdc6c419de48fb"
+  },
+  {
+   "id": "yama.yama-theme",
+   "version": "1.1.3",
+   "sha256": "32bfc6f2b68eb2987bd317ae50dbc2d68020319a29dc662d5d64e23b99b23a3e"
+  },
+  {
+   "id": "a5hk.night-coder",
+   "version": "6.0.1",
+   "sha256": "a5262a608eccb686b32c53b6ac69fd6216716b87414cf416946b182472150c87"
+  },
+  {
+   "id": "sainnhe.gruvbox-material",
+   "version": "6.5.2",
+   "sha256": "6d52ecf9497b6b4abf9b56e55ba987ce7b3b9cd2482429192afb83e00d8c0072"
+  },
+  {
+   "id": "file-icons.file-icons",
+   "version": "1.1.0",
+   "sha256": "3eb65b1e6cf6a3284487b52c391165b27ea73f007e839c9f3682182665bbf0d2"
+  },
+  {
+   "id": "production-sun-set.theme-sunset-gradient",
+   "version": "1.0.3",
+   "sha256": "f75d45128a4ef75050fa7a1c071f85fcf8a63e2a6e5d4076c8ff8f3f5f2ad56c"
+  },
+  {
+   "id": "wesbos.theme-cobalt2",
+   "version": "2.4.3",
+   "sha256": "67c66ef0565389dd48035cb19ffcf2decc729541255a4e2aea8262214d8dd570"
+  },
+  {
+   "id": "fogio.jetbrains-color-theme",
+   "version": "1.0.3",
+   "sha256": "52c26a39ffe38de11df160a795125fa438bac72dbedeaebcc5d1fcd5c1c632f0"
+  },
+  {
+   "id": "pokey.parse-tree",
+   "version": "0.62.0",
+   "sha256": "5ab848134d4532d0fcb9af874c776a751de288591412c1ce29727c0655db5e43"
+  },
+  {
+   "id": "NailyZero.vscode-naily-ets",
+   "version": "1.3.10",
+   "sha256": "eb8ce07873f0b783fa21f95f53854601676fc6bc558f7b8958b6f1c5b94e8947"
+  },
+  {
+   "id": "radiolevity.search-lights",
+   "version": "1.10.3",
+   "sha256": "a3ee9623e33c104413fae855af1d5ffd88df3826661d38cbfb60ffd429e2a84e"
+  },
+  {
+   "id": "ardonplay.vscode-jetbrains-icon-theme",
+   "version": "0.0.4",
+   "sha256": "998d5b28669bcf41b5e3c00e46f106994856a3c2bd130b3e043dfc4faf88c60f"
+  }
+ ]
+}

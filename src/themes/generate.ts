@@ -4,7 +4,7 @@
 // person edits it. Colors stay OKLCH inside, as T3 computes them, and leave as
 // hex. T3 fills gaps from its own default theme; here the two colors do it all.
 import type { ThemeAppearance } from "../protocol/generated/protocol";
-import { mapThemeOklchToSrgbGamut, parseThemeColor, themeColorToHex, themeOklchToRgb, type ThemeOklch, type ThemeRgbColor } from "./color";
+import { mapThemeOklchToSrgbGamut, parseThemeColor, themeColorToHex, themeOklchToRgb, themeRgbToHexColor, type ThemeOklch, type ThemeRgbColor } from "./color";
 import palettes from "./palettes.json";
 import type { ThemeColorRole } from "./roles";
 
@@ -111,6 +111,21 @@ function solveOklchLightness(
     }
   }
   return { ...base, L: direction === "lighter" ? high : low };
+}
+
+export function readableThemeColorOn(color: string, surface: string, minContrast: number): string {
+  const parsedColor = parseThemeColor(color);
+  const parsedSurface = parseThemeColor(surface);
+  if (!parsedColor || !parsedSurface) return color;
+  const surfaceRgb = themeOklchToRgb(parsedSurface.color);
+  if (themeContrastRatio(themeOklchToRgb(parsedColor.color), surfaceRgb) >= minContrast) {
+    return color;
+  }
+  const direction = themeRelativeLuminance(surfaceRgb) < 0.179 ? "lighter" : "darker";
+  const solved = solveOklchLightness(parsedColor.color, [surfaceRgb], minContrast, direction);
+  // Return the 8-bit color the solver measured: the unrounded OKLCH can round
+  // to a neighbor just under the target once it is stored and read back.
+  return themeRgbToHexColor(themeOklchToRgb(solved));
 }
 
 function standardStatusColors(canvas: ThemeRgbColor): {

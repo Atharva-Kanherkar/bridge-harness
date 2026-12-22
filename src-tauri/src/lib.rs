@@ -2153,6 +2153,22 @@ async fn select_themes(expected_revision: u64, light: Option<String>, dark: Opti
     let core = state.inner().clone();
     blocking("Theme choice", move || api::select_themes(&core, &bridge_protocol::messages::SelectThemesParams { expected_revision, light, dark })).await
 }
+
+#[tauri::command]
+async fn save_theme_pack(expected_revision: u64, collection_id: String, themes: Vec<serde_json::Value>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme pack save", move || api::save_theme_pack(&core, &bridge_protocol::messages::SaveThemePackParams { expected_revision, collection_id, themes })).await
+}
+
+#[tauri::command]
+async fn search_open_vsx(query: String, sort: Option<bridge_protocol::messages::OpenVsxSort>) -> Result<bridge_protocol::messages::OpenVsxSearchResult, BridgeError> {
+    blocking("Theme search", move || api::search_open_vsx(&bridge_protocol::messages::SearchOpenVsxParams { query, sort: sort.unwrap_or_default() })).await
+}
+
+#[tauri::command]
+async fn download_open_vsx_pack(extension_id: String) -> Result<bridge_protocol::messages::OpenVsxPack, BridgeError> {
+    blocking("Theme download", move || api::download_open_vsx_pack(&bridge_protocol::messages::DownloadOpenVsxPackParams { extension_id })).await
+}
 #[tauri::command]
 async fn resolve_chat_settings(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:Option<bridge_protocol::messages::ChatDefaultsRevision>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ResolvedChatSettings, BridgeError> { api::resolve_chat_settings(state.inner(),&bridge_protocol::messages::ResolveChatSettingsParams {workspace_id,overrides,expected_revision}) }
 #[tauri::command]
@@ -5917,6 +5933,9 @@ pub fn run() -> i32 {
             save_theme,
             remove_theme,
             select_themes,
+            save_theme_pack,
+            search_open_vsx,
+            download_open_vsx_pack,
             resolve_chat_settings,
             create_configured_chat,
             create_configured_chat_session,
