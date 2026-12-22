@@ -141,7 +141,12 @@ describe("reading a page", () => {
     await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Download theme file")!.click());
     vi.unstubAllGlobals();
     expect(files.map((file) => file.name)).toEqual(["night-sky.json"]);
-    expect(checkThemeText(await files[0]!.blob.text())).toEqual({ ...theme, id: "night-sky" });
+    const text = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(files[0]!.blob);
+    });
+    expect(checkThemeText(text)).toEqual({ ...theme, id: "night-sky" });
   });
 
   it("moves to a newer version once when an image misses after a republish", async () => {

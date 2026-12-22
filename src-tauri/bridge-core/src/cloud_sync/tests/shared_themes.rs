@@ -191,7 +191,8 @@ fn nobody_else_can_change_the_themes_on_this_mac() {
     let added = read(&ben, &cloud, &artifact).unwrap();
     save(&ben, &serde_json::to_value(&added).unwrap());
     let half = if added.appearance == wire::ThemeAppearance::Dark { (None, Some("theirs")) } else { (Some("theirs"), None) };
-    themes::select(&ben.core.db.lock().unwrap(), library(&ben).state.revision, half.0, half.1).unwrap();
+    let revision = library(&ben).state.revision;
+    themes::select(&ben.core.db.lock().unwrap(), revision, half.0, half.1).unwrap();
     let start = library(&ben);
     for step in 0..runs(300) {
         match random.below(8) {
