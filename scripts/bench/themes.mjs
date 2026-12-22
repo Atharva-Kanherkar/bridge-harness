@@ -70,10 +70,12 @@ async function switches() {
     for (let index = 0; index < 200; index += 1) {
       await frame();
       const start = performance.now();
+      document.documentElement.dataset.still = "";
       for (const [name, value] of Object.entries(themes[index % 4].values)) document.documentElement.style.setProperty(name, value);
       document.documentElement.dataset.palette = themes[index % 4].key;
       await frame();
       times.push(performance.now() - start);
+      delete document.documentElement.dataset.still;
     }
     // Every color of the last theme, as the page and each look read it.
     const wrong = [undefined, "app", "chat", "classic"].flatMap(look => {

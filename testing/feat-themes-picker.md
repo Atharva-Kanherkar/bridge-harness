@@ -16,6 +16,8 @@ picker and the windows; the color engine was tried first to find its limits.
   `--dark-card`. One style sheet, the same for every theme, hands them to the
   names the app draws with. It is written once: WebKit builds all rules of the
   page anew when a sheet changes, which took up to 1.8 s on a slow Mac.
+- No color fades while a theme is put on (`data-still` on `<html>`, lifted 150 ms
+  later). Fading 1,700 colors was more than half of the time of a switch.
 - `data-palette` on `<html>` is the theme revision: whatever draws color outside
   CSS listens to `src/appearance.ts` and nothing else.
 - What is painted is kept in `localStorage` (`bridge.palette`), so `index.html`

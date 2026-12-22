@@ -63,13 +63,27 @@ describe("the theme on the page", () => {
     expect(element!.firstChild).toBe(node);
   });
 
+  it("lets no color fade while a theme is put on, and all of them again once it is there", () => {
+    vi.useFakeTimers();
+    paint(paintedFor(null, { dark: "ocean" }));
+    vi.advanceTimersByTime(149);
+    paint(paintedFor(null, { dark: "iris" }));
+    vi.advanceTimersByTime(149);
+    expect(root.dataset.still).toBe("");
+    vi.advanceTimersByTime(1);
+    expect(root.dataset.still).toBeUndefined();
+    paint(paintedFor(null, { dark: "iris" }));
+    expect(root.dataset.still).toBeUndefined();
+    vi.useRealTimers();
+  });
+
   it("writes the sheet to the letter", () => {
     const [light, dark] = [["light", ":not(.dark)"], ["dark", ".dark"]].map(([half, mode]) => `html[data-painted~="${half}"]:not([data-skin="omarchy"])${mode},html[data-painted~="${half}"]:not([data-skin="omarchy"])${mode} [data-look]`);
     const fades = (half: string) => FADE_NAMES.map(name => `;--${name}:var(--${half}-${name})`).join("");
     expect(sheetOf({ variables: { background: "#aaaaaa", ring: "#111111" }, moreContrast: { border: "#222222", input: "#333333" }, moved: {} })).toBe(
       `${light}{--background:var(--light-background);--ring:var(--light-ring)${fades("light")}}\n`
       + `${dark}{--background:var(--dark-background);--ring:var(--dark-ring)${fades("dark")}}\n`
-      + `@media (prefers-contrast:more){${light}{--border:var(--light-more-border);--input:var(--light-more-input)}\n${dark}{--border:var(--dark-more-border);--input:var(--dark-more-input)}}`);
+      + `@media (prefers-contrast:more){${light}{--border:var(--light-more-border);--input:var(--light-more-input)}\n${dark}{--border:var(--dark-more-border);--input:var(--dark-more-input)}}\nhtml[data-still] *,html[data-still] ::before,html[data-still] ::after{transition:none!important}`);
   });
 
   it("puts each half on the page under its own names", () => {

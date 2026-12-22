@@ -39,12 +39,15 @@ function scopes(half: ThemeAppearance): string {
   return `${root},${root} [data-look]`;
 }
 
+/** Colors that fade to their next value cost WebKit more than half of a switch, and in a drag they would start over in each frame. */
+const STILL = "html[data-still] *,html[data-still] ::before,html[data-still] ::after{transition:none!important}";
+
 /** The sheet, the same for every theme. A name that a theme does not set is as good as not set. */
 export function sheetOf(sample: Palette): string {
   const names = [...new Set([...Object.keys(sample.variables), ...FADE_NAMES])];
   const each = (value: (half: ThemeAppearance, name: string) => string, of: readonly string[]) =>
     HALVES.map(half => `${scopes(half)}{${of.map(name => `--${name}:${value(half, name)}`).join(";")}}`).join("\n");
-  return `${each((half, name) => `var(--${half}-${name})`, names)}\n@media (prefers-contrast:more){${each((half, name) => `var(--${half}-more-${name})`, Object.keys(sample.moreContrast))}}`;
+  return `${each((half, name) => `var(--${half}-${name})`, names)}\n@media (prefers-contrast:more){${each((half, name) => `var(--${half}-more-${name})`, Object.keys(sample.moreContrast))}}\n${STILL}`;
 }
 let sheet: string | undefined;
 const theSheet = () => (sheet ??= sheetOf(paletteFrom(BUILT_IN_THEMES[0], "dark")!));
@@ -124,6 +127,10 @@ function worn(): Painted | null {
   return onPage;
 }
 
+/** Long enough for the new colors to be on screen, also on a slow Mac. */
+const SETTLE_MS = 150;
+let settling: ReturnType<typeof setTimeout> | undefined;
+
 const hearing = new Set<() => void>();
 /** For src/theme.ts, which keeps the `theme-color` meta. */
 export function onPainted(listener: () => void): () => void {
@@ -158,6 +165,9 @@ export function paint(painted: Painted | null): void {
   onPage = painted;
   if (painted) hangSheet();
   if ((root.dataset.palette ?? null) === (painted?.key ?? null)) return;
+  root.dataset.still = "";
+  clearTimeout(settling);
+  settling = setTimeout(() => { delete root.dataset.still; }, SETTLE_MS);
   setColors(painted);
   if (painted) root.dataset.palette = painted.key;
   else delete root.dataset.palette;
