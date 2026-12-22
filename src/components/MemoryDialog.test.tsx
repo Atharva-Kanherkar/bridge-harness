@@ -534,8 +534,8 @@ describe("MemoryDialog review queue", () => {
     expect(container.textContent).toContain("Manual only");
     expect(container.textContent).toContain("Review first");
     expect(container.textContent).toContain("Automatic");
-    expect(container.textContent).toContain("90%+");
-    expect(container.textContent).toContain("other validated candidates that fit the budget stay here for review");
+    expect(container.textContent).toContain("Each night it reviews what waits here and saves what cites your own message");
+    expect(container.textContent).toContain("You can undo each one. The rest stay here for you.");
     expect(container.textContent).toContain("Invalid, unsafe, duplicate, or over-budget output is refused");
     expect(container.textContent).toContain("existing active memory stays active");
   });
