@@ -757,7 +757,8 @@ fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(S
             }
             ("POST", _) if path.starts_with("/v1/pages/") && path.ends_with("/updates:push") => {
                 let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/updates:push").to_owned();
-                if !edits(state, &person, &page) || state.rooms.get(&page).is_some_and(|(owner, _)| call.body["owner_id"] != json!(owner)) {
+                let own = call.body["owner_id"] == json!(state.personal_owner(&person));
+                if !(own || edits(state, &person, &page)) || state.rooms.get(&page).is_some_and(|(owner, _)| call.body["owner_id"] != json!(owner)) {
                     return Some((404, json!({ "error": "not_found" })));
                 }
                 let owner = call.body["owner_id"].as_str().unwrap_or_default().to_owned();
@@ -772,7 +773,8 @@ fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(S
             }
             ("GET", _) if path.starts_with("/v1/pages/") && path.ends_with("/updates") => {
                 let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/updates").to_owned();
-                if !edits(state, &person, &page) {
+                let own = state.rooms.get(&page).is_some_and(|(owner, _)| *owner == state.personal_owner(&person));
+                if !(own || edits(state, &person, &page)) {
                     return Some((404, json!({ "error": "not_found" })));
                 }
                 let after: u64 = query.split('&').find_map(|pair| pair.strip_prefix("after=")).and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -797,6 +799,23 @@ fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(S
 fn publish_route(state: &mut State, call: &Call, person: &str, path: &str) -> Option<(u16, Value)> {
     let person = person.to_owned();
     Some(match (call.method.as_str(), path) {
+        // The artifact of a page, made the first time it is published.
+        ("POST", _) if path.starts_with("/v1/pages/") && path.ends_with("/artifact") => {
+            let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/artifact").to_owned();
+            let owner = state.personal_owner(&person);
+            if state.rooms.get(&page).is_none_or(|(own, _)| *own != owner) {
+                return Some((404, json!({ "error": "not_found" })));
+            }
+            let id = format!("art_{}", page.replace('-', "").chars().rev().take(24).collect::<String>());
+            state.readers.insert((person, id.clone()));
+            let artifact = state.artifacts.entry(id.clone()).or_insert_with(|| {
+                let mut artifact = artifact_json(&id, &page, "owner", None);
+                artifact["owner_id"] = json!(owner);
+                artifact["visibility"] = json!("private");
+                artifact
+            });
+            (200, json!({ "artifact": artifact.clone() }))
+        }
         // Publishing (A2): store a version bundle, then move the link the
         // way the cloud does, a person's publish at once and an automatic
         // one only forward and only while it shares the latest version.

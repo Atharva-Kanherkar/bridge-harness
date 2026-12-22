@@ -58,7 +58,7 @@ import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent,
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
 import type { AgentArtifactChange, OrgChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
-import { mockCopySharedPage, mockDecideAgentArtifactChange, mockDecideOrgChange, mockGetAgentArtifactChange, mockGetOrgChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockPutArtifactOgImage, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
+import { mockCopySharedPage, mockDecideAgentArtifactChange, mockDecideOrgChange, mockGetAgentArtifactChange, mockGetOrgChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockPutArtifactOgImage, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockShareTheme, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -2851,6 +2851,13 @@ export const bridgeApi = {
   downloadOpenVsxPack: async (extensionId: string): Promise<OpenVsxPack> => hasBackend() ? call("config/download_open_vsx_pack", { extensionId }) : mockOpenVsx.download(extensionId),
   /** The theme behind a `themes_draft` card. It is not saved. */
   getThemeDraft: async (params: GetThemeDraftParams): Promise<ThemeDraft> => hasBackend() ? call("config/get_theme_draft", params) : mockThemeDrafts.get(params),
+  /** Put a saved theme on its page and publish that. Nobody new can open it by this. */
+  shareTheme: async (themeId: string): Promise<Artifact> => {
+    if (hasBackend()) return call("config/share_theme", { themeId });
+    const theme = mockThemes.list().themes.find(({ id }) => id === themeId);
+    if (!theme) throw new Error("That theme is not saved.");
+    return mockShareTheme(theme);
+  },
   /** Refetch hint: a theme was saved, removed or chosen. Carries nothing. */
   onThemesChanged: async (handler: () => void): Promise<UnlistenFn> => hasBackend() ? subscribe("config/themes_changed", () => handler()) : mockThemes.onChanged(handler),
   getChatDefaults: async (projectId?: string | null): Promise<ChatDefaultsView> => hasBackend() ? call("config/get_chat_defaults", { projectId: projectId ?? null }) : Promise.resolve(mockDefaultsView(mockState, projectId)),

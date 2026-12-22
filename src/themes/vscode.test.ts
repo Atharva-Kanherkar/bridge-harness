@@ -6,6 +6,7 @@ import { checkTheme, THEME_LIMITS } from "./check";
 import { asSaved, copyOf } from "./draft";
 import { themeText } from "./file";
 import { contrast, lum, random, rgb, unreadable } from "./measure";
+import { copyOfShared, isSameShared, openSharedTheme } from "./shared";
 import { paletteOf } from "./tokens";
 import { collectionOf, fromVsCode, openAnyThemeFile, themesOf } from "./vscode";
 
@@ -371,6 +372,10 @@ describe.skipIf(!existsSync(PACKS))("the most popular themes of Open VSX", () =>
       for (const theme of themes) {
         palettes += theme.variants ? 2 : 1;
         if (!theme.source?.publisher || !theme.source.license || !theme.source.url) wrong.push(`${id} ${theme.name}: no source`);
+        // Shared and added by somebody else: the same theme, with its credit (feat-themes-share, F1 and F12).
+        const { id: _id, ...shared } = theme;
+        const copy = copyOfShared(openSharedTheme(JSON.stringify(shared))!, themes, "https://pages.bridge.dev/a/art_1");
+        if (!isSameShared({ ...copy, id: theme.id }, theme)) wrong.push(`${id} ${theme.name}: changed by sharing`);
         wrong.push(...faults(theme).map(what => `${id} ${theme.name}: ${what}`));
       }
     }

@@ -298,3 +298,22 @@ it("builds no embed code while the link is paused, and escapes the title", () =>
   expect(embedCode({ ...on, publicLinkRole: null })).toBeNull();
   expect(embedCode({ ...on, links: { ...on.links, embedUrl: null } })).toBeNull();
 });
+
+it("asks once before the public link goes on, when there is something to be sure of", async () => {
+  const share = vi.spyOn(bridgeApi, "shareArtifact");
+  act(() => root.render(<ShareDialog artifact={published()} publicQuestion="Did you make this?" onClose={() => {}} onChanged={() => {}} />));
+  await settle();
+  await click("Anyone with the link can view");
+  expect(document.body.querySelector('[role="alertdialog"]')?.textContent).toContain("Did you make this?");
+  expect([share.mock.calls.length, switchOn("Anyone with the link can view")]).toEqual([0, false]);
+  const cancels = [...document.body.querySelectorAll<HTMLElement>('[role="alertdialog"] button')];
+  await act(async () => cancels[0].click());
+  expect([share.mock.calls.length, document.body.querySelector('[role="alertdialog"]')]).toEqual([0, null]);
+  await click("Anyone with the link can view");
+  await click("Yes, turn it on");
+  expect(share).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ publicLink: "viewer" }));
+  expect([switchOn("Anyone with the link can view"), document.body.querySelector('[role="alertdialog"]')]).toEqual([true, null]);
+  // Off needs no question.
+  await click("Anyone with the link can view");
+  expect(share).toHaveBeenLastCalledWith(expect.objectContaining({ publicLink: "off" }));
+});

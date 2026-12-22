@@ -1,0 +1,34 @@
+// A color theme on a shared page (docs/artifacts.md, #1690). The browser only
+// looks: Bridge adds it. Signed out of Bridge, the file does the same.
+import { useMemo } from "react";
+import { Download } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Markdown } from "@/components/Markdown";
+import { ThemeCredit, ThemeSample } from "@/components/themes/ThemeSample";
+import { themeCode } from "@/artifactBundle";
+import { download } from "@/artifactExport";
+import { asSaved } from "@/themes/draft";
+import { themeText } from "@/themes/file";
+import { openSharedTheme } from "@/themes/shared";
+
+export function ThemeBlock({ body }: { body: string }) {
+  const theme = useMemo(() => openSharedTheme(body), [body]);
+  if (!theme) return <Markdown text={themeCode(body)} />;
+  const save = () => {
+    const file = asSaved(theme, null);
+    download(`${file.id}.json`, "application/json;charset=utf-8", themeText(file));
+  };
+  return (
+    <section data-comment-skip="" aria-label={`Theme ${theme.name}`} className="space-y-3 rounded-lg border border-border p-4">
+      <ThemeSample theme={theme} />
+      <ThemeCredit theme={theme} />
+      <div className="flex flex-wrap items-center gap-3 print:hidden">
+        <Button variant="outline" onClick={save}>
+          <Download aria-hidden="true" />
+          Download theme file
+        </Button>
+        <p className="text-meta text-muted-foreground">To use it, open this page in Bridge and press Add. The file works too: Settings, Appearance, Open a theme file.</p>
+      </div>
+    </section>
+  );
+}

@@ -125,6 +125,31 @@ describe("the theme settings", () => {
     await act(async () => { await themes.refresh(); });
   });
 
+  it("share a theme: its page goes up for nobody, and a public link asks first", async () => {
+    const { state } = await bridgeApi.listThemes();
+    await bridgeApi.saveTheme({ expectedRevision: state.revision, theme: { version: 1, id: "mine", name: "Mine", appearance: "dark", colors: { text: "#e8e8e8" } } });
+    await mount(<AppearancePage />);
+    await act(async () => { await themes.refresh(); });
+    const share = vi.spyOn(bridgeApi, "shareTheme");
+    const named = (name: string) => [...document.querySelectorAll<HTMLElement>("button, [role=menuitem], [role=switch]")].find(each => (each.getAttribute("aria-label") ?? each.textContent) === name);
+    const click = async (name: string) => { expect(named(name), name).toBeTruthy(); await act(async () => named(name)!.click()); await settle(); };
+    share.mockRejectedValueOnce(new Error("Sign in to Bridge to share pages."));
+    await click("More for Mine");
+    await click("Share");
+    expect(container.querySelector("#theme-file-problem")?.textContent).toContain("Sign in to Bridge");
+    await click("More for Mine");
+    await click("Share");
+    for (let tries = 0; tries < 50 && !named("Anyone with the link can view"); tries += 1) await settle(60);
+    expect(share).toHaveBeenLastCalledWith("mine");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Only you can open it.");
+    expect(container.querySelector("#theme-file-problem")).toBeNull();
+    await click("Anyone with the link can view");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Did you make this theme, or may you share it?");
+    const { state: now } = await bridgeApi.listThemes();
+    await bridgeApi.removeTheme({ expectedRevision: now.revision, themeId: "mine" });
+    await act(async () => { await themes.refresh(); });
+  });
+
   it("are not shown while Omarchy decides the colors", async () => {
     receiveOmarchyTheme({ available: true, themeName: "Nord", mode: "dark", colors: { background: "#2e3440", foreground: "#d8dee9", accent: "#81a1c1" }, font: null });
     await mount(<AppearancePage />);

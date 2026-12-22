@@ -2,7 +2,8 @@
 // written by src/themes/active.ts; what the core answers is what stays.
 
 import { lazy, Suspense, useRef, useState } from "react";
-import { CircleCheck, Copy, ExternalLink, FileDown, FolderOpen, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { CircleCheck, Copy, ExternalLink, FileDown, FolderOpen, Pencil, Plus, Search, Share2, Trash2 } from "lucide-react";
+import { bridgeApi } from "../../api";
 import { useDarkTheme } from "../../appearance";
 import { errorMessage, friendlyError } from "../../errors";
 import { openExternalUrl } from "../../externalLinks";
@@ -14,8 +15,10 @@ import { halvesOf } from "../../themes/draft";
 import { themeEditor } from "../../themes/editor";
 import { themeText } from "../../themes/file";
 import { packsOf, type Pack } from "../../themes/packs";
+import { questionFor } from "../../themes/shareQuestion";
 import { themes } from "../../themes/store";
 import { halfOf } from "../../themes/tokens";
+import type { Artifact } from "../../types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPopup, DialogTitle } from "@/components/ui/dialog";
 import { MoreMenu } from "@/components/ui/more-menu";
@@ -25,6 +28,8 @@ import { previewColors } from "../themes/previewColors";
 import { radioKeys, WindowPreview, type Ground } from "./WindowPreview";
 
 const FindThemes = lazy(() => import("../themes/FindThemes").then(module => ({ default: module.FindThemes })));
+
+const ShareDialog = lazy(() => import("../notes/ShareDialog").then(module => ({ default: module.ShareDialog })));
 
 const HALVES: { half: ThemeAppearance; label: string; own: string; ground: Ground }[] = [
   { half: "light", label: "In light mode", own: "Paper", ground: "paper" },
@@ -81,6 +86,8 @@ function YourThemes({ saved, worn }: { saved: readonly ThemeFile[]; worn: ThemeC
   const [problem, setProblem] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Pack | null>(null);
   const [finding, setFinding] = useState(false);
+  const [preparing, setPreparing] = useState<string | null>(null);
+  const [sharing, setSharing] = useState<{ artifact: Artifact; question?: string } | null>(null);
 
   const create = () => {
     setProblem(null);
@@ -101,6 +108,17 @@ function YourThemes({ saved, worn }: { saved: readonly ThemeFile[]; worn: ThemeC
     setProblem(null);
     saveExportFile(theme.id, "json", themeText(theme)).catch(error => setProblem(friendlyError(error, "Couldn't save the file.")));
   };
+  // The page goes up first, for the same people as before: nobody, the first time. The dialog is where that changes.
+  const share = async (theme: ThemeFile) => {
+    setProblem(null);
+    setPreparing(theme.name);
+    try {
+      setSharing({ artifact: await bridgeApi.shareTheme(theme.id), question: questionFor(theme.source) });
+    } catch (error) {
+      setProblem(friendlyError(error, "Couldn't share the theme."));
+    }
+    setPreparing(null);
+  };
   const remove = ({ key, isPack }: Pack) => {
     setDeleting(null);
     setProblem(null);
@@ -118,6 +136,7 @@ function YourThemes({ saved, worn }: { saved: readonly ThemeFile[]; worn: ThemeC
           // The next update would undo a change to somebody else's theme, so that is made on a copy.
           ...(isPack ? [] : [{ label: "Edit", icon: Pencil, onSelect: () => themeEditor.change(theme, half) }]),
           { label: isPack ? `Edit a copy of ${theme.name}` : "Duplicate", icon: Copy, onSelect: () => themeEditor.duplicate(theme, half, [...BUILT_IN_THEMES, ...saved].map(each => each.name)) },
+          { label: isPack ? `Share ${theme.name}` : "Share", icon: Share2, disabled: preparing !== null, onSelect: () => void share(theme) },
           { label: isPack ? `Export ${theme.name} as a file` : "Export as a file", icon: FileDown, onSelect: () => save(theme) },
           ...(url ? [{ label: "Open its page", icon: ExternalLink, onSelect: () => void openExternalUrl(url) }] : []),
           { label: "Delete", icon: Trash2, destructive: true, onSelect: () => setDeleting(pack) },
@@ -135,9 +154,11 @@ function YourThemes({ saved, worn }: { saved: readonly ThemeFile[]; worn: ThemeC
           if (chosen) void open(chosen);
         }} />
       </div>
+      {preparing && <p role="status" className="mt-2 text-meta text-foreground/65">Getting the page for {preparing} ready</p>}
       {problem && <p id="theme-file-problem" role="alert" className="mt-2 text-meta text-destructive">{problem}</p>}
     </div>
     {finding && <Suspense fallback={null}><FindThemes onClose={() => setFinding(false)} /></Suspense>}
+    {sharing && <Suspense fallback={null}><ShareDialog artifact={sharing.artifact} publicQuestion={sharing.question} onClose={() => setSharing(null)} onChanged={artifact => setSharing(now => now && { ...now, artifact })} /></Suspense>}
     <Dialog open={!!deleting} onOpenChange={next => { if (!next) setDeleting(null); }}>
       <DialogPopup role="alertdialog" className="max-w-sm">
         <DialogHeader>

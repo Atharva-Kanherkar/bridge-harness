@@ -38,6 +38,13 @@ describe("renderExportHtml", () => {
     expect(document.body.children).toHaveLength(0);
   });
 
+  it("draws a color theme as its sample, with nothing to press", async () => {
+    const html = await renderExportHtml({ title: "Night", markdown: '```bridge-theme\n{"version":1,"name":"Night","appearance":"dark","colors":{"canvas":"#101418","text":"#f0f0f0"},"source":{"publisher":"Ana"}}\n```', images: [] });
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    expect(doc.querySelector<HTMLElement>('[data-theme-half="dark"]')?.style.getPropertyValue("--background")).toBe("#101418");
+    expect([doc.querySelector("[data-theme-credit]")?.textContent, doc.querySelector("button"), doc.body.textContent?.includes('"version"')]).toEqual(["By Ana", null, false]);
+  });
+
   it("counts an image at every place it shows, and draws nothing past the cap", async () => {
     // About 700 KB once, about 70 MB at 100 places, toggles included.
     const data = "A".repeat(700_000);
