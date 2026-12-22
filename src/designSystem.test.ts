@@ -534,13 +534,13 @@ describe("theme tokens", () => {
       /html\[data-tauri\]\[data-skin="vibrancy"\] \.u-app-shell\s*\{\s*background:\s*transparent/,
     );
     expect(css).toMatch(
-      /html\[data-tauri\]\[data-skin="vibrancy"\] \.u-vibrancy-sidebar\s*\{[^}]*color-mix\(in srgb,\s*var\(--color-sidebar\) 60%,\s*transparent\)/,
+      /html\[data-tauri\]\[data-skin="vibrancy"\] \.u-vibrancy-sidebar\s*\{[^}]*color-mix\(in srgb,\s*var\(--color-sidebar\) var\(--veil-sidebar, 60%\),\s*transparent\)/,
     );
     expect(css).toMatch(
       /html\[data-tauri\]\[data-skin="vibrancy"\] \.u-vibrancy-canvas\s*\{\s*background-color:\s*var\(--color-background\)\s*;\s*\}/,
     );
     expect(css).toMatch(
-      /html\.dark\[data-tauri\]\[data-skin="vibrancy"\] \.u-vibrancy-canvas\s*\{[^}]*color-mix\(in srgb,\s*var\(--color-background\) 82%,\s*transparent\)/,
+      /html\.dark\[data-tauri\]\[data-skin="vibrancy"\] \.u-vibrancy-canvas\s*\{[^}]*color-mix\(in srgb,\s*var\(--color-background\) var\(--veil-canvas, 82%\),\s*transparent\)/,
     );
   });
 

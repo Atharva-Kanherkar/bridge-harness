@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { omarchyTokens } from "./lib/omarchyTheme";
 import { clearOmarchyTheme, currentOmarchyTheme, onOmarchyTheme, paintOmarchyTheme, type OmarchyThemePayload } from "./omarchy";
 import type { ThemePreference, ThemeSkin } from "./protocol/generated/protocol";
+import { onPainted, paintedGround, paintFromStorage, PALETTE_STORAGE_KEY } from "./themes/active";
 
 export type { ThemePreference } from "./protocol/generated/protocol";
 export type ResolvedTheme = "light" | "dark";
@@ -43,6 +44,8 @@ function activeOmarchy(skin: ThemeSkin): OmarchyThemePayload | null {
 function themeColorFor(resolved: ResolvedTheme, skin: ThemeSkin): string {
   const omarchy = activeOmarchy(skin);
   if (omarchy) return omarchy.colors.background;
+  const ground = skin === "omarchy" ? null : paintedGround(resolved);
+  if (ground) return ground;
   if (resolved === "light") return "#fbfbfa";
   return skin === "vibrancy" ? "#111111" : "#0b0b0c";
 }
@@ -58,6 +61,10 @@ function syncThemeColor(resolved: ResolvedTheme, skin: ThemeSkin): void {
   if (typeof document === "undefined") return;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", themeColorFor(resolved, skin));
+}
+
+if (typeof document !== "undefined") {
+  onPainted(() => syncThemeColor(document.documentElement.dataset.theme === "dark" ? "dark" : "light", currentSkin()));
 }
 
 export function isThemePreference(value: unknown): value is ThemePreference {
@@ -173,7 +180,7 @@ export const THEME_EVENT = "bridge:theme";
  *  `storage` event. localStorage changes broadcast to every other same-origin
  *  document, which is the only channel the meter panel and the main window
  *  share — `THEME_EVENT` is dispatched on `window` and never leaves its own. */
-export const THEME_STORAGE_KEYS = [THEME_STORAGE_KEY, SKIN_STORAGE_KEY];
+export const THEME_STORAGE_KEYS = [THEME_STORAGE_KEY, SKIN_STORAGE_KEY, PALETTE_STORAGE_KEY];
 
 /** Re-apply appearance in this document when another one changes it. Returns
  *  an unsubscribe. The main window does not need this — it owns the writes and
@@ -181,6 +188,8 @@ export const THEME_STORAGE_KEYS = [THEME_STORAGE_KEY, SKIN_STORAGE_KEY];
 export function followThemeAcrossWindows(): () => void {
   const onStorage = (event: StorageEvent) => {
     if (event.key != null && !THEME_STORAGE_KEYS.includes(event.key)) return;
+    paintFromStorage();
+    if (event.key === PALETTE_STORAGE_KEY) return;
     applyTheme(readThemePreference());
     applySkin(readThemeSkin());
     window.dispatchEvent(new Event(THEME_EVENT));

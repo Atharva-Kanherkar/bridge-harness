@@ -26,6 +26,22 @@
         } catch (error) {
           document.documentElement.classList.add("dark");
         }
+        // The chosen color theme, as src/themes/active.ts left it. A copy that
+        // cannot be used leaves Bridge's own look until the core has answered.
+        try {
+          var painted = JSON.parse(localStorage.getItem("bridge.palette") || "null");
+          if (painted && typeof painted.key === "string" && typeof painted.css === "string" && painted.grounds && typeof painted.grounds === "object") {
+            var sheet = document.createElement("style");
+            sheet.id = "bridge-palette";
+            sheet.textContent = painted.css;
+            document.head.appendChild(sheet);
+            document.documentElement.dataset.palette = painted.key;
+            var ground = painted.grounds[document.documentElement.dataset.theme];
+            if (skin !== "omarchy" && meta && /^#[0-9a-f]{6}$/.test(ground)) meta.setAttribute("content", ground);
+          }
+        } catch (error) {
+          // Nothing to clean up: the attribute is the last thing set.
+        }
       })();
     </script>
   </head>
