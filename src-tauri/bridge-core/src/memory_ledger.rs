@@ -1273,6 +1273,22 @@ pub(crate) fn merge_proposals(
     Ok(id)
 }
 
+/// Whether a proposal, or any record it was built from, was an agent's
+/// suggestion. Reading the records it replaced also catches merges and updates
+/// stored as [`PROVENANCE_MODEL_PROPOSAL`] whatever went into them.
+pub(crate) fn has_agent_source(db: &Connection, record_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "WITH RECURSIVE source(id) AS (
+             SELECT ?1
+             UNION
+             SELECT record.id FROM memory_records AS record JOIN source ON record.superseded_by = source.id
+         )
+         SELECT EXISTS(SELECT 1 FROM memory_records WHERE provenance=?2 AND id IN (SELECT id FROM source))",
+        params![record_id, PROVENANCE_AGENT_PROPOSAL],
+        |row| row.get(0),
+    )?)
+}
+
 /// The active record a waiting proposal would replace on approval, if any.
 /// Such an approval swaps one active memory for another, so it never grows
 /// the scope and the budget does not apply to it.

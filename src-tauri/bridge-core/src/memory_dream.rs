@@ -1076,8 +1076,9 @@ impl DreamGate {
             return Err(Refusal("review_first"));
         }
         let proposal = self.single(targets, "proposed")?;
-        // An agent's own suggestion is the person's to accept, in every mode.
-        if proposal.provenance == memory_ledger::PROVENANCE_AGENT_PROPOSAL {
+        // An agent's own suggestion is the person's to accept, in every mode,
+        // and so is a claim merged or updated from one.
+        if memory_ledger::has_agent_source(db, &proposal.id)? {
             return Err(Refusal("agent_proposal"));
         }
         if crate::memory_extraction::has_relative_time_marker(&proposal.body) {
@@ -2070,6 +2071,44 @@ mod tests {
         assert_eq!(merged.provenance, "agent_proposal");
         let report = approve_all(&db, &[&merged]);
         assert_eq!(report.refused.get("agent_proposal"), Some(&1), "{report:?}");
+    }
+
+    /// Merges and updates used to be stored as the model's own proposal, so
+    /// the rows they replaced are the only trace of the agent's part.
+    #[test]
+    fn an_older_merge_of_an_agent_proposal_is_not_approvable() {
+        let (_dir, db) = open();
+        automatic(&db);
+        let at = Utc::now().to_rfc3339();
+        let person = waiting(&db, "Prefers bun over npm");
+        let agent = memory_ledger::insert_agent_proposal(&db, ACCOUNT_MEMORY_SCOPE, "Prefers bun over npm for every script", "preference", "[u1] said so", "s1").unwrap();
+        let older = |id: String| {
+            db.execute("UPDATE memory_records SET provenance='model_proposal' WHERE id=?1", params![id]).unwrap();
+            memory_ledger::load_record(&db, &id).unwrap().unwrap()
+        };
+        let refused = |record: &MemoryRecord| {
+            assert_eq!(record.provenance, "model_proposal");
+            let report = approve_all(&db, &[record]);
+            assert_eq!(report.refused.get("agent_proposal"), Some(&1), "{}: {report:?}", record.body);
+            assert_eq!(status(&db, &record.id), "proposed");
+        };
+        let merged = older(memory_ledger::merge_proposals(&db, &[person, agent], "Prefers bun over npm for every script", "preference", &at).unwrap());
+        refused(&merged);
+
+        let another = waiting(&db, "Prefers bun over npm in CI");
+        let again = older(memory_ledger::merge_proposals(&db, &[another, merged], "Prefers bun over npm for every script and in CI", "preference", &at).unwrap());
+        refused(&again);
+
+        let update = memory_ledger::insert_update_proposal(
+            &db, ACCOUNT_MEMORY_SCOPE, &again, "Prefers bun over npm for every script, CI and releases", "preference", Some(9_000), Some("[u1] said so"), "s1",
+        )
+        .unwrap();
+        refused(&update);
+
+        let own = [waiting(&db, "Writes commit messages in English"), waiting(&db, "Writes all commit messages in English")];
+        let merged = memory_ledger::merge_proposals(&db, &own, "Writes all commit messages in English", "preference", &at).unwrap();
+        let merged = memory_ledger::load_record(&db, &merged).unwrap().unwrap();
+        assert_eq!(approve_all(&db, &[&merged]).applied(), 1, "a merge of the person's own claims can still be saved");
     }
 
     #[test]
