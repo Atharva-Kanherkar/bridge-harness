@@ -17,6 +17,8 @@ type Rule = OpenVsxPack["themes"][number]["tokenColors"][number];
 
 const DARK_BELOW = 0.179;
 const TEXT = 4.5;
+/** From here on a filled button is plainly there. */
+const CLEAR = 2;
 const BLACK: Rgb = [0, 0, 0];
 const WHITE: Rgb = [255, 255, 255];
 
@@ -135,8 +137,11 @@ export function fromVsCode(colors: Colors, rules: readonly Rule[]): Pick<ThemeFi
   const raised = own("editorWidget.background", "dropdown.background");
   const visible = (color: string | null): color is string => !!color && standsApart(color, canvasHex) && (raised === null || standsApart(color, raised));
   const { ring } = palettes.bridge[appearance];
+  const accents = ["focusBorder", "button.background", "textLink.foreground", "activityBarBadge.background", "progressBar.background", "badge.background"].map(key => own(key));
   const accent =
-    ["focusBorder", "button.background", "textLink.foreground", "activityBarBadge.background", "progressBar.background", "badge.background"].map(key => own(key)).find(visible) ??
+    // T3 takes the first that is visible at all. Nord's is a gray hardly lighter than its background, and its blue comes second.
+    accents.find(color => visible(color) && contrast(rgbOf(color), canvas) >= CLEAR) ??
+    accents.find(visible) ??
     [ring, "#ffffff", "#000000"].find(visible) ??
     ring;
 

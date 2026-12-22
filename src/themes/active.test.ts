@@ -29,6 +29,7 @@ function core() {
     selectThemes: vi.fn(async (params: Parameters<ThemesApi["selectThemes"]>[0]) => themes.select(params)),
     saveTheme: vi.fn(async (params: Parameters<ThemesApi["saveTheme"]>[0]) => themes.save(params)),
     removeTheme: vi.fn(async (params: Parameters<ThemesApi["removeTheme"]>[0]) => themes.remove(params)),
+    saveThemePack: vi.fn(async (params: Parameters<ThemesApi["saveThemePack"]>[0]) => themes.savePack(params)),
     onThemesChanged: vi.fn(async (handler: () => void) => themes.onChanged(handler)),
   } satisfies ThemesApi;
   return { themes, api };

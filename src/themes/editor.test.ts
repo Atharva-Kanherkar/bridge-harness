@@ -24,6 +24,7 @@ async function open(first: ThemeFile[] = [dusk], dark: string | null = "dusk") {
     selectThemes: vi.fn(async (params: Parameters<ThemesApi["selectThemes"]>[0]) => core.select(params)),
     saveTheme: vi.fn(async (params: Parameters<ThemesApi["saveTheme"]>[0]) => core.save(params)),
     removeTheme: vi.fn(async (params: Parameters<ThemesApi["removeTheme"]>[0]) => core.remove(params)),
+    saveThemePack: async (params: Parameters<ThemesApi["saveThemePack"]>[0]) => core.savePack(params),
     onThemesChanged: vi.fn(async (handler: () => void) => core.onChanged(handler)),
   } satisfies ThemesApi;
   first.forEach((theme, at) => core.save({ expectedRevision: at, theme }));

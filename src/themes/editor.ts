@@ -110,7 +110,7 @@ export function createThemeEditor(themes: Themes, show: (mode: ThemeAppearance |
     },
     /** Shows the theme in a file. It is not kept until the person saves it. Throws a ThemeFault when it cannot be read. */
     openFile(text: string, half: ThemeAppearance): void {
-      const { theme, leftOutCss } = openAnyThemeFile(text);
+      const { theme: { collection: _collection, ...theme }, leftOutCss } = openAnyThemeFile(text);
       begin(theme, half, { leftOutCss, changed: true });
       given = { name: theme.name, id: theme.id };
     },
