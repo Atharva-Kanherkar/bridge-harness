@@ -32,6 +32,8 @@ import { OutgoingCard } from "./OutgoingCard";
 import { isOutgoingItem } from "../transcript/outgoing";
 import { agentSharingApprovalId } from "../transcript/agentArtifactChange";
 import { AgentSharingCard } from "./AgentSharingCard";
+import { OrgChangeCard } from "./OrgChangeCard";
+import { orgChangeApprovalId } from "../transcript/orgChange";
 import { isShellRunItem } from "../transcript/shellRun";
 import { ShellRunCard } from "./ShellRunCard";
 import { openExternalUrl } from "../externalLinks";
@@ -1410,7 +1412,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       if (entry.kind === "group") { openActivityKey = entry.key; break; }
       if (entry.kind === "item") {
         if (entry.item.type === "reasoning" || entry.item.type === "plan") continue;
-        if (isToolItem(entry.item) && !isHtmlRenderItem(entry.item) && !isPersonalAppItem(entry.item) && !isOutgoingItem(entry.item) && !agentSharingApprovalId(entry.item) && !isShellRunItem(entry.item)) {
+        if (isToolItem(entry.item) && !isHtmlRenderItem(entry.item) && !isPersonalAppItem(entry.item) && !isOutgoingItem(entry.item) && !agentSharingApprovalId(entry.item) && !orgChangeApprovalId(entry.item) && !isShellRunItem(entry.item)) {
           openActivityKey = entry.key;
         }
         break;
@@ -2318,6 +2320,8 @@ const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, rea
   if (isOutgoingItem(item)) return <OutgoingCard item={item} sessionId={sessionId} readOnly={readOnly}/>;
   const sharingApproval = agentSharingApprovalId(item);
   if (sharingApproval) return <AgentSharingCard approvalId={sharingApproval} sessionId={sessionId} readOnly={readOnly}/>;
+  const orgApproval = orgChangeApprovalId(item);
+  if (orgApproval) return <OrgChangeCard approvalId={orgApproval} sessionId={sessionId} readOnly={readOnly}/>;
   if (isShellRunItem(item)) return <ShellRunCard item={item} onStop={sessionId && !readOnly ? stopShellRun(sessionId) : undefined}/>;
   return <ActivityGroup items={[item]} turnActive={turnActive} openRun={openRun} autoExpandEditActivity={autoExpandEditActivity}/>;
 });

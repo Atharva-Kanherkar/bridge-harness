@@ -591,10 +591,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `shared:<owner>:<record>` ids on `skills/preview_skill_change`. Additive: a
 /// 1.124 client still pairs and never calls them; a 1.124 daemon refuses a
 /// 1.125 client.
+/// **1.126 lets the person decide an agent's organization change**:
+/// `sync/get_org_change` and `sync/decide_org_change`, the card behind every
+/// `bridge-org` write tool. Additive: a 1.125 client still pairs and never
+/// calls them; a 1.125 daemon refuses a 1.126 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: SHARED_SKILLS_MINOR,
+    minor: ORG_CHANGES_MINOR,
 };
+
+/// The minor that added agents' organization changes.
+pub const ORG_CHANGES_MINOR: u32 = 126;
 
 /// The minor that added team and organization shared skills.
 pub const SHARED_SKILLS_MINOR: u32 = 125;
@@ -2131,11 +2138,24 @@ mod tests {
     }
 
     #[test]
+    fn org_changes_are_additive_over_1_125() {
+        let before = ProtocolVersion { major: 1, minor: SHARED_SKILLS_MINOR };
+        let changes = ProtocolVersion { major: 1, minor: ORG_CHANGES_MINOR };
+        assert_eq!(ORG_CHANGES_MINOR, SHARED_SKILLS_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, changes);
+        assert!(changes.accepts(before), "a 1.125 client never calls the org change methods");
+        assert!(!before.accepts(changes), "a 1.126 client calls sync/decide_org_change");
+        for method in ["sync/get_org_change", "sync/decide_org_change"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn shared_skills_are_additive_over_1_124() {
         let before = ProtocolVersion { major: 1, minor: SESSION_HISTORY_MINOR };
         let shared = ProtocolVersion { major: 1, minor: SHARED_SKILLS_MINOR };
         assert_eq!(SHARED_SKILLS_MINOR, SESSION_HISTORY_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, shared);
+        assert!(PROTOCOL_VERSION.accepts(shared));
         assert!(shared.accepts(before), "a 1.124 client never calls the shared skill methods");
         assert!(!before.accepts(shared), "a 1.125 client calls skills/list_shared_skills");
         for method in [

@@ -333,6 +333,8 @@ export type {
   ShareArtifactParams,
   AgentArtifactChange,
   DecideArtifactAccessRequestParams,
+  OrgChange,
+  OrgChangeRow,
 } from "./protocol/generated/protocol";
 
 export type {

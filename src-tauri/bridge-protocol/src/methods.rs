@@ -500,6 +500,8 @@ methods![
     (ListMyPlaybooks, "sync", "list_my_playbooks"),
     (ListPlaybookDrafts, "sync", "list_playbook_drafts"),
     (ResolvePlaybookDraft, "sync", "resolve_playbook_draft"),
+    (GetOrgChange, "sync", "get_org_change"),
+    (DecideOrgChange, "sync", "decide_org_change"),
     // companion — a paired iPhone; no method carries a token or a push token
     (ListCompanions, "companion", "list_companions"),
     (BeginCompanionPairing, "companion", "begin_companion_pairing"),

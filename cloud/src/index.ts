@@ -1,7 +1,7 @@
 import { runArtifactGc } from "./gc";
 import { parseAllowlist, verifyCaller } from "./auth";
 import { CONSOLE_ROUTE, corsOrigin, isConsoleRequest, preflight, serveConsole, withCors } from "./console";
-import { getDevice, sessionRevoked, touchDevice } from "./directory";
+import { agentStampOf, getDevice, sessionRevoked, touchDevice } from "./directory";
 import type { Env } from "./env";
 import { errorResponse, HttpError, notFound, OVERLOADED_RETRY_S, overloaded, unauthorized } from "./http";
 import { logRequest } from "./log";
@@ -64,7 +64,8 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
     if (!token) throw unauthorized();
     await requirePageTokenLive(env, token, params[0] ?? "", scopeFor(route.name));
     const caller = { personId: token.minted_by, sessionId: `ptok:${token.jti}`, clientId: "page_tok" };
-    const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId: token.jti, device: null, now, pageToken: token };
+    const agent = agentStampOf(request);
+    const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId: token.jti, device: null, now, pageToken: token, agent };
     await limitRoute(route, ctx);
     return route.handle(ctx);
   }
@@ -81,6 +82,7 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
   if (await sessionRevoked(env.DB, caller.sessionId)) throw deviceRevoked();
 
   const deviceId = parseDeviceHeader(request.headers.get("x-bridge-device"));
+  const agent = agentStampOf(request);
   const device = await getDevice(env.DB, deviceId);
   if (device && device.person_id !== caller.personId) throw unauthorized();
   if (device && device.revoked_at !== null) throw deviceRevoked();
@@ -89,7 +91,7 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
   }
   if (device) await touchDevice(env.DB, device, caller.sessionId, now);
 
-  const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId, device, now };
+  const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId, device, now, agent };
   await limitRoute(route, ctx);
   return route.handle(ctx);
 }

@@ -1,7 +1,7 @@
 // Published pages outside the desktop app (the dev server, component tests):
 // one artifact per page, versions that hash their words, and a link that
 // moves the way Bridge Cloud moves it. Nothing leaves the browser.
-import type { AgentArtifactChange, Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, CopySharedPageResult, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./protocol/generated/protocol";
+import type { AgentArtifactChange, OrgChange, Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, CopySharedPageResult, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./protocol/generated/protocol";
 import { mockCreatePage, mockDeleteNote, mockMarkShared, mockReadPage, mockStoreAsset } from "./notesMock";
 import { parseArtifactLink } from "./artifactLinks";
 
@@ -394,5 +394,29 @@ export function mockDecideAgentArtifactChange(id: string, decision: "approve" | 
   if (change.status !== "pending") throw new Error("This sharing change was already decided.");
   const decided = { ...change, status: decision === "approve" ? "approved" : "declined" };
   agentChanges.set(id, decided);
+  return decided;
+}
+
+const orgChanges = new Map<string, OrgChange>();
+
+export function mockGetOrgChange(id: string): OrgChange {
+  const known = orgChanges.get(id);
+  if (known) return known;
+  if (!/^ochg_[0-9a-f]{32}$/.test(id)) throw new Error("This request is no longer available. Ask the agent again.");
+  const created = new Date();
+  const change: OrgChange = {
+    id, sessionId: "mock-session", orgId: "org_mock", orgName: "Acme", tool: "team_create", title: "Create the team Payments",
+    harness: "claude", rows: [{ label: "Team", before: "None", after: "Payments" }], status: "pending", error: null,
+    createdAt: created.toISOString(), expiresAt: new Date(created.getTime() + 10 * 60_000).toISOString(),
+  };
+  orgChanges.set(id, change);
+  return change;
+}
+
+export function mockDecideOrgChange(id: string, decision: "approve" | "deny"): OrgChange {
+  const change = mockGetOrgChange(id);
+  if (change.status !== "pending") throw new Error(`This request was already ${change.status}.`);
+  const decided = { ...change, status: decision === "approve" ? "approved" : "declined" };
+  orgChanges.set(id, decided);
   return decided;
 }

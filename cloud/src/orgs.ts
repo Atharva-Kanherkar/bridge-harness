@@ -69,6 +69,7 @@ import {
   parseCreateOrgInput,
   parseCreateTeamInput,
   parseInviteInput,
+  parsePolicyExpected,
   parsePolicyPatch,
   parseShareRecordInput,
   parseUpdateTeamInput,
@@ -104,7 +105,7 @@ function storeFor(env: Env, ownerId: string) {
 }
 
 function actorOf(ctx: Context): Actor {
-  return { personId: ctx.caller.personId, deviceId: ctx.deviceId };
+  return { personId: ctx.caller.personId, deviceId: ctx.deviceId, agent: ctx.agent ?? null };
 }
 
 async function requireOrgAccess(ctx: Context): Promise<OrgAccess> {
@@ -222,7 +223,12 @@ export async function reconcileInvitesOnMe(ctx: Context): Promise<void> {
     try {
       const invitation = await readWorkosInvitation(ctx.env, invite.invitation_id, org.workosOrganizationId);
       if (invitation?.state === "revoked") {
-        await dropPendingInvite(db, { orgId: org.orgId, invitationId: invite.invitation_id, action: null }, actorOf(ctx), now);
+        await dropPendingInvite(
+          db,
+          { orgId: org.orgId, invitationId: invite.invitation_id, action: null },
+          { personId: ctx.caller.personId, deviceId: ctx.deviceId },
+          now,
+        );
         return;
       }
       if (invitation?.state !== "accepted" || invitation.accepted_user_id !== personId) return;
@@ -306,6 +312,7 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
   const access = await requireOrgAccess(ctx);
   requireOrgAdmin(access.role);
   const patch = parsePolicyPatch(await readJson(ctx.request));
+  const expected = parsePolicyExpected(ctx.request.headers.get("x-bridge-if-policy"));
   const db = ctx.env.DB;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const stored = await db
@@ -314,6 +321,9 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
       .first<{ policy: string }>();
     if (!stored) throw notFound();
     const before = publicPolicy(parsePolicy(stored.policy));
+    if (expected && !samePolicy(before, { ...before, ...expected })) {
+      throw new HttpError(409, "policy_moved", "The policy changed before this approval was applied.");
+    }
     const after = { ...before, ...patch };
     if (samePolicy(before, after)) return json(200, { policy: before });
     // Who may delete telemetry, and how soon it goes, are the org owner's to widen (#1436).

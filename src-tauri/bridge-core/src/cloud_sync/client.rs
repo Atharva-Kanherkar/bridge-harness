@@ -318,7 +318,24 @@ impl Client {
         device_id: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<(u16, serde_json::Value), CallError> {
+        self.json_answer_with(method, path, token, device_id, body, &[])
+    }
+
+    /// [`Self::json_answer`] with extra headers, such as the `x-bridge-via`
+    /// stamp an agent's approved organization change carries.
+    pub fn json_answer_with(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        device_id: &str,
+        body: Option<&serde_json::Value>,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, serde_json::Value), CallError> {
         let mut request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token).header("x-bridge-device", device_id);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
         if let Some(body) = body {
             request = request.json(body);
         }

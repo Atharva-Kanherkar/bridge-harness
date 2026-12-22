@@ -91,10 +91,15 @@ impl InsightCloud<'_> {
     /// A JSON call answered with its status and body, refusals included, so
     /// the caller can read a refusal's `detail`.
     pub fn answer(&mut self, method: Method, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+        self.answer_with(method, path, body, &[])
+    }
+
+    /// [`Self::answer`] with extra headers.
+    pub fn answer_with(&mut self, method: Method, path: &str, body: Option<&Value>, headers: &[(&str, &str)]) -> Result<(u16, Value), String> {
         let send = |cloud: &mut Self| {
             cloud
                 .session
-                .call(|client, token, device| client.json_answer(method.clone(), path, token, device, body))
+                .call(|client, token, device| client.json_answer_with(method.clone(), path, token, device, body, headers))
                 .map_err(|error| cloud.map_call(error))
         };
         let answer = send(self)?;

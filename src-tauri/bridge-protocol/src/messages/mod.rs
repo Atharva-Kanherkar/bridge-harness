@@ -602,6 +602,8 @@ typed_methods![
     (ListMyPlaybooks, ListMyPlaybooksParams, MyPlaybooks),
     (ListPlaybookDrafts, _, PlaybookDrafts),
     (ResolvePlaybookDraft, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult),
+    (GetOrgChange, GetOrgChangeParams, OrgChange),
+    (DecideOrgChange, DecideOrgChangeParams, OrgChange),
     (ListCompanions, _, CompanionList),
     (BeginCompanionPairing, _, CompanionPairing),
     (RemoveCompanion, RemoveCompanionParams, CompanionList),
