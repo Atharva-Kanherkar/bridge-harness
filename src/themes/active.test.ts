@@ -4,12 +4,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { currentAppearance, onAppearance } from "../appearance";
 import type { ThemeFile } from "../protocol/generated/protocol";
 import { applySkin, applyTheme, followThemeAcrossWindows } from "../theme";
-import { allThemes, BUILT_IN_THEMES, createThemes, onPainted, paint, paintedFor, paintedGround, paintFromStorage, PALETTE_STORAGE_KEY, readPainted, sheetFor, type ThemesApi } from "./active";
+import { allThemes, BUILT_IN_THEMES, createThemes, onPainted, paint, paintedFor, paintedGround, paintFromStorage, painting, PALETTE_STORAGE_KEY, readPainted, sheetOf, type ThemesApi } from "./active";
 import { createMockThemes } from "./mockThemes";
+import { colorsOnPage, random } from "./measure";
 import palettes from "./palettes.json";
+import { FADE_NAMES, paletteOf } from "./tokens";
 
 const root = document.documentElement;
-const sheet = () => document.getElementById("bridge-palette")?.textContent ?? null;
+const sheet = () => document.getElementById("bridge-palette")!.textContent!;
 const mine: ThemeFile = { version: 1, id: "mine", name: "Mine", appearance: "dark", canvas: "#101820", accent: "#e0a050", colors: { text: "#e8e8e8" } };
 const startScript = /<script>([\s\S]*?)<\/script>/.exec(readFileSync("index.html", "utf8"))![1];
 
@@ -43,27 +45,71 @@ beforeEach(() => {
 describe("the theme on the page", () => {
   it("draws both halves from one sheet, above every look and never under Omarchy", () => {
     paint(paintedFor(null, { light: "grove", dark: "ocean" }));
-    const css = sheet()!;
-    expect(css).toContain('html[data-palette]:not([data-skin="omarchy"]):not(.dark),html[data-palette]:not([data-skin="omarchy"]):not(.dark) [data-look]{');
-    expect(css).toContain('html[data-palette]:not([data-skin="omarchy"]).dark,html[data-palette]:not([data-skin="omarchy"]).dark [data-look]{');
-    expect(css).toContain("--background:#17212b");
-    expect(css).toContain("@media (prefers-contrast:more){");
+    const scope = (half: string, mode: string) => `html[data-painted~="${half}"]:not([data-skin="omarchy"])${mode}`;
+    for (const each of [scope("light", ":not(.dark)"), scope("dark", ".dark")]) expect(sheet()).toContain(`${each},${each} [data-look]{`);
+    expect(root.dataset.painted).toBe("light dark");
+    expect(colorsOnPage()).toMatchObject({ "--dark-background": "#17212b" });
     paint(null);
-    expect([sheet(), root.dataset.palette]).toEqual([null, undefined]);
+    expect([colorsOnPage(), root.dataset.palette, root.dataset.painted]).toEqual([null, undefined, undefined]);
+  });
+
+  it("never writes the sheet again: a browser builds every rule anew for that", () => {
+    paint(paintedFor(null, { dark: "ocean" }));
+    const [element, node] = [document.getElementById("bridge-palette"), document.getElementById("bridge-palette")!.firstChild];
+    paint(paintedFor(null, { light: "grove", dark: "iris" }));
+    paint(null);
+    paint(paintedFor(null, { light: "ember" }));
+    expect(document.getElementById("bridge-palette")).toBe(element);
+    expect(element!.firstChild).toBe(node);
   });
 
   it("writes the sheet to the letter", () => {
-    const palette = (background: string) => ({ variables: { background, ring: "#111111" }, moreContrast: { border: "#222222", input: "#333333" }, moved: {} });
-    const [light, dark] = [":not(.dark)", ".dark"].map(half => `html[data-palette]:not([data-skin="omarchy"])${half},html[data-palette]:not([data-skin="omarchy"])${half} [data-look]`);
-    const both = sheetFor({ light: palette("#aaaaaa"), dark: palette("#bbbbbb") })!;
-    expect(both.css).toBe(`${light}{--background:#aaaaaa;--ring:#111111}\n${dark}{--background:#bbbbbb;--ring:#111111}\n@media (prefers-contrast:more){${light}{--border:#222222;--input:#333333}\n${dark}{--border:#222222;--input:#333333}}`);
+    const [light, dark] = [["light", ":not(.dark)"], ["dark", ".dark"]].map(([half, mode]) => `html[data-painted~="${half}"]:not([data-skin="omarchy"])${mode},html[data-painted~="${half}"]:not([data-skin="omarchy"])${mode} [data-look]`);
+    const fades = (half: string) => FADE_NAMES.map(name => `;--${name}:var(--${half}-${name})`).join("");
+    expect(sheetOf({ variables: { background: "#aaaaaa", ring: "#111111" }, moreContrast: { border: "#222222", input: "#333333" }, moved: {} })).toBe(
+      `${light}{--background:var(--light-background);--ring:var(--light-ring)${fades("light")}}\n`
+      + `${dark}{--background:var(--dark-background);--ring:var(--dark-ring)${fades("dark")}}\n`
+      + `@media (prefers-contrast:more){${light}{--border:var(--light-more-border);--input:var(--light-more-input)}\n${dark}{--border:var(--dark-more-border);--input:var(--dark-more-input)}}`);
+  });
+
+  it("puts each half on the page under its own names", () => {
+    const palette = (background: string) => ({ variables: { background, ring: "#111111" }, moreContrast: { border: "#222222" }, moved: {} });
+    const both = painting({ light: palette("#aaaaaa"), dark: palette("#bbbbbb") })!;
+    expect(both.values).toEqual({ "--light-background": "#aaaaaa", "--light-ring": "#111111", "--light-more-border": "#222222", "--dark-background": "#bbbbbb", "--dark-ring": "#111111", "--dark-more-border": "#222222" });
     expect(both.grounds).toEqual({ light: "#aaaaaa", dark: "#bbbbbb" });
-    // The key is the FNV-1a hash of the sheet: the same colors are the same key in every run.
+    // The key is the FNV-1a hash of the values: the same colors are the same key in every run.
     let value = 2_166_136_261;
-    for (const character of both.css) value = Math.imul(value ^ character.charCodeAt(0), 16_777_619);
+    for (const character of JSON.stringify(both.values)) value = Math.imul(value ^ character.charCodeAt(0), 16_777_619);
     expect(both.key).toBe((value >>> 0).toString(36));
-    expect(sheetFor({ dark: palette("#bbbbbb"), light: null })!.grounds).toEqual({ dark: "#bbbbbb" });
-    expect(sheetFor({})).toBeNull();
+    expect(painting({ dark: palette("#bbbbbb"), light: null })!.grounds).toEqual({ dark: "#bbbbbb" });
+    expect(painting({})).toBeNull();
+  });
+
+  it("hands on every name a theme can set, and none that a theme leaves out but for the opacities", () => {
+    paint(paintedFor(null, { dark: "ocean" }));
+    const [main, more] = sheet().split("@media").map(part => new Set([...part.matchAll(/(--[\w-]+):var/g)].map(([, name]) => name.slice(2))));
+    const next = random(128);
+    const color = () => `#${Math.floor(next() * 0x1000000).toString(16).padStart(6, "0")}`;
+    for (let round = 0; round < 200; round += 1) for (const half of ["light", "dark"] as const) {
+      const palette = paletteOf({ ...mine, appearance: half, canvas: color(), accent: color(), colors: {} }, half)!;
+      const set = new Set(Object.keys(palette.variables));
+      expect([...set].filter(name => !main.has(name))).toEqual([]);
+      expect([...main].filter(name => !set.has(name) && !FADE_NAMES.includes(name))).toEqual([]);
+      expect(Object.keys(palette.moreContrast)).toEqual([...more]);
+    }
+    // Not set means the opacity in the CSS: `var(--dim-55, 55%)`. So Bridge's own CSS must not give them a value.
+    const own = readFileSync("src/index.css", "utf8");
+    expect(FADE_NAMES.filter(name => own.includes(`--${name}:`))).toEqual([]);
+  });
+
+  it("takes the colors of the last theme off, and leaves those of others", () => {
+    root.style.setProperty("--background", "#010101");
+    paint(painting({ dark: { variables: { background: "#000000", "dim-55": "60%" }, moreContrast: {}, moved: {} } }));
+    paint(painting({ dark: { variables: { background: "#111111" }, moreContrast: {}, moved: {} } }));
+    expect(colorsOnPage()).toEqual({ "--dark-background": "#111111" });
+    paint(null);
+    expect(root.getAttribute("style")).toBe("--background: #010101;");
+    root.removeAttribute("style");
   });
 
   it("offers Bridge's four before any answer, then the saved ones too", () => {
@@ -72,7 +118,7 @@ describe("the theme on the page", () => {
   });
 
   it("names the background only when it is a plain color", () => {
-    const ground = (dark: unknown) => { paint({ key: `k${String(dark)}`, css: "", grounds: { dark: dark as string } }); return paintedGround("dark"); };
+    const ground = (dark: unknown) => { paint({ key: `k${String(dark)}`, values: {}, grounds: { dark: dark as string } }); return paintedGround("dark"); };
     expect(ground("#17212b")).toBe("#17212b");
     for (const odd of ["x#17212b", "#17212b80", "url(x)", 5, ["#17212b"], undefined]) expect(ground(odd), JSON.stringify(odd)).toBeNull();
     paint(null);
@@ -93,14 +139,21 @@ describe("the theme on the page", () => {
   });
 
   it("uses a stored copy only when every part of it is there", () => {
-    const good = { key: "k", css: "html{}", grounds: { dark: "#000000" } };
+    const good = { key: "k", values: { "--dark-background": "#000000" }, grounds: { dark: "#000000" } };
     const read = (value: unknown) => readPainted({ getItem: name => (name === PALETTE_STORAGE_KEY ? JSON.stringify(value) : null) });
     expect(read({ ...good, more: 1 })).toEqual(good);
-    for (const odd of [null, 5, { ...good, key: 1 }, { ...good, css: undefined }, { ...good, css: ["x"] }, { ...good, grounds: null }, { ...good, grounds: "x" }, { ...good, grounds: undefined }]) expect(read(odd), JSON.stringify(odd)).toBeNull();
+    for (const odd of [null, 5, { ...good, key: 1 }, { ...good, values: undefined }, { ...good, values: "x" }, { ...good, values: null }, { ...good, grounds: null }, { ...good, grounds: "x" }, { ...good, grounds: undefined }]) expect(read(odd), JSON.stringify(odd)).toBeNull();
     expect(readPainted({ getItem: () => { throw new Error("no storage"); } })).toBeNull();
     localStorage.setItem(PALETTE_STORAGE_KEY, JSON.stringify(good));
     paintFromStorage();
-    expect([root.dataset.palette, sheet()]).toEqual(["k", "html{}"]);
+    expect([root.dataset.palette, colorsOnPage()]).toEqual(["k", good.values]);
+  });
+
+  it("keeps the sheet next to the colors, for index.html", async () => {
+    const app = createThemes(core().api);
+    await app.refresh();
+    await app.pick("dark", "ocean");
+    expect(JSON.parse(localStorage.getItem(PALETTE_STORAGE_KEY)!)).toEqual({ ...paintedFor(null, { dark: "ocean" }), sheet: sheet() });
   });
 
   it("still changes theme when nothing can be stored", async () => {
@@ -126,7 +179,7 @@ describe("the theme on the page", () => {
     paint(paintedFor(null, { dark: "ocean" }));
     await settled();
     const heard: [string, boolean][] = [];
-    const stop = onAppearance(() => heard.push([currentAppearance(), sheet()!.includes("--background:#1d1929")]));
+    const stop = onAppearance(() => heard.push([currentAppearance(), colorsOnPage()?.["--dark-background"] === "#1d1929"]));
     paint(paintedFor(null, { dark: "iris" }));
     await settled();
     paint(paintedFor(null, { dark: "iris" }));
@@ -154,23 +207,28 @@ describe("the theme on the page", () => {
 });
 
 describe("the first frame", () => {
-  const saved = () => JSON.stringify(paintedFor(null, { light: "grove", dark: "ocean" }));
+  const saved = () => JSON.stringify({ ...paintedFor(null, { light: "grove", dark: "ocean" }), sheet: sheetOf(paletteOf(BUILT_IN_THEMES[0], "dark")!) });
 
   it("is painted before React, in the theme of the last run", () => {
     localStorage.setItem(PALETTE_STORAGE_KEY, saved());
     localStorage.setItem("bridge.theme", "dark");
     start();
-    expect(sheet()).toBe(readPainted()!.css);
-    expect(root.dataset.palette).toBe(readPainted()!.key);
+    expect([sheet(), root.dataset.painted, root.dataset.palette]).toEqual([JSON.parse(localStorage.getItem(PALETTE_STORAGE_KEY)!).sheet, "light dark", readPainted()!.key]);
+    expect(colorsOnPage()).toEqual(readPainted()!.values);
+    // React's side then finds everything in place.
+    const node = document.getElementById("bridge-palette")!.firstChild;
+    paintFromStorage();
+    expect(document.getElementById("bridge-palette")!.firstChild).toBe(node);
     expect(document.querySelector("meta")!.getAttribute("content")).toBe("#17212b");
   });
 
   it.each([
     ["missing", null],
     ["damaged", '{"key":"x","css":'],
-    ["of another shape", '{"key":1,"css":[]}'],
-    ["without backgrounds", '{"key":"x","css":"html{}"}'],
-    ["an odd background", '{"key":"x","css":"html{}","grounds":{"light":"url(x)"}}'],
+    ["of another shape", '{"key":1,"sheet":[],"values":[]}'],
+    ["without colors", '{"key":"x","sheet":"html{}","grounds":{"light":"#ffffff"}}'],
+    ["without backgrounds", '{"key":"x","sheet":"html{}","values":{}}'],
+    ["an odd background", '{"key":"x","sheet":"html{}","values":{},"grounds":{"light":"url(x)"}}'],
   ])("opens with a copy that is %s, and shows the stored choice once the core answers", async (_, copy) => {
     if (copy) localStorage.setItem(PALETTE_STORAGE_KEY, copy);
     expect(start).not.toThrow();
@@ -185,13 +243,21 @@ describe("the first frame", () => {
     expect(readPainted()!.key).toBe(root.dataset.palette);
   });
 
+  it("replaces the sheet an older Bridge left behind", () => {
+    localStorage.setItem(PALETTE_STORAGE_KEY, JSON.stringify({ ...JSON.parse(saved()), sheet: "html{}" }));
+    start();
+    expect(sheet()).toBe("html{}");
+    paintFromStorage();
+    expect(sheet()).toBe(JSON.parse(saved()).sheet);
+  });
+
   it("drops the colors of a theme that was deleted while Bridge was closed", async () => {
     localStorage.setItem(PALETTE_STORAGE_KEY, saved());
     start();
     const stop = createThemes(core().api).start();
     await settled();
     stop();
-    expect([sheet(), root.dataset.palette, localStorage.getItem(PALETTE_STORAGE_KEY)]).toEqual([null, undefined, null]);
+    expect([colorsOnPage(), root.dataset.palette, localStorage.getItem(PALETTE_STORAGE_KEY)]).toEqual([null, undefined, null]);
   });
 });
 
@@ -274,7 +340,7 @@ describe("following the core", () => {
       await app.pick("light", ["iris", "ember"][round % 2]);
       expect(root.dataset.palette).toBeDefined();
       const done = app.useDefault();
-      expect([root.dataset.palette, sheet()]).toEqual([undefined, null]);
+      expect([root.dataset.palette, colorsOnPage()]).toEqual([undefined, null]);
       await done;
       const { light, dark } = themes.list().state;
       expect([light, dark]).toEqual([undefined, undefined]);
@@ -421,10 +487,10 @@ describe("the other windows", () => {
     const ocean = paintedFor(null, { dark: "ocean" })!;
     localStorage.setItem(PALETTE_STORAGE_KEY, JSON.stringify(ocean));
     said();
-    expect([root.dataset.palette, sheet()]).toEqual([ocean.key, ocean.css]);
+    expect([root.dataset.palette, colorsOnPage()]).toEqual([ocean.key, ocean.values]);
     localStorage.removeItem(PALETTE_STORAGE_KEY);
     said();
-    expect([root.dataset.palette, sheet()]).toEqual([undefined, null]);
+    expect([root.dataset.palette, colorsOnPage()]).toEqual([undefined, null]);
     stop();
   });
 

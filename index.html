@@ -30,11 +30,13 @@
         // cannot be used leaves Bridge's own look until the core has answered.
         try {
           var painted = JSON.parse(localStorage.getItem("bridge.palette") || "null");
-          if (painted && typeof painted.key === "string" && typeof painted.css === "string" && painted.grounds && typeof painted.grounds === "object") {
+          if (painted && typeof painted.key === "string" && typeof painted.sheet === "string" && painted.values && typeof painted.values === "object" && painted.grounds && typeof painted.grounds === "object") {
             var sheet = document.createElement("style");
             sheet.id = "bridge-palette";
-            sheet.textContent = painted.css;
+            sheet.textContent = painted.sheet;
             document.head.appendChild(sheet);
+            for (var name in painted.values) document.documentElement.style.setProperty(name, painted.values[name]);
+            document.documentElement.dataset.painted = Object.keys(painted.grounds).join(" ");
             document.documentElement.dataset.palette = painted.key;
             var ground = painted.grounds[document.documentElement.dataset.theme];
             if (skin !== "omarchy" && meta && /^#[0-9a-f]{6}$/.test(ground)) meta.setAttribute("content", ground);

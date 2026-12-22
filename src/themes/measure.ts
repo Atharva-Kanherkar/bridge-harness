@@ -72,3 +72,10 @@ export function random(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
   };
 }
+
+/** The colors a theme has put on <html>, or null without one. */
+export function colorsOnPage(): Record<string, string> | null {
+  const { style } = document.documentElement;
+  const names = Array.from(style).filter(name => /^--(light|dark)-/.test(name));
+  return names.length ? Object.fromEntries(names.map(name => [name, style.getPropertyValue(name)])) : null;
+}

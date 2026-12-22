@@ -1,18 +1,23 @@
-// The theme the app is wearing. One style sheet holds both halves, and
-// `data-palette` on <html> names it, so a change is one step for CSS and one
-// signal for whatever draws color outside CSS (src/appearance.ts).
+// The theme the app is wearing. Its colors are variables on <html>, such as
+// `--dark-card`, and one sheet that never changes hands them to the names the
+// app draws with. WebKit builds all its rules anew when a sheet changes, which
+// took seconds in a long chat; a variable costs what light and dark cost.
+// `data-palette` on <html> names the theme: one signal for whatever draws color
+// outside CSS (src/appearance.ts).
 //
-// localStorage keeps a copy of the sheet: index.html paints it before React,
-// and the other windows follow it. The core owns the choice. Its answer is
-// painted over the copy at every start and after every change.
+// localStorage keeps a copy: index.html paints it before React, and the other
+// windows follow it. The core owns the choice. Its answer is painted over the
+// copy at every start and after every change.
 import { useSyncExternalStore } from "react";
 import type { ThemeAppearance, ThemeFile, ThemeLibrary, ThemeWriteResult } from "../protocol/generated/protocol";
 import palettes from "./palettes.json";
-import { paletteOf, type Palette } from "./tokens";
+import { FADE_NAMES, paletteOf, type Palette } from "./tokens";
 
 /** Read by index.html too. */
 export const PALETTE_STORAGE_KEY = "bridge.palette";
 const SHEET_ID = "bridge-palette";
+/** The variables a theme puts on <html>. Omarchy's skin has its own there. */
+const OURS = /^--(light|dark)-/;
 const HALVES = ["light", "dark"] as const;
 
 export const BUILT_IN_THEMES = palettes.builtIn as unknown as readonly ThemeFile[];
@@ -20,20 +25,29 @@ export const BUILT_IN_THEMES = palettes.builtIn as unknown as readonly ThemeFile
 /** What is painted. `key` changes with the colors, never on its own. */
 export interface Painted {
   key: string;
-  css: string;
-  /** The background per half, for the window's `theme-color`. */
+  /** The variables on <html>, by name: `--dark-card`, and `--dark-more-border` for more contrast. */
+  values: Record<string, string>;
+  /** The background per half that has a theme, for the window's `theme-color`. */
   grounds: Partial<Record<ThemeAppearance, string>>;
 }
 
 export type ThemeChoice = Partial<Record<ThemeAppearance, string | null>>;
 
-const block = (selector: string, variables: Readonly<Record<string, string>>) => `${selector}{${Object.entries(variables).map(([name, value]) => `--${name}:${value}`).join(";")}}`;
-
 /** Above every scope in src/index.css that sets colors, and never under Omarchy's skin, which paints its own. */
 function scopes(half: ThemeAppearance): string {
-  const root = `html[data-palette]:not([data-skin="omarchy"])${half === "dark" ? ".dark" : ":not(.dark)"}`;
+  const root = `html[data-painted~="${half}"]:not([data-skin="omarchy"])${half === "dark" ? ".dark" : ":not(.dark)"}`;
   return `${root},${root} [data-look]`;
 }
+
+/** The sheet, the same for every theme. A name that a theme does not set is as good as not set. */
+export function sheetOf(sample: Palette): string {
+  const names = [...new Set([...Object.keys(sample.variables), ...FADE_NAMES])];
+  const each = (value: (half: ThemeAppearance, name: string) => string, of: readonly string[]) =>
+    HALVES.map(half => `${scopes(half)}{${of.map(name => `--${name}:${value(half, name)}`).join(";")}}`).join("\n");
+  return `${each((half, name) => `var(--${half}-${name})`, names)}\n@media (prefers-contrast:more){${each((half, name) => `var(--${half}-more-${name})`, Object.keys(sample.moreContrast))}}`;
+}
+let sheet: string | undefined;
+const theSheet = () => (sheet ??= sheetOf(paletteFrom(BUILT_IN_THEMES[0], "dark")!));
 
 function hash(text: string): string {
   let value = 2_166_136_261;
@@ -41,21 +55,18 @@ function hash(text: string): string {
   return (value >>> 0).toString(36);
 }
 
-/** The style sheet for up to two halves, or null for Bridge's own look. */
-export function sheetFor(halves: Partial<Record<ThemeAppearance, Palette | null>>): Painted | null {
-  const css: string[] = [];
-  const more: string[] = [];
+/** What up to two halves put on <html>, or null for Bridge's own look. */
+export function painting(halves: Partial<Record<ThemeAppearance, Palette | null>>): Painted | null {
+  const values: Painted["values"] = {};
   const grounds: Painted["grounds"] = {};
   for (const half of HALVES) {
     const palette = halves[half];
     if (!palette) continue;
-    css.push(block(scopes(half), palette.variables));
-    more.push(block(scopes(half), palette.moreContrast));
+    for (const [name, value] of Object.entries(palette.variables)) values[`--${half}-${name}`] = value;
+    for (const [name, value] of Object.entries(palette.moreContrast)) values[`--${half}-more-${name}`] = value;
     grounds[half] = palette.variables.background;
   }
-  if (!css.length) return null;
-  const text = `${css.join("\n")}\n@media (prefers-contrast:more){${more.join("\n")}}`;
-  return { key: hash(text), css: text, grounds };
+  return Object.keys(grounds).length ? { key: hash(JSON.stringify(values)), values, grounds } : null;
 }
 
 /** Every theme to choose from: Bridge's four, then the saved ones. */
@@ -72,18 +83,20 @@ export function paletteFrom(theme: ThemeFile, half: ThemeAppearance): Palette | 
 /** What `choice` looks like. A theme that is gone, or has no such half, leaves Bridge's own look. */
 export function paintedFor(library: ThemeLibrary | null, choice: ThemeChoice): Painted | null {
   const themes = allThemes(library);
-  return sheetFor(Object.fromEntries(HALVES.map(half => {
+  return painting(Object.fromEntries(HALVES.map(half => {
     const theme = choice[half] ? themes.find(each => each.id === choice[half]) : undefined;
     return [half, theme ? paletteFrom(theme, half) : null];
   })));
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
 /** The copy from the last run, or null when there is none that can be used. */
 export function readPainted(storage: Pick<Storage, "getItem"> = localStorage): Painted | null {
   try {
-    const value = JSON.parse(storage.getItem(PALETTE_STORAGE_KEY) ?? "null") as Partial<Painted> | null;
-    if (typeof value?.key !== "string" || typeof value.css !== "string" || typeof value.grounds !== "object" || !value.grounds) return null;
-    return { key: value.key, css: value.css, grounds: value.grounds };
+    const value: unknown = JSON.parse(storage.getItem(PALETTE_STORAGE_KEY) ?? "null");
+    if (!isRecord(value) || typeof value.key !== "string" || !isRecord(value.values) || !isRecord(value.grounds)) return null;
+    return { key: value.key, values: value.values as Painted["values"], grounds: value.grounds as Painted["grounds"] };
   } catch {
     return null;
   }
@@ -91,7 +104,7 @@ export function readPainted(storage: Pick<Storage, "getItem"> = localStorage): P
 
 function writePainted(painted: Painted | null): void {
   try {
-    if (painted) localStorage.setItem(PALETTE_STORAGE_KEY, JSON.stringify(painted));
+    if (painted) localStorage.setItem(PALETTE_STORAGE_KEY, JSON.stringify({ ...painted, sheet: theSheet() }));
     else localStorage.removeItem(PALETTE_STORAGE_KEY);
   } catch {
     // Full or read-only storage costs the head start, not the theme.
@@ -100,43 +113,55 @@ function writePainted(painted: Painted | null): void {
 
 /** The painted background, for the `theme-color` meta. */
 export function paintedGround(half: ThemeAppearance): string | null {
-  const ground = readSheet()?.grounds[half];
+  const ground = worn()?.grounds[half];
   return typeof ground === "string" && /^#[0-9a-f]{6}$/.test(ground) ? ground : null;
 }
 
 let onPage: Painted | null | undefined;
 /** What this document wears. The first read is what index.html painted. */
-function readSheet(): Painted | null {
+function worn(): Painted | null {
   if (onPage === undefined) onPage = document.documentElement.dataset.palette ? readPainted() : null;
   return onPage;
 }
 
-const painting = new Set<() => void>();
+const hearing = new Set<() => void>();
 /** For src/theme.ts, which keeps the `theme-color` meta. */
 export function onPainted(listener: () => void): () => void {
-  painting.add(listener);
-  return () => painting.delete(listener);
+  hearing.add(listener);
+  return () => hearing.delete(listener);
 }
 
-/** Put `painted` on the document. The sheet goes in before the attribute, so whoever hears the attribute reads the new colors. */
+/** The sheet, in place. Another text only after an update of Bridge, when index.html painted the copy of the last run. */
+function hangSheet(): void {
+  let element = document.getElementById(SHEET_ID);
+  if (!element) {
+    element = document.createElement("style");
+    element.id = SHEET_ID;
+    document.head.append(element);
+  }
+  if (element.textContent !== theSheet()) element.textContent = theSheet();
+}
+
+/** The colors of one theme on <html>, and none of another. */
+function setColors(painted: Painted | null): void {
+  const { style, dataset } = document.documentElement;
+  const values = painted?.values ?? {};
+  for (const name of Array.from(style)) if (OURS.test(name) && !(name in values)) style.removeProperty(name);
+  for (const [name, value] of Object.entries(values)) style.setProperty(name, value);
+  if (painted) dataset.painted = Object.keys(painted.grounds).join(" ");
+  else delete dataset.painted;
+}
+
+/** Put `painted` on the document. The colors go in before the attribute, so whoever hears the attribute reads the new ones. */
 export function paint(painted: Painted | null): void {
   const root = document.documentElement;
   onPage = painted;
+  if (painted) hangSheet();
   if ((root.dataset.palette ?? null) === (painted?.key ?? null)) return;
-  let sheet = document.getElementById(SHEET_ID);
-  if (painted) {
-    if (!sheet) {
-      sheet = document.createElement("style");
-      sheet.id = SHEET_ID;
-      document.head.append(sheet);
-    }
-    sheet.textContent = painted.css;
-    root.dataset.palette = painted.key;
-  } else {
-    delete root.dataset.palette;
-    sheet?.remove();
-  }
-  painting.forEach(listener => listener());
+  setColors(painted);
+  if (painted) root.dataset.palette = painted.key;
+  else delete root.dataset.palette;
+  hearing.forEach(listener => listener());
 }
 
 /** Another window painted: wear the same. */

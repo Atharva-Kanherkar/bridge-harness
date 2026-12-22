@@ -254,6 +254,12 @@ function seeThrough(variables: Readonly<Record<string, string>>, mode: ThemeAppe
   return Object.fromEntries(Object.entries(veils).map(([name, veil]) => [name, `${veil}%`]));
 }
 
+/** The names a palette sets only when the readability rule changed an opacity. */
+export const FADE_NAMES: readonly string[] = [
+  ...(["ink", "wash", "fill"] as const).flatMap(kind => Object.entries<readonly number[]>(fades[kind]).flatMap(([color, percents]) => percents.map(percent => `${kind}-${color}-${percent}`))),
+  ...fades.dim.map(percent => `dim-${percent}`),
+];
+
 /** The palette of `theme` in `mode`, or null when the theme has no such half. */
 export function paletteOf(theme: ThemeFile, mode: ThemeAppearance): Palette | null {
   const colors = completeColors(theme, mode);

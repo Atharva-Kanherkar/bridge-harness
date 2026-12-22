@@ -44,8 +44,8 @@ const browser = await playwright[browserName].launch();
 console.log(`${browserName} ${browser.version()}`);
 const open = async (context, url) => { const page = await context.newPage(); page.on("pageerror", error => console.log("page error", error.message)); await page.goto(url); return page; };
 
-/** Two sheets the app itself painted, read back from storage. */
-const sheetsOf = page => page.evaluate(() => JSON.parse(localStorage.getItem("bridge.palette")));
+/** What the app itself painted, read back from storage. */
+const paintedOn = page => page.evaluate(() => JSON.parse(localStorage.getItem("bridge.palette")));
 
 async function switches() {
   const url = await serveDist(arg("dist"));
@@ -54,30 +54,40 @@ async function switches() {
   await page.getByText("Load chat 1", { exact: true }).first().click();
   await page.waitForTimeout(1500);
   const before = await page.evaluate(() => document.querySelectorAll("*").length);
-  // The picker makes the sheets; then back to the chat, where they are swapped as the picker swaps them.
+  // The picker makes the themes; then back to the chat, where they are put on as paint() in src/themes/active.ts does it.
   await page.keyboard.press("Control+Alt+KeyA");
-  const sheets = [];
+  const themes = [];
   const group = page.getByRole("radiogroup", { name: "In dark mode" });
   for (const name of ["Grove", "Ocean", "Ember", "Iris"]) {
     await group.getByRole("radio", { name }).click();
-    sheets.push(await sheetsOf(page));
+    themes.push(await paintedOn(page));
   }
   await page.getByText("Back to app", { exact: true }).click();
   await page.waitForTimeout(1500);
-  const { elements, times, plain } = await page.evaluate(async sheets => {
+  const { elements, times, plain, wrong } = await page.evaluate(async themes => {
     const frame = () => new Promise(resolve => requestAnimationFrame(() => { const { port1, port2 } = new MessageChannel(); port1.onmessage = resolve; port2.postMessage(0); }));
     const times = [];
     for (let index = 0; index < 200; index += 1) {
       await frame();
       const start = performance.now();
-      document.getElementById("bridge-palette").textContent = sheets[index % 4].css;
-      document.documentElement.dataset.palette = sheets[index % 4].key;
+      for (const [name, value] of Object.entries(themes[index % 4].values)) document.documentElement.style.setProperty(name, value);
+      document.documentElement.dataset.palette = themes[index % 4].key;
       await frame();
       times.push(performance.now() - start);
     }
+    // Every color of the last theme, as the page and each look read it.
+    const wrong = [undefined, "app", "chat", "classic"].flatMap(look => {
+      const probe = document.createElement("div");
+      if (look) probe.dataset.look = look;
+      document.body.append(probe);
+      const css = getComputedStyle(probe);
+      const off = Object.entries(themes[199 % 4].values).filter(([name, value]) => name.startsWith("--dark-") && !name.startsWith("--dark-more-") && css.getPropertyValue(`--${name.slice(7)}`).trim() !== value).map(([name]) => `${look} ${name}`);
+      probe.remove();
+      return off;
+    });
     // What this machine needs for a change Bridge always had: light to dark, without a theme.
     const root = document.documentElement;
-    document.getElementById("bridge-palette").textContent = "";
+    delete root.dataset.painted;
     delete root.dataset.palette;
     const plain = [];
     for (let index = 0; index < 200; index += 1) {
@@ -87,10 +97,11 @@ async function switches() {
       await frame();
       plain.push(performance.now() - start);
     }
-    return { elements: document.querySelectorAll("*").length, times, plain };
-  }, sheets);
+    return { elements: document.querySelectorAll("*").length, times, plain, wrong };
+  }, themes);
   console.log(`     light to dark and back without a theme: ${line(plain)}`);
   check("the chat is long enough", elements >= 2000, `${elements} elements (${before} before)`);
+  check("colors of the theme that are not on the page", wrong.length === 0, `${wrong.length} ${wrong.slice(0, 5).join(", ")}`);
   check("A6 switch to painted, p95 at most 100 ms", at(times, 0.95) <= 100, line(times));
 }
 
@@ -179,9 +190,9 @@ async function starts() {
   const group = first.getByRole("radiogroup", { name: "In dark mode" });
   const ground = id => palettes.builtIn.find(theme => theme.id === id).variants.dark.canvas;
   await group.getByRole("radio", { name: "Ember" }).click();
-  const older = await sheetsOf(first);
+  const older = await paintedOn(first);
   await group.getByRole("radio", { name: "Ocean" }).click();
-  const newest = await sheetsOf(first);
+  const newest = await paintedOn(first);
   await first.waitForTimeout(500);
   const state = await setup.storageState();
   const run = async copy => {
@@ -209,7 +220,7 @@ async function starts() {
   }
   check("A8 frames with another background in 50 cold starts", flashes === 0 && frames >= 50, `${flashes} of ${frames} frames`);
 
-  const gone = { ...older, key: "gone", css: older.css.replaceAll(ground("ember"), "#123456"), grounds: { dark: "#123456" } };
+  const gone = { ...older, key: "gone", values: { ...older.values, "--dark-background": "#123456" }, grounds: { dark: "#123456" } };
   const waits = [];
   const totals = [];
   let opened = 0;

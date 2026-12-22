@@ -12,9 +12,12 @@ picker and the windows; the color engine was tried first to find its limits.
   only, washes get weaker and faded text less faded.
 - `scripts/theme-fades.mjs` names every fade in the built CSS, for example
   `var(--ink-foreground-65, 65%)`. Unset names compute to what was there.
-- `src/themes/active.ts` holds the one style sheet with both halves and stamps
-  `data-palette` on `<html>`. That attribute is the theme revision: whatever
-  draws color outside CSS listens to `src/appearance.ts` and nothing else.
+- `src/themes/active.ts` puts the colors on `<html>` as variables such as
+  `--dark-card`. One style sheet, the same for every theme, hands them to the
+  names the app draws with. It is written once: WebKit builds all rules of the
+  page anew when a sheet changes, which took up to 1.8 s on a slow Mac.
+- `data-palette` on `<html>` is the theme revision: whatever draws color outside
+  CSS listens to `src/appearance.ts` and nothing else.
 - What is painted is kept in `localStorage` (`bridge.palette`), so `index.html`
   paints it before React and the other windows follow. It is only a copy. What
   the core answers wins, every start and after every `config/themes_changed`.
