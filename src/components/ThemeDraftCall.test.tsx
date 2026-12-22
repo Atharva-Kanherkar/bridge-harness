@@ -9,6 +9,7 @@ import type { ThemeDraft, ThemeFile } from "../protocol/generated/protocol";
 import { applyTheme } from "../theme";
 import { drawDraft } from "../themes/chatDraft";
 import { themeEditor } from "../themes/editor";
+import { colorsOnPage } from "../themes/measure";
 import { themes } from "../themes/store";
 import { trials } from "../themes/trying";
 import { ThemeDraftCall } from "./ThemeDraftCall";
@@ -40,7 +41,6 @@ async function show(items: ConversationItem[], props: { readOnly?: boolean; sess
 const cards = () => [...container.querySelectorAll<HTMLElement>("[data-theme-draft]")];
 const button = (text: string, at = 0) => [...(cards()[at] ?? container).querySelectorAll("button")].find(node => node.textContent === text);
 const click = async (text: string, at = 0) => { expect(button(text, at), text).toBeTruthy(); await act(async () => button(text, at)!.click()); await settle(); };
-const sheet = () => document.getElementById("bridge-palette")?.textContent ?? null;
 const saved = () => themes.state().library!.themes;
 
 beforeEach(async () => {
@@ -102,12 +102,13 @@ describe("a theme a chat proposes", () => {
       listeners: Object.fromEntries([...listeners].filter(([, number]) => number)),
       intervals: intervals.size,
       rules: document.getElementById("bridge-palette")?.textContent ?? null,
+      colors: colorsOnPage(),
       onPage: container.childElementCount,
     });
     const once = async () => {
       await show([call(drafted())]);
       await click("Try it");
-      expect(sheet()).not.toBeNull();
+      expect(colorsOnPage()).not.toBeNull();
       await click("Stop trying");
       await show([]);
     };
@@ -124,21 +125,21 @@ describe("a theme a chat proposes", () => {
   it("changes nothing until a person clicks", async () => {
     await show([call(drafted())]);
     expect(cards()[0].textContent).toContain("Nothing has changed yet.");
-    expect([sheet(), saved(), trials.state()]).toEqual([null, [], null]);
+    expect([colorsOnPage(), saved(), trials.state()]).toEqual([null, [], null]);
   });
 
   it("is tried and put back, from the card or from the bar", async () => {
     await show([call(drafted())]);
     await click("Try it");
     expect(cards()[0].dataset.themeDraft).toBe("trying");
-    expect(sheet()).toContain("--background:#2a1f1a");
+    expect(colorsOnPage()).toMatchObject({ "--dark-background": "#2a1f1a" });
     await click("Stop trying");
-    expect(sheet()).toBeNull();
+    expect(colorsOnPage()).toBeNull();
     await click("Try it");
     const bar = [...container.querySelectorAll("button")].filter(node => node.textContent === "Stop trying").at(-1)!;
     expect(bar.closest("[data-theme-draft]")).toBeNull();
     await act(async () => bar.click());
-    expect([sheet(), cards()[0].dataset.themeDraft, saved()]).toEqual([null, "draft", []]);
+    expect([colorsOnPage(), cards()[0].dataset.themeDraft, saved()]).toEqual([null, "draft", []]);
   });
 
   it("tries one card at a time", async () => {
@@ -155,7 +156,7 @@ describe("a theme a chat proposes", () => {
     expect(saved().map(theme => [theme.id, theme.name])).toEqual([["cafe", "Cafe"]]);
     expect(themes.state().choice.dark).toBe("cafe");
     expect(trials.state()).toBeNull();
-    expect(sheet()).toContain("--background:#2a1f1a");
+    expect(colorsOnPage()).toMatchObject({ "--dark-background": "#2a1f1a" });
     expect(cards()[0].textContent).toContain("Saved, and on in dark mode");
     expect(button("Try it")).toBeUndefined();
   });

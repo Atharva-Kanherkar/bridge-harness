@@ -187,15 +187,22 @@ async function drafts() {
       }
     };
     new MutationObserver(look).observe(document.body, { childList: true, subtree: true });
+    // A card below the fold is not drawn yet, and Playwright's WebKit opens a
+    // long chat above its end. So the chat is held at its end, where a person
+    // who waits for an answer is.
+    const scroller = [...document.querySelectorAll("div")].find(each => each.className.includes?.("overscroll-y-none"));
+    let holding = true;
+    const hold = () => { if (!holding) return; scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" }); requestAnimationFrame(hold); };
+    hold();
+    await new Promise(resolve => setTimeout(resolve, 500));
     window.dispatchEvent(new Event("bridge.mockDrafts"));
     const end = performance.now() + 60_000;
-    // How far the chat is from its end: a card below the fold is not drawn yet.
-    const scroller = [...document.querySelectorAll("div")].find(each => each.className.includes?.("overscroll-y-none"));
     const fromEnd = [];
     while (!(drawn.get("Theme 100") > 0) && performance.now() < end) {
       fromEnd.push(Math.round(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight));
       await new Promise(resolve => setTimeout(resolve, 100));
     }
+    holding = false;
     clearInterval(beat);
     const answers = performance.getEntriesByType("mark").filter(({ name }) => name.startsWith("Theme "));
     return { elements: document.querySelectorAll("*").length, stalls, fromEnd, answers: answers.length, waits: answers.filter(({ name }) => drawn.get(name) > 0).map(({ name, startTime }) => drawn.get(name) - startTime) };

@@ -5,7 +5,7 @@ import { applyTheme } from "../theme";
 import { BUILT_IN_THEMES, createThemes, paint, paintedFor, type ThemesApi } from "./active";
 import { drawDraft } from "./chatDraft";
 import { createThemeEditor } from "./editor";
-import { random } from "./measure";
+import { colorsOnPage, random } from "./measure";
 import { createMockThemes } from "./mockThemes";
 import { createTrials, type Trial } from "./trying";
 
@@ -18,7 +18,6 @@ const trialOf = (chat = "chat-1", half: ThemeAppearance = "dark", background = h
   made += 1;
   return { card: `card-${made}`, chat, half, theme: drawDraft({ draftId: "d", contentHash: "", name: "Cafe", steps: [{ appearance: half, background, accent: "#d9a066" }] }).theme };
 };
-const sheet = () => document.getElementById("bridge-palette")?.textContent ?? null;
 
 function open(core = createMockThemes()) {
   const api: ThemesApi = {
@@ -37,7 +36,7 @@ function open(core = createMockThemes()) {
 function expectStored({ core, themes }: ReturnType<typeof open>, dark = true) {
   const { light, dark: atNight } = core.list().state;
   const painted = paintedFor(themes.state().library, { light, dark: atNight });
-  expect([sheet(), page.dataset.palette ?? null, page.classList.contains("dark")]).toEqual([painted?.css ?? null, painted?.key ?? null, dark]);
+  expect([colorsOnPage(), page.dataset.palette ?? null, page.classList.contains("dark")]).toEqual([painted?.values ?? null, painted?.key ?? null, dark]);
 }
 
 beforeEach(() => {
@@ -58,7 +57,7 @@ describe("trying a theme from a chat", () => {
     const trial = trialOf();
     expect(window.trials.start(trial)).toBe(true);
     expect(window.trials.state()).toBe(trial);
-    expect(sheet()).toContain(trial.theme.colors.canvas);
+    expect(colorsOnPage()).toMatchObject({ "--dark-background": trial.theme.colors.canvas });
     window.trials.stop();
     expect(window.trials.state()).toBeNull();
     expectStored(window);
@@ -131,10 +130,10 @@ describe("trying a theme from a chat", () => {
     window.trials.start(trial);
     window.editor.create(BUILT_IN_THEMES[1], "dark");
     expect(window.trials.state()).toBeNull();
-    const editing = sheet();
-    expect(editing).not.toContain(trial.theme.colors.canvas);
+    const editing = colorsOnPage();
+    expect(Object.values(editing!)).not.toContain(trial.theme.colors.canvas);
     expect(window.trials.start(trialOf())).toBe(false);
-    expect(sheet()).toBe(editing);
+    expect(colorsOnPage()).toEqual(editing);
     window.editor.discard();
     expectStored(window);
     expect(window.trials.start(trialOf())).toBe(true);
