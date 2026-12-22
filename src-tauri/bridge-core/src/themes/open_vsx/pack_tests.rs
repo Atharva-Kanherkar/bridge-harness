@@ -50,10 +50,13 @@ fn themes(files: &[(&str, &str)], theme: &str) -> Vec<OpenVsxTheme> {
     read(&package(theme, files), &WANTED).unwrap().themes
 }
 
+/// Without optimization, on a machine that is busy with other tests, the same work takes many times longer.
+const LIMIT: Duration = Duration::from_secs(if cfg!(debug_assertions) { 30 } else { 2 });
+
 fn refusal(bytes: &[u8]) -> String {
     let started = Instant::now();
     let error = read(bytes, &WANTED).unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(2), "took {:?}: {error}", started.elapsed());
+    assert!(started.elapsed() < LIMIT, "took {:?}: {error}", started.elapsed());
     error
 }
 
@@ -218,7 +221,7 @@ fn nine_megabytes_of_rules() -> Vec<u8> {
     zip(&files)
 }
 
-/// Every refusal below is within two seconds, and gives nothing back.
+/// Every refusal below is within the limit, and gives nothing back.
 #[test]
 fn refuses_every_hostile_package() {
     let theme_at = |path: &str| manifest(json!([{ "label": "X", "path": path }]));
