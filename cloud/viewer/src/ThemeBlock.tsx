@@ -1,4 +1,4 @@
-// A color theme on a shared page (docs/artifacts.md, #1690). The browser only
+// A color theme on a shared page (docs/artifacts.md). The browser only
 // looks: Bridge adds it. Signed out of Bridge, the file does the same.
 import { useMemo } from "react";
 import { Download } from "lucide-react";

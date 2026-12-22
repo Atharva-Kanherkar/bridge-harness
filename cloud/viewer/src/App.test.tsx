@@ -132,7 +132,7 @@ describe("reading a page", () => {
     expect(host.querySelector("[data-theme-credit]")?.textContent).toContain("By Ana, MIT license");
     expect(host.querySelector("[data-theme-credit] a")?.getAttribute("rel")).toContain("noopener");
     expect(host.querySelector("pre")?.textContent).toContain("evil.example");
-    expect(host.innerHTML).not.toContain("url(https://evil.example)\"");
+    expect([...host.querySelectorAll("[style]")].filter((node) => node.getAttribute("style")!.includes("evil"))).toEqual([]);
 
     const files: { name: string; blob: Blob }[] = [];
     let blob = new Blob();

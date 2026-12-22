@@ -1,4 +1,4 @@
-//! Sharing a color theme (#1690): the page a theme is put on, what of it
+//! Sharing a color theme: the page a theme is put on, what of it
 //! leaves this Mac, and that nothing anybody else does changes a theme here,
 //! against the fake cloud.
 

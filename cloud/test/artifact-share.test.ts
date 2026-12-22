@@ -869,10 +869,11 @@ describe("edge purges (A4)", () => {
   });
 });
 
-describe("a shared color theme (#1690)", () => {
+describe("a shared color theme", () => {
   it("F3: opens for exactly the readers its audience names, in all 20 pairs", async () => {
     const org = await fixture.organization();
     const readers = { owner: org.teamAdmin, granted: await fixture.person("granted"), other: org.member, outsider: await fixture.person("outsider") };
+    await join(org, readers.granted, org.ownerId);
     await join(org, readers.granted, org.teamB);
     await setPolicy(org, { artifact_audiences: ["people", "team", "organization", "public_link"] });
     const theme = "A color theme for Bridge.\n\n```bridge-theme\n{\"version\":1,\"name\":\"Night\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\"}}\n```\n";

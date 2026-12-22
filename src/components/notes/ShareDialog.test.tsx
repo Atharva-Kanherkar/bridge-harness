@@ -311,7 +311,7 @@ it("asks once before the public link goes on, when there is something to be sure
   expect([share.mock.calls.length, document.body.querySelector('[role="alertdialog"]')]).toEqual([0, null]);
   await click("Anyone with the link can view");
   await click("Yes, turn it on");
-  expect(share).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ publicLink: "viewer" }));
+  expect(share.mock.calls).toEqual([[expect.objectContaining({ publicLink: "viewer" })]]);
   expect([switchOn("Anyone with the link can view"), document.body.querySelector('[role="alertdialog"]')]).toEqual([true, null]);
   // Off needs no question.
   await click("Anyone with the link can view");

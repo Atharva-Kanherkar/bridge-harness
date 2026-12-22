@@ -6,7 +6,7 @@ import { bridgeApi } from "../../api";
 import * as externalLinks from "../../externalLinks";
 import { receiveOmarchyTheme, resetOmarchyTheme } from "../../omarchy";
 import type { ThemeFile } from "../../protocol/generated/protocol";
-import { applyTheme } from "../../theme";
+import { applySkin, applyTheme } from "../../theme";
 import { themeText } from "../../themes/file";
 import { randomThemes } from "../../themes/measure";
 import { copyOfShared, openSharedTheme } from "../../themes/shared";
@@ -66,7 +66,7 @@ describe("a theme on a shared page", () => {
     expect([...host.querySelectorAll("[data-theme-half]")].map(half => half.getAttribute("aria-label"))).toEqual(["Night in light mode", "Night in dark mode"]);
     expect(host.querySelector("[data-theme-credit]")!.textContent).toContain("By Ana, MIT licenseCopyright (c) Ana");
     await act(async () => host.querySelector<HTMLAnchorElement>("[data-theme-credit] a")!.click());
-    expect(open).toHaveBeenCalledExactlyOnceWith("https://a.b/night");
+    expect(open.mock.calls).toEqual([["https://a.b/night"]]);
     expect(themes.state()).toEqual(before);
 
     await click("Add and use");
@@ -136,9 +136,10 @@ describe("a theme on a shared page", () => {
 
   it("says so when Omarchy decides the colors", async () => {
     receiveOmarchyTheme({ available: true, themeName: "Nord", mode: "dark", colors: { background: "#2e3440", foreground: "#d8dee9", accent: "#81a1c1" }, font: null });
+    act(() => applySkin("omarchy"));
     await show(bodyOf(night));
-    await settle(20);
     expect(host.textContent).toContain("Bridge follows your Omarchy theme now");
+    act(() => applySkin("graphite"));
   });
 
   it("on a page of this Mac asks no server", async () => {

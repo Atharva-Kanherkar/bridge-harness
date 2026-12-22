@@ -50,7 +50,7 @@ describe("public links", () => {
     expect(again.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=30, must-revalidate, no-transform");
   });
 
-  it("lets the edge keep a shared color theme whole, so a popular one runs nothing here (#1690)", async () => {
+  it("lets the edge keep a shared color theme whole, so a popular one runs nothing here", async () => {
     // The largest theme Bridge shares.
     const body = JSON.stringify({ version: 1, name: "Night", appearance: "dark", colors: { canvas: "#101418" } }).padEnd(64 * 1024);
     const seeded = await seedArtifact({ title: "Night" });
