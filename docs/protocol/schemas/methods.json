@@ -961,6 +961,27 @@
       "resultSchema": "theme-write-result.json"
     },
     {
+      "command": "save_theme_pack",
+      "domain": "config",
+      "method": "config/save_theme_pack",
+      "paramsSchema": "save-theme-pack-params.json",
+      "resultSchema": "theme-write-result.json"
+    },
+    {
+      "command": "search_open_vsx",
+      "domain": "config",
+      "method": "config/search_open_vsx",
+      "paramsSchema": "search-open-vsx-params.json",
+      "resultSchema": "open-vsx-search-result.json"
+    },
+    {
+      "command": "download_open_vsx_pack",
+      "domain": "config",
+      "method": "config/download_open_vsx_pack",
+      "paramsSchema": "download-open-vsx-pack-params.json",
+      "resultSchema": "open-vsx-pack.json"
+    },
+    {
       "command": "resolve_chat_settings",
       "domain": "sessions",
       "method": "sessions/resolve_chat_settings",
@@ -3945,7 +3966,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 128
+    "minor": 129
   },
   "reserved": {
     "cancel": "$/cancel",

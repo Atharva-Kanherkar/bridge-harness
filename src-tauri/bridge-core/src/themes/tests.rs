@@ -373,3 +373,71 @@ fn a_thousand_preference_records_keep_their_bytes() {
         assert_eq!(bytes(&db), before, "round {round}");
     }
 }
+
+fn of_pack(id: &str, pack: &str) -> Value {
+    let mut theme = night(id);
+    theme["collection"] = json!({ "id": pack, "label": "Pack" });
+    theme["source"] = json!({ "publisher": "ann", "license": "MIT", "url": "https://open-vsx.org/extension/ann/dusk" });
+    theme
+}
+
+fn ids(db: &Connection) -> Vec<String> {
+    read(db).themes.into_iter().map(|theme| theme.id).collect()
+}
+
+#[test]
+fn a_pack_replaces_what_it_had_before_and_nothing_else() {
+    let db = memory();
+    apply(save(&db, 0, &night("mine"), false));
+    apply(save_pack(&db, 1, "p", &[of_pack("a", "p"), of_pack("b", "p")]));
+    apply(save_pack(&db, 2, "q", &[of_pack("c", "q")]));
+    let once = read(&db).themes;
+    apply(select(&db, 3, None, Some("a")));
+    let state = apply(save_pack(&db, 4, "p", &[of_pack("a", "p"), of_pack("b", "p")]));
+    assert_eq!(read(&db).themes, once, "adding it again is adding it once");
+    assert_eq!(state.dark.as_deref(), Some("a"), "and the theme in use stays in use");
+    let state = apply(save_pack(&db, 5, "p", &[of_pack("b", "p"), of_pack("d", "p")]));
+    assert_eq!(ids(&db), ["mine", "b", "c", "d"]);
+    assert_eq!(state.dark, None);
+    apply(select(&db, 6, None, Some("d")));
+    let state = apply(save_pack(&db, 7, "p", &[]));
+    assert_eq!((ids(&db), state.dark), (vec!["mine".to_owned(), "c".to_owned()], None), "without themes it is removed");
+}
+
+#[test]
+fn a_pack_is_saved_whole_or_not_at_all() {
+    let db = memory();
+    apply(save(&db, 0, &night("mine"), false));
+    let before = read(&db);
+    let mut unlicensed = of_pack("b", "p");
+    unlicensed["source"]["license"] = "GPL-3.0".into();
+    let mut unnamed = of_pack("b", "p");
+    unnamed["source"].as_object_mut().unwrap().remove("publisher");
+    let mut bad = of_pack("b", "p");
+    bad["colors"]["canvas"] = "red".into();
+    for (second, reason) in [
+        (unlicensed, "who made it"),
+        (unnamed, "who made it"),
+        (night("b"), "another collection"),
+        (of_pack("b", "q"), "another collection"),
+        (of_pack("a", "p"), "the same id"),
+        (bad, "colors.canvas"),
+    ] {
+        assert!(refused(save_pack(&db, 1, "p", &[of_pack("a", "p"), second])).contains(reason), "{reason}");
+    }
+    let many: Vec<_> = (0..MAX_THEMES).map(|n| of_pack(&format!("t{n}"), "p")).collect();
+    assert!(refused(save_pack(&db, 1, "p", &many)).contains("up to 100"));
+    assert_eq!(save_pack(&db, 1, "p", &[of_pack("a", "p"), of_pack("mine", "p")]).unwrap().outcome, ThemeWriteOutcome::Exists);
+    assert_eq!(save_pack(&db, 0, "p", &[of_pack("a", "p")]).unwrap().outcome, ThemeWriteOutcome::Stale);
+    assert_eq!(read(&db), before);
+    apply(save_pack(&db, 1, "p", &many[1..]));
+    assert_eq!(read(&db).themes.len(), MAX_THEMES);
+}
+
+#[test]
+fn a_pack_sets_aside_a_damaged_theme_it_writes_over() {
+    let db = memory();
+    db.execute("INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES('theme_v1','a','broken','x','x')", []).unwrap();
+    apply(save_pack(&db, 0, "p", &[of_pack("a", "p")]));
+    assert_eq!((count(&db, DAMAGED), ids(&db)), (1, vec!["a".to_owned()]));
+}
