@@ -124,9 +124,11 @@ async function drag() {
   await page.evaluate(() => {
     const seen = window.dragSeen = { times: [], perFrame: [], writes: 0, moves: 0 };
     let waiting = null, sheets = 0;
+    // Playwright's WebKit on a Mac counts its events from another moment than its clock.
+    const began = ({ timeStamp }) => Math.abs(performance.now() - timeStamp) < 60_000 ? timeStamp : performance.now();
     const write = Storage.prototype.setItem;
     Storage.prototype.setItem = function (...args) { seen.writes += 1; return write.apply(this, args); };
-    document.addEventListener("pointermove", event => { seen.moves += 1; waiting ??= event.timeStamp; }, true);
+    document.addEventListener("pointermove", event => { seen.moves += 1; waiting ??= began(event); }, true);
     new MutationObserver(() => {
       sheets += 1;
       if (sheets > 1) return;
