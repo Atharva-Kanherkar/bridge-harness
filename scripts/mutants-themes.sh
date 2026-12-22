@@ -18,7 +18,8 @@ root="$(git rev-parse --show-toplevel)"
 cd "$root"
 
 case "${1:-}" in
-  ts) exec bunx stryker run scripts/stryker-themes.json ;;
+  # Fewer random palettes per mutant; the test suite itself draws 10,000.
+  ts) THEME_PALETTES=60 THEME_PAIRS=60 NODE_OPTIONS=--no-experimental-webstorage exec bunx stryker run scripts/stryker-themes.json ;;
   rust) ;;
   *) echo "usage: scripts/mutants-themes.sh rust|ts" >&2; exit 2 ;;
 esac

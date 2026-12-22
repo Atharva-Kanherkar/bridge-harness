@@ -6,7 +6,7 @@ import { lazy, Suspense, useMemo, useState } from "react";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { PenLine } from "lucide-react";
 import { clsx } from "clsx";
-import { useDarkTheme } from "../../Markdown";
+import { useDarkTheme } from "../../../appearance";
 import { DRAWING_FENCE, parseScene } from "./drawingScene";
 import { RowButton } from "@/components/ui/row";
 

@@ -51,6 +51,57 @@ describe("the theme file check", () => {
     expect([...THEME_COLOR_ROLES]).toEqual(colorRoles);
   });
 
+  it("says what is wrong in words a person can act on", () => {
+    const good = { version: 1, id: "mine", name: "Mine", appearance: "dark", colors: { text: "#ffffff" } };
+    const deep = (levels: number): unknown => (levels ? [deep(levels - 1)] : 1);
+    const wrong: [unknown, string][] = [
+      ["x".repeat(256 * 1024 + 1), "file: a theme file is 256 KB or smaller"],
+      ["{", "file: this is not valid JSON"],
+      ['{"a":1e999}', "file: this is not valid JSON"],
+      ['{"a":"\\ud800"}', "file: this is not valid JSON"],
+      [{ ...good, more: deep(64) }, "file: this is nested too deeply for a theme"],
+      [[], "file: a theme file holds one JSON object"],
+      [{ ...good, version: 2 }, "version: only version 1 theme files are supported"],
+      [{ ...good, css: "" }, "css: custom CSS is not supported"],
+      [{ ...good, id: "Mine" }, "id: use 1 to 48 lowercase letters, numbers and hyphens, starting with a letter or number"],
+      [{ ...good, id: "grove" }, "id: this id is taken by Bridge"],
+      [{ ...good, name: " Mine" }, "name: use 1 to 48 visible characters, with no space at the start or end"],
+      [{ ...good, appearance: "dim" }, "appearance: use light or dark"],
+      [{ ...good, canvas: 5 }, "canvas: use # and 6 or 8 lowercase hex digits"],
+      [{ ...good, canvas: ["#ffffff"] }, "canvas: use # and 6 or 8 lowercase hex digits"],
+      [{ ...good, colors: [] }, "colors: this must be an object of colors by role"],
+      [{ ...good, colors: {} }, "colors: add at least one color"],
+      [{ ...good, colors: { shadow: "#000000" } }, "colors.shadow: this is not a color role Bridge knows"],
+      [{ ...good, variants: 1 }, "variants: this must be an object"],
+      [{ ...good, variants: { dark: {} } }, "variants.dark: this theme can only add light colors here"],
+      [{ ...good, collection: 1 }, "collection: this must be an object with an id and a label"],
+      [{ ...good, collection: { id: "-", label: "P" } }, "collection.id: use 1 to 128 letters, numbers, dots, colons and hyphens"],
+      [{ ...good, syntax: 1 }, "syntax: this must be an object"],
+      [{ ...good, syntax: { dim: {} } }, "syntax.dim: use light or dark"],
+      [{ ...good, syntax: { dark: 1 } }, "syntax.dark: this must be an object of styles by token"],
+      [{ ...good, syntax: { dark: Object.fromEntries(Array.from({ length: 257 }, (_, at) => [`t${at}`, {}])) } }, "syntax.dark: use 256 token types or fewer"],
+      [{ ...good, syntax: { dark: { K: {} } } }, "syntax.dark.K: token types are up to 64 lowercase letters, numbers, dots, underscores and hyphens"],
+      [{ ...good, syntax: { dark: { k: 1 } } }, "syntax.dark.k: this must be an object"],
+      [{ ...good, syntax: { dark: { k: { font_style: "bold" } } } }, "syntax.dark.k.font_style: use italic or normal"],
+      [{ ...good, syntax: { dark: { k: { font_weight: 500 } } } }, "syntax.dark.k.font_weight: use 400 or 700"],
+      [{ ...good, syntax: { dark: { k: { size: 1 } } } }, "syntax.dark.k.size: a token has a color, a font_style and a font_weight"],
+      [{ ...good, source: 1 }, "source: this must be an object"],
+      [{ ...good, source: { url: 1 } }, "source.url: this must be text"],
+      [{ ...good, source: { publisher: "" } }, "source.publisher: use 1 to 100 visible characters"],
+      [{ ...good, source: { license: "x".repeat(101) } }, "source.license: use 1 to 100 visible characters"],
+      [{ ...good, source: { copyright: "a\u202e\nb" } }, "source.copyright: use 1 to 1000 visible characters"],
+      [{ ...good, source: { url: "http://a.b" } }, "source.url: use a plain https link"],
+      [{ ...good, source: { author: "x" } }, "source.author: a source has a publisher, a license, a copyright and a url"],
+    ];
+    for (const [given, message] of wrong) {
+      let said: unknown;
+      try { checkThemeText(typeof given === "string" ? given : JSON.stringify(given)); } catch (error) { said = error; }
+      expect(said).toBeInstanceOf(ThemeFault);
+      expect((said as ThemeFault).name).toBe("ThemeFault");
+      expect((said as ThemeFault).message).toBe(`This theme was not accepted. ${message}`);
+    }
+  });
+
   it("reproduces the digest of 10,000 generated files that the core reproduces too", () => {
     const bases = cases.filter(item => item.ok && !item.padTo).map(item => item.text);
     const digest = createHash("sha256");

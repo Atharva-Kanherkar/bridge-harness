@@ -4,6 +4,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { configDefaults } from "vitest/config";
+import { themeFades } from "./scripts/theme-fades.mjs";
 
 // Excalidraw's fonts, served and bundled under /excalidraw/fonts so drawings
 // in Notes never fetch them from a CDN (see drawingAssets.ts). Xiaolai, the
@@ -35,7 +36,7 @@ function excalidrawAssets(): Plugin {
 }
 
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), tailwindcss(), excalidrawAssets()],
+  plugins: [react(), tailwindcss(), themeFades(), excalidrawAssets()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src")

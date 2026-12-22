@@ -13,6 +13,8 @@ export function safeValue(value: string): boolean {
   return value.length > 0 && !/[;{}<>\\]/.test(value);
 }
 
+/** A page's `--accent` is Bridge's `--ring`. A color theme gives the two inks on
+ *  them apart (`--ring-foreground`, set by src/themes/tokens.ts only). */
 export function themeVariables(anchor?: Element | null): Record<string, string> {
   const variables: Record<string, string> = {};
   if (typeof document === "undefined") return variables;
@@ -24,7 +26,7 @@ export function themeVariables(anchor?: Element | null): Record<string, string> 
     else if (source.startsWith("mix:")) {
       const base = token(source.slice(4));
       value = base ? `color-mix(in srgb, ${base} 14%, transparent)` : "";
-    } else value = token(source);
+    } else value = (name === "--accent-foreground" && token("--ring-foreground")) || token(source);
     if (safeValue(value)) variables[name] = value;
   }
   return variables;

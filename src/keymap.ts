@@ -30,7 +30,14 @@ export type CommandId =
   | "zoom-in"
   | "zoom-out"
   | "zoom-reset"
-  | "show-shortcuts";
+  | "show-shortcuts"
+  | "open-themes"
+  | "cycle-mode"
+  | "default-theme";
+
+/** Commands that live in the native menu alone. "Use Default Theme" is the way
+ *  back from a theme that is hard to read, and a theme cannot color that menu. */
+export const MENU_ONLY_COMMANDS: readonly CommandId[] = ["default-theme"];
 
 /** Where a command sits in the native menu. Commands with no home there are
  *  reachable by chord and from the sheet only. */
@@ -119,6 +126,9 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "toggle-dock", label: "Toggle the dock", group: "View", chord: { key: "0", code: "Digit0", meta: true, alt: true }, menu: "View", accelerator: "Alt+CmdOrCtrl+0" },
   { id: "open-dock-pane", label: "Open dock pane 1-9", group: "View", chord: { meta: true, alt: true }, digits: true, displayKey: "1-9" },
   { id: "expand-dock", label: "Expand the dock", group: "View", chord: { key: "Enter", code: "Enter", meta: true, alt: true }, displayKey: "↩", menu: "View", accelerator: "Alt+CmdOrCtrl+Enter" },
+  // Held while typing: neither one touches what is being written.
+  { id: "open-themes", label: "Choose a theme", group: "View", chord: { key: "a", code: "KeyA", meta: true, alt: true }, whileTyping: true, menu: "View", accelerator: "Alt+CmdOrCtrl+A" },
+  { id: "cycle-mode", label: "Switch light, dark or system", group: "View", chord: { key: "a", code: "KeyA", meta: true, alt: true, shift: true }, whileTyping: true, menu: "View", accelerator: "Alt+Shift+CmdOrCtrl+A" },
   // Zoom lives in this table rather than in Tauri because the step Tauri takes
   // is a constant in its own crate. `keys` plus `shiftOptional` is what the
   // polyfill did by ignoring shift: the plus key is `=` alone and `+` shifted,

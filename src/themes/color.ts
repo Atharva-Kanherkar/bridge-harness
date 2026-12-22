@@ -5,7 +5,7 @@ import "culori/css";
 import { converter, parse } from "culori/fn";
 
 export type ThemeRgbColor = { r: number; g: number; b: number };
-type ThemeOklch = { L: number; C: number; h: number };
+export type ThemeOklch = { L: number; C: number; h: number };
 type ParsedThemeColor = { color: ThemeOklch; alpha: number };
 
 const convertToOklch = converter("oklch");
@@ -75,7 +75,7 @@ function oklchToRgbUnclamped({ L, C, h }: ThemeOklch): { r: number; g: number; b
   };
 }
 
-function mapThemeOklchToSrgbGamut(color: ThemeOklch): ThemeOklch {
+export function mapThemeOklchToSrgbGamut(color: ThemeOklch): ThemeOklch {
   const isInGamut = (C: number) => {
     const linear = oklchToRgbUnclamped({ ...color, C });
     return [linear.r, linear.g, linear.b].every(

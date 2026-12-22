@@ -196,6 +196,7 @@ import { projectGreetingLines, welcomeHeadline } from "./greetings";
 import { StreamingGreeting } from "./components/StreamingGreeting";
 import { useThemePreference } from "./theme";
 import { startAppPreferenceSync } from "./appPreferences";
+import { themes } from "./themes/store";
 import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
 import { pinsClassicLook, windowLook } from "./classicLook";
 import { LookProvider, WindowLook } from "@/components/ui/look";
@@ -1070,7 +1071,9 @@ function AppContent() {
     if (onScreenIds.includes(chatId)) heldUnreadRef.current = new Set([...heldUnreadRef.current, chatId]);
     void bridgeApi.markAttentionUnread(chatId).catch(() => undefined);
   }, [onScreenIds]);
-  useThemePreference();
+  const { preference: modePreference, setPreference: setModePreference } = useThemePreference();
+  // The chosen color themes live in the core, and any window can change them.
+  useEffect(() => themes.start(), []);
   useEffect(() => { setNavOpen(false); setRecallOpen(false); setHighlightEntryId(null); }, [view, selectedSessionId]);
   // Navigating away from an unstarted draft discards it silently — nothing was
   // created, so there is nothing to clean up (#350). A draft only lives on the
@@ -2119,6 +2122,8 @@ function AppContent() {
   // an opinion: sending someone hunting through Agents for the switch they just
   // clicked "click to change" on is the wrong end of the promise.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [settingsRow, setSettingsRow] = useState<{ page: "general"; row: string }>();
+  useEffect(() => { if (view !== "settings") setSettingsRow(undefined); }, [view]);
   useEffect(() => {
     let active = true;
     let off: (() => void) | undefined;
@@ -4433,6 +4438,18 @@ function AppContent() {
       case "show-shortcuts":
         setShortcutsOpen(open => !open);
         return;
+      case "open-themes":
+        setSettingsSection("general");
+        setSettingsRow({ page: "general", row: "theme" });
+        setView("settings");
+        return;
+      case "cycle-mode":
+        setModePreference(modePreference === "light" ? "dark" : modePreference === "dark" ? "system" : "light");
+        return;
+      case "default-theme":
+        // Drawn before anything is asked of the core, so it works when little else does.
+        themes.useDefault().catch(error => setError(friendlyError(error, "Couldn't save the default theme.")));
+        return;
     }
   };
 
@@ -5017,7 +5034,7 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
+      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}

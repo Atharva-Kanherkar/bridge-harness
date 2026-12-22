@@ -26,7 +26,7 @@ import { FrameActionsContext } from "../mcp-apps/frameActions";
 import { useNearViewport } from "../mcp-apps/McpAppFrame";
 import { frameHeight, pageDocument, readContentHeight, readEscape, readImageRequest, readLinkRequest, renderTheme, themeMessage, type ImageRequest } from "../html-render/page";
 import { htmlRenderInput, htmlRenderRefusal, htmlRenderState, htmlRenderTitle } from "../transcript/htmlRender";
-import { useDarkTheme } from "./Markdown";
+import { useAppearance } from "../appearance";
 import { useLatest } from "../useLatest";
 
 export const ZOOM_MIN = 50;
@@ -60,7 +60,9 @@ interface FrameProps {
 /** The sandboxed page. Theme changes are posted to it, never reloaded. */
 export function HtmlRenderFrame({ html, title, className, onContentHeight, onEscape, focusOnLoad = false }: FrameProps) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const dark = useDarkTheme();
+  // Two themes can both be dark, so the page is told on every change of color.
+  const colors = useAppearance();
+  const dark = colors.startsWith("dark");
   const appearance = dark ? "dark" : "light";
   const actions = useContext(FrameActionsContext);
   const [srcDoc] = useState(() => pageDocument(html, renderTheme(appearance)));
@@ -74,7 +76,7 @@ export function HtmlRenderFrame({ html, title, className, onContentHeight, onEsc
   useEffect(() => {
     const node = frame.current;
     node?.contentWindow?.postMessage(themeMessage(renderTheme(appearance, node)), "*");
-  }, [appearance]);
+  }, [appearance, colors]);
 
   // At commit, not after paint: a fast page posts its height before effects run.
   useLayoutEffect(() => {

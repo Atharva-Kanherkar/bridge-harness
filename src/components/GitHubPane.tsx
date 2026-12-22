@@ -368,7 +368,7 @@ function LabelControls({ available, current, disabled, onChange }: {
     {available.length ? available.map(label => {
       const active = selected.has(label.name);
       return <RowButton key={label.name} size="sm" disabled={disabled} onClick={() => onChange(label.name, active ? "remove" : "add")}>
-        <Tag size={11} className={active ? "text-primary" : "text-muted-foreground"} aria-hidden="true" />
+        <Tag size={11} className={active ? "text-foreground" : "text-muted-foreground"} aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{label.name}</span>
         <span className="text-caption text-muted-foreground">{active ? "Remove" : "Add"}</span>
       </RowButton>;
