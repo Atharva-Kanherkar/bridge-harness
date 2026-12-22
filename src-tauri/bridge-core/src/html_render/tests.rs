@@ -247,3 +247,52 @@ fn the_block_policy_is_the_frame_policy_and_replaces_the_chat_policy() {
     assert!(document.contains(BLOCK_CSP) && !document.contains(PAGE_CSP.trim()), "{document}");
     assert!(document.ends_with("<p>hi</p>"));
 }
+
+#[test]
+fn a_block_is_previewed_with_the_style_and_limits_its_frame_in_a_note_has() {
+    assert!(include_str!("../../../../src/components/interactive/widget.ts").contains(BLOCK_BODY_CSS));
+    assert!(include_str!("../../../../src/components/interactive/rpc.ts").contains(&format!("maxHeight: {BLOCK_MAX_HEIGHT},")));
+    let names = include_str!("../../../../src/mcp-apps/styleVariables.ts");
+    for (name, source) in BLOCK_ALIASES {
+        assert!(names.contains(&format!("[\"{name}\", read(\"{source}\")]")), "{name}");
+    }
+    assert_eq!(names.matches("[\"--color-").count(), BLOCK_ALIASES.len());
+    let document = block_document("<!doctype html><p>hi</p>", Appearance::Dark);
+    assert!(document.starts_with("<!doctype html><meta charset=\"utf-8\">"), "{document}");
+    assert!(document.contains("--chart-1:#5688cf;") && document.contains("--color-text-primary:var(--foreground);"));
+    assert!(!document.contains(PAGE_BASE_CSS.trim()), "chat's gutter is not in a note");
+}
+
+/// A real browser reports a script that never yields as [`preview::TOO_LONG`],
+/// which is what `notes_html` refuses on.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_real_browser_reports_an_endless_loop_as_too_long() {
+    if crate::browser_clone::discover_browser().is_none() {
+        eprintln!("skipped: no Chrome-family browser installed");
+        return;
+    }
+    let document = block_document("<p>before</p><script>for(;;){}</script>", Appearance::Dark);
+    let minute = std::time::Duration::from_secs(60);
+    let error = preview::capture_within(&document, 640, Appearance::Dark, minute, std::time::Duration::from_secs(5)).unwrap_err();
+    assert_eq!(error, preview::TOO_LONG);
+}
+
+/// A block meets the limits of its frame in the preview: a dialog does not
+/// hold the page, storage throws, and the page cannot leave for a local file.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_real_browser_previews_a_block_under_its_frames_limits() {
+    if crate::browser_clone::discover_browser().is_none() {
+        eprintln!("skipped: no Chrome-family browser installed");
+        return;
+    }
+    let html = "<div style=\"height:300px;background:var(--chart-1)\">bar</div><script>alert('hi');try{localStorage.setItem('a','1');console.log('stored')}catch(error){console.warn(error.name)}bridge.storage.get('personal','a').then(item=>console.info('saved '+item.value));location.href='file:///etc/hosts';</script>";
+    let minute = std::time::Duration::from_secs(60);
+    let shot = preview::capture_within(&block_document(html, Appearance::Dark), 640, Appearance::Dark, minute, minute).unwrap();
+    assert_eq!(shot.content_height, 300, "no gutter, and the block's own page is still shown");
+    let lines: Vec<&str> = shot.console.iter().map(|(_, text)| text.as_str()).collect();
+    assert!(lines.contains(&"SecurityError") && !lines.contains(&"stored"), "{lines:?}");
+    assert!(lines.contains(&"saved null"), "{lines:?}");
+    assert!(lines.iter().any(|line| line.starts_with("Blocked: the page tried to navigate to file:///etc/hosts")), "{lines:?}");
+}
