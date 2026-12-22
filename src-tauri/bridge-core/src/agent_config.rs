@@ -511,8 +511,12 @@ pub fn reset_all(db: &Connection) -> Result<ConfigState, BridgeError> {
     crate::prompt_sections::append_reset_all_revisions(&transaction)?;
     // Session authority is a durable snapshot, not a default. Resetting
     // preferences must not erase the policy an existing chat runs under. The
-    // tool choice of a chat belongs to that chat, so it stays too.
-    transaction.execute("DELETE FROM configuration_entries WHERE kind NOT IN ('chat_session_settings_v1','chat_agent_snapshot_v1','chat_tool_selection_v1')", [])?;
+    // tool choice of a chat belongs to that chat, so it stays too. Themes are
+    // the person's own work, and the reset names agents, models and instructions.
+    transaction.execute(
+        "DELETE FROM configuration_entries WHERE kind NOT IN ('chat_session_settings_v1','chat_agent_snapshot_v1','chat_tool_selection_v1',?1,?2,?3)",
+        crate::themes::KINDS,
+    )?;
     transaction.commit()?;
     state(db)
 }
@@ -1182,5 +1186,19 @@ mod tests {
             .query_row("SELECT count(*) FROM configuration_entries WHERE kind='chat_defaults_v1'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(defaults, 0, "a preference row goes, so the reset still ran");
+    }
+
+    #[test]
+    fn reset_all_keeps_themes_and_the_chosen_one() {
+        let db = store::open(std::path::Path::new(":memory:")).unwrap();
+        let theme = json!({"version": 1, "id": "mine", "name": "Mine", "appearance": "dark", "colors": {"canvas": "#101010"}});
+        crate::themes::save(&db, 0, &theme, false).unwrap();
+        crate::themes::select(&db, 1, None, Some("mine")).unwrap();
+        let before = crate::themes::library(&db).unwrap();
+
+        reset_all(&db).unwrap();
+
+        assert_eq!(crate::themes::library(&db).unwrap(), before);
+        assert_eq!(before.unwrap().state.dark.as_deref(), Some("mine"));
     }
 }

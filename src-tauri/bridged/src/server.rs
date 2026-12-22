@@ -950,6 +950,9 @@ mod tests {
         assert!(Principal::Token.may_call(MethodName::ResetPhoneLink));
         assert!(!Principal::Phone.may_call(MethodName::ResetPhoneLink));
         assert!(!Principal::Phone.may_call(MethodName::SaveAppPreferences));
+        for method in [MethodName::ListThemes, MethodName::SaveTheme, MethodName::RemoveTheme, MethodName::SelectThemes] {
+            assert!(!Principal::Phone.may_call(method), "{method:?}");
+        }
         assert!(Principal::Phone.may_call(MethodName::ListSessions));
         assert!(Principal::Token.receives("notes/page_changed"));
         assert!(!Principal::Phone.receives("notes/page_changed"));

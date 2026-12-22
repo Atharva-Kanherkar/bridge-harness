@@ -933,6 +933,34 @@
       "resultSchema": "app-preferences.json"
     },
     {
+      "command": "list_themes",
+      "domain": "config",
+      "method": "config/list_themes",
+      "paramsSchema": null,
+      "resultSchema": "theme-library.json"
+    },
+    {
+      "command": "save_theme",
+      "domain": "config",
+      "method": "config/save_theme",
+      "paramsSchema": "save-theme-params.json",
+      "resultSchema": "theme-write-result.json"
+    },
+    {
+      "command": "remove_theme",
+      "domain": "config",
+      "method": "config/remove_theme",
+      "paramsSchema": "remove-theme-params.json",
+      "resultSchema": "theme-write-result.json"
+    },
+    {
+      "command": "select_themes",
+      "domain": "config",
+      "method": "config/select_themes",
+      "paramsSchema": "select-themes-params.json",
+      "resultSchema": "theme-write-result.json"
+    },
+    {
       "command": "resolve_chat_settings",
       "domain": "sessions",
       "method": "sessions/resolve_chat_settings",
@@ -3917,7 +3945,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 127
+    "minor": 128
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -2133,6 +2133,27 @@ async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge
 #[tauri::command]
 async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceValues, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::save_app_preferences(state.inner(), &bridge_protocol::messages::SaveAppPreferencesParams { values }) }
 #[tauri::command]
+async fn list_themes(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeLibrary, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme list", move || api::list_themes(&core)).await
+}
+#[tauri::command]
+async fn save_theme(expected_revision: u64, theme: serde_json::Value, replace: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::SaveThemeParams { expected_revision, theme, replace: replace.unwrap_or_default() };
+    blocking("Theme save", move || api::save_theme(&core, &params)).await
+}
+#[tauri::command]
+async fn remove_theme(expected_revision: u64, theme_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme removal", move || api::remove_theme(&core, &bridge_protocol::messages::RemoveThemeParams { expected_revision, theme_id })).await
+}
+#[tauri::command]
+async fn select_themes(expected_revision: u64, light: Option<String>, dark: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme choice", move || api::select_themes(&core, &bridge_protocol::messages::SelectThemesParams { expected_revision, light, dark })).await
+}
+#[tauri::command]
 async fn resolve_chat_settings(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:Option<bridge_protocol::messages::ChatDefaultsRevision>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ResolvedChatSettings, BridgeError> { api::resolve_chat_settings(state.inner(),&bridge_protocol::messages::ResolveChatSettingsParams {workspace_id,overrides,expected_revision}) }
 #[tauri::command]
 async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, incognito:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
@@ -5892,6 +5913,10 @@ pub fn run() -> i32 {
             reset_phone_link,
             get_app_preferences,
             save_app_preferences,
+            list_themes,
+            save_theme,
+            remove_theme,
+            select_themes,
             resolve_chat_settings,
             create_configured_chat,
             create_configured_chat_session,
