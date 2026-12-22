@@ -1,8 +1,9 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde_json::json;
-use tiny_http::{Header, Response as Reply, Server, StatusCode};
 
 use super::*;
 
@@ -11,42 +12,65 @@ const THEME: &str = r##"{"colors":{"editor.background":"#102030"}}"##;
 struct Site {
     origin: String,
     requests: Arc<AtomicUsize>,
-    server: Arc<Server>,
+    closed: Arc<AtomicBool>,
 }
 
 impl Drop for Site {
     fn drop(&mut self) {
-        self.server.unblock();
+        self.closed.store(true, Ordering::SeqCst);
+        // Wakes the thread that waits for the next connection.
+        drop(TcpStream::connect(self.origin.trim_start_matches("http://")));
     }
 }
 
-type Answer = Result<Vec<u8>, Reply<std::io::Empty>>;
+/// The body, or a status with the address it sends on to.
+type Answer = Result<Vec<u8>, (u16, Option<String>)>;
 
 /// A site on this machine that answers `path` with `answer(path, origin)`.
+/// Every connection has a thread of its own: Bridge asks for sixteen
+/// extensions at once, and a server that lets one wait looks like a slow site.
 fn site(answer: impl Fn(&str, &str) -> Answer + Send + Sync + 'static) -> Site {
-    let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
-    let origin = format!("http://{}", server.server_addr().to_ip().unwrap());
-    let requests = Arc::new(AtomicUsize::new(0));
-    let (own, own_origin, own_requests, answer) = (server.clone(), origin.clone(), requests.clone(), Arc::new(answer));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (requests, closed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+    let (own_origin, own_requests, own_closed, answer) = (origin.clone(), requests.clone(), closed.clone(), Arc::new(answer));
     std::thread::spawn(move || {
-        for request in own.incoming_requests() {
-            own_requests.fetch_add(1, Ordering::SeqCst);
-            let (answer, origin) = (answer.clone(), own_origin.clone());
-            std::thread::spawn(move || match answer(request.url(), &origin) {
-                Ok(body) => drop(request.respond(Reply::from_data(body))),
-                Err(reply) => drop(request.respond(reply)),
-            });
+        for stream in listener.incoming().flatten() {
+            if own_closed.load(Ordering::SeqCst) {
+                return;
+            }
+            let (answer, origin, requests) = (answer.clone(), own_origin.clone(), own_requests.clone());
+            std::thread::spawn(move || drop(serve(stream, |path| answer(path, &origin), &requests)));
         }
     });
-    Site { origin, requests, server }
+    Site { origin, requests, closed }
+}
+
+/// One request, one answer, and the connection is over.
+fn serve(mut stream: TcpStream, answer: impl Fn(&str) -> Answer, requests: &AtomicUsize) -> std::io::Result<()> {
+    let mut lines = BufReader::new(stream.try_clone()?).lines();
+    let Some(first) = lines.next().transpose()? else { return Ok(()) };
+    for line in lines {
+        if line?.is_empty() {
+            break;
+        }
+    }
+    requests.fetch_add(1, Ordering::SeqCst);
+    let (status, to, body) = match answer(first.split(' ').nth(1).unwrap_or_default()) {
+        Ok(body) => (200, None, body),
+        Err((status, to)) => (status, to, Vec::new()),
+    };
+    let to = to.map(|to| format!("Location: {to}\r\n")).unwrap_or_default();
+    write!(stream, "HTTP/1.1 {status} Answer\r\n{to}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
+    stream.write_all(&body)
 }
 
 fn status(code: u16) -> Answer {
-    Err(Reply::empty(StatusCode(code)))
+    Err((code, None))
 }
 
 fn moved(to: &str) -> Answer {
-    Err(Reply::empty(302).with_header(Header::from_bytes("Location", to).unwrap()))
+    Err((302, Some(to.into())))
 }
 
 fn sum(bytes: &[u8]) -> Vec<u8> {
