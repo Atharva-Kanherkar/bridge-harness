@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThemeAppearance, ThemeFile } from "../protocol/generated/protocol";
 import { applyTheme } from "../theme";
 import { BUILT_IN_THEMES, createThemes, paint, paintedFor, PALETTE_STORAGE_KEY, type ThemesApi } from "./active";
+import { plainTheme } from "./draft";
 import { createThemeEditor, readColor } from "./editor";
 import { colorsOnPage } from "./measure";
 import { createMockThemes } from "./mockThemes";
 import { THEME_COLOR_ROLES } from "./roles";
+import { completeColors } from "./tokens";
 
 // The editor against the mock core, whose answers follow the real one's
 // (src-tauri/bridge-core/src/themes.rs), painting on a real document.
@@ -282,6 +284,176 @@ describe("a theme from a file", () => {
   });
 });
 
+describe("what each step changes, and nothing else", () => {
+  /** The editor over a stand-in for the themes, so each call it makes is seen. */
+  function alone(library: { themes: ThemeFile[] } | null = { themes: [] }) {
+    const themes = { state: () => ({ library, choice: {} }), preview: vi.fn(), save: vi.fn(async () => {}), putOn: vi.fn(async () => {}) };
+    const show = vi.fn();
+    const editor = createThemeEditor(themes as unknown as ReturnType<typeof createThemes>, show);
+    const heard = vi.fn();
+    const stop = editor.subscribe(heard);
+    return { editor, themes, show, heard, stop };
+  }
+  const fresh = { typed: {}, leftOutCss: false, changed: false, leaving: false, saving: false, nameError: null, error: null };
+  const both: ThemeFile = { ...ocean };
+
+  it("opening", () => {
+    const { editor, show, themes, heard, stop } = alone();
+    editor.create(null, "dark");
+    expect(editor.state()).toEqual({ ...fresh, theme: plainTheme("dark"), base: null, half: "dark", every: false });
+    editor.create(both, "light");
+    expect(editor.state()).toEqual({ ...fresh, theme: { ...both, id: "new", name: "" }, base: null, half: "light", every: false });
+    editor.change(dusk, "light");
+    // Dusk has no light half, and no color of its own beyond the two.
+    expect(editor.state()).toEqual({ ...fresh, theme: dusk, base: dusk, half: "dark", every: false });
+    const own = { ...dusk, colors: { ...dusk.colors, text: "#ffeedd" } };
+    editor.change(own, "dark");
+    expect(editor.state()!.every).toBe(true);
+    editor.duplicate(dusk, "dark", ["Dusk", "Dusk copy"]);
+    expect(editor.state()).toEqual({ ...fresh, theme: { ...dusk, id: "new", name: "Dusk copy 2" }, base: null, half: "dark", every: false, changed: true });
+    editor.openFile(JSON.stringify(dusk), "dark");
+    expect(editor.state()).toEqual({ ...fresh, theme: dusk, base: null, half: "dark", every: false, changed: true });
+    expect(heard).toHaveBeenCalledTimes(6);
+    expect(show.mock.calls).toEqual([["dark"], ["light"], ["dark"]]);
+    expect(themes.preview).toHaveBeenLastCalledWith({ theme: dusk, half: "dark" }, false);
+    editor.discard();
+    expect([show.mock.lastCall, themes.preview.mock.lastCall]).toEqual([[null], [null]]);
+    stop();
+    editor.create(null, "dark");
+    expect(heard).toHaveBeenCalledTimes(7);
+  });
+
+  it("switching halves", () => {
+    const { editor, themes, show } = alone();
+    editor.change(dusk, "dark");
+    themes.preview.mockClear(); show.mockClear();
+    editor.setHalf("light");
+    editor.setHalf("dark");
+    expect([themes.preview.mock.calls.length, show.mock.calls.length, editor.state()!.half]).toEqual([0, 0, "dark"]);
+    editor.addHalf();
+    expect(editor.state()).toMatchObject({ half: "light", changed: true, every: false });
+    const two = editor.state()!.theme;
+    editor.addHalf();
+    expect(editor.state()!.theme).toBe(two);
+    editor.setColor("text", "nope");
+    expect(editor.state()!.typed).toEqual({ text: "nope" });
+    editor.setHalf("dark");
+    expect(editor.state()).toMatchObject({ half: "dark", typed: {}, every: false, theme: two });
+    expect(show.mock.calls).toEqual([["light"], ["dark"]]);
+    expect(themes.preview).toHaveBeenLastCalledWith({ theme: two, half: "dark" }, false);
+    editor.setEvery(true);
+    editor.setHalf("light");
+    expect(editor.state()!.every).toBe(true);
+    editor.setColor("text", "nope");
+    editor.removeHalf();
+    expect(editor.state()).toMatchObject({ half: "dark", typed: {}, theme: { appearance: "dark" } });
+    const one = editor.state()!.theme;
+    expect(one.variants).toBeUndefined();
+    editor.removeHalf();
+    expect(editor.state()!.theme).toBe(one);
+    // A half with colors of its own opens with all of them on show.
+    editor.change({ ...dusk, variants: { light: { canvas: "#ffffff", text: "#331100" } } }, "dark");
+    expect(editor.state()!.every).toBe(false);
+    editor.setHalf("light");
+    expect(editor.state()!.every).toBe(true);
+  });
+
+  it("changing colors", () => {
+    const { editor, themes, heard } = alone();
+    editor.change(dusk, "dark");
+    editor.leave(); editor.change(dusk, "dark");
+    themes.preview.mockClear(); heard.mockClear();
+    // The color it already has is no change, so closing does not ask.
+    editor.setColor("canvas", "#1A1420");
+    expect([editor.state()!.changed, themes.preview.mock.calls.length]).toEqual([false, 0]);
+    editor.setColor("canvas", "wrong");
+    expect(editor.state()).toMatchObject({ typed: { canvas: "wrong" }, changed: false, theme: dusk });
+    editor.setColor("canvas", "#1a1420");
+    expect(editor.state()).toMatchObject({ typed: {}, changed: false });
+    expect(themes.preview).not.toHaveBeenCalled();
+    editor.setColor("canvas", "#201018");
+    expect(themes.preview).toHaveBeenLastCalledWith({ theme: editor.state()!.theme, half: "dark" }, false);
+    editor.setColor("canvas", "#211018", true);
+    expect(themes.preview).toHaveBeenLastCalledWith({ theme: editor.state()!.theme, half: "dark" }, true);
+    editor.leave();
+    expect(editor.state()!.leaving).toBe(true);
+    editor.setColor("accent", "wrong");
+    expect(editor.state()!.leaving).toBe(false);
+    editor.leave(); editor.stay();
+    expect(editor.state()).toMatchObject({ leaving: false, typed: { accent: "wrong" } });
+    editor.setEvery(true);
+    expect(editor.state()).toMatchObject({ every: true, typed: {} });
+    expect(themes.preview).toHaveBeenCalledTimes(2);
+  });
+
+  it("closing the picker puts the old colors back", () => {
+    const { editor } = alone();
+    editor.restore(dusk);
+    expect(editor.state()).toBeNull();
+    editor.change(dusk, "dark");
+    const before = editor.state()!.theme;
+    editor.setColor("canvas", "#401018", true);
+    editor.setName("Kept");
+    editor.restore(before);
+    expect(completeColors(editor.state()!.theme, "dark")).toEqual(completeColors(dusk, "dark"));
+    expect(editor.state()!.theme.name).toBe("Kept");
+    const now = editor.state()!.theme;
+    editor.addHalf();
+    const added = editor.state()!.theme;
+    // The theme from before has no light half to go back to.
+    editor.restore(now);
+    expect(editor.state()!.theme).toBe(added);
+  });
+
+  it("saving", async () => {
+    const { editor, themes } = alone();
+    await editor.save();
+    expect(themes.save).not.toHaveBeenCalled();
+    let done = () => {};
+    themes.save.mockImplementation(() => new Promise<void>(resolve => { done = resolve; }));
+    editor.create(null, "dark");
+    editor.setName(" ");
+    expect([editor.state()!.nameError, editor.replaces()]).toEqual([null, null]);
+    editor.setColor("text", "wrong");
+    await editor.save();
+    expect(editor.state()).toMatchObject({ nameError: "Name your theme first.", error: "One color is not a color yet. Fix the marked one first." });
+    editor.setName("Night"); editor.setEvery(false);
+    expect(editor.state()!.error).toBeNull();
+    editor.leave();
+    const first = editor.save();
+    expect(editor.state()).toMatchObject({ saving: true, leaving: false, error: null });
+    await editor.save();
+    expect(themes.save).toHaveBeenCalledTimes(1);
+    done();
+    await first;
+    expect(themes.save).toHaveBeenCalledWith({ ...plainTheme("dark"), id: "night", name: "Night" }, null);
+    expect(themes.putOn).toHaveBeenCalledWith({ ...plainTheme("dark"), id: "night", name: "Night" });
+    expect(editor.state()).toBeNull();
+    // One that is already saved is not put on, and a failure to put one on is not a failure to save.
+    themes.save.mockResolvedValue(undefined); themes.putOn.mockClear();
+    editor.change(dusk, "dark");
+    await editor.save();
+    expect(themes.putOn).not.toHaveBeenCalled();
+    themes.putOn.mockRejectedValueOnce(new Error("away"));
+    editor.create(null, "dark"); editor.setName("Two");
+    await expect(editor.save()).resolves.toBeUndefined();
+    themes.save.mockRejectedValueOnce("odd");
+    editor.create(null, "dark"); editor.setName("Three");
+    await editor.save();
+    expect(editor.state()).toMatchObject({ error: "odd", saving: false, base: null });
+  });
+
+  it("works before the core has answered", () => {
+    const { editor } = alone(null);
+    editor.create(null, "dark"); editor.setName("Night");
+    expect(editor.replaces()).toBeNull();
+    // A file keeps its id also when a space is typed after its name.
+    editor.openFile(JSON.stringify({ ...dusk, id: "other", name: "Night" }), "dark");
+    editor.setName("Night ");
+    expect(editor.state()!.nameError).toBeNull();
+  });
+});
+
 describe("closing", () => {
   it("asks first when there is something to lose, and a second Escape loses nothing", async () => {
     const { editor } = await open();
@@ -306,5 +478,7 @@ describe("closing", () => {
 
 it("reads a color the ways people write one", () => {
   expect([" #ABCDEF ", "abcdef", "#abc", "0bc", "rgb(1 2 3)", "oklch(0.62 0.2 280)"].map(readColor)).toEqual(["#abcdef", "#abcdef", "#aabbcc", "#00bbcc", "#010203", expect.stringMatching(/^#[0-9a-f]{6}$/)]);
+  expect(["abcdef80", "abcd"].map(readColor)).toEqual(["#abcdef80", "#aabbccdd"]);
+  expect(["abcde", "abcdefa", "abcdef801", "abcdeg", "ab"].map(readColor)).toEqual([null, null, null, null, null]);
   expect(["", "#12", "blurple", "url(x)", "var(--x)"].map(readColor)).toEqual([null, null, null, null, null]);
 });
