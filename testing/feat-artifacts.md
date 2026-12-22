@@ -272,7 +272,8 @@ Functional behaviour, beyond the list above:
   already tags. A publish enqueues nothing.
 - The viewer renders the bundle with Bridge's own note renderer, read-only,
   in light and dark. Drawing, diagram, Mermaid and math load only when
-  `features[]` names them. `html` and `app` blocks show a read-only notice.
+  `features[]` names them. `html` and `app` blocks show a read-only notice
+  on a site with no sandbox, and run where there is one (A9, A15).
 
 Unit and integration tests (Vitest on the Workers pool, with D1 migrated and
 R2 seeded):

@@ -375,6 +375,12 @@ criterion.
   `allow-top-navigation`), a `MessageChannel` bound to `iframe.contentWindow`,
   and `connect-src 'none'`. Connector approval is pinned to the block's content
   hash and is asked again when it changes.
+- A15 slice 4: a public page that runs an HTML or app block says "Made by a
+  Bridge user. Not checked by Bridge." above the page. A page that is one HTML
+  block fills the reading area in Notes, in the shared-page reader and on the
+  web (`src/components/interactive/PageMode.tsx`). The hostile checks
+  (`scripts/e2e-interactive-blocks.mjs`) run through both relays, in Chromium,
+  WebKit and a `WKWebView`.
 - A15 slice 1b: an HTML block's relay is `/frame/v1/html` (in Bridge, the
   srcdoc relay with the same policy), whose `HTML_POLICY` also allows scripts
   from cdnjs.cloudflare.com, cdn.jsdelivr.net/npm/, cdn.tailwindcss.com,
