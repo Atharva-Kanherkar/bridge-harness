@@ -153,7 +153,7 @@ it("round-trips every review job setting", async () => {
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ maxConcurrentReviews: 3 }));
 });
 
-it("round-trips auto-review, draft skipping and incremental re-review, each saying what it does", async () => {
+it("round-trips auto-review, draft skipping and remembering earlier reviews, each saying what it does", async () => {
   const save = mockJobSettings();
   await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
   expect(host.textContent).toContain("Reviews start only when you ask from the GitHub pane.");
@@ -171,13 +171,15 @@ it("round-trips auto-review, draft skipping and incremental re-review, each sayi
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ skipDraftPrs: false }));
   expect(host.textContent).toContain("Drafts are reviewed like any other pull request.");
 
-  expect(host.textContent).toContain("Every review looks at the whole pull request.");
-  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Incremental re-review"]')!.click());
-  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ incremental: true }));
+  const remember = () => host.querySelector<HTMLButtonElement>('[aria-label="Remember earlier reviews"]')!;
+  expect(remember().getAttribute("aria-checked"), "on by default").toBe("true");
   expect(host.textContent).toContain("remembers what was kept, dropped or resolved");
+  await act(async () => remember().click());
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ incremental: false }));
+  expect(host.textContent).toContain("Every review looks at the whole pull request.");
 
   await pressButton("Off");
-  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ autoReview: "off", skipDraftPrs: false, incremental: true }));
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ autoReview: "off", skipDraftPrs: false, incremental: false }));
 });
 
 it("hides findings you keep dropping by default, and says so, until turned off", async () => {

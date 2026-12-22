@@ -536,6 +536,23 @@ describe("GitHubPane", () => {
     expect(host!.textContent).not.toContain("RUN REVIEW WITH");
   });
 
+  it("offers a re-review and a fresh one on a PR that was reviewed before", async () => {
+    mockReads();
+    const job = (over: object) => ({
+      id: "last", workspaceId: "w", number: 1, headSha: "abc", status: "posted" as const, trigger: "manual" as const, postMode: "draft" as const,
+      harnesses: ["codex"], findingCounts: { total: 0, critical: 0, major: 0, minor: 0, nit: 0 }, createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:05:00.000Z", ...over,
+    });
+    vi.spyOn(bridgeApi, "listReviews").mockResolvedValue({ jobs: [job({})] });
+    const start = vi.spyOn(bridgeApi, "startReview").mockResolvedValue({ job: job({ id: "again", status: "queued", finishedAt: undefined, createdAt: new Date().toISOString() }) });
+    await mount({ sessionId: "sess-1" });
+    await click(buttonByText("Safe GitHub surface"));
+    expect(host!.querySelector("[data-last-review]")!.textContent).toContain("Last reviewed at abc by Codex");
+    await click(buttonByText("Re-review"));
+    expect(start).toHaveBeenCalledWith({ workspaceId: "w", number: 1, harnesses: ["codex"], fresh: false });
+    expect(host!.querySelector("[data-last-review]"), "the running review takes its place").toBeNull();
+    expect(host!.querySelector("[data-review-status]")!.textContent).toContain("Queued");
+  });
+
   it("answers a review start right under the actions, whatever tab is open", async () => {
     mockReads();
     vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({ secondOpinion: false });

@@ -595,10 +595,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sync/get_org_change` and `sync/decide_org_change`, the card behind every
 /// `bridge-org` write tool. Additive: a 1.125 client still pairs and never
 /// calls them; a 1.125 daemon refuses a 1.126 client.
+///
+/// **1.127 lets a review continue the one before it**: `fresh` on
+/// `reviews/start_review`, and `resumedFromSha` on a review pass. Additive: a
+/// 1.126 client leaves `fresh` out, which follows the setting; a 1.126 daemon
+/// would refuse the field.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: ORG_CHANGES_MINOR,
+    minor: REVIEW_MEMORY_MINOR,
 };
+
+/// The minor that added re-reviews that continue the earlier session.
+pub const REVIEW_MEMORY_MINOR: u32 = 127;
 
 /// The minor that added agents' organization changes.
 pub const ORG_CHANGES_MINOR: u32 = 126;
@@ -2138,11 +2146,23 @@ mod tests {
     }
 
     #[test]
+    fn review_memory_is_additive_over_1_126() {
+        let before = ProtocolVersion { major: 1, minor: ORG_CHANGES_MINOR };
+        let memory = ProtocolVersion { major: 1, minor: REVIEW_MEMORY_MINOR };
+        assert_eq!(REVIEW_MEMORY_MINOR, ORG_CHANGES_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, memory);
+        assert!(memory.accepts(before), "a 1.126 client never sends `fresh`");
+        assert!(!before.accepts(memory), "a 1.126 daemon refuses `fresh`");
+        let old: crate::messages::StartReviewParams = serde_json::from_value(json!({"workspaceId": "w", "number": 7})).unwrap();
+        assert_eq!(old.fresh, None);
+    }
+
+    #[test]
     fn org_changes_are_additive_over_1_125() {
         let before = ProtocolVersion { major: 1, minor: SHARED_SKILLS_MINOR };
         let changes = ProtocolVersion { major: 1, minor: ORG_CHANGES_MINOR };
         assert_eq!(ORG_CHANGES_MINOR, SHARED_SKILLS_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, changes);
+        assert!(PROTOCOL_VERSION.accepts(changes));
         assert!(changes.accepts(before), "a 1.125 client never calls the org change methods");
         assert!(!before.accepts(changes), "a 1.126 client calls sync/decide_org_change");
         for method in ["sync/get_org_change", "sync/decide_org_change"] {

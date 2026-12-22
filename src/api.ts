@@ -3052,9 +3052,9 @@ export const bridgeApi = {
   // Reviews: PR reviews as background jobs on Bridge's own runner. The browser
   // preview has no runner and no GitHub, so it lists nothing and starts nothing
   // rather than inventing a job.
-  startReview: (params: { workspaceId: string; number: number; harnesses?: string[]; trigger?: ReviewTrigger }): Promise<ReviewJobResult> =>
+  startReview: (params: { workspaceId: string; number: number; harnesses?: string[]; trigger?: ReviewTrigger; fresh?: boolean }): Promise<ReviewJobResult> =>
     hasBackend()
-      ? call("reviews/start_review", { workspaceId: params.workspaceId, number: params.number, harnesses: params.harnesses ?? null, trigger: params.trigger ?? null })
+      ? call("reviews/start_review", { workspaceId: params.workspaceId, number: params.number, harnesses: params.harnesses ?? null, trigger: params.trigger ?? null, fresh: params.fresh ?? null })
       : Promise.reject(new Error(REVIEWS_NEED_DESKTOP)),
   listReviews: (workspaceId: string, number?: number): Promise<ReviewJobList> =>
     hasBackend() ? call("reviews/list_reviews", { workspaceId, number: number ?? null }) : Promise.resolve({ jobs: [] }),

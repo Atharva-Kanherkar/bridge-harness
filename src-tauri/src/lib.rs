@@ -1295,11 +1295,12 @@ async fn start_review(
     number: u64,
     harnesses: Option<Vec<String>>,
     trigger: Option<bridge_protocol::messages::ReviewTrigger>,
+    fresh: Option<bool>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::ReviewJobResult, BridgeError> {
     let core = state.inner().clone();
     blocking("Review", move || {
-        api::start_review(&core, &bridge_protocol::messages::StartReviewParams { workspace_id, number, harnesses, trigger })
+        api::start_review(&core, &bridge_protocol::messages::StartReviewParams { workspace_id, number, harnesses, trigger, fresh })
     })
     .await
 }

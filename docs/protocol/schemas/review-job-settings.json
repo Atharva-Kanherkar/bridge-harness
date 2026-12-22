@@ -121,8 +121,8 @@
       "type": "boolean"
     },
     "incremental": {
-      "default": false,
-      "description": "A later review of a PR looks at the commits since its last posted review and remembers what was said and decided. Off by default.",
+      "default": true,
+      "description": "A later review of a PR looks at the commits since its last posted review and remembers what was said and decided. The same reviewer continues its earlier session when Bridge kept it. On by default.",
       "type": "boolean"
     },
     "maxConcurrentReviews": {

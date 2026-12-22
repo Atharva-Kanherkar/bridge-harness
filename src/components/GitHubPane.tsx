@@ -65,7 +65,7 @@ import { Avatar, AvatarScope, Monogram } from "./github/Avatar";
 import { Composer } from "./github/Composer";
 import { GithubMarkdown } from "./github/GithubMarkdown";
 import { GithubMediaScope } from "./github/Media";
-import { activeJobFor, ReviewJobsView, ReviewStatusLine, runningCount, usePullRequestReviews } from "./github/ReviewJobs";
+import { activeJobFor, LastReviewLine, ReviewJobsView, ReviewStatusLine, runningCount, usePullRequestReviews } from "./github/ReviewJobs";
 import { ReviewThreads } from "./github/ReviewThreads";
 import { reviewerLabel, reviewHarnesses, type ReviewHarness } from "./reviews/reviewHarnesses";
 import type { AdapterDescriptor } from "../types";
@@ -1500,8 +1500,9 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
 
   // Queue a review job: Bridge prepares the PR, the reviewer drafts findings,
   // and the Reviews section below follows it live. Cursor Bugbot instead
-  // posts `cursor review` and reviews on GitHub.
-  const startReview = async (harnesses: string[]) => {
+  // posts `cursor review` and reviews on GitHub. `fresh` picks between a
+  // re-review and a full one; left out, the Reviews setting does.
+  const startReview = async (harnesses: string[], fresh?: boolean) => {
     setReviewBusy(true); setReviewNotice(undefined);
     try {
       if (harnesses[0] === BUGBOT.id) {
@@ -1512,7 +1513,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
         if (result.status !== "failed") onActed();
       } else {
         const existing = activeJobFor(reviews.jobs, harnesses);
-        const result = await bridgeApi.startReview({ workspaceId, number, harnesses });
+        const result = await bridgeApi.startReview({ workspaceId, number, harnesses, ...(fresh === undefined ? {} : { fresh }) });
         setStartedJob(result.job);
         // A start that found a review already under way, or a draft waiting,
         // gets that job back: say so rather than look like nothing happened.
@@ -1873,6 +1874,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
             </RowButton>
           </div>}
           {summary.state === "open" && reviewNotice && <p role="status" className={cn("animate-page-mount mt-2 rounded-md border px-2.5 py-1.5 text-meta", reviewNotice.tone === "success" ? "border-success/25 bg-success/10 text-success" : reviewNotice.tone === "info" ? "border-border bg-muted/40 text-foreground" : "border-destructive/25 bg-destructive/10 text-destructive")}>{reviewNotice.text}</p>}
+          {summary.state === "open" && <LastReviewLine reviews={reviews} commits={pullRequest.commits} busy={reviewBusy} onStart={(harnesses, fresh) => void startReview(harnesses, fresh)} />}
           <ReviewStatusLine reviews={reviews} onShow={() => { selectTab("conversation"); setRevealReviews(value => value + 1); }} />
         </>}
         {summary.state === "closed" && <div className="mt-3 flex flex-wrap items-center gap-1.5">

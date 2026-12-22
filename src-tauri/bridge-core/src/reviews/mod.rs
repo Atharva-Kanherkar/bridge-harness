@@ -9,6 +9,7 @@
 pub mod auto;
 pub mod contract;
 pub mod handoff;
+pub mod kept;
 pub mod merge;
 pub mod overview;
 pub mod post;
@@ -151,9 +152,10 @@ pub fn start_gated(
             return Ok(None);
         }
         // A re-review starts at the commit the PR's last posted review is
-        // on, when there is one and the PR has moved since.
-        let incremental_from_sha = if settings.incremental {
-            store::latest_posted_head(&db, pr)?.filter(|from| *from != head.head_sha)
+        // on, when there is one. That can be this very head: a second look.
+        let re_review = params.fresh.map_or(settings.incremental, |fresh| !fresh);
+        let incremental_from_sha = if re_review {
+            store::latest_posted_head(&db, pr)?
         } else {
             None
         };
@@ -320,10 +322,10 @@ mod tests {
     }
 
     #[test]
-    fn a_re_review_starts_at_the_last_posted_head_only_when_incremental_is_on() {
+    fn a_re_review_starts_at_the_last_posted_head_unless_it_is_asked_to_start_fresh() {
         let (_scratch, core) = core();
         let at = |sha: &str| PrHead { repo_host: "github.com".into(), repo_owner: "o".into(), repo_name: "r".into(), head_sha: sha.into(), base_sha: None };
-        let request = wire::StartReviewParams { workspace_id: "w".into(), number: 3, harnesses: Some(vec!["claude".into()]), trigger: None };
+        let request = wire::StartReviewParams { workspace_id: "w".into(), number: 3, harnesses: Some(vec!["claude".into()]), trigger: None, fresh: None };
         let first = start_with(&core, &request, at("aaa")).unwrap();
         assert_eq!(first.incremental_from_sha, None, "nothing posted yet");
         lock_db(&core)
@@ -333,9 +335,16 @@ mod tests {
             )
             .unwrap();
 
-        let off = start_with(&core, &request, at("bbb")).unwrap();
-        assert_eq!(off.incremental_from_sha, None, "off: a full review");
-        cancel(&core, &off.id).unwrap();
+        // What a start covers: the setting decides unless the caller does.
+        let from = |fresh: Option<bool>, head: &str| {
+            let job = start_with(&core, &wire::StartReviewParams { fresh, ..request.clone() }, at(head)).unwrap();
+            cancel(&core, &job.id).unwrap();
+            job.incremental_from_sha
+        };
+        assert_eq!(from(Some(true), "bbb"), None, "asked to start fresh");
+        change(&core, |settings| settings.incremental = false);
+        assert_eq!(from(None, "bbb"), None, "off: a full review");
+        assert_eq!(from(Some(false), "bbb").as_deref(), Some("aaa"), "asked for a re-review");
 
         change(&core, |settings| settings.incremental = true);
         let on = start_with(&core, &request, at("ccc")).unwrap();
@@ -347,7 +356,7 @@ mod tests {
         assert_eq!(retried.incremental_from_sha.as_deref(), Some("aaa"), "a retry keeps it");
         cancel(&core, &retried.id).unwrap();
         let same = start_with(&core, &request, at("aaa")).unwrap();
-        assert_eq!(same.incremental_from_sha, None, "the posted head itself has nothing new");
+        assert_eq!(same.incremental_from_sha.as_deref(), Some("aaa"), "the posted head itself: a second look");
     }
 
     #[test]
@@ -359,6 +368,7 @@ mod tests {
             number: 3,
             harnesses: Some(harnesses.iter().map(|harness| harness.to_string()).collect()),
             trigger: None,
+            fresh: None,
         };
         // The Review menu's Second opinion button: Second opinion is off in
         // Settings, and the pair still runs as one job.

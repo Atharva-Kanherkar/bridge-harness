@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 147;
+const LATEST_SCHEMA_VERSION: i64 = 148;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1154,6 +1154,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // users saw an empty usage card. Turn it on once; the person can
             // still turn it off. See `menu_bar`.
             147 => migration_147_collect_claude_limits(&transaction)?,
+            // The commit the session a review pass continues looked at, and
+            // remembering earlier reviews, on once for everyone.
+            148 => migration_148_reviews_remember(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -1173,6 +1176,19 @@ fn migration_147_collect_claude_limits(transaction: &Transaction<'_>) -> Result<
     transaction.execute(
         "UPDATE configuration_entries SET payload = json_set(payload, '$.claudeEnabled', json('true'))
          WHERE kind = 'menu_bar' AND id = 'default' AND json_valid(payload)",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Saving any review setting stored all of them, `incremental` included, while
+/// it was off for everyone by default. A stored `false` therefore says nothing
+/// about what the person wants. Turn it on once; turning it off again stays.
+fn migration_148_reviews_remember(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    add_column_if_missing(transaction, "review_passes", "resumed_from_sha", "TEXT")?;
+    transaction.execute(
+        "UPDATE configuration_entries SET payload = json_set(payload, '$.incremental', json('true'))
+         WHERE kind = 'review_job_settings' AND id = 'global' AND json_valid(payload)",
         [],
     )?;
     Ok(())
@@ -10997,6 +11013,33 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 0);
         assert!(crate::menu_bar::load(&db).unwrap().claude_enabled);
+    }
+
+    #[test]
+    fn migration_148_turns_on_review_memory_once_and_keeps_the_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            r#"INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at)
+                VALUES('review_job_settings','global','{"postMode":"auto","incremental":false,"maxConcurrentReviews":3}','now','now');
+               ALTER TABLE review_passes DROP COLUMN resumed_from_sha;
+               DELETE FROM schema_version WHERE version>=148;"#,
+        )
+        .unwrap();
+        drop(db);
+
+        let db = open(&path).unwrap();
+        db.prepare("SELECT resumed_from_sha FROM review_passes").expect("the pass column is back");
+        let mut settings = crate::reviews::settings::load(&db).unwrap();
+        assert!(settings.incremental);
+        assert_eq!((settings.post_mode, settings.max_concurrent_reviews), (bridge_protocol::messages::ReviewPostMode::Auto, 3));
+
+        // Turned off afterwards, it stays off.
+        settings.incremental = false;
+        crate::reviews::settings::save(&db, &settings).unwrap();
+        drop(db);
+        assert!(!crate::reviews::settings::load(&open(&path).unwrap()).unwrap().incremental);
     }
 
     #[test]
