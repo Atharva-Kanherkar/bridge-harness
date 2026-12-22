@@ -561,6 +561,7 @@ impl Fixture {
             number: 7,
             harnesses: Some(vec!["claude".into()]),
             trigger: None,
+            fresh: None,
         };
         let head = crate::reviews::PrHead {
             repo_host: "github.com".into(),

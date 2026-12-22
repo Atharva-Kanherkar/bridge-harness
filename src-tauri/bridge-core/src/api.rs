@@ -1579,6 +1579,7 @@ pub fn github_review(
             number,
             harnesses: Some(vec![harness.to_owned()]),
             trigger: None,
+            fresh: None,
         },
     )?;
     let with = job.harnesses.join(" and ");

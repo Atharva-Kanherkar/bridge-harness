@@ -12,8 +12,11 @@
 //! and counted, so nothing waits for a person, and the session has a wall
 //! clock, a tool-call cap and a cancel.
 //!
-//! A review never resumes an earlier session: an old transcript describes
-//! code at an old head, and the checkout it read is gone. No `sessions` row is
+//! A full review starts a session of its own. A re-review continues the one
+//! this reviewer had on the pull request before, when it was kept (`kept`):
+//! it runs in a new checkout inside a new sandbox, and is told that the code
+//! it remembers may have changed. When that session cannot be continued the
+//! pass runs fresh, with the findings Bridge stored. No `sessions` row is
 //! written; the pass record holds the usage.
 //!
 //! The instructions are the stable prefix (role, offline rules, repository
@@ -30,13 +33,15 @@ use bridge_protocol::messages::ReviewActivityKind;
 use serde_json::Value;
 
 use super::contract::{self, RawReview, OUTPUT_CONTRACT};
+use super::kept::{self, Kept, Slot};
 use super::prepare::{INCREMENTAL_PATCH, PRIOR_FINDINGS};
 use super::steps::{CancelToken, DraftFinding, PassOutcome, PassRequest, PassUsage, StepError};
-use crate::adapters::{AdapterRegistry, AdapterRuntime, ShutdownReason, StartRequest};
+use crate::adapters::{AdapterRegistry, AdapterRuntime, ResumeRequest, ShutdownReason, StartRequest, StartedAdapter};
 use crate::agent::NormalizedEvent;
 use crate::delegation::WriteMode;
 use crate::runtime::BridgeCore;
 use crate::worker_sandbox::ReadOnlySandbox;
+use crate::BridgeError;
 
 /// The context folder is copied inside the checkout, so every harness reads
 /// it with relative paths and none needs a directory outside its working
@@ -74,6 +79,10 @@ pub struct SessionStart<'a> {
     /// Where the session reports what it does, as it does it. None records
     /// nothing.
     pub activity: Option<&'a dyn ActivitySink>,
+    /// The earlier session to continue. None starts a new one.
+    pub resume: Option<&'a Kept>,
+    /// Where to keep this session once it finishes, and the head it reviews.
+    pub keep: Option<(&'a Slot, &'a str)>,
 }
 
 /// What a reviewer session reports as it works: the dashboard's activity
@@ -196,6 +205,36 @@ pub(crate) struct RegistrySession {
     sandbox: Option<ReadOnlySandbox>,
     /// Report Claude's usage per message instead of once at the turn's end.
     live_usage: bool,
+    keep: Option<Keep>,
+    /// The last usage report, in the shape a later resume seeds from.
+    last_usage: Option<Value>,
+    /// A resumed session has not started its first turn yet.
+    replaying: bool,
+}
+
+/// What a finished session is kept as.
+struct Keep {
+    slot: Slot,
+    head: String,
+    home: PathBuf,
+}
+
+/// How long a finished session gets to write the end of its transcript before
+/// its process is stopped.
+const TRANSCRIPT_SETTLES: Duration = Duration::from_millis(300);
+
+/// Drop what a resumed session reports about its earlier turns. Codex answers
+/// a resume with the last turn's usage, which an earlier pass already paid.
+fn without_replayed_usage(replaying: &mut bool, mut events: Vec<NormalizedEvent>) -> Vec<NormalizedEvent> {
+    events.retain(|event| {
+        if matches!(event.kind.as_str(), "turn.started" | "turn.completed")
+            || ["message.", "reasoning.", "tool.", "command."].iter().any(|kind| event.kind.starts_with(kind))
+        {
+            *replaying = false;
+        }
+        !(*replaying && event.kind == "usage.updated")
+    });
+    events
 }
 
 impl RegistrySession {
@@ -222,31 +261,17 @@ impl RegistrySession {
                 }
             }
         });
-        Self { harness: harness.to_owned(), registry, runtime: started.runtime, lines, sandbox, live_usage }
+        Self { harness: harness.to_owned(), registry, runtime: started.runtime, lines, sandbox, live_usage, keep: None, last_usage: None, replaying: false }
     }
 }
 
 impl Transport for RegistryTransport {
     fn start(&self, harness: &str, start: &SessionStart<'_>) -> Result<Box<dyn Session>, String> {
         let sandbox = ReadOnlySandbox::offline(start.cwd).map_err(|error| error.to_string())?;
-        let cwd = start.cwd.to_string_lossy().into_owned();
-        let started = self.registry.start_reviewer(
-            harness,
-            StartRequest {
-                session_id: None,
-                cwd: &cwd,
-                model: start.model,
-                effort: start.effort,
-                speed: None,
-                instructions: Some(start.instructions),
-                write_mode: Some(WriteMode::ReadOnly),
-                read_only_sandbox: Some(&sandbox),
-                briefing: None,
-                interactive: false,
-                account: None,
-                on_progress: None,
-            },
-        );
+        let started = match start.resume {
+            Some(kept) => self.resume(harness, start, kept, &sandbox),
+            None => self.begin(harness, start, &sandbox),
+        };
         let started = match started {
             Ok(started) => started,
             Err(error) => {
@@ -254,7 +279,72 @@ impl Transport for RegistryTransport {
                 return Err(error.to_string());
             }
         };
-        Ok(Box::new(RegistrySession::new(self.registry.clone(), harness, started, Some(sandbox), false)))
+        let keep = start.keep.and_then(|(slot, head)| {
+            Some(Keep { slot: slot.clone(), head: head.to_owned(), home: kept::sandbox_home(harness, sandbox.output_dir())? })
+        });
+        let mut session = RegistrySession::new(self.registry.clone(), harness, started, Some(sandbox), false);
+        session.keep = keep;
+        session.replaying = start.resume.is_some();
+        Ok(Box::new(session))
+    }
+}
+
+impl RegistryTransport {
+    fn begin(&self, harness: &str, start: &SessionStart<'_>, sandbox: &ReadOnlySandbox) -> Result<StartedAdapter, BridgeError> {
+        self.registry.start_reviewer(
+            harness,
+            StartRequest {
+                session_id: None,
+                cwd: &start.cwd.to_string_lossy(),
+                model: start.model,
+                effort: start.effort,
+                speed: None,
+                instructions: Some(start.instructions),
+                write_mode: Some(WriteMode::ReadOnly),
+                read_only_sandbox: Some(sandbox),
+                briefing: None,
+                interactive: false,
+                account: None,
+                on_progress: None,
+            },
+        )
+    }
+
+    /// Continue `kept` with exactly the authority [`Self::begin`] gives.
+    /// Only a harness whose reviewer is a plain read-only start is ever kept.
+    fn resume(&self, harness: &str, start: &SessionStart<'_>, kept: &Kept, sandbox: &ReadOnlySandbox) -> Result<StartedAdapter, BridgeError> {
+        let home = kept::sandbox_home(harness, sandbox.output_dir())
+            .ok_or_else(|| BridgeError::Invalid(format!("{harness} sessions are not kept")))?;
+        // The harness files a session under the real path of its folder.
+        let cwd = start.cwd.canonicalize()?;
+        kept.place(&home, &cwd)?;
+        // The provider's running totals carry on from the earlier passes.
+        if let Some(usage) = &kept.usage {
+            self.registry.seed_usage_totals(harness, &kept.thread, usage);
+        }
+        let resumed = self.registry.resume(
+            harness,
+            ResumeRequest {
+                session_id: None,
+                provider_session_id: &kept.thread,
+                fork: false,
+                cwd: &cwd.to_string_lossy(),
+                model: start.model,
+                effort: start.effort,
+                speed: None,
+                instructions: Some(start.instructions),
+                write_mode: Some(WriteMode::ReadOnly),
+                read_only_sandbox: Some(sandbox),
+                briefing: None,
+                interactive: false,
+                account: None,
+                on_progress: None,
+            },
+        );
+        if resumed.is_err() {
+            self.registry.forget_session(harness, &kept.thread);
+        }
+        resumed
     }
 }
 
@@ -271,7 +361,11 @@ impl Session for RegistrySession {
                         // The frame flag Bridge's workflows set for the same reason.
                         value["_bridgeWorkflow"] = Value::Bool(true);
                     }
-                    Next::Events(self.registry.normalize(&self.harness, &value))
+                    let events = without_replayed_usage(&mut self.replaying, self.registry.normalize(&self.harness, &value));
+                    if let Some(usage) = events.iter().rev().find(|event| event.kind == "usage.updated") {
+                        self.last_usage = Some(serde_json::json!({"data": usage.data, "providerMeta": {"adapter": self.harness}}));
+                    }
+                    Next::Events(events)
                 }
                 Err(_) => Next::Idle,
             },
@@ -306,8 +400,19 @@ impl Session for RegistrySession {
 
     fn stop(&mut self, completed: bool) {
         // The normalizer keeps per-session stream state; this session is done.
-        self.registry.forget_session(&self.harness, self.runtime.provider_session_id());
+        let thread = self.runtime.provider_session_id().to_owned();
+        self.registry.forget_session(&self.harness, &thread);
+        let keep = self.keep.take().filter(|_| completed);
+        if keep.is_some() {
+            std::thread::sleep(TRANSCRIPT_SETTLES);
+        }
         self.runtime.stop(if completed { ShutdownReason::Completed } else { ShutdownReason::Failed });
+        if let Some(Keep { slot, head, home }) = keep {
+            // The review is done either way: without it the next one starts fresh.
+            if let Err(error) = slot.save(&home, &thread, &head, self.last_usage.as_ref()) {
+                eprintln!("[reviews] could not keep the reviewer's session: {error}");
+            }
+        }
         if let Some(sandbox) = &self.sandbox {
             sandbox.cleanup();
         }
@@ -353,6 +458,21 @@ pub enum SessionError {
 }
 
 impl SessionError {
+    /// Whether a resumed `thread` failed in a way a fresh session might not.
+    /// A busy provider, a usage limit, a sign-in and a session that ran too
+    /// long would only meet the same again.
+    fn needs_a_fresh_session(&self, thread: &str) -> bool {
+        match self {
+            SessionError::Ended => true,
+            SessionError::Start(message) | SessionError::Provider(message) => {
+                // Ids hold digits that read like status codes.
+                let message = message.replace(thread, "");
+                !is_transient(&message) && !matches!(provider_reason(&message), USAGE_LIMIT | SIGNED_OUT)
+            }
+            SessionError::Deadline(_) | SessionError::ToolLimit(_) | SessionError::Contract(_) | SessionError::Cancelled => false,
+        }
+    }
+
     /// What the runner should make of it: try again, try another harness, or
     /// give up.
     ///
@@ -413,14 +533,17 @@ fn transient_reason(message: &str) -> &'static str {
     }
 }
 
+const USAGE_LIMIT: &str = "its account has reached its usage limit";
+const SIGNED_OUT: &str = "it needs you to sign in again";
+
 /// Why a provider failed, as a clause a person can act on.
 pub(crate) fn provider_reason(message: &str) -> &'static str {
     let lower = message.to_lowercase();
     let says = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
     if says(&["usage limit", "quota", "out of credits", "credit balance", "usage cap"]) {
-        "its account has reached its usage limit"
+        USAGE_LIMIT
     } else if says(&["not logged in", "log in", "login", "sign in", "signed out", "unauthorized", "401", "403", "api key", "authenticat"]) {
-        "it needs you to sign in again"
+        SIGNED_OUT
     } else if says(&["unavailable", "not installed", "not found", "no such file", "command not found"]) {
         "it isn't installed or Bridge can't find it"
     } else {
@@ -827,7 +950,13 @@ them in the checkout if they matter: {}.",
     if let Some(incremental) = pr["incremental"].as_object() {
         let short = |key: &str| incremental.get(key).and_then(Value::as_str).unwrap_or("").chars().take(12).collect::<String>();
         let (from, to) = (short("from"), short("to"));
-        if incremental.get("fellBack").and_then(Value::as_bool).unwrap_or(false) {
+        let second_look = incremental.get("secondLook").and_then(Value::as_bool).unwrap_or(false);
+        if second_look {
+            text.push_str(&format!(
+                "\n\nThis is a second look. The last posted review looked at this same commit, `{to}`, and nothing was pushed \
+since. Review the whole change again for what it missed or got wrong."
+            ));
+        } else if incremental.get("fellBack").and_then(Value::as_bool).unwrap_or(false) {
             text.push_str(&format!(
                 "\n\nThis was meant as a re-review since `{from}`, but that commit is no longer in the pull request's \
 history (it was force-pushed), so review the whole change."
@@ -852,11 +981,39 @@ checkout: {}.",
 `decision` a person made (pending, kept, dropped, edited), whether it was `posted`, its GitHub `thread` (resolved, \
 outdated, replies), and its `relation` to this head (`earlier`, `same`, or `rewritten` when the history was since \
 rewritten).\n\n\
-Do not raise again a finding that was dropped, posted, or whose thread is resolved, unless the new commits made it \
+Do not raise again a finding that was dropped, posted, or whose thread is resolved"
+        ));
+        text.push_str(if second_look {
+            "."
+        } else {
+            ", unless the new commits made it \
 worse; then say what got worse. Put the `id` of each earlier finding the new commits fixed in `fixed`, and say in the \
 summary which ones they fixed."
+        });
+    }
+    text
+}
+
+/// [`prompt`] for a reviewer that continues its earlier session, which looked
+/// at `reviewed`.
+pub fn resumed_prompt(pr: &Value, context: &str, reviewed: &str) -> String {
+    let short: String = reviewed.chars().take(12).collect();
+    let mut text = format!(
+        "You reviewed this pull request before, earlier in this conversation, at `{short}`. Use what you learned then, but:\n\
+- That checkout is gone. Your working directory is a new checkout of the current head, in a new folder, and the context \
+folder named below is new too.\n\
+- Files you read before may have changed. Read a file again before you cite a line of it.\n\
+- Do not defend an earlier conclusion. Drop it when the code, a reply or a person's decision says otherwise."
+    );
+    let patch_from = pr["incremental"].get("from").and_then(Value::as_str).filter(|_| !pr["incremental"]["fellBack"].as_bool().unwrap_or(false));
+    if patch_from.is_some_and(|from| from != reviewed) {
+        text.push_str(&format!(
+            "\n- Another review covered commits after yours, so what is new to you may be more than the new commits below. \
+`{context}/diff.patch` has the whole change."
         ));
     }
+    text.push_str("\n\n");
+    text.push_str(&prompt(pr, context));
     text
 }
 
@@ -1000,10 +1157,46 @@ pub fn review_pass_with(
     }
     let instructions = instructions(&conventions_in(&placed), &user_instructions, hide);
     let sink = PassActivity { core, job_id: &request.job.id, pass_id: request.pass_id };
-    let start = SessionStart { cwd: checkout, model: model.as_deref(), effort: Some(&effort), instructions: &instructions, activity: Some(&sink) };
-    let (result, usage) = run(transport, request.harness, &start, &prompt(&pr, &context_name), cancel, limits);
-    // Spent either way: a failed or retried attempt cost what it cost.
-    request.usage.add(usage.spent());
+    let reviewed = if request.prepared.head_sha.is_empty() { request.job.head_sha.as_str() } else { request.prepared.head_sha.as_str() };
+    let slot = Slot::of(&super::prepare::Layout::for_core(core).sessions, super::store::PrKey::of(request.job), request.harness);
+    let attempt = |resume: Option<&Kept>| {
+        let from = resume.map(|kept| kept.head.as_str());
+        if let Err(error) = super::store::set_pass_resumed(&super::lock_db(core), request.pass_id, from) {
+            eprintln!("[reviews] could not record what pass {} continues: {error}", request.pass_id);
+        }
+        let start = SessionStart {
+            cwd: checkout,
+            model: model.as_deref(),
+            effort: Some(&effort),
+            instructions: &instructions,
+            activity: Some(&sink),
+            resume,
+            keep: slot.as_ref().map(|slot| (slot, reviewed)),
+        };
+        let text = match from {
+            Some(head) => resumed_prompt(&pr, &context_name, head),
+            None => prompt(&pr, &context_name),
+        };
+        let (result, usage) = run(transport, request.harness, &start, &text, cancel, limits);
+        // Spent either way: a failed or retried attempt cost what it cost.
+        request.usage.add(usage.spent());
+        result
+    };
+    let kept = slot
+        .as_ref()
+        .filter(|_| request.job.incremental_from_sha.is_some())
+        .and_then(Slot::load)
+        .filter(|kept| follows(checkout, &kept.head, reviewed));
+    let result = match &kept {
+        Some(kept) => match attempt(Some(kept)) {
+            Err(error) if error.needs_a_fresh_session(&kept.thread) && !cancel.is_cancelled() => {
+                eprintln!("[reviews] the reviewer's earlier session could not be continued, starting a new one: {error:?}");
+                attempt(None)
+            }
+            result => result,
+        },
+        None => attempt(None),
+    };
     let review = result.map_err(SessionError::into_step)?;
 
     let changed = files
@@ -1024,7 +1217,6 @@ pub fn review_pass_with(
             finding
         })
         .collect();
-    let reviewed = if request.prepared.head_sha.is_empty() { request.job.head_sha.as_str() } else { request.prepared.head_sha.as_str() };
     let fixed = known_fixed(&validated.fixed, &prior, reviewed);
     let mut summary = validated.summary;
     let omitted: Vec<&str> = pr["omittedFiles"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -1049,6 +1241,13 @@ pub fn review_pass_with(
         // Already on the pass's meter, with every earlier attempt.
         ..PassOutcome::default()
     })
+}
+
+/// Whether a session that reviewed `earlier` may go on to `head`. Not when
+/// `head` is the older of the two: a review never learns from a newer head.
+/// Rewritten history is fine, since the reviewer reads the files again.
+fn follows(checkout: &Path, earlier: &str, head: &str) -> bool {
+    earlier == head || !crate::git::is_ancestor(checkout, head, earlier).unwrap_or(false)
 }
 
 /// An earlier finding, as `prior_findings.json` holds it.

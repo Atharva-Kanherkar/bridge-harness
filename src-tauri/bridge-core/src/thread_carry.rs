@@ -64,7 +64,7 @@ pub fn valid_thread_id(thread: &str) -> bool {
 
 /// Claude Code's folder for a working directory: every character that is not
 /// a letter or a digit written as `-`.
-fn claude_folder(cwd: &str) -> String {
+pub(crate) fn claude_folder(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 

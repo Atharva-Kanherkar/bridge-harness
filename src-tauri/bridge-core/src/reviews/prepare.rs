@@ -59,12 +59,15 @@ pub struct Layout {
     /// outside the worktree namespace so the inventory never mistakes it for a
     /// checkout.
     pub jobs: PathBuf,
+    /// `<data dir>/review-sessions`: the reviewer sessions a re-review can
+    /// continue. See [`super::kept`].
+    pub sessions: PathBuf,
 }
 
 impl Layout {
     pub fn for_core(core: &BridgeCore) -> Self {
         let data = core.worktrees.parent().map(Path::to_path_buf).unwrap_or_else(|| core.worktrees.clone());
-        Self { reviews: core.worktrees.join("reviews"), jobs: data.join("review-jobs") }
+        Self { reviews: core.worktrees.join("reviews"), jobs: data.join("review-jobs"), sessions: data.join("review-sessions") }
     }
 
     pub fn checkout(&self, job: &JobRow) -> PathBuf {
@@ -454,6 +457,9 @@ fn before_head(
 /// or still on GitHub) and an ancestor of `head`. A force-push that dropped
 /// it from the PR's history falls back to a full review.
 fn settle_incremental(workspace: &Path, remote: &str, from: &str, head: &str, from_ref: &str) -> Incremental {
+    if from == head {
+        return Incremental::SecondLook(from.to_owned());
+    }
     let present = git::resolve_commit(workspace, &format!("{from}^{{commit}}")).is_ok()
         || git::fetch_ref(workspace, remote, from, from_ref).is_ok();
     if present && git::is_ancestor(workspace, from, head).unwrap_or(false) {
@@ -600,6 +606,7 @@ fn incremental_json(incremental: &Incremental, head: &str, omitted: Option<&[Str
             "from": from, "to": head, "fellBack": false,
             "diffTruncated": !omitted.is_empty(), "omittedFiles": omitted,
         }),
+        Incremental::SecondLook(at) => json!({ "from": at, "to": head, "fellBack": false, "secondLook": true }),
         Incremental::FellBack(from) => json!({ "from": from, "to": head, "fellBack": true }),
     }
 }
@@ -869,6 +876,7 @@ pub struct Reaped {
     pub checkouts: usize,
     pub job_dirs: usize,
     pub registrations: usize,
+    pub sessions: usize,
     pub refs: usize,
 }
 
@@ -913,6 +921,7 @@ pub fn reap(core: &BridgeCore) -> Result<Reaped, BridgeError> {
             }
         }
     }
+    reaped.sessions = super::kept::sweep(&layout.sessions);
     let live_refs: HashSet<String> =
         attempts.iter().map(|(id, current)| format!("{REF_ROOT}{}-{}/", job_tag(id), current.max(&1))).collect();
     let reviews_key = canonical_key(&layout.reviews);

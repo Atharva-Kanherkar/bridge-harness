@@ -1007,7 +1007,7 @@ pub fn finish_pass(
 pub fn passes(db: &Connection, job_id: &str) -> Result<Vec<wire::ReviewPass>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT id, job_id, slot, harness, model, effort, status, session_id, error, denied_requests,
-            tokens_in, tokens_out, cost_microusd, started_at, finished_at, attempt, taste_rule_ids
+            tokens_in, tokens_out, cost_microusd, started_at, finished_at, attempt, taste_rule_ids, resumed_from_sha
          FROM review_passes WHERE job_id=?1 ORDER BY attempt, slot, created_at, rowid",
     )?;
     let rows = statement
@@ -1034,6 +1034,7 @@ pub fn passes(db: &Connection, job_id: &str) -> Result<Vec<wire::ReviewPass>, Br
                     .get::<_, Option<String>>(16)?
                     .and_then(|text| serde_json::from_str(&text).ok())
                     .unwrap_or_default(),
+                resumed_from_sha: row.get(17)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1538,6 +1539,13 @@ pub fn set_pass_model(db: &Connection, pass_id: &str, model: Option<&str>, effor
         "UPDATE review_passes SET model=COALESCE(?2, model), effort=COALESCE(?3, effort) WHERE id=?1",
         params![pass_id, model, effort],
     )?;
+    Ok(())
+}
+
+/// The head the session a pass continues looked at. None: the pass runs in a
+/// session of its own.
+pub fn set_pass_resumed(db: &Connection, pass_id: &str, from: Option<&str>) -> Result<(), BridgeError> {
+    db.execute("UPDATE review_passes SET resumed_from_sha=?2 WHERE id=?1", params![pass_id, from])?;
     Ok(())
 }
 
