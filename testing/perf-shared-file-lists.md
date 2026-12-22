@@ -14,7 +14,7 @@ Verification runs in GitHub Actions only (no local test runs for this branch).
 6. **Dropped.** A list goes when no chat uses its folder, or when the chat that listed it moved to another folder. A reply that lands after that is ignored.
 7. **Bounded.** At most six folders are kept, least recently used first out.
 8. **Errors.** A failed scan keeps the last list and is tried again at the next use. A folder that can no longer be read is answered with an empty list by the core, and empties it.
-9. **Side chats** use their own folder's list, not the one of the chat they float over.
+9. **Side chats** use their own folder's list, not the one of the chat they float over. Rule 4 holds for them too: typing `@` in a side chat scans a list over 5 s old or one whose scan failed, and a turn starting or ending there scans its folder again.
 
 ## Unit Tests
 
@@ -28,6 +28,7 @@ Verification runs in GitHub Actions only (no local test runs for this branch).
 - a chat in another worktree: its own scan, and none of the first folder's paths before or after, also when the first folder's reply lands late;
 - a renamed file shows under its new name after the workspace's Git status moves;
 - a failed first scan is tried again when `@` is typed;
+- a side chat in another worktree: a file made there shows when `@` is typed in it more than 5 s later, a failed first scan is tried again by typing `@`, and a finished turn scans again;
 - a file name in the transcript is still a link right after a same-folder switch.
 
 ## Smoke Tests
@@ -36,7 +37,7 @@ Verification runs in GitHub Actions only (no local test runs for this branch).
 
 ## E2E Tests
 
-Chat-switch bench (CI, base against head), new `mentions` scenario: click a chat in the same 20,000-file checkout, type `@`, wait for the suggestions. Click to usable suggestions (p50, p95), scans and file list KB per switch. Expected on head: far fewer than one scan per switch.
+Chat-switch bench (CI, base against head), new `mentions` scenario: click a chat in the same 20,000-file checkout, type `@`, wait for the suggestions. Every sample is a real switch: the chat clicked is never the one already open. Click to usable suggestions (p50, p95), scans and file list KB per switch. Expected on head: far fewer than one scan per switch.
 
 ## Manual / cURL Tests
 

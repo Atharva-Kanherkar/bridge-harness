@@ -386,6 +386,22 @@ describe("AsideChat", () => {
     expect(box.value).toBe("@src/App.tsx ");
   });
 
+  it("says once when an @ mention begins, and again for the next one", async () => {
+    const onMentionStart = vi.fn();
+    await mount({ onMentionStart });
+    const box = document.body.querySelector<HTMLTextAreaElement>("textarea")!;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
+    const type = (text: string) => act(async () => { setter.call(box, text); box.dispatchEvent(new Event("input", { bubbles: true })); });
+    await type("see ");
+    expect(onMentionStart).not.toHaveBeenCalled();
+    await type("see @");
+    await type("see @Ap");
+    expect(onMentionStart).toHaveBeenCalledTimes(1);
+    await type("see it");
+    await type("see it @");
+    expect(onMentionStart).toHaveBeenCalledTimes(2);
+  });
+
   it("marks a file the side chat already changed, and Tab still inserts the row", async () => {
     const edit: AgentEvent = {
       id: 40, sessionId: "aside-1", sequence: 40, protocolVersion: 1, kind: asWireKind("file_change.completed"), itemId: "edit-1", role: null, status: "completed",

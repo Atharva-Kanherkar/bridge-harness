@@ -69,7 +69,8 @@ beforeEach(async () => {
   vi.spyOn(bridgeApi, "listWorkspaceFiles").mockImplementation(id => {
     scans.push(id);
     if (failNext) { failNext = false; return Promise.reject(new Error("offline")); }
-    const files = [...folders[id === "Gamma" ? "/worktree" : "/repo"]];
+    const inWorktree = state.sessions.find(session => session.id === id)?.workspaceId === "tree";
+    const files = [...folders[inWorktree ? "/worktree" : "/repo"]];
     return hold ? new Promise(resolve => { held.push(() => resolve(files)); }) : Promise.resolve(files);
   });
   container = document.createElement("div");
@@ -89,8 +90,7 @@ afterEach(async () => {
 
 const row = (name: string) => [...container.querySelectorAll<HTMLButtonElement>("button[data-tip]")].find(button => (button.dataset.tip ?? "").startsWith(`${name} —`))!;
 const open = async (name: string) => { await act(async () => row(name).click()); };
-const type = async (text: string) => {
-  const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+const type = async (text: string, textarea = container.querySelector<HTMLTextAreaElement>("textarea")!) => {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, text);
     textarea.dispatchEvent(new Event("input", { bubbles: true }));
@@ -98,6 +98,20 @@ const type = async (text: string) => {
 };
 const suggested = () => [...container.querySelectorAll<HTMLElement>('#file-mention-listbox [role="option"]')].map(option => option.dataset.tip);
 const fileLink = () => container.querySelector('button[aria-label="Open src/kept.ts in Files"]');
+const side = () => document.body.querySelector<HTMLElement>('div[role="dialog"][aria-label="Aside with Claude"]');
+const typeInSide = (text: string) => type(text, side()!.querySelector<HTMLTextAreaElement>("textarea")!);
+const suggestedInSide = () => [...side()!.querySelectorAll<HTMLElement>('#aside-file-mention-listbox [role="option"]')].map(option => option.dataset.tip);
+/** Ask Alpha's side question, answered by a chat in the other worktree. */
+const openSide = async () => {
+  vi.spyOn(bridgeApi, "submitInput").mockResolvedValue({ disposition: "startedNewTurn", interceptions: [] });
+  vi.spyOn(bridgeApi, "createAsideChat").mockImplementation(async sourceSessionId => {
+    state = { ...state, sessions: [...state.sessions, { ...chat("Side", "tree"), kind: "direct" }] };
+    return { state, sourceSessionId, sessionId: "Side", handoffStatus: "carried", fidelity: "projected_at_boundary" };
+  });
+  await type("/btw is it sound?");
+  await act(async () => { container.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  await settle();
+};
 const land = async () => { const waiting = held; held = []; await act(async () => waiting.forEach(resolve => resolve())); await settle(); };
 
 it("offers a folder's files at once in the next chat there, from one scan", async () => {
@@ -173,4 +187,44 @@ it("forgets a folder once its workspace is removed", async () => {
   await land();
   expect(suggested()).toEqual(["src/worktree.ts"]);
   expect(scans).toEqual(["Gamma", "Alpha", "Gamma"]);
+});
+
+it("shows a file made in a side chat's worktree when it is mentioned there", async () => {
+  await open("Alpha");
+  await settle();
+  await openSide();
+  expect(scans).toEqual(["Alpha", "Side"]);
+  folders["/worktree"] = ["src/made.ts", "src/worktree.ts"];
+  const now = Date.now;
+  vi.spyOn(Date, "now").mockImplementation(() => now() + 6_000);
+  await typeInSide("@");
+  await settle();
+  expect(suggestedInSide()).toEqual(["src/made.ts", "src/worktree.ts"]);
+  expect(scans).toEqual(["Alpha", "Side", "Side"]);
+});
+
+it("tries a side chat's failed scan again when a file is mentioned there", async () => {
+  await open("Alpha");
+  await settle();
+  failNext = true;
+  await openSide();
+  expect(scans).toEqual(["Alpha", "Side"]);
+  await typeInSide("@");
+  await settle();
+  expect(suggestedInSide()).toEqual(["src/worktree.ts"]);
+  expect(scans).toEqual(["Alpha", "Side", "Side"]);
+});
+
+it("lists a side chat's folder again when its turn ends", async () => {
+  await open("Alpha");
+  await settle();
+  await openSide();
+  const turn = async (activeTurnId: string | null) => {
+    state = { ...state, sessions: state.sessions.map(session => session.id === "Side" ? { ...session, activeTurnId } : session) };
+    await stateChanged();
+  };
+  await turn("t1");
+  const before = scans.length;
+  await turn(null);
+  expect(scans.slice(before)).toEqual(["Side"]);
 });

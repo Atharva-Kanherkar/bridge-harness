@@ -1816,7 +1816,17 @@ function AppContent() {
     return state.sessions.find(candidate => candidate.id === asideLifecycle.sessionId);
   }, [asideLifecycle, session?.id, state.sessions]);
   // A side chat may run in a worktree of its own.
-  const asideFiles = useWorkspaceFiles(fileLists, asideSession && hasRepo ? chatFolder(asideSession, state.workspaces.find(item => item.id === asideSession.workspaceId)) : undefined, asideSession?.id);
+  const asideWorkspace = asideSession && state.workspaces.find(item => item.id === asideSession.workspaceId);
+  const asideFolder = hasRepo ? chatFolder(asideSession, asideWorkspace) : undefined;
+  const asideFiles = useWorkspaceFiles(fileLists, asideFolder, asideSession?.id);
+  const freshenAsideFiles = useCallback(() => {
+    if (asideFolder !== undefined && asideSession?.id) fileLists.freshen(asideFolder, asideSession.id, MENTION_MAX_AGE_MS);
+  }, [fileLists, asideFolder, asideSession?.id]);
+  // Git and change counts are polled for the open chat alone, so a side chat's
+  // own turns say when its files may have moved.
+  useEffect(() => {
+    if (asideFolder !== undefined && asideSession?.id) fileLists.observe(asideFolder, `turn:${asideSession.id}`, asideSession.activeTurnId ?? "");
+  }, [fileLists, asideFolder, asideSession?.id, asideSession?.activeTurnId]);
   const asidePending = useMemo(
     () => pending.filter(item => item.sessionId === asideLifecycle?.sessionId),
     [pending, asideLifecycle?.sessionId],
@@ -5104,6 +5114,7 @@ function AppContent() {
             queuedFollowUpCount={queuedFollowUps(asideSession.id, state.events).length}
             working={!!asideSession.activeTurnId || asideSession.status === "working"}
             workspaceFiles={asideFiles}
+            onMentionStart={freshenAsideFiles}
             slashCommands={asideSlashCommands}
             suggestionSettings={suggestionSettings}
             modelSwitch={modelSwitch?.sessionId === asideSession.id ? modelSwitch : null}

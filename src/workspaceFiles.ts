@@ -40,7 +40,7 @@ export class WorkspaceFileCache {
 
   constructor(
     private readonly scan: (sessionId: string) => Promise<string[]>,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = () => Date.now(),
   ) {}
 
   readonly subscribe = (listener: () => void) => {
