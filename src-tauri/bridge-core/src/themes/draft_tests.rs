@@ -300,12 +300,12 @@ fn no_sequence_of_calls_applies_or_saves_a_theme() {
             match random.below(6) {
                 0 => {
                     let theme = [json!({}), json!({"theme": "night"}), json!({"theme": 4}), json!({"theme": "gone"})][random.below(4) as usize].clone();
-                    let _ = run(&core, true, READ_TOOL, &theme);
+                    run(&core, true, READ_TOOL, &theme).ok();
                 }
                 1 => {
                     let key = ["appearance.theme", "appearance.skin", "appearance.palette", "appearance.colorTheme", "theme"][random.below(5) as usize];
                     let value = ["light", "dark", "system", "ocean", "night", "vibrancy"][random.below(6) as usize];
-                    let _ = crate::settings_tools::run(&core, true, "settings_change", &json!({"key": key, "value": value}));
+                    crate::settings_tools::run(&core, true, "settings_change", &json!({"key": key, "value": value})).ok();
                 }
                 _ => match run(&core, true, DRAFT_TOOL, &any_call(&mut random, &drafts)) {
                     Ok(answer) => {
