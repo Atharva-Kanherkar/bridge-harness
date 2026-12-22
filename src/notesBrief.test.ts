@@ -82,6 +82,15 @@ describe("notes context", () => {
     expect(notesContext({ note: note(), markdown: page })).toContain("[html block 2:");
     expect(markHtmlBlocks("```sh\nls\n```\n")).toBe("```sh\nls\n```\n");
   });
+  it("counts HTML blocks as the core does: any info string, never inside other code", () => {
+    const page = "````md\n```html\n<p>an example</p>\n```\n````\n\n```html id=calc\r\n<p>one</p>\r\n```\n\n~~~HTML\n<p>two</p>\n```\n~~~\n\n```html\n<p>open";
+    const marked = markHtmlBlocks(page);
+    expect(marked).toContain("<p>an example</p>");
+    expect(marked).toContain("```html id=calc\r\n[html block 1:");
+    expect(marked).toContain("~~~HTML\n[html block 2:");
+    expect(marked).toContain("```html\n[html block 3:");
+    for (const source of ["<p>one</p>", "<p>two</p>", "<p>open"]) expect(marked).not.toContain(source);
+  });
   it("clips a long page", () => {
     expect(notesContext({ note: note(), markdown: "y".repeat(5000) })).toContain("[clipped: 1000 more characters]");
   });

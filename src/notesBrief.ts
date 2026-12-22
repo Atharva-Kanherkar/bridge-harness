@@ -6,6 +6,7 @@
 // sends its snapshot. `actorLabel` turns a page's last actor into a byline.
 
 import { harnessLabel } from "./utils";
+import { isHtmlInfo } from "./artifactBundle";
 import { markDrawings } from "./components/notes/editor/drawingScene";
 import type { Note } from "./types";
 
@@ -51,14 +52,31 @@ export function actorLabel(actor: string, chatTitle: (sessionId: string) => stri
 }
 
 /** The page with each HTML block's source replaced by a marker: one block
- *  can be hundreds of kilobytes, and notes_read hands out its source on request. */
+ *  can be hundreds of kilobytes, and notes_read hands out its source on request.
+ *  Blocks are found and counted by the core's fence rules (`drawing::find_fences`),
+ *  so a number here names the same block in notes_read and notes_html. */
 export function markHtmlBlocks(markdown: string): string {
   let index = 0;
-  return markdown.replace(/^( {0,3})(`{3,}|~{3,})[ \t]*html[ \t]*\n([\s\S]*?)(?:^ {0,3}\2[`~]*[ \t]*$|(?![\s\S]))/gim, (whole, indent: string, fence: string) => {
-    const number = ++index;
-    const closed = /\n {0,3}[`~]{3,}[ \t]*$/.test(whole);
-    return `${indent}${fence}html\n[html block ${number}: call notes_read on this page to see it summarized, and with block: ${number} for its source; change it with notes_html, never notes_edit]\n${closed ? `${indent}${fence}` : ""}`;
-  });
+  let open: { marker: string; length: number; html: boolean } | null = null;
+  const out: string[] = [];
+  for (const line of markdown.split("\n")) {
+    const [, run = "", rest = ""] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r+$/, "")) ?? [];
+    if (open) {
+      const closes: boolean = run.startsWith(open.marker) && run.length >= open.length && rest.trim() === "";
+      if (closes || !open.html) out.push(line);
+      if (closes) open = null;
+      continue;
+    }
+    out.push(line);
+    if (!run || (run.startsWith("`") && rest.includes("`"))) continue;
+    const html = isHtmlInfo(rest);
+    open = { marker: run.charAt(0), length: run.length, html };
+    if (html) {
+      const number = ++index;
+      out.push(`[html block ${number}: call notes_read on this page to see it summarized, and with block: ${number} for its source; change it with notes_html, never notes_edit]`);
+    }
+  }
+  return out.join("\n");
 }
 
 /** The open page as the Notes chat reads it. */
