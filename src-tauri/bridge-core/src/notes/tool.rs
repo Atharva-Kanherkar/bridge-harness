@@ -825,7 +825,7 @@ fn org_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, actor: &st
         return crate::playbooks::propose_from_chat(core, session_id, &args);
     }
     if crate::org_changes::WRITE_TOOLS.contains(&org_tool) {
-        // A proposal only: the person approves it in Bridge's card (#1554).
+        // A proposal only: the person approves it in Bridge's card.
         let harness = actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent");
         return crate::org_changes::propose(core, &crate::org_changes::Caller { session_id, harness }, org_tool, &args);
     }

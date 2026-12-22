@@ -4536,7 +4536,7 @@ export const bridgeApi = {
     if (hasBackend()) return call("artifacts/decide_agent_artifact_change", { id, decision });
     return mockDecideAgentArtifactChange(id, decision);
   },
-  // An agent's organization change (#1554) waits for the person in a card;
+  // An agent's organization change waits for the person in a card;
   // only these, called from that card, decide it.
   getOrgChange: async (id: string): Promise<OrgChange> => {
     if (hasBackend()) return call("sync/get_org_change", { id });

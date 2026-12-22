@@ -704,8 +704,13 @@ fn in_flight_guard_recovers_after_panic_and_archived_chat_cannot_propose() {
         drop(store.decide(&id, true, Context { person_id: Some(ALICE), now: Utc::now() }, |_| true, |_| panic!("simulated boom")));
     }));
     assert!(panicked.is_err());
-    // in_flight was cleared on unwind, so declining still succeeds cleanly.
-    assert_eq!(decide_in(&store, &mut cloud, Some(ALICE), &id, false, Utc::now(), true).unwrap().status, "declined");
+    // Unwinding settles the proposal as failed so it can never be approved a second time.
+    let settled = get_in(&store, Some(ALICE), &id).unwrap();
+    assert_eq!(settled.status, "failed");
+    assert!(settled.error.unwrap().contains("Check the console"));
+    let second = decide_in(&store, &mut cloud, Some(ALICE), &id, true, Utc::now(), true).unwrap_err();
+    assert!(second.to_string().contains("already failed"), "{second}");
+    assert!(cloud.writes().is_empty());
 
     // An archived chat cannot create new proposals.
     let scratch = tempfile::tempdir().unwrap();

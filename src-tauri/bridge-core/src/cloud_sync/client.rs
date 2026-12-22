@@ -322,7 +322,7 @@ impl Client {
     }
 
     /// [`Self::json_answer`] with extra headers, such as the `x-bridge-via`
-    /// stamp an agent's approved organization change carries (#1554).
+    /// stamp an agent's approved organization change carries.
     pub fn json_answer_with(
         &self,
         method: reqwest::Method,

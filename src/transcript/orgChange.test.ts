@@ -45,6 +45,8 @@ describe("organization changes in the transcript", () => {
     expect(orgChangeApprovalId(item({ type: "tool_use", id: "toolu_fail", name: "mcp__bridge-org__team_create", input: args, content: JSON.stringify(waiting) }, { status: "failed" }))).toBeUndefined();
     expect(orgChangeApprovalId(codex({ structuredContent: waiting, isError: true }))).toBeUndefined();
     expect(orgChangeApprovalId(acp({ rawOutput: { structuredContent: waiting, isError: true } }))).toBeUndefined();
+    expect(orgChangeApprovalId(acp({ update: { sessionUpdate: "tool_call_update", rawOutput: { structuredContent: waiting, isError: true } } }))).toBeUndefined();
+    expect(orgChangeApprovalId(item({ type: "tool", tool: "bridge-org_team_create", callID: "call_err", state: { status: "error", input: args, output: JSON.stringify(waiting) } }, { status: "completed" }))).toBeUndefined();
     expect(isOrgChangeItem(item({ name: "mcp__bridge-org__team_create" }, { type: "message" }))).toBe(false);
   });
 

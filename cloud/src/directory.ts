@@ -394,8 +394,8 @@ export async function ownerAccess(
 
 /** Who made a change, for its audit row. */
 /**
- * A change an agent proposed in a Bridge chat and the person approved there
- * (#1554). The person is still the actor; this only says where it came from.
+ * A change an agent proposed in a Bridge chat and the person approved there.
+ * The person is still the actor; this only says where it came from.
  */
 export interface AgentStamp {
   via: "bridge-org";

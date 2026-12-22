@@ -1,7 +1,6 @@
 /**
  * Which transcript rows are Bridge's own `bridge-org` write tools that left
- * an organization change waiting for the person (#1554), and the id of that
- * change.
+ * an organization change waiting for the person, and the id of that change.
  *
  * Keyed on the server and tool, never on the harness: Claude names the tool
  * `mcp__bridge-org__policy_change`, Codex sends an `mcpToolCall` with
@@ -43,14 +42,21 @@ export function orgChangeApprovalId(item: ConversationItem): string | undefined 
   if (!isOrgChangeItem(item)) return undefined;
   if (item.status === "failed" || item.data.is_error === true) return undefined;
   const result = object(item.data.result);
-  if (result?.isError === true || object(item.data.rawOutput)?.isError === true) return undefined;
+  const state = object(item.data.state);
+  const start = object(item.data.update);
+  const acpFrame = object(start?.update) ?? start;
+  if (
+    result?.isError === true
+    || state?.status === "error"
+    || object(item.data.rawOutput)?.isError === true
+    || object(acpFrame?.rawOutput)?.isError === true
+  ) return undefined;
   const texts = (value: unknown) => typeof value === "string" ? [value] : Array.isArray(value) ? value.map(part => object(part)?.text) : [];
   const acpNested = (value: unknown) => Array.isArray(value) ? value.map(part => object(object(part)?.content)?.text) : [];
   const fromAcp = (frame: Record<string, unknown> | undefined) => frame ? [
     frame.rawOutput, object(frame.rawOutput)?.structuredContent, ...texts(object(frame.rawOutput)?.content), ...acpNested(frame.content),
   ] : [];
-  const start = object(item.data.update);
-  const candidates = [...answers(item), ...fromAcp(item.data), ...fromAcp(object(start?.update) ?? start)];
+  const candidates = [...answers(item), ...fromAcp(item.data), ...fromAcp(acpFrame)];
   for (const candidate of candidates) {
     const answer = parsed(candidate);
     if (answer?.status === "needs_approval" && typeof answer.approvalId === "string" && APPROVAL_ID.test(answer.approvalId)) {

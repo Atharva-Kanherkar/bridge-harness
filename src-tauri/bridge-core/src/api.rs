@@ -12576,7 +12576,7 @@ pub fn telemetry_status(core: &Arc<BridgeCore>) -> Result<wire::TeamTelemetrySta
     crate::team_telemetry::telemetry_status(core)
 }
 
-/// A change to the organization an agent asked for (#1554), as its card reads it.
+/// A change to the organization an agent asked for, as its card reads it.
 pub fn get_org_change(core: &Arc<BridgeCore>, params: &wire::GetOrgChangeParams) -> Result<wire::OrgChange, BridgeError> {
     crate::org_changes::get_change(core, &params.id)
 }

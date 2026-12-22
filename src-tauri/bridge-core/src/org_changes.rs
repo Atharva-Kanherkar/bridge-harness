@@ -1,4 +1,4 @@
-//! `bridge-org` write tools (#1554): an agent proposes a change to the
+//! `bridge-org` write tools: an agent proposes a change to the
 //! organization, and only the person's Approve in Bridge sends it.
 //!
 //! The rules this module keeps:
@@ -149,8 +149,6 @@ pub fn listed(db: &rusqlite::Connection) -> Vec<&'static str> {
 fn current_person_id(core: &BridgeCore) -> Option<String> {
     core.with_read(|db| crate::bridge_account::stored_user(db).ok().flatten().map(|user| user.id))
 }
-
-// ---------------------------------------------------------------- store
 
 /// What one tool reads to show the card, and reads again before sending.
 #[derive(Debug, Clone, PartialEq)]
@@ -325,7 +323,8 @@ impl PendingStore {
     }
 }
 
-/// Clears `in_flight` if `run` unwinds before writing the settled status.
+/// Settles an in-flight proposal as failed if `run` unwinds before writing its
+/// status, so a panic after sending can never allow a second approval attempt.
 struct InFlightGuard<'a> {
     store: &'a PendingStore,
     id: String,
@@ -339,6 +338,10 @@ impl Drop for InFlightGuard<'_> {
         }
         if let Some(entry) = self.store.lock().get_mut(&self.id) {
             entry.in_flight = false;
+            if entry.status == Status::Pending {
+                entry.status = Status::Failed;
+                entry.error = Some("Bridge stopped while applying this change. Check the console before trying again.".into());
+            }
         }
     }
 }
@@ -427,8 +430,6 @@ pub fn decide_change(core: &Arc<BridgeCore>, id: &str, approve: bool) -> Result<
         with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| send(cloud)).unwrap_or_else(Err)
     })
 }
-
-// ---------------------------------------------------------------- cloud
 
 /// The calls a proposal makes, so tests can stand in for Bridge Cloud.
 pub(crate) trait OrgCloud {
@@ -614,8 +615,6 @@ fn snapshot(cloud: &mut dyn OrgCloud, org_id: &str, check: &Check) -> Result<Val
         }
     }
 }
-
-// ---------------------------------------------------------------- tools
 
 /// One tool call: who asked and what.
 pub struct Caller<'a> {
@@ -891,7 +890,7 @@ fn resolve_team_in(all: &[TeamEntry], named: &str) -> Result<TeamRef, (u16, Stri
     if let Some(found) = all.iter().find(|team| team.id == named) {
         return Ok(to_ref(found));
     }
-    let matches: Vec<&TeamEntry> = all.iter().filter(|team| team.name.eq_ignore_ascii_case(named)).collect();
+    let matches: Vec<&TeamEntry> = all.iter().filter(|team| team.name.trim().eq_ignore_ascii_case(named)).collect();
     match matches.as_slice() {
         [found] => Ok(to_ref(found)),
         [] => Err((400, format!("No team called {named:?} in this organization."))),

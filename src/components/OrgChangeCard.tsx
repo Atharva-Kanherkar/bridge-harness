@@ -1,5 +1,5 @@
 /**
- * A change to the organization an agent asked for (#1554).
+ * A change to the organization an agent asked for.
  *
  * The agent's `bridge-org` write tool answered `needs_approval`; nothing has
  * reached Bridge Cloud. This card reads the change Bridge stored (never the
@@ -37,6 +37,8 @@ export function OrgChangeCard({ approvalId, sessionId, readOnly = false }: {
   const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(null);
   const decidingRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
+  const activeKeyRef = useRef(requestKey);
+  activeKeyRef.current = requestKey;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -73,16 +75,20 @@ export function OrgChangeCard({ approvalId, sessionId, readOnly = false }: {
     setErrorState(null);
     try {
       const next = await bridgeApi.decideOrgChange(approvalId, decision);
-      if (mountedRef.current) setLoaded({ key: requestKey, change: next, gone: null });
+      if (mountedRef.current && activeKeyRef.current === requestKey) {
+        setLoaded({ key: requestKey, change: next, gone: null });
+      }
     } catch (cause) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || activeKeyRef.current !== requestKey) return;
       setErrorState({ key: requestKey, message: friendlyError(cause, "Couldn't record that.") });
-      bridgeApi.getOrgChange(approvalId)
-        .then(fresh => {
-          if (!mountedRef.current) return;
-          if (!sessionId || fresh.sessionId === sessionId) setLoaded({ key: requestKey, change: fresh, gone: null });
-        })
-        .catch(() => {});
+      try {
+        const fresh = await bridgeApi.getOrgChange(approvalId);
+        if (!mountedRef.current || activeKeyRef.current !== requestKey) return;
+        if (!sessionId || fresh.sessionId === sessionId) setLoaded({ key: requestKey, change: fresh, gone: null });
+      } catch (refreshCause) {
+        if (!mountedRef.current || activeKeyRef.current !== requestKey) return;
+        setLoaded({ key: requestKey, change: null, gone: friendlyError(refreshCause, "This request is no longer available.") });
+      }
     } finally {
       if (decidingRef.current === requestKey) decidingRef.current = null;
       if (mountedRef.current) setBusyDecision(prev => (prev?.key === requestKey ? null : prev));

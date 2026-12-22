@@ -426,7 +426,7 @@ mod tests {
 }
 
 /// One value an agent's organization change sets: what it is now and what it
-/// becomes (#1554).
+/// becomes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OrgChangeRow {
@@ -436,7 +436,7 @@ pub struct OrgChangeRow {
 }
 
 /// A change to the organization an agent asked for through a `bridge-org`
-/// write tool (#1554). Nothing reached Bridge Cloud: only the person's
+/// write tool. Nothing reached Bridge Cloud: only the person's
 /// Approve in Bridge sends it, with their own token, to the route the
 /// console uses. Held in memory for 10 minutes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

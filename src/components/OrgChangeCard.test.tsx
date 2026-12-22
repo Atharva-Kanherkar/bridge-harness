@@ -113,4 +113,37 @@ describe("OrgChangeCard", () => {
     expect(button("Approve")).toBeUndefined();
     expect(button("Decline")).toBeUndefined();
   });
+
+  it("ignores stale decide responses after approvalId changes and marks gone when refresh fails", async () => {
+    const otherId = "ochg_fedcba9876543210fedcba9876543210";
+    let resolveDecide!: (value: OrgChange) => void;
+    const pendingDecide = new Promise<OrgChange>(resolve => { resolveDecide = resolve; });
+    const getSpy = vi.spyOn(bridgeApi, "getOrgChange")
+      .mockResolvedValueOnce(change())
+      .mockResolvedValueOnce(change({ id: otherId, title: "Second change" }));
+    vi.spyOn(bridgeApi, "decideOrgChange").mockReturnValueOnce(pendingDecide);
+
+    await show();
+    await act(async () => { button("Approve")?.click(); });
+    await act(async () => root.render(<OrgChangeCard approvalId={otherId} sessionId="session-1"/>));
+    expect(host.textContent).toContain("Second change");
+
+    await act(async () => {
+      resolveDecide(change({ status: "approved" }));
+      await pendingDecide;
+    });
+    expect(host.textContent).toContain("Second change");
+    expect(host.querySelector("[data-org-change]")?.getAttribute("data-org-change")).toBe("pending");
+
+    getSpy.mockReset();
+    getSpy
+      .mockResolvedValueOnce(change())
+      .mockRejectedValueOnce(new Error("This request is no longer available. Ask the agent again."));
+    vi.spyOn(bridgeApi, "decideOrgChange").mockRejectedValueOnce(new Error("This request is no longer available."));
+    act(() => root.unmount());
+    root = createRoot(host);
+    await show();
+    await act(async () => { button("Approve")?.click(); });
+    expect(host.querySelector("[data-org-change]")?.getAttribute("data-org-change")).toBe("gone");
+  });
 });

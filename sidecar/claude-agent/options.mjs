@@ -9,7 +9,7 @@ export const BRIDGE_ORG_READ_TOOLS = ["mcp__bridge-org__org_overview", "mcp__bri
  *  a memory proposal changes nothing until they approve it in Bridge, and a
  *  drafted message is a card the person edits and sends themselves. */
 /** bridge-org tools that only leave a draft the person sends or discards in Bridge. */
-/** bridge-org write tools (#1554) only propose: Bridge shows the person a card and sends nothing until they approve it. */
+/** bridge-org write tools only propose: Bridge shows the person a card and sends nothing until they approve it. */
 export const BRIDGE_ORG_REVIEWED_TOOLS = ["mcp__bridge-org__playbook_propose", "mcp__bridge-org__policy_change", "mcp__bridge-org__team_create", "mcp__bridge-org__team_member_add", "mcp__bridge-org__member_invite", "mcp__bridge-org__budget_create", "mcp__bridge-org__decision_approve"];
 export const BRIDGE_REVIEWED_TOOLS = ["mcp__bridge__memory_propose", "mcp__bridge__outgoing_draft", "mcp__bridge__apps_draft", "mcp__bridge__apps_open"];
 /** Bridge's own settings, changed at the person's request: the theme, how
