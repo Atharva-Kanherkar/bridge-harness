@@ -1379,6 +1379,10 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     const item = drawn[index];
     if (item.type === "message" && item.role === "assistant") latestReplyKey = item.key;
   }
+  // The first page of a chat with heavy tool output can start partway through
+  // a turn whose beginning is already drawn from the live stream. The rest is
+  // still paged in, but nothing is missing above the first row.
+  const startShown = events.some(event => event.sequence === 1 && event.sessionId === session?.id);
   const olderHidden = entryWindow ? Math.max(0, entryWindow.total - entryWindow.returned) : 0;
   // Ask for the next earlier page only once every row already held is
   // mounted: while rows still hydrate above the reader there is something to
@@ -1466,7 +1470,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
           slice: draw its placeholder where it will land. The head of the chat
           (`leading`) waits for the head to be mounted; drawn early, it read as
           the start of the chat while the rest was still loading. */}
-      {olderPending || windowStart > 0 || (earlier?.available && !earlier.failed)
+      {olderPending || windowStart > 0 || (earlier?.available && !earlier.failed && !startShown)
         ? <EarlierHistorySkeleton/>
         : earlier?.failed
         ? <div role="alert" className={cn(NOTICE, "flex items-center gap-3")}>
