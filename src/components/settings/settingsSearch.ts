@@ -35,7 +35,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
 
   { page: "general", id: "mode", label: "Mode", description: "Match macOS, Paper, or Graphite" },
   { page: "general", id: "theme", label: "Theme", description: "Colors for light and dark mode: Grove, Ocean, Ember, Iris, or Bridge's own" },
-  { page: "general", id: "your-themes", label: "Your themes", description: "Make, edit, open, export or delete a color theme" },
+  { page: "general", id: "your-themes", label: "Your themes", description: "Find, make, edit, open, export or delete a color theme" },
   { page: "general", id: "window-background", label: "Window background", description: "Solid or tinted by your desktop" },
   { page: "general", id: "zoom", label: "Window zoom", description: "Scale the whole window" },
   { page: "general", id: "show-thinking", label: "Show thinking", description: "Draw or hide the model's reasoning text in the transcript" },

@@ -18,8 +18,8 @@ import { mockArrangeProjects, mockCreateProjectGroup, mockDeleteProjectGroup, mo
 import { projectWorld } from "./projectLayoutRules";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
-import type { AppPreferences, AppPreferenceValues, RemoveThemeParams, SaveThemeParams, SelectThemesParams, ThemeLibrary, ThemeWriteResult } from "./protocol/generated/protocol";
-import { createMockThemes } from "./themes/mockThemes";
+import type { AppPreferences, AppPreferenceValues, OpenVsxPack, OpenVsxSearchResult, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, ThemeLibrary, ThemeWriteResult } from "./protocol/generated/protocol";
+import { createMockThemes, mockOpenVsx } from "./themes/mockThemes";
 import type { UnavailableKind } from "./protocol/generated/protocol";
 import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus, CloudOwners, MyPlaybooks, Playbook, PlaybookDrafts, ProposePlaybookParams, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult, ShareTasteRuleResult, SyncDevices, SyncStatus, DraftOrgPlaybookParams, UsageDraftOrgPlaybookResult } from "./protocol/generated/protocol";
 import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
@@ -2826,6 +2826,12 @@ export const bridgeApi = {
   saveTheme: async (params: SaveThemeParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/save_theme", params) : mockThemes.save(params),
   removeTheme: async (params: RemoveThemeParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/remove_theme", params) : mockThemes.remove(params),
   selectThemes: async (params: SelectThemesParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/select_themes", params) : mockThemes.select(params),
+  /** Make `themes` all there is of one collection, in one step. */
+  saveThemePack: async (params: SaveThemePackParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/save_theme_pack", params) : mockThemes.savePack(params),
+  /** Color themes on open-vsx.org. The core asks; nothing about the person is sent. */
+  searchOpenVsx: async (params: SearchOpenVsxParams): Promise<OpenVsxSearchResult> => hasBackend() ? call("config/search_open_vsx", params) : mockOpenVsx.search(params),
+  /** The colors of one extension. Saves nothing. */
+  downloadOpenVsxPack: async (extensionId: string): Promise<OpenVsxPack> => hasBackend() ? call("config/download_open_vsx_pack", { extensionId }) : mockOpenVsx.download(extensionId),
   /** Refetch hint: a theme was saved, removed or chosen. Carries nothing. */
   onThemesChanged: async (handler: () => void): Promise<UnlistenFn> => hasBackend() ? subscribe("config/themes_changed", () => handler()) : mockThemes.onChanged(handler),
   getChatDefaults: async (projectId?: string | null): Promise<ChatDefaultsView> => hasBackend() ? call("config/get_chat_defaults", { projectId: projectId ?? null }) : Promise.resolve(mockDefaultsView(mockState, projectId)),

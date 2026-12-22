@@ -38,6 +38,9 @@ describe("the colors of a VS Code theme", () => {
   it("passes over an accent nobody could see", () => {
     expect(fromVsCode({ ...DARK, focusBorder: "#181818" }, [])!.colors.accent).toBe("#2a62a8");
     expect(fromVsCode({ ...DARK, focusBorder: "#00000000" }, [])!.colors.accent).toBe("#2a62a8");
+    // Visible, but a clear one is better; without a clear one it is what there is.
+    expect(fromVsCode({ ...DARK, focusBorder: "#303030" }, [])!.colors.accent).toBe("#2a62a8");
+    expect(fromVsCode({ "editor.background": "#171717", focusBorder: "#303030" }, [])!.colors.accent).toBe("#303030");
   });
 
   it("makes a dim error readable without losing its red", () => {
