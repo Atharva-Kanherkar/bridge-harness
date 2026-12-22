@@ -2,6 +2,7 @@
 // Measures themes in a real browser (testing/feat-themes-picker.md).
 //
 //   node scripts/bench/themes.mjs --dist dist                    A6: 200 switches in a long chat
+//   node scripts/bench/themes.mjs --dist dist --drag             B6: drag a color for 10 s over a long chat
 //   node scripts/bench/themes.mjs --together                     A7: every surface and window, 100 switches
 //   node scripts/bench/themes.mjs --dist dist --starts --core <link> [--write <link>]   A8, A9
 //   node scripts/bench/themes.mjs --dist dist --unchanged <base dist>                   G1
@@ -105,6 +106,60 @@ async function switches() {
   check("the chat is long enough", elements >= 2000, `${elements} elements (${before} before)`);
   check("colors of the theme that are not on the page", wrong.length === 0, `${wrong.length} ${wrong.slice(0, 5).join(", ")}`);
   check("A6 switch to painted, p95 at most 100 ms", at(times, 0.95) <= 100, line(times));
+}
+
+async function drag() {
+  const url = await serveDist(arg("dist"));
+  const context = await browser.newContext({ colorScheme: "dark", viewport: { width: 1440, height: 900 } });
+  const page = await open(context, `${url}/?mockLoad=chats:80,running:0,turns:300`);
+  await page.getByText("Load chat 1", { exact: true }).first().click();
+  await page.waitForTimeout(1500);
+  await page.keyboard.press("Control+Alt+KeyA");
+  await page.getByRole("button", { name: "New theme" }).click();
+  await page.getByText("Back to app", { exact: true }).click();
+  await page.waitForTimeout(1500);
+  await page.getByRole("dialog", { name: "New theme" }).getByRole("button", { name: "Pick Background" }).click();
+  await page.waitForTimeout(500);
+  const box = await page.getByRole("slider", { name: /strength/ }).boundingBox();
+  await page.evaluate(() => {
+    const seen = window.dragSeen = { times: [], perFrame: [], writes: 0, moves: 0 };
+    let waiting = null, sheets = 0;
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (...args) { seen.writes += 1; return write.apply(this, args); };
+    document.addEventListener("pointermove", event => { seen.moves += 1; waiting ??= event.timeStamp; }, true);
+    new MutationObserver(() => {
+      sheets += 1;
+      if (sheets > 1) return;
+      const { port1, port2 } = new MessageChannel();
+      const from = waiting;
+      waiting = null;
+      port1.onmessage = () => { if (from !== null) seen.times.push(performance.now() - from); };
+      // After this frame is laid out and painted.
+      port2.postMessage(0);
+    }).observe(document.documentElement, { attributeFilter: ["style"] });
+    const frame = () => { if (sheets) seen.perFrame.push(sheets); sheets = 0; requestAnimationFrame(frame); };
+    requestAnimationFrame(frame);
+  });
+  // Where the time goes, for whoever has to make this faster.
+  const cdp = browserName === "chromium" ? await context.newCDPSession(page) : null;
+  const spent = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map(({ name, value }) => [name, value]));
+  await cdp?.send("Performance.enable");
+  const idle = cdp && await spent();
+  await page.mouse.move(box.x + 5, box.y + 5);
+  await page.mouse.down();
+  const end = Date.now() + 10_000;
+  for (let step = 0; Date.now() < end; step += 1) await page.mouse.move(box.x + box.width * (0.5 + 0.45 * Math.sin(step / 40)), box.y + box.height * (0.5 + 0.45 * Math.cos(step / 57)));
+  await page.mouse.up();
+  if (cdp) {
+    const busy = await spent();
+    console.log("     of 10 s:", ["ScriptDuration", "RecalcStyleDuration", "LayoutDuration", "TaskDuration"].map(name => `${name.replace("Duration", "")} ${(busy[name] - idle[name]).toFixed(1)} s`).join(", "));
+  }
+  await page.waitForTimeout(300);
+  const seen = await page.evaluate(() => ({ ...window.dragSeen, elements: document.querySelectorAll("*").length }));
+  check("the chat is long enough", seen.elements >= 2000, `${seen.elements} elements, ${seen.moves} pointer moves`);
+  check("B6 input to paint, p95 at most 100 ms", seen.times.length > 100 && at(seen.times, 0.95) <= 100, line(seen.times));
+  check("B6 repaints in one frame, at most 1", Math.max(...seen.perFrame) === 1, `${Math.max(...seen.perFrame)} over ${seen.perFrame.length} frames`);
+  check("B6 writes to storage", seen.writes === 0, `${seen.writes}`);
 }
 
 async function together() {
@@ -300,6 +355,7 @@ async function unchanged() {
 
 try {
   if (has("together")) await together();
+  else if (has("drag")) await drag();
   else if (has("starts")) await starts();
   else if (has("unchanged")) await unchanged();
   else await switches();

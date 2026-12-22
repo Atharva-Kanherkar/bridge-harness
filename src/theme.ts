@@ -143,10 +143,19 @@ export function resolveTheme(preference: ThemePreference, prefersDark = systemPr
   return preference;
 }
 
+/** The mode on screen while a theme is being made, whatever the preference says. */
+let shown: ResolvedTheme | null = null;
+
+/** Show `mode` without choosing it, or go back to the preference with null. */
+export function showMode(mode: ResolvedTheme | null): void {
+  shown = mode;
+  applyTheme(readThemePreference());
+}
+
 /** Applies the resolved theme to the document and returns what it resolved to. */
 export function applyTheme(preference: ThemePreference, prefersDark = systemPrefersDark()): ResolvedTheme {
   // Under the Omarchy skin the theme's own mode wins over the OS preference.
-  const resolved = activeOmarchy(currentSkin())?.mode ?? resolveTheme(preference, prefersDark);
+  const resolved = activeOmarchy(currentSkin())?.mode ?? shown ?? resolveTheme(preference, prefersDark);
   if (typeof document === "undefined") return resolved;
 
   document.documentElement.classList.toggle("dark", resolved === "dark");
