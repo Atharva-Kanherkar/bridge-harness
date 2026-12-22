@@ -36,7 +36,9 @@ function parseArgs(argv) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function connect(port) {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
+  // A runner's first Chrome launch can take well over 10 s.
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
     try {
       const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
       const page = targets.find(target => target.type === "page");
