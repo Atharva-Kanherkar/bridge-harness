@@ -19,6 +19,7 @@ import { Download, Pause } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { FRAME_VERSION, HTML_FRAME_PATH, HTML_POLICY, relayDocument } from "../../../shared/interactive/frame";
+import { themeVariables } from "../../html-render/themeVariables";
 import { styleVariables } from "../../mcp-apps/styleVariables";
 import { useLatest } from "../../useLatest";
 import { appDocument, isJsonRpc, startAppHost, type AppHooks, type AppHost } from "./appHost";
@@ -77,6 +78,10 @@ function sizeLabel(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+/** A block's theme: the variables `notes_html` tells agents to color with, and
+ *  the MCP Apps names. */
+const blockVariables = (anchor: Element | null) => ({ ...themeVariables(anchor), ...styleVariables(anchor) });
 
 const START_HEIGHT = 120;
 const MAX_REMEMBERED = 200;
@@ -335,7 +340,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
       const start = (host: AppHost | null) => {
         if (!live || (isApp && !host)) return;
         clearTimeout(timer);
-        const now: FrameTheme = { theme: latest.current.theme, variables: styleVariables(node) };
+        const now: FrameTheme = { theme: latest.current.theme, variables: blockVariables(node) };
         const document = isApp ? appDocument(view, now) : widgetDocument(view, now, HTML_POLICY);
         // The relay's origin is opaque, so "*"; the port goes to this frame's window only.
         target.postMessage({ type: "bridge-frame-init", v: FRAME_VERSION, html: document, title: `Interactive block ${blockId}`, theme: now.theme }, "*", [channel.port2]);
@@ -374,9 +379,8 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
   }, [view, isApp, blockId, relay, latest, resize, guardKey]);
 
   useEffect(() => {
-    const next: FrameTheme = { theme, variables: styleVariables(iframe.current) };
-    port.current?.postMessage({ bridge: 1, type: "theme", theme: next });
-    appHost.current?.setTheme(next);
+    port.current?.postMessage({ bridge: 1, type: "theme", theme: { theme, variables: blockVariables(iframe.current) } });
+    appHost.current?.setTheme({ theme, variables: styleVariables(iframe.current) });
   }, [theme]);
 
   return (
