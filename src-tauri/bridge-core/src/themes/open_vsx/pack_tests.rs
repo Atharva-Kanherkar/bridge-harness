@@ -173,6 +173,51 @@ fn copyright_lines_of_a_license() {
     assert!(copyright(&long).unwrap().len() <= 1_000);
 }
 
+fn numbered(count: usize) -> Vec<String> {
+    (0..count).map(|n| format!("extension/{n}")).collect()
+}
+
+fn with_a_link() -> Vec<u8> {
+    let mut writer = ZipWriter::new_append(Cursor::new(package(THEME, &[]))).unwrap();
+    writer.add_symlink("extension/themes/link.json", "/etc/passwd", SimpleFileOptions::default()).unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+fn five_thousand_and_one_files() -> Vec<u8> {
+    let names = numbered(5_001);
+    zip(&names.iter().map(|name| (name.as_str(), "")).collect::<Vec<_>>())
+}
+
+fn ten_files_deep() -> Vec<u8> {
+    let files: Vec<_> = (0..9).map(|n| (format!("extension/themes/{n}.json"), format!(r#"{{"include":"./{}.json","tokenColors":[]}}"#, n + 1))).collect();
+    let files: Vec<_> = files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+    package(r#"{"include":"./0.json"}"#, &files)
+}
+
+/// 40 themes of 8 levels, none shared, is the most; one more file is too many.
+fn one_file_too_many() -> Vec<u8> {
+    let list: Vec<_> = (0..40).map(|n| json!({ "path": format!("{n}-0.json") })).collect();
+    let mut files = vec![("extension/package.json".to_owned(), manifest(json!(list)))];
+    for theme in 0..40 {
+        files.extend((0..8).map(|level| {
+            let include = if level < 7 { format!(r#""include":"{theme}-{}.json","#, level + 1) } else { r#""tokenColors":"x.tmTheme","#.to_owned() };
+            (format!("extension/{theme}-{level}.json"), format!(r#"{{{include}"colors":{{}}}}"#))
+        }));
+    }
+    files.push(("extension/x.tmTheme".into(), PLIST.into()));
+    zip(&files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect::<Vec<_>>())
+}
+
+fn nine_megabytes_of_rules() -> Vec<u8> {
+    let list: Vec<_> = (0..40).map(|n| json!({ "path": format!("{n}.json") })).collect();
+    let theme = json!({ "tokenColors": vec![json!({ "scope": format!("a{}", "b".repeat(100)), "settings": {} }); 1_900] }).to_string();
+    let names = numbered(40).into_iter().map(|name| name + ".json").collect::<Vec<_>>();
+    let manifest = manifest(json!(list));
+    let mut files = vec![("extension/package.json", manifest.as_str())];
+    files.extend(names.iter().map(|name| (name.as_str(), theme.as_str())));
+    zip(&files)
+}
+
 /// Every refusal below is within two seconds, and gives nothing back.
 #[test]
 fn refuses_every_hostile_package() {
@@ -180,43 +225,6 @@ fn refuses_every_hostile_package() {
     let with_manifest = |manifest: &str| zip(&[("extension/package.json", manifest), ("extension/themes/dusk.json", THEME)]);
     let with_entry = |name: &str| package(THEME, &[(name, "x")]);
     let good = || package(THEME, &[]);
-    let numbered = |count: usize| (0..count).map(|n| format!("extension/{n}")).collect::<Vec<_>>();
-    let symlink = {
-        let mut writer = ZipWriter::new_append(Cursor::new(good())).unwrap();
-        writer.add_symlink("extension/themes/link.json", "/etc/passwd", SimpleFileOptions::default()).unwrap();
-        writer.finish().unwrap().into_inner()
-    };
-    let too_many = {
-        let names = numbered(5_001);
-        zip(&names.iter().map(|name| (name.as_str(), "")).collect::<Vec<_>>())
-    };
-    let deep_include = {
-        let files: Vec<_> = (0..9).map(|n| (format!("extension/themes/{n}.json"), format!(r#"{{"include":"./{}.json","tokenColors":[]}}"#, n + 1))).collect();
-        let files: Vec<_> = files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
-        package(r#"{"include":"./0.json"}"#, &files)
-    };
-    let many_files = {
-        // 40 themes of 8 levels, none shared, is the most; one more file is too many.
-        let list: Vec<_> = (0..40).map(|n| json!({ "path": format!("{n}-0.json") })).collect();
-        let mut files = vec![("extension/package.json".to_owned(), manifest(json!(list)))];
-        for theme in 0..40 {
-            files.extend((0..8).map(|level| {
-                let include = if level < 7 { format!(r#""include":"{theme}-{}.json","#, level + 1) } else { r#""tokenColors":"x.tmTheme","#.to_owned() };
-                (format!("extension/{theme}-{level}.json"), format!(r#"{{{include}"colors":{{}}}}"#))
-            }));
-        }
-        files.push(("extension/x.tmTheme".into(), PLIST.into()));
-        zip(&files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect::<Vec<_>>())
-    };
-    let too_much = {
-        let list: Vec<_> = (0..40).map(|n| json!({ "path": format!("{n}.json") })).collect();
-        let theme = json!({ "tokenColors": vec![json!({ "scope": format!("a{}", "b".repeat(100)), "settings": {} }); 1_900] }).to_string();
-        let names = numbered(40).into_iter().map(|name| name + ".json").collect::<Vec<_>>();
-        let manifest = manifest(json!(list));
-        let mut files = vec![("extension/package.json", manifest.as_str())];
-        files.extend(names.iter().map(|name| (name.as_str(), theme.as_str())));
-        zip(&files)
-    };
     let xml = |inside: &str| package(r#"{"tokenColors":"x.tmTheme"}"#, &[("extension/themes/x.tmTheme", inside)]);
     let large = format!("{{\"tokenColors\":[],\"x\":\"{}\"}}", uuid::Uuid::new_v4().to_string().repeat(8_000));
 
@@ -232,8 +240,8 @@ fn refuses_every_hostile_package() {
         ("a name on a drive", with_entry("C:/x"), "points outside"),
         ("a name with a zero", with_entry("extension/a\0b"), "points outside"),
         ("a name of 1,025 letters", with_entry(&format!("extension/{}", "a".repeat(1_015))), "points outside"),
-        ("a link", symlink, "points outside"),
-        ("5,001 files", too_many, "too many files"),
+        ("a link", with_a_link(), "points outside"),
+        ("5,001 files", five_thousand_and_one_files(), "too many files"),
         ("256 times its size", zipped(&[("extension/bomb", "\0".repeat(8 * 1024 * 1024))], zip::CompressionMethod::Deflated), "too tightly"),
         ("101 MB by its own word", forged(package(THEME, &[("extension/big", &"ab".repeat(9))]), 20, { let mut sizes = [0; 8]; sizes[..4].copy_from_slice(&600_000_u32.to_le_bytes()); sizes[4..].copy_from_slice(&(101 * 1024 * 1024_u32).to_le_bytes()); sizes }), "too large"),
         ("an encrypted file", forged(good(), 8, [1, 0]), "encrypted"),
@@ -271,9 +279,9 @@ fn refuses_every_hostile_package() {
         ("themes that include each other", package(r#"{"include":"./b.json"}"#, &[("extension/themes/b.json", r#"{"include":"./dusk.json"}"#)]), "includes itself"),
         ("an include outside the package", package(r#"{"include":"../../../x.json"}"#, &[]), "points outside"),
         ("an include that is not there", package(r#"{"include":"./none.json"}"#, &[]), "missing"),
-        ("ten files deep", deep_include, "too many levels"),
-        ("321 files", many_files, "too many files"),
-        ("9 MB of rules", too_much, "too large"),
+        ("ten files deep", ten_files_deep(), "too many levels"),
+        ("321 files", one_file_too_many(), "too many files"),
+        ("9 MB of rules", nine_megabytes_of_rules(), "too large"),
         ("a color file that is no XML", xml("nope"), "cannot be read"),
         ("a color file that names itself without end", xml(r#"<!DOCTYPE plist [<!ENTITY a "&a;&a;">]><plist><dict><key>settings</key><string>&a;</string></dict></plist>"#), "cannot be read"),
         ("a color file nested without end", xml(&format!("<plist>{}", "<array>".repeat(30_000))), "cannot be read"),

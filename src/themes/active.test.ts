@@ -490,6 +490,24 @@ describe("following the core", () => {
     expect(api.saveTheme).toHaveBeenCalledTimes(3);
   });
 
+  it("makes a pack all there is of its collection, and shows it at once", async () => {
+    const { themes: server, api } = core();
+    const store = createThemes(api);
+    const part = (id: string, name = id, id2 = "vsx:a.b"): ThemeFile => ({ ...mine, id, name, collection: { id: id2, label: "A" } });
+    await store.save(mine, null);
+    const ids = () => store.state().library!.themes.map(theme => `${theme.id} ${theme.name}`);
+    await store.savePack("vsx:a.b", [part("one"), part("two")]);
+    expect(ids()).toEqual(["mine Mine", "one one", "two two"]);
+    await store.savePack("vsx:c.d", [part("three", "three", "vsx:c.d")]);
+    await store.savePack("vsx:a.b", [part("four"), part("two", "again")]);
+    expect(ids()).toEqual(server.list().themes.map(theme => `${theme.id} ${theme.name}`));
+    expect(ids()).toEqual(["mine Mine", "two again", "three three", "four four"]);
+    expect(store.state().library).toEqual(server.list());
+    await expect(store.savePack("vsx:e.f", [part("mine", "Mine", "vsx:e.f")])).rejects.toThrow("Delete it there first");
+    await store.savePack("vsx:a.b", []);
+    expect(ids()).toEqual(["mine Mine", "three three"]);
+  });
+
   it("tells who listens, until they leave", async () => {
     const app = createThemes(core().api);
     expect(app.state()).toEqual({ library: null, choice: {} });

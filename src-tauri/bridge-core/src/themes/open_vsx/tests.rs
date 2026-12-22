@@ -217,7 +217,7 @@ fn a_server_that_drips_does_not_hold_it() {
     let origin = format!("http://{}", server.local_addr().unwrap());
     std::thread::spawn(move || {
         let (mut stream, _) = server.accept().unwrap();
-        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n");
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n").ok();
         while stream.write_all(b" ").is_ok() {
             std::thread::sleep(Duration::from_millis(20));
         }
