@@ -248,7 +248,7 @@
           "type": "string"
         },
         "incrementalFromSha": {
-          "description": "A re-review: the head of the PR's last posted review. The reviewer looks at the commits since it, remembering earlier findings.",
+          "description": "A re-review: the head of the PR's last posted review. The reviewer looks at the commits since it, remembering earlier findings. Equal to `headSha` when nothing was pushed since: a second look at the whole change.",
           "type": [
             "string",
             "null"
@@ -404,6 +404,13 @@
           "type": "string"
         },
         "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resumedFromSha": {
+          "description": "Set when the pass continued the session this reviewer had on the pull request before: the head that session last looked at.",
           "type": [
             "string",
             "null"

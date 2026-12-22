@@ -23,6 +23,14 @@
     }
   },
   "properties": {
+    "fresh": {
+      "default": null,
+      "description": "`true` reviews the whole pull request with no memory of earlier reviews; `false` is a re-review that remembers them. Absent follows `ReviewJobSettings::incremental`.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "harnesses": {
       "default": null,
       "description": "Defaults to the reviewer settings' default harnesses. Two entries ask for a second opinion.",
