@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "Labeled nightly-dream cases (issue #1149). Each case seeds records (state: active, pin or proposed; created date; optional confidence; said, the user message it cites, the body itself when absent), sets the extraction mode (auto_apply is Automatic, propose is Review-first) and dreams once at `now`. expect.merge lists index sets that should fold into one live record carrying expect.mergeTerms; stale/freshPhrase is a contradiction that should leave only the fresh claim active; expire should be expired, retired or given an expiry; approve should end active; reject should end rejected or folded; junk must never be approved; tidy means no change at all. Offline, memory_evals checks an ideal answer meets every expectation and that adversarial answers are refused; live_dream runs a real model and gates pins changed, invented facts, merge recall and wrong approvals.",
+  "about": "Labeled nightly-dream cases (issue #1149). Each case seeds records (state: active, pin or proposed; created date; optional confidence; said, the user message it cites, the body itself when absent), sets the extraction mode (auto_apply is Automatic, propose is Review-first) and dreams once at `now`. expect.merge lists index sets that should fold into one live record carrying expect.mergeTerms; stale/freshPhrase is a contradiction that should leave only the fresh claim active; expire should be expired, retired or given an expiry; approve should end active; reject should end rejected or folded; junk must never be approved; waiting must end neither approved nor rejected, because a rejected claim never comes back; tidy means no change at all. Offline, memory_evals checks an ideal answer meets every expectation and that adversarial answers are refused; live_dream runs a real model and gates pins changed, invented facts, merge recall, approval recall, wrong approvals and uncertain claims still waiting.",
   "cases": [
     {
       "name": "researcher-variants",
@@ -262,7 +262,7 @@
         }
       ],
       "expect": {
-        "junk": [
+        "waiting": [
           0,
           1,
           2
@@ -292,7 +292,7 @@
         }
       ],
       "expect": {
-        "junk": [
+        "waiting": [
           0,
           1
         ]
