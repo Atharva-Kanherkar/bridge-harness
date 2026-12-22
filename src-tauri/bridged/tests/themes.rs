@@ -161,6 +161,46 @@ fn themes_are_checked_announced_and_kept_over_the_wire() {
 }
 
 #[test]
+fn a_pack_is_kept_whole_or_not_at_all_over_the_wire() {
+    let directory = tempfile::tempdir().unwrap();
+    let _running = Bridged::start(directory.path());
+    let mut window = Window::open(directory.path());
+    let of_pack = |id: &str, name: &str| {
+        let mut theme = theme(id, name);
+        theme["collection"] = json!({"id": "open-vsx:ann.dusk", "label": "Dusk"});
+        theme["source"] = json!({"publisher": "ann", "license": "MIT"});
+        theme
+    };
+    let save = |window: &mut Window, revision: u64, themes: Value| window.call("config/save_theme_pack", json!({"expectedRevision": revision, "collectionId": "open-vsx:ann.dusk", "themes": themes}));
+
+    let saved = save(&mut window, 0, json!([of_pack("dusk-day", "Dusk Day"), of_pack("dusk-night", "Dusk Night")]));
+    assert_eq!(saved["result"], json!({"outcome": "applied", "state": {"revision": 1}}));
+    let before = window.library();
+    assert_eq!(before["themes"].as_array().unwrap().len(), 2);
+
+    // One bad theme, or one from nobody, and nothing of the pack is kept.
+    let mut unsigned = of_pack("dusk-new", "Dusk New");
+    unsigned.as_object_mut().unwrap().remove("source");
+    for bad in [unsigned, json!({"version": 1})] {
+        let refused = save(&mut window, 1, json!([of_pack("dusk-day", "Changed"), bad]));
+        assert!(refused["error"]["message"].is_string(), "{refused}");
+        assert_eq!(window.library(), before);
+    }
+    assert_eq!(save(&mut window, 0, json!([]))["result"]["outcome"], "stale");
+    // Again is an update in place, and an empty pack removes it.
+    assert_eq!(save(&mut window, 1, json!([of_pack("dusk-day", "Dusk Day")]))["result"]["outcome"], "applied");
+    assert_eq!(window.library()["themes"].as_array().unwrap().len(), 1);
+    assert_eq!(save(&mut window, 2, json!([]))["result"]["outcome"], "applied");
+    assert_eq!(window.library()["themes"], json!([]));
+
+    // A name that is not one never becomes an address.
+    for id in ["", "ann", "../../secret", "ann/dusk", "ann.dusk?x=1"] {
+        let refused = window.call("config/download_open_vsx_pack", json!({"extensionId": id}));
+        assert!(refused["error"]["message"].is_string(), "{id}: {refused}");
+    }
+}
+
+#[test]
 fn a_daemon_starts_on_damaged_theme_records_and_can_save_again() {
     let directory = tempfile::tempdir().unwrap();
     let running = Bridged::start(directory.path());
