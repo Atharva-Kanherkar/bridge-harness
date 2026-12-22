@@ -144,6 +144,10 @@ describe("a name", () => {
   it("of a copy is free and never too long, also when a character is two units", () => {
     expect(copyName("Ocean", ["Ocean"])).toBe("Ocean copy");
     expect(copyName("Ocean", ["OCEAN COPY ", "Ocean copy 2"])).toBe("Ocean copy 3");
+    // 48 characters are allowed, so 43 before " copy" stay whole and the 44th goes.
+    expect(copyName("a".repeat(43), [])).toBe(`${"a".repeat(43)} copy`);
+    expect(copyName("a".repeat(44), [])).toBe(`${"a".repeat(43)} copy`);
+    expect(copyName("Stra\u00dfe", ["STRA\u00dfE COPY"])).toBe("Stra\u00dfe copy 2");
     for (const name of ["x".repeat(48), "🌊".repeat(24), `${"y".repeat(42)} z`]) {
       const copy = copyName(name, []);
       expect(copy.length).toBeLessThanOrEqual(48);
@@ -182,4 +186,20 @@ it("names every color the readability rule moved, each once", () => {
   }
   expect(movedColors({ foreground: ["#111111", "#000000"], "syn-keyword": ["#222222", "#000000"], ring: ["#333333", "#000000"] }).map(({ label }) => label)).toEqual(["Text", "Code: keyword", "Focus ring"]);
   expect(movedColors({})).toEqual([]);
+  const words = Object.keys(moved).concat("muted-foreground", "sidebar-ring", "ring", "faint-2", "merged", "pr-merged", "pr-closed", "card-foreground", "syn-string", "code-ink", "code-foreground", "selection-foreground", "secondary-foreground", "sidebar-accent-foreground", "sidebar-foreground");
+  expect(Object.fromEntries(words.map(name => [name, movedColors({ [name]: ["#111111", "#000000"] })[0].label]))).toMatchObject({
+    success: "Done", warning: "Warning", info: "Note", destructive: "Problem", merged: "Merged", "pr-merged": "Merged pull request", "pr-closed": "Closed pull request",
+    "secondary-foreground": "Text on quiet buttons", "selection-foreground": "Text on a selection", "code-ink": "Code text", "code-foreground": "Code text",
+    "sidebar-foreground": "Sidebar text", "sidebar-accent-foreground": "Selected row text", ring: "Focus ring", "sidebar-ring": "Focus ring", "muted-foreground": "Quiet text",
+    faint: "Faint text", "faint-2": "Faint icons", "card-foreground": "Text", "syn-string": "Code: string",
+  });
+});
+
+it("offers these colors, under these names", () => {
+  expect(COLOR_GROUPS.map(({ title, colors }) => [title, ...colors.map(({ role, label }) => `${role}: ${label}`)])).toEqual([
+    ["Window", "canvas: Background", "surface: Cards", "surfaceRaised: Message box", "surfaceOverlay: Menus", "border: Lines", "input: Field edges"],
+    ["Text", "text: Text", "mutedForeground: Quiet text"],
+    ["Accents", "accent: Accent", "accentSurface: Selected text", "secondary: Quiet buttons", "messageSurface: Your messages", "codeBackground: Code"],
+    ["Sidebar", "sidebar: Sidebar", "sidebarRowSelected: Selected row"],
+  ]);
 });
