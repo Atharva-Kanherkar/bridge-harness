@@ -24,7 +24,7 @@ export function fixChat<S extends Pick<Session, "id" | "kind">>(note: Pick<Note,
 }
 
 export function blockFixMessage({ id, title, block, problem }: { id: string; title: string; block: number; problem: string }): string {
-  const name = title.replace(/[[\]\r\n]+/g, " ").trim() || "Untitled";
+  const name = title.replace(/[[\]\s]+/g, " ").trim() || "Untitled";
   const quoted = problem.split(/\r\n|\r|\n/).map(line => `> ${line}`).join("\n");
   return [
     `HTML block ${block} on [${name}](${noteLink(id)}) has an error. Read that block with notes_read, then fix it with notes_html.`,
