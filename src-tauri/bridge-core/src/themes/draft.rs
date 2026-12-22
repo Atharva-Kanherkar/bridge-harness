@@ -54,7 +54,11 @@ impl Passed {
 /// Whether a chat with this agent gets the theme tools. A debug build offers
 /// them to all while the evals measure (`BRIDGE_THEME_EVALS`).
 pub fn offered(harness: &str) -> bool {
-    PASSED.get(harness).is_some_and(Passed::holds) || (cfg!(debug_assertions) && std::env::var_os("BRIDGE_THEME_EVALS").is_some())
+    offers(&PASSED, harness, cfg!(debug_assertions) && std::env::var_os("BRIDGE_THEME_EVALS").is_some())
+}
+
+fn offers(passed: &HashMap<String, Passed>, harness: &str, measuring: bool) -> bool {
+    measuring || passed.get(harness).is_some_and(Passed::holds)
 }
 
 pub(super) const DRAFT: &str = "theme_draft_v1";
