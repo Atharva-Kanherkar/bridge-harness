@@ -2952,6 +2952,40 @@ eval is slice 2b.
 - `notes_tools` test: the guidance words are in the descriptions.
 - `notesBrief.test.ts`: the block becomes a marker.
 
+### A15 slice 2b plan (locked before code)
+
+Plan note: bridge://p/01a29d59-c312-7010-a25c-b5be49b515f8.
+
+A gated live eval, `notes::evals::html::live_html`: twelve requests, typed as a
+person would, each sent to a real chat with the notes tools, scored on what
+landed in the notes.
+
+- **The right form.** Five should leave Markdown with one or more HTML blocks
+  (one on an existing page, one a change to an existing block), two a page that
+  is one HTML block and nothing else, two a drawing and no HTML block, three
+  plain Markdown.
+- **It works.** Each block is previewed at the note's width in dark and in
+  light: no console error, and no visible text under 3:1 against what is
+  behind it. Text over an image, a gradient or a canvas is not measured.
+- **Prose stays in the Markdown.** Beside a block the page's own words number
+  at least 15, and no block of such a page shows more than 180 words.
+- What the person had on the page is still there.
+- Gate: all but one of the twelve. A chat that does not start, or a refusal
+  for the usage limit, fails the run instead of counting as a miss.
+- `BRIDGE_NOTES_HTML_EVAL=1` turns it on; `_ONLY` reruns cases by id; `_OUT`
+  keeps each page, its pictures and its verdict. It needs a built `bridged`, a
+  signed-in harness and a Chrome-family browser, so it does not run on CI.
+
+### A15 slice 2b test plan (locked before code)
+
+- `notes/evals/html.rs`, ordinary tests with made-up pages and captures: each
+  form is told apart; a one-block page with words fails, and so does a mixed
+  page with too few words outside or too many inside; a console error, a
+  contrast report and a missing report each fail; every request has its own id.
+- On a machine with a Chrome-family browser (the macOS job), the contrast
+  check passes text in the theme's colors in both themes and reports fixed
+  white text in the light one.
+
 ### A15 slice 2 review fixes
 
 - A page that stops answering after it starts to load is refused, with a real
