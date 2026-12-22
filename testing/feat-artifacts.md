@@ -2973,6 +2973,61 @@ eval is slice 2b.
 - `notesBrief.ts` counts blocks by the core's fence rules, so both give a
   block the same number.
 
+### A15 slice 3 plan (locked before code)
+
+- **Pane.** `page` joins the end of `DOCK_PANES`, so no shortcut moves. It is
+  always available and shows the note this chat last created, edited or
+  opened from a link (`src/chatPages.ts`, kept for 200 chats). The chat is the
+  one in the `agent:<harness>:<chat>` actor of `notes/page_changed`; no wire
+  method changes.
+- **When it opens.** At once when the chat on screen creates or edits a note,
+  at most once per note per turn, so closing it sticks until the next turn.
+  Not while the focus is inside the dock, not when the dock would cover the
+  chat (sheet), not outside the chat view. The chat still gets its Page tab.
+- **What it shows.** `NotePageView` beside the chat: title, words (editable),
+  comments, and the page menu. Properties, passes, tasks and backlinks stay in
+  Notes, one **Open in Notes** away. A page that is gone or unreadable says so.
+- **Links.** A `bridge://p/` link clicked in a conversation opens the pane;
+  Command-click, and any link outside a conversation, opens Notes.
+- **Errors.** The block's client reports its first uncaught error, unhandled
+  rejection, or script or stylesheet that failed to load as `host.error`
+  (`ResizeObserver loop` notices are not errors). The host keeps the first, one
+  line, 500 characters, no control characters, and shows one quiet line.
+- **Fix** sends the block's number and the quoted error to the chat that wrote
+  the note (`originChat`). The message says the text is page data. No Fix for
+  content from outside the organization or when that chat is gone. The web
+  viewer shows no line. App blocks report nothing.
+- **Copy.** `bridge.copy(text)` (`host.copy`): 1 byte to 100 KB, only while the
+  frame has focus. When the system refuses the write, a Copy button under the
+  block does it. The preview's `window.bridge` has `copy` too, and `notes_html`
+  tells agents about it.
+- A shared page's copy in the pane opens its blocks paused: the pane does not
+  know which organization it came from.
+
+### A15 slice 3 test plan (locked before code)
+
+- `dockLayout.test.ts`: `page` is last and has no chord; the rest are unmoved.
+- `chatPages.test.ts`: remembers per chat, survives a reload, drops the oldest
+  past 200, ignores a corrupt record; reads the chat from an actor; the
+  open-once-per-turn rule.
+- `rpc.test.ts`: `host.error` is clipped and stripped; `host.copy` refuses
+  empty, over 100 KB and unfocused, and passes the exact text otherwise.
+- `widget.test.ts`: reports the first error only, a failed script by its
+  address, not a `ResizeObserver` notice; `copy` calls `host.copy`.
+- `InteractiveBlock.test.tsx`: no line without a handler (the web); the line
+  with and without Fix; Fix sends once and says where; no Fix from outside; the
+  Copy button when the clipboard refuses.
+- `blockFix.test.ts`: the message names the block and the note, and quotes
+  every line of a hostile error.
+- `externalLinks.test.ts`: the router learns of the Command key and the
+  clicked link.
+- `PagePane.test.tsx`: empty, loading, open, follows an edit, gone, Open in
+  Notes, a shared copy's blocks paused.
+- `App.notes.test.tsx`: an agent's write opens the pane beside the chat; a
+  second write in the turn after closing it does not; another chat's write does
+  not; a chat link opens the pane and Command-click opens Notes.
+- Rust: `notes_html` names `bridge.copy`; the preview stub has `copy`.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a
