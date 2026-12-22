@@ -205,8 +205,9 @@ fn live_html() {
             continue;
         }
         ran += 1;
-        for note in notes.list(&Default::default()).unwrap() {
-            let _ = notes.delete(&note.id, "person");
+        // One at a time: deleting a page takes its tasks with it.
+        while let Some(note) = notes.list(&Default::default()).unwrap().into_iter().next() {
+            notes.delete(&note.id, "person").unwrap();
         }
         let target = case.page.map(|(title, body)| notes.create(CreatePage { title: Some(title.into()), content: Some(body.into()), ..Default::default() }, "person").unwrap().id);
         let chat = run_chat(&registry, &core, &format!("html-eval-{}", case.id), &cwd, None, case.ask, CHAT_TIMEOUT).unwrap_or_else(|error| panic!("{}: {error}", case.id));
