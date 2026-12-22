@@ -1330,7 +1330,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // render through the normal path below so a turn that starts mid-fetch is
   // never hidden behind the skeleton.
   const historyPending = !!session && !preview && forestEntries === undefined;
-  if (historyPending && !visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_at_boundary" && continuationFidelity !== "projected_mid_turn") {
+  if (historyPending && !visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_mid_turn") {
     return historyError
       ? <ChatHistoryError message={historyError.message} onRetry={historyError.retry} />
       : <ChatHistorySkeleton density={density} besideOverview={besideOverview} />;
@@ -1338,7 +1338,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // A chat Bridge closed mid-turn says so even when it has no rows to show:
   // the greeting would read as a fresh chat.
   const cutOff = isInterrupted(session) && !working;
-  if (!visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_at_boundary" && continuationFidelity !== "projected_mid_turn" && !cutOff) return empty ?? <GreetingEmpty projectName={projectName} />;
+  if (!visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_mid_turn" && !cutOff) return empty ?? <GreetingEmpty projectName={projectName} />;
   // A send is answered only by a user turn newer than the newest identical one
   // the chat already had when it was sent, so repeating "yes" or "continue"
   // still shows its bubble at once. A send with neither words nor images has
@@ -1379,6 +1379,10 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     const item = drawn[index];
     if (item.type === "message" && item.role === "assistant") latestReplyKey = item.key;
   }
+  // The first page of a chat with heavy tool output can start partway through
+  // a turn whose beginning is already drawn from the live stream. The rest is
+  // still paged in, but nothing is missing above the first row.
+  const startShown = events.some(event => event.sequence === 1 && event.sessionId === session?.id);
   const olderHidden = entryWindow ? Math.max(0, entryWindow.total - entryWindow.returned) : 0;
   // Ask for the next earlier page only once every row already held is
   // mounted: while rows still hydrate above the reader there is something to
@@ -1461,13 +1465,12 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       {pendingAdoptions.map(binding => <AdoptionCard key={binding.sessionId} binding={binding} onResolve={readOnly ? undefined : onResolveAdoption}/>)}
       {completion && <VerificationCard summary={completion} onWaive={readOnly ? undefined : onWaiveCompletion}/>}
       {repositoryDivergence === "diverged" && <div role="alert" className={NOTICE}>This branch&apos;s context predates the current file state.</div>}
-      {continuationFidelity === "projected_at_boundary" && <div role="status" className={NOTICE}>Continuation restored from a phase-boundary projection; provider reasoning state was not transferred.</div>}
       {continuationFidelity === "projected_mid_turn" && <div role="alert" className={NOTICE}>Continuation fidelity degraded: context was projected mid-turn and provider reasoning state was lost.</div>}
       {/* Older history still on its way, from the daemon or from an idle
           slice: draw its placeholder where it will land. The head of the chat
           (`leading`) waits for the head to be mounted; drawn early, it read as
           the start of the chat while the rest was still loading. */}
-      {olderPending || windowStart > 0 || (earlier?.available && !earlier.failed)
+      {olderPending || windowStart > 0 || (earlier?.available && !earlier.failed && !startShown)
         ? <EarlierHistorySkeleton/>
         : earlier?.failed
         ? <div role="alert" className={cn(NOTICE, "flex items-center gap-3")}>
