@@ -28,7 +28,7 @@ contract, especially C7, F20, F22a and F23. Phase 2 is out of scope.
   stay unknown without rates; the SDK also receives the native cost budget.
   Budget monitoring uses the provider's usage reporting granularity.
   Approval waiting pauses working wall time, remains bounded separately at
-  the existing 24 hours, and cancellation still stops the underlying session.
+  15 minutes, and cancellation still stops the underlying session.
 - Terminal outcomes sum the run session's ledger input/output tokens and cost.
   Any missing cost keeps the total unknown (`null`); a reported zero remains
   zero. Known partial costs remain a lower bound for budget enforcement. All
@@ -44,9 +44,9 @@ contract, especially C7, F20, F22a and F23. Phase 2 is out of scope.
   settings or revision errors after claiming cannot orphan the batch; a bad
   revision fails only its own run. Accounting errors fall back to terminal
   runner_error settlement rather than leaving a run leased.
-- The existing 24-hour unanswered-approval expiry stays in force unless the
-  owner chooses another value. Remote stack branches are preserved unless
-  the owner explicitly requests their deletion. These owner choices and
+- The unanswered-approval expiry is 15 minutes, the value the owner chose
+  for #962 Q1. Remote stack branches are preserved unless the owner
+  explicitly requests their deletion. These owner choices and
   release-only checks remain visible in the PR if unresolved.
 
 ## Unit Tests
