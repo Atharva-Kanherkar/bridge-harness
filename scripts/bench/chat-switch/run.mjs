@@ -443,6 +443,10 @@ async function main() {
       }
     }
     try {
+      // The idle phase leaves `long` open, and the cycle starts there.
+      await reveal("new");
+      await cdp.evaluate(`window.__bench.click("new")`);
+      await new Promise(done => setTimeout(done, SETTLE_MS));
       scanCapture = { scans: 0, bytes: 0, out: new Set() };
       const samples = [];
       for (let round = 0; round < ROUNDS; round += 1) {

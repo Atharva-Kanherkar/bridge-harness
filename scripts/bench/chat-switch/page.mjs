@@ -82,10 +82,12 @@ window.__bench = {
     return { longFrames: this.watch.frames.filter(ms => ms > 1000 / 60 * 1.5).length, worstFrame: Math.round(Math.max(0, ...this.watch.frames)) };
   },
   /** Click a chat, type \`@\` as soon as it is the open one, and time the
-   *  file suggestions from the click. The composer is left empty. */
+   *  file suggestions from the click. The composer is left empty. A chat that
+   *  is already open would time no switch, so it is refused. */
   mention(name, timeoutMs, settleMs) {
     const button = this.row(name);
     if (!button) return Promise.resolve({ error: 'no sidebar row for ' + name });
+    if (button.getAttribute('aria-current') === 'page') return Promise.resolve({ error: name + ' is already open' });
     const type = text => {
       const box = document.querySelector('textarea');
       if (!box || box.value === text) return;
