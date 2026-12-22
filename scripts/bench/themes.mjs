@@ -258,7 +258,8 @@ async function unchanged() {
       const context = await browser.newContext({ colorScheme: mode, contrast });
       await context.addInitScript(value => localStorage.setItem("bridge.skin", value), skin);
       const page = await open(context, url);
-      await page.waitForFunction(() => document.querySelector("#root")?.childElementCount > 0);
+      // The placeholder that shows while Bridge loads has the corners of the chat look.
+      await page.waitForFunction(() => document.querySelector("#root")?.childElementCount > 0 && document.body.dataset.look === "app");
       Object.assign(found, await page.evaluate(([names, key]) => {
         const out = {};
         for (const look of [null, "app", "chat", "classic"]) {
