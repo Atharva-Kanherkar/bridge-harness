@@ -8,7 +8,9 @@ export interface ForestDigestPair {
 }
 
 /** The digest pair last trusted for the open chat. Empty `digest` means no
- *  trusted snapshot is held yet (or an out-of-band action invalidated it). */
+ *  trusted snapshot is held yet (or an out-of-band action invalidated it).
+ *  With `historyDigest` set, the history is trusted but its details are not
+ *  read yet: a chat warmed before it was opened. */
 export interface ForestPollKeys {
   digest: string;
   historyDigest?: string;
@@ -25,6 +27,7 @@ export type ForestPollAction = "none" | "details" | "both";
 /** Decide what the open chat's poll should fetch from the daemon.
  *
  * - Failed digest read or no trusted key yet: fetch both history and details.
+ * - Only the history trusted, and `historyDigest` unchanged: fetch details only.
  * - Full digest moved:
  *   - If both sides carry `historyDigest` and they match, only the workspace
  *     half moved (a sibling chat's events, leases, runtime or queue): fetch
@@ -39,7 +42,8 @@ export function decideForestPoll(
   next: ForestDigestPair | undefined,
   pollsSinceDetailsFetch: number,
 ): ForestPollAction {
-  if (!next || !previous.digest) return "both";
+  if (!next) return "both";
+  if (!previous.digest) return previous.historyDigest !== undefined && next.historyDigest === previous.historyDigest ? "details" : "both";
   if (next.digest !== previous.digest) {
     if (
       next.historyDigest !== undefined &&

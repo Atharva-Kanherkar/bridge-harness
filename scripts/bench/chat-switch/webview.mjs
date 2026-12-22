@@ -14,6 +14,8 @@
 //   retain      a scroll straight into rows not drawn yet keeps its row as history is trimmed
 //   selection   selected text stays selected after scrolling far away
 //   pinned      a reader at the bottom stays there while replies stream in
+//   complete    a short chat past one history page loads its start unasked, and no
+//               loading placeholder is left above its first message
 //
 //   node scripts/bench/chat-switch/webview.mjs --bridged <bridged> --dist <vite dist>
 //       --fixture <dir from seed.mjs> --out <results.json> [--artifacts <dir>]
@@ -231,7 +233,7 @@ async function checkBrowser(kind, playwright) {
     let rows = [];
     while (Date.now() - started < 60_000) {
       rows = await page.evaluate(() => window.__bench?.rows() ?? []);
-      if (rows.length >= Object.keys(fixture.sessions).length - 1) break;
+      if (await page.evaluate(total => window.__bench?.listed(total), Object.keys(fixture.sessions).length - 1)) break;
       await page.evaluate(() => {
         const labels = ["Use recommended defaults", "Skip", "Not now", "Continue", "Get started", "Close"];
         const button = [...document.querySelectorAll("button")].find(item => labels.includes((item.textContent || "").trim()));
@@ -598,6 +600,31 @@ async function checkBrowser(kind, playwright) {
       });
       check("pinned", start.gapPx <= 2 && end.gapPx <= 2 && end.newestStreamed && end.newestOnScreen && during.mostInPage <= BOUND,
         { startGapPx: start.gapPx, ...end, ...during, ...(start.gapPx > 2 ? { moves: start.moves, writes: start.writes } : {}) });
+    });
+
+    await step("complete", async () => {
+      for (let folds = 0; folds < 5 && !await page.evaluate(() => !!window.__bench.row("heavy")); folds += 1) {
+        await page.evaluate(() => window.__bench.more());
+        await sleep(300);
+      }
+      const opened = await page.evaluate(async () => {
+        const placeholder = () => !!document.querySelector('[aria-label="Loading earlier messages"]');
+        const shows = marker => document.body.textContent.includes(marker);
+        const t0 = performance.now();
+        const seen = { firstMessageMs: null, newestMs: null, placeholderFrames: 0 };
+        if (!window.__bench.click("heavy")) return { error: "no sidebar row for heavy" };
+        while (performance.now() - t0 < 5000) {
+          await new Promise(done => requestAnimationFrame(done));
+          const at = Math.round(performance.now() - t0);
+          if (seen.newestMs === null && shows("[[bench:heavy:last]]")) seen.newestMs = at;
+          if (seen.firstMessageMs === null && shows("[[bench:heavy:u1]]")) seen.firstMessageMs = at;
+          if (placeholder()) seen.placeholderFrames += 1;
+        }
+        const el = window.__bench.scroller();
+        return { ...seen, placeholderLeft: placeholder(), scrollablePx: el ? Math.round(el.scrollHeight - el.clientHeight) : null };
+      });
+      await shot("complete");
+      check("complete", !opened.error && opened.firstMessageMs !== null && opened.newestMs !== null && !opened.placeholderLeft, opened);
     });
   } catch (error) {
     result.error = String(error?.stack ?? error).slice(0, 2000);

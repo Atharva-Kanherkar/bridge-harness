@@ -47,7 +47,7 @@ let historyCalls: Array<[string, string | undefined]>;
 let heldDetails: Array<() => void>;
 let holdDetails: boolean;
 /** Held history reads by chat, released by the test. */
-let heldHistory: Map<string, Array<() => void>>;
+let heldHistory: Map<string, Array<(error?: Error) => void>>;
 let holdHistory: Set<string>;
 let failHistory: Set<string>;
 /** Chats whose daemon has no history pages, and chats whose snapshot fails too. */
@@ -80,7 +80,7 @@ beforeEach(async () => {
   });
   const state: BridgeState = { projects: [], workspaces: [], sessions: [chat("Alpha"), chat("Beta")], events: [] };
   vi.spyOn(bridgeApi, "state").mockImplementation(async () => state);
-  vi.spyOn(bridgeApi, "sessionForestDigest").mockImplementation(async id => `digest-${id}-${total}`);
+  vi.spyOn(bridgeApi, "sessionForestDigests").mockImplementation(async id => ({ digest: `digest-${id}-${total}`, historyDigest: `history-${id}-${total}` }));
   vi.spyOn(bridgeApi, "pendingWorkerAdoptions").mockResolvedValue([]);
   forestCalls = [];
   historyCalls = [];
@@ -106,8 +106,8 @@ beforeEach(async () => {
     if (failHistory.has(id)) { failHistory.delete(id); return Promise.reject(new Error("database is locked")); }
     const page = historyPage(id, options.cursor, options.maxEntries);
     if (!holdHistory.has(id)) return Promise.resolve(page);
-    return new Promise(resolve => {
-      heldHistory.set(id, [...heldHistory.get(id) ?? [], () => resolve(page)]);
+    return new Promise((resolve, reject) => {
+      heldHistory.set(id, [...heldHistory.get(id) ?? [], error => error ? reject(error) : resolve(page)]);
     });
   });
   container = document.createElement("div");
@@ -128,10 +128,12 @@ afterEach(async () => {
 const row = (name: string) => [...container.querySelectorAll<HTMLButtonElement>("button[data-tip]")].find(button => (button.dataset.tip ?? "").startsWith(`${name} —`));
 const windowNotice = () => [...container.querySelectorAll('[role="status"]')].find(node => node.textContent?.includes("Showing the most recent"));
 const skeleton = () => container.querySelector('[aria-label="Loading conversation"]');
-const release = async (id: string) => {
+/** Reads of a chat's newest page, not the older pages scrolled back for. */
+const newestReads = (id: string) => historyCalls.filter(([chat, cursor]) => chat === id && cursor === undefined).length;
+const release = async (id: string, error?: Error) => {
   const waiting = heldHistory.get(id) ?? [];
   heldHistory.delete(id);
-  await act(async () => waiting.forEach(resolve => resolve()));
+  await act(async () => waiting.forEach(finish => finish(error)));
   await settle();
 };
 
@@ -296,6 +298,104 @@ it("warms a chat the pointer rests on from its history, so the click paints from
   expect(container.textContent).toContain(`Beta message ${TOTAL}`);
   expect(skeleton()).toBeNull();
   await settle();
-  // The open read its details once, never the full snapshot.
+  // The open read its details once, never the full snapshot, and never the
+  // history it already held.
   expect(forestCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", 1]]);
+  expect(newestReads("Beta")).toBe(1);
+});
+
+const pointAt = async (name: string) => {
+  await act(async () => { row(name)!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })); });
+  await settle(PREFETCH_INTENT_MS + 30);
+};
+
+it("rereads a warmed chat that moved before it was opened", async () => {
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  await pointAt("Beta");
+  total = TOTAL + 2;
+  await act(async () => row("Beta")!.click());
+  await settle();
+  expect(container.textContent).toContain(`Beta message ${total}`);
+  expect(newestReads("Beta")).toBe(2);
+});
+
+it("opens a chat from the read already out for it, rather than a second one", async () => {
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  holdHistory.add("Beta");
+  await pointAt("Beta");
+  await act(async () => row("Beta")!.click());
+  await settle();
+  expect(skeleton()).not.toBeNull();
+  await release("Beta");
+  expect(container.textContent).toContain(`Beta message ${TOTAL}`);
+  expect(newestReads("Beta")).toBe(1);
+});
+
+it("shows what a chat gained while its warm read was still out, without waiting on Git or the old page", async () => {
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  holdHistory.add("Beta");
+  await pointAt("Beta");
+  // The held page was cut before these two entries.
+  total = TOTAL + 2;
+  holdHistory.delete("Beta");
+  holdDetails = true;
+  await act(async () => row("Beta")!.click());
+  await settle();
+  expect(container.textContent).toContain(`Beta message ${total}`);
+  expect(skeleton()).toBeNull();
+  expect(newestReads("Beta")).toBe(2);
+
+  await release("Beta");
+  await act(async () => heldDetails.forEach(resolve => resolve()));
+  await settle();
+  expect(container.textContent).toContain(`Beta message ${total}`);
+  expect(newestReads("Beta")).toBe(2);
+});
+
+it("reads a chat again when its hover read fails under the click, rather than wait on Git", async () => {
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  holdHistory.add("Beta");
+  await pointAt("Beta");
+  holdHistory.delete("Beta");
+  holdDetails = true;
+  await act(async () => row("Beta")!.click());
+  await settle();
+  expect(skeleton()).not.toBeNull();
+  await release("Beta", new Error("database is locked"));
+  expect(container.textContent).toContain(`Beta message ${TOTAL}`);
+  expect(skeleton()).toBeNull();
+  expect(newestReads("Beta")).toBe(2);
+  // Only the details read is out, still waiting on Git.
+  expect(forestCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", 1]]);
+  await act(async () => heldDetails.forEach(resolve => resolve()));
+  await settle();
+});
+
+it("goes straight to the snapshot when a hover read finds no history method", async () => {
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  holdHistory.add("Beta");
+  await pointAt("Beta");
+  await act(async () => row("Beta")!.click());
+  await settle();
+  await release("Beta", new Error("Method not found: sessions/get_session_history"));
+  expect(container.textContent).toContain(`Beta message ${TOTAL}`);
+  expect(newestReads("Beta")).toBe(1);
+  expect(forestCalls).toContainEqual(["Beta", 160]);
+});
+
+it("warms a chat without marking it seen or opening it", async () => {
+  const seen = vi.spyOn(bridgeApi, "markAttentionSeen");
+  await act(async () => row("Alpha")!.click());
+  await settle();
+  seen.mockClear();
+  await pointAt("Beta");
+  expect(historyCalls.some(([id]) => id === "Beta")).toBe(true);
+  expect(seen).not.toHaveBeenCalled();
+  expect(row("Alpha")!.getAttribute("aria-current")).toBe("page");
+  expect(row("Beta")!.getAttribute("aria-current")).toBeNull();
 });

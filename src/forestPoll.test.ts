@@ -35,6 +35,14 @@ describe("decideForestPoll", () => {
     expect(decideForestPoll({ digest: "s1:w1", historyDigest: "s1" }, { digest: "s1:w2" }, 0)).toBe("both");
   });
 
+  it("reads only the details of a chat warmed before it was opened, while its history holds", () => {
+    const warmed = { digest: "", historyDigest: "s1" };
+    expect(decideForestPoll(warmed, { digest: "s1:w1", historyDigest: "s1" }, 0)).toBe("details");
+    expect(decideForestPoll(warmed, { digest: "s2:w1", historyDigest: "s2" }, 0)).toBe("both");
+    expect(decideForestPoll(warmed, { digest: "s1:w1" }, 0)).toBe("both");
+    expect(decideForestPoll(warmed, undefined, 0)).toBe("both");
+  });
+
   it("reads both when the digest read failed or no trusted key is held yet", () => {
     expect(decideForestPoll({ digest: "s1:w1", historyDigest: "s1" }, undefined, 0)).toBe("both");
     expect(decideForestPoll(EMPTY_FOREST_KEYS, { digest: "s1:w1", historyDigest: "s1" }, 0)).toBe("both");

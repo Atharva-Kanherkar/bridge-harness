@@ -141,6 +141,39 @@ if (hasIdle) {
     }
   }
 }
+if ([...runs.base, ...runs.head].some(run => run.hover)) {
+  const loads = ["quiet", "+writer"];
+  lines.push("", "Pointing at a cold chat before the click, with a real pointer. `none` is the same chats clicked without pointing. Reused: the click used a page asked for before it, with no newest-page read of its own. Ready: that page had already landed at the click; the rest were taken over while still out. Pooled over every pass.", "");
+  lines.push("| Scenario | Side | n | p50 | p95 | max | timeouts | reused | ready | history reads / open | history KB / open |");
+  lines.push("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+  const mean = (samples, value) => samples.reduce((sum, sample) => sum + value(sample), 0) / samples.length;
+  for (const load of loads) {
+    for (const kind of ["none", "hover", "hover-early"]) {
+      for (const side of ["base", "head"]) {
+        const samples = runs[side].flatMap(run => run.hover?.[load]?.samples?.[kind] ?? []);
+        if (!samples.length) continue;
+        const shown = samples.map(sample => sample.shown).filter(value => typeof value === "number");
+        lines.push(`| ${kind}${load === "quiet" ? "" : load} | ${side} | ${samples.length} | ${ms(percentile(shown, 50))} | ${ms(percentile(shown, 95))} | ${ms(percentile(shown, 100))} | ${samples.length - shown.length} | ${Math.round(mean(samples, sample => sample.reused ? 100 : 0))}% | ${Math.round(mean(samples, sample => sample.ready ? 100 : 0))}% | ${mean(samples, sample => sample.historyReads).toFixed(2)} | ${kb(mean(samples, sample => sample.historyBytes / 1024))} |`);
+      }
+    }
+  }
+  lines.push("", "Crossing every row without a click: every byte is wasted.", "");
+  lines.push("| Sweep | Side | rows | history reads | most out at once | wasted | long frames | worst frame |");
+  lines.push("|---|---|---:|---:|---:|---:|---:|---:|");
+  for (const load of loads) {
+    for (const sweep of ["pointer, 30 ms a row", "pointer, 150 ms a row", "keyboard, 30 ms a row"]) {
+      for (const side of ["base", "head"]) {
+        for (const [index, run] of runs[side].entries()) {
+          const point = run.hover?.[load]?.sweeps?.[sweep];
+          if (point) lines.push(`| ${sweep}${load === "quiet" ? "" : `, ${load}`} (pass ${index + 1}) | ${side} | ${point.rows} | ${point.reads} | ${point.mostAtOnce} | ${kb(point.bytes / 1024)} | ${point.longFrames} | ${ms(point.worstFrame)} |`);
+        }
+      }
+    }
+  }
+  for (const side of ["base", "head"]) {
+    for (const [index, run] of runs[side].entries()) if (run.hover?.error) lines.push(`- hover ${side} pass ${index + 1}: ${run.hover.error}`);
+  }
+}
 const failures = [...runs.base, ...runs.head].flatMap(run => (run.failures ?? []).map(failure => `${run.label}: ${String(failure).split("\n")[0]}`));
 if (failures.length) lines.push("", "Failures:", ...failures.map(failure => `- ${failure}`));
 console.log(lines.join("\n"));
