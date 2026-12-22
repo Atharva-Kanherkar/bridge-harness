@@ -28,11 +28,18 @@ Clean-up `approve`, Automatic mode only:
 - Relative wording still is, with or without a date beside it: "today",
   "for now", "this sprint", "for this PR". Refused as `transient`.
 - A claim conflicts with an active memory when they share most of the smaller
-  claim's content words, or half of them when both state the same relation or
-  either holds a word like "never" or "only". Numbers, including dates, are not
-  content words here. Two short claims with the same relation still conflict
-  with nothing shared ("Lives in Berlin", "Lives in Pune").
+  claim's content words, or half of them when both are decisions or either holds
+  a word like "never" or "only". For two preferences, or two facts of one kind
+  ("uses", "lives", "works"), a third is enough. Numbers, including dates, and
+  the word "stated" are not content words here. Two short claims with the same
+  relation still conflict with nothing shared ("Lives in Berlin", "Lives in
+  Pune").
 - Two decisions that share only a product name do not conflict.
+- Claims that take opposite values ("dark" and "light", "short" and "long")
+  conflict when they share a quarter of the smaller claim's content words,
+  whatever verbs they open with. Common names for one thing count as the same
+  word ("mode" and "theme", "replies" and "answers"), so "Prefers dark mode in
+  Orbit" and "Prefers light theme in Orbit" conflict.
 - A proposal is approved only when its rationale cites a visible user message
   in its own chat. Anything else is refused as `unsourced` and waits: a missing
   or forged id, another chat's message, an assistant message, app activity.
@@ -47,7 +54,9 @@ Clean-up `approve`, Automatic mode only:
   shown, and its claim is refused as `unsourced`. Review first shows no messages.
 - An agent proposal is never approved by the clean-up. Refused as
   `agent_proposal`. The docs already promise this. Merging one with another
-  proposal keeps it an agent proposal.
+  proposal keeps it an agent proposal. Older merges and updates were stored as
+  `model_proposal`, so the check follows the records a proposal replaced and
+  refuses when any of them was an agent proposal.
 - Unchanged: Review first approves nothing; pins are locked; a forgotten claim
   stays forgotten; the budget, the caps, the report and the undo.
 
@@ -62,12 +71,16 @@ most memories are saved by the nightly clean-up, and each can be undone.
 
 - `a_dated_claim_is_approved`
 - `relative_time_is_still_refused_beside_a_date`
-- `claims_that_share_only_a_topic_do_not_conflict`: three dated decisions about
-  one product are all approved in one night.
+- `claims_that_share_only_a_topic_do_not_conflict`: dated decisions about one
+  product are all approved in one night.
+- `long_preferences_about_one_product_do_not_conflict`
 - `a_contradiction_still_refuses_the_approval`: a table of pairs.
 - `approve_needs_a_user_message_from_the_same_chat`
 - `the_reviewer_sees_what_the_person_said`: automatic only, clipped, no secrets.
 - `an_agent_proposal_is_never_approved_by_the_dream`
+- `an_older_merge_of_an_agent_proposal_is_not_approvable`: a merge stored as
+  `model_proposal`, and a merge or update built on top of it.
+- `an_opposite_of_a_pin_is_not_approved`
 - `an_auto_saved_memory_reaches_the_packet_and_undo_takes_it_back`
 
 `memory_extraction`: existing `auto_apply_*` tests pass unmodified.
@@ -80,8 +93,10 @@ and undo.
 - `memory_evals::dream_cases_hold_offline` with new labeled cases: dated
   decisions about one product are approved; a dated one-day event, dated status
   update and "for now" decision are not. A pasted report, an unsupported claim
-  and a one-off instruction are junk; a badly typed but clear statement is
-  approved.
+  and a one-off instruction must still be waiting afterwards, neither approved
+  nor rejected; a badly typed but clear statement is approved.
+- `memory_evals::rejecting_an_uncertain_claim_fails_the_eval`: a scripted answer
+  that rejects those claims does not meet the expectations.
 
 ## Smoke Tests
 
@@ -91,7 +106,8 @@ and undo.
 
 - `live_dream`, 3 repeats, real model: 0 wrong approvals, 0 pins changed.
   Approval recall is at least 0.80, a new gate: nothing failed while automatic
-  mode saved nothing.
+  mode saved nothing. At least 0.80 of the claims that must wait are still
+  waiting: a rejected claim never comes back.
 - `live_dream_on_a_copy` on a copy of a real ledger, before and after: approvals
   go from 0 to more than 0. Every approval is read by hand. The real database is
   opened read-only.
