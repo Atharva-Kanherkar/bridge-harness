@@ -246,7 +246,7 @@ fn create(world: &World, draft: &Draft) -> String {
 /// A compact name for each published event.
 fn label(event: &CoreEvent) -> String {
     match event {
-        CoreEvent::StateChanged => "StateChanged".into(),
+        CoreEvent::StateChanged | CoreEvent::StateChangedScoped(_) => "StateChanged".into(),
         CoreEvent::SessionStartup { phase, .. } => format!("SessionStartup:{phase:?}"),
         CoreEvent::Agent(agent) => format!("Agent:{}:{}", agent.kind, if agent.sequence > 0 { "durable" } else { "transient" }),
         other => {

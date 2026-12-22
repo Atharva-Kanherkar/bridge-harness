@@ -20,6 +20,7 @@ import type { ConversationItem, ConversationItemType } from "./item";
 import { isHtmlRenderItem } from "./htmlRender";
 import { isOutgoingItem } from "./outgoing";
 import { agentSharingApprovalId } from "./agentArtifactChange";
+import { orgChangeApprovalId } from "./orgChange";
 import { isPersonalAppItem } from "./personalApp";
 import { isShellRunItem } from "./shellRun";
 
@@ -164,25 +165,46 @@ export function alignTurns(items: ConversationItem[]): ConversationItem[] {
  */
 export function groupItems(items: ConversationItem[]): Rendered[] {
   const out: Rendered[] = [];
+  const raw = walkGroups(items, 0, out, new Set(), []);
+  if (raw.length) out.push({ kind: "raw-group", key: "raw-provider-events", items: raw });
+  return out;
+}
+
+/**
+ * Where a walk was clean: input index `at` opened a new turn, and the first
+ * `out` rows were already final. Groups never cross a turn, so a walk resumed
+ * here from an empty group yields what the whole walk would have.
+ */
+interface Seam {
+  at: number;
+  out: number;
+}
+
+/**
+ * The walk behind `groupItems`, from input index `from`, appending to `out`
+ * and `used` as they stood there. Returns the raw rows it set aside and
+ * records a seam at every turn change it closes on.
+ */
+function walkGroups(items: ConversationItem[], from: number, out: Rendered[], used: Set<string>, seams: Seam[]): ConversationItem[] {
   const rawItems: ConversationItem[] = [];
   let group: ConversationItem[] | null = null;
   let held: ConversationItem[] = [];
   let turn: number | undefined;
-  const usedKeys = new Set<string>();
-  const pushItem = (item: ConversationItem) => out.push({ kind: "item", key: rowKey(item, usedKeys), item });
+  const pushItem = (item: ConversationItem) => out.push({ kind: "item", key: rowKey(item, used), item });
 
   const flushHeld = () => {
     for (const item of coalesceThoughts(held)) pushItem(item);
     held = [];
   };
   const closeGroup = () => {
-    if (group) out.push({ kind: "group", key: groupKey(group[0], usedKeys), items: group });
+    if (group) out.push({ kind: "group", key: groupKey(group[0], used), items: group });
     group = null;
     // After the group, never before it: these arrived once its last call had.
     flushHeld();
   };
 
-  for (const item of items) {
+  for (let index = from; index < items.length; index += 1) {
+    const item = items[index];
     if (item.type === "raw") {
       rawItems.push(item);
       continue;
@@ -191,7 +213,10 @@ export function groupItems(items: ConversationItem[]): Rendered[] {
     if (isStandingApproval(item)) continue;
     // A turn is the outer bound of a run. Work from two turns is two runs
     // however few rows separate them.
-    if (turn !== undefined && item.turn !== turn) closeGroup();
+    if (turn !== undefined && item.turn !== turn) {
+      closeGroup();
+      seams.push({ at: index, out: out.length });
+    }
     turn = item.turn;
 
     // A model change and a stale base are milestones, not activity: a group of
@@ -213,9 +238,16 @@ export function groupItems(items: ConversationItem[]): Rendered[] {
     // A visual reply or a drafted message is something to read, like prose:
     // it closes the run and stands on its own, whatever state it is in. A
     // command the person ran with `!` is theirs, not the agent's, so it never
-    // joins the agent's run either. Nor does a sharing change waiting for
-    // the person's approval (A6).
-    if (isHtmlRenderItem(item) || isOutgoingItem(item) || isPersonalAppItem(item) || isShellRunItem(item) || agentSharingApprovalId(item) !== undefined) {
+    // joins the agent's run either. Nor does a sharing or organization change
+    // waiting for the person's approval.
+    if (
+      isHtmlRenderItem(item) ||
+      isOutgoingItem(item) ||
+      isPersonalAppItem(item) ||
+      isShellRunItem(item) ||
+      agentSharingApprovalId(item) !== undefined ||
+      orgChangeApprovalId(item) !== undefined
+    ) {
       closeGroup();
       pushItem(item);
       continue;
@@ -243,10 +275,55 @@ export function groupItems(items: ConversationItem[]): Rendered[] {
   }
 
   closeGroup();
+  return rawItems;
+}
 
-  if (rawItems.length) {
-    out.push({ kind: "raw-group", key: "raw-provider-events", items: rawItems });
-  }
+/** `groupItems`, kept for one list as it grows: see `createGrouper`. */
+export interface Grouper {
+  group(items: ConversationItem[]): Rendered[];
+}
 
-  return out;
+/**
+ * `groupItems` for a list that changes at its end.
+ *
+ * While an agent streams, only the open turn's rows are new: the settled turns
+ * before it arrive as the same objects batch after batch. Those turns keep the
+ * rows they were given, and the walk restarts at the last turn seam before
+ * the first row that changed. The output equals `groupItems` on the same list;
+ * a list with raw provider rows, whose group trails the output, is walked whole.
+ */
+export function createGrouper(): Grouper {
+  let lastIn: ConversationItem[] | undefined;
+  let lastOut: Rendered[] = [];
+  let seams: Seam[] = [];
+  let used = new Set<string>();
+  let hadRaw = false;
+  return {
+    group(items) {
+      if (items === lastIn) return lastOut;
+      let cut: Seam = { at: 0, out: 0 };
+      if (lastIn && !hadRaw) {
+        const shared = Math.min(items.length, lastIn.length);
+        let same = 0;
+        while (same < shared && items[same] === lastIn[same]) same += 1;
+        // A seam is reusable when its own row and every row before it are
+        // unchanged: the turn change it records is then still there.
+        let keep = 0;
+        while (keep < seams.length && seams[keep].at < same) keep += 1;
+        if (keep) cut = seams[keep - 1];
+        seams.length = keep;
+      } else {
+        seams = [];
+      }
+      if (cut.out === 0) used = new Set();
+      else for (let index = cut.out; index < lastOut.length; index += 1) used.delete(lastOut[index].key);
+      const out = lastOut.slice(0, cut.out);
+      const raw = walkGroups(items, cut.at, out, used, seams);
+      hadRaw = raw.length > 0;
+      if (hadRaw) out.push({ kind: "raw-group", key: "raw-provider-events", items: raw });
+      lastIn = items;
+      lastOut = out;
+      return out;
+    },
+  };
 }

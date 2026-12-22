@@ -126,7 +126,7 @@ class StreamingCandidates {
 }
 
 /** Working state. One object so every step is visibly a fold over it. */
-interface Fold {
+export interface Fold {
   items: Map<string, ConversationItem>;
   assistantCandidates: StreamingCandidates;
   thinkingCandidates: StreamingCandidates;
@@ -147,6 +147,13 @@ interface Fold {
   userOpenedTurn: boolean;
   /** Whether any row has been created since the current turn opened. */
   turnHasContent: boolean;
+  /**
+   * The row each event created, when the caller asks for it (`incremental.ts`
+   * does, to tell a row a grown delta opened from one it only extended).
+   */
+  creations?: Map<TranscriptEvent, ConversationItem>;
+  /** The event being applied, for `creations`. */
+  applying?: TranscriptEvent;
 }
 
 /**
@@ -173,7 +180,14 @@ interface Fold {
  * previous index there rather than inventing a boundary the forest never saw.
  */
 export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] {
-  const fold: Fold = {
+  const fold = createFold();
+  for (const event of orderTranscript(events)) applyEvent(fold, event);
+  return finishFold(fold);
+}
+
+/** An empty fold, before the first event. */
+export function createFold(): Fold {
+  return {
     items: new Map(),
     assistantCandidates: new StreamingCandidates(),
     thinkingCandidates: new StreamingCandidates(true),
@@ -187,11 +201,14 @@ export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] 
     userOpenedTurn: false,
     turnHasContent: false,
   };
+}
 
-  for (const event of orderTranscript(events)) {
-    applyEvent(fold, event);
-  }
-
+/**
+ * The rows a fold stands for. Reads the fold and leaves it as it was, so more
+ * events can still be applied to it: `incremental.ts` keeps one fold across
+ * live batches.
+ */
+export function finishFold(fold: Fold): ConversationItem[] {
   const answeredByCard = questionCalls(fold);
   const reduced = [...fold.items.values()]
     .filter(item => !answeredByCard.has(item))
@@ -206,8 +223,9 @@ export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] 
   return reduced.map(withIdentity);
 }
 
-function applyEvent(fold: Fold, event: TranscriptEvent): void {
+export function applyEvent(fold: Fold, event: TranscriptEvent): void {
   const envelope = event.envelope;
+  fold.applying = event;
 
   // Ahead of everything else, including this event's own key: the user's
   // message belongs to the turn it opens, not to the one it ended.
@@ -827,6 +845,7 @@ function questionCalls(fold: Fold): Set<ConversationItem> {
 function place(fold: Fold, seed: Omit<ConversationItem, "turn">): ConversationItem {
   const item: ConversationItem = { ...seed, turn: fold.turn };
   fold.items.set(item.key, item);
+  if (fold.creations && fold.applying) fold.creations.set(fold.applying, item);
   if (item.type === "reasoning") {
     fold.thinkingCandidates.register(item);
     fold.thinkingCandidates.update(item);

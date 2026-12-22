@@ -85,7 +85,7 @@ impl Limit {
 }
 
 /// Every tool of the `bridge` and `bridge-org` servers and its class.
-const TABLE: [(&str, Class); 49] = [
+const TABLE: [(&str, Class); 55] = [
     ("notes_search", Class::List { key: "pages" }),
     ("memory_search", Class::List { key: "records" }),
     ("notes_read", Class::Document { key: "markdown" }),
@@ -126,6 +126,12 @@ const TABLE: [(&str, Class); 49] = [
     ("notes_comment_reply", Class::Write),
     ("memory_propose", Class::Write),
     ("playbook_propose", Class::Write),
+    ("policy_change", Class::Write),
+    ("team_create", Class::Write),
+    ("team_member_add", Class::Write),
+    ("member_invite", Class::Write),
+    ("budget_create", Class::Write),
+    ("decision_approve", Class::Write),
     ("outgoing_draft", Class::Write),
     ("settings_change", Class::Write),
     ("notify_user", Class::Write),

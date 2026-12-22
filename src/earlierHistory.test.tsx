@@ -47,6 +47,29 @@ const branchLength = (leaf: string) => selectActiveBranch(latest.entries ?? [], 
 
 afterEach(() => { vi.restoreAllMocks(); });
 
+/** Asks from a child's effect, once, when a page becomes available: what the
+ * transcript does in a chat too short to scroll. */
+function AsksOnce({ load }: { load?: () => void }) {
+  useEffect(() => { load?.(); }, [load]);
+  return null;
+}
+function ShortChat({ entries, leaf }: { entries?: SessionEntry[]; leaf: string }) {
+  const value = useEarlierHistory("s", entries, leaf, !!entries);
+  return <AsksOnce load={value.available && !value.loading ? value.load : undefined}/>;
+}
+
+it("pages in what is above on the commit that finds it, with nothing asking twice", async () => {
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const all = chain("s", 10);
+  const read = vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(async (_id, before) => pageOf(all, before));
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<ShortChat leaf="s-9"/>));
+  expect(read).not.toHaveBeenCalled();
+  await act(async () => root.render(<ShortChat entries={all.slice(4)} leaf="s-9"/>));
+  expect(read.mock.calls.map(([id, before]) => [id, before])).toEqual([["s", "s-4"]]);
+  await act(async () => root.unmount());
+});
+
 describe("mergeEntries", () => {
   it("orders by sequence and keeps the incoming copy of an entry held twice", () => {
     const [a, b, c] = chain("s", 3);

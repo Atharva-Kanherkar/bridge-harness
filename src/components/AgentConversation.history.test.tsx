@@ -359,6 +359,26 @@ describe("AgentConversation history loading", () => {
       }
     });
 
+    it("draws no placeholder above a chat whose first message is already live on screen, and still pages the rest in", async () => {
+      const { load, earlier: paging } = control();
+      const live = history(6).map((entry): AgentEvent => ({
+        id: entry.sequence, protocolVersion: 1, sessionId: "s", sequence: entry.sequence,
+        kind: asWireKind("message.completed"), itemId: entry.id, role: entry.kind === "user.message" ? "user" : "assistant",
+        status: "completed", title: null, text: String(entry.payload.text), data: {}, providerMeta: {}, createdAt: "now",
+      }));
+      const { container, cleanup } = await render(
+        <AgentConversation session={session} onResolve={() => undefined} events={live}
+          forestEntries={history(6).slice(3)} activeLeafId="h5" earlier={paging} />,
+      );
+      try {
+        expect(container.textContent).toContain("Message 0");
+        expect(earlier(container)).toBeNull();
+        expect(load).toHaveBeenCalled();
+      } finally {
+        await cleanup();
+      }
+    });
+
     it("asks for the next page only once the rows it holds are mounted", async () => {
       manualIdle();
       const { load, earlier: paging } = control();

@@ -89,13 +89,14 @@ impl OrgServer {
                 let tools: Vec<Value> = org_tools::definitions()
                     .into_iter()
                     .chain([crate::playbooks::definition()])
+                    .chain(crate::org_changes::definitions())
                     .filter(|definition| allowed.iter().any(|name| definition["name"] == json!(name)))
                     .collect();
                 reply(id, json!({"tools": tools}))
             }
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or("");
-                if !org_tools::TOOLS.contains(&name) && name != crate::playbooks::PROPOSE_TOOL {
+                if !org_tools::TOOLS.contains(&name) && name != crate::playbooks::PROPOSE_TOOL && !crate::org_changes::WRITE_TOOLS.contains(&name) {
                     return Some(failure(id, -32602, &format!("unknown tool \"{name}\"")));
                 }
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -145,7 +146,7 @@ mod tests {
     impl NotesTransport for FakeCore {
         fn get(&self, path: &str) -> Result<Value, (u16, String)> {
             assert_eq!(path, "org/tools");
-            let tools: Vec<&str> = if self.orgs.as_array().is_some_and(|orgs| !orgs.is_empty()) { org_tools::TOOLS.iter().copied().chain([crate::playbooks::PROPOSE_TOOL]).collect() } else { Vec::new() };
+            let tools: Vec<&str> = if self.orgs.as_array().is_some_and(|orgs| !orgs.is_empty()) { org_tools::TOOLS.iter().copied().chain([crate::playbooks::PROPOSE_TOOL]).chain(crate::org_changes::WRITE_TOOLS).collect() } else { Vec::new() };
             Ok(json!({"tools": tools, "orgs": self.orgs}))
         }
         fn post(&self, path: &str, body: &Value) -> Result<Value, (u16, String)> {
@@ -183,7 +184,7 @@ mod tests {
         let (mut org, _) = server(acme(), Ok(json!({})));
         let listed = org.handle(&request(2, "tools/list", json!({}))).unwrap();
         let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-        assert_eq!(names, org_tools::TOOLS.iter().copied().chain([crate::playbooks::PROPOSE_TOOL]).collect::<Vec<_>>());
+        assert_eq!(names, org_tools::TOOLS.iter().copied().chain([crate::playbooks::PROPOSE_TOOL]).chain(crate::org_changes::WRITE_TOOLS).collect::<Vec<_>>());
         let (mut alone, _) = server(json!([]), Ok(json!({})));
         assert_eq!(alone.handle(&request(2, "tools/list", json!({}))).unwrap()["result"]["tools"], json!([]));
         let mut unreachable = OrgServer::new(None);

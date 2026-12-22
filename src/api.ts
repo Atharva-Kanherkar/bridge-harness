@@ -56,8 +56,8 @@ import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, SessionHistoryPage, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryCleanUpResult, MemoryCleanupSuggestion, MemoryCleanupSuggestions, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
-import type { AgentArtifactChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
-import { mockCopySharedPage, mockDecideAgentArtifactChange, mockGetAgentArtifactChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockPutArtifactOgImage, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
+import type { AgentArtifactChange, OrgChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
+import { mockCopySharedPage, mockDecideAgentArtifactChange, mockDecideOrgChange, mockGetAgentArtifactChange, mockGetOrgChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockPutArtifactOgImage, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -388,7 +388,19 @@ const AGENT_EVENT_BATCH = "agent-event-batch";
 /** Adapt a contract `UnitResult` (null) to the `Promise<void>` the app uses. */
 const unit = (result: Promise<null>): Promise<void> => result.then(() => undefined);
 const now = new Date().toISOString();
-const stateListeners = new Set<() => void>();
+export type StateChangeScope = "sessions" | "config";
+
+/** Parse the optional scope carried by a `state-changed` notification. Anything
+ *  absent or unrecognized reads as unscoped (`undefined`), meaning refresh all. */
+export function parseStateChangeScope(payload: unknown): StateChangeScope | undefined {
+  if (payload && typeof payload === "object" && "scope" in payload) {
+    const scope = (payload as { scope?: unknown }).scope;
+    if (scope === "sessions" || scope === "config") return scope;
+  }
+  return undefined;
+}
+
+const stateListeners = new Set<(scope?: StateChangeScope) => void>();
 const memoryListeners = new Set<(payload: MemoryChangedPayload) => void>();
 // Mock app preferences: the core's record, held in memory for browser mode.
 let mockAppPreferences: AppPreferences = { revision: 0, values: {} };
@@ -4024,6 +4036,12 @@ export const bridgeApi = {
     return call("sessions/get_session_history", params) as Promise<SessionHistoryPage>;
   },
   sessionForestDigest: (sessionId: string): Promise<string> => hasBackend() ? call("sessions/get_session_forest_digest", { sessionId }).then(result => result.digest) : Promise.resolve(`mock-${sessionId}`),
+  sessionForestDigests: (sessionId: string): Promise<{ digest: string; historyDigest?: string }> => hasBackend()
+    ? call("sessions/get_session_forest_digest", { sessionId }).then(result => ({
+      digest: result.digest,
+      ...(typeof result.historyDigest === "string" ? { historyDigest: result.historyDigest } : {}),
+    }))
+    : bridgeApi.sessionForestDigest(sessionId).then(digest => ({ digest })),
   contextBreakdown: (sessionId: string): Promise<ContextBreakdownResult> => hasBackend() ? call("sessions/get_context_breakdown", { sessionId }) : Promise.resolve(mockContextBreakdown(sessionId)),
   // Same change-token contract as sessionForestDigest, scoped to breakdown
   // inputs: compilations, config revisions, adapter observations, branch.
@@ -4517,6 +4535,16 @@ export const bridgeApi = {
   decideAgentArtifactChange: async (id: string, decision: "approve" | "deny"): Promise<AgentArtifactChange> => {
     if (hasBackend()) return call("artifacts/decide_agent_artifact_change", { id, decision });
     return mockDecideAgentArtifactChange(id, decision);
+  },
+  // An agent's organization change waits for the person in a card;
+  // only these, called from that card, decide it.
+  getOrgChange: async (id: string): Promise<OrgChange> => {
+    if (hasBackend()) return call("sync/get_org_change", { id });
+    return mockGetOrgChange(id);
+  },
+  decideOrgChange: async (id: string, decision: "approve" | "deny"): Promise<OrgChange> => {
+    if (hasBackend()) return call("sync/decide_org_change", { id, decision });
+    return mockDecideOrgChange(id, decision);
   },
   // Shared with me (A5): lists and readings come from Bridge Cloud and are
   // never stored; a duplicate is a new page in my own space.
@@ -5966,8 +5994,10 @@ export const bridgeApi = {
     initial = false;
     return off;
   },
-  onStateChanged: async (handler: () => void): Promise<UnlistenFn> => {
-    if (hasBackend()) return subscribe("state-changed", handler); stateListeners.add(handler); return () => stateListeners.delete(handler);
+  onStateChanged: async (handler: (scope?: StateChangeScope) => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe("state-changed", payload => handler(parseStateChangeScope(payload)));
+    stateListeners.add(handler);
+    return () => stateListeners.delete(handler);
   },
   onAdaptersChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("adapters-changed", handler);

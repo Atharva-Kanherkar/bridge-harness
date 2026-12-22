@@ -107,6 +107,40 @@ for (const side of ["base", "head"]) {
     else lines.push(`| pass ${index + 1} | ${side} | ${trim.trimmed}${trim.trimmedAtMs !== null ? ` at ${trim.trimmedAtMs} ms` : ""} | ${trim.rowsParked} / ${trim.rowsBefore} / ${trim.rowsAfter} | ${trim.maxShiftPx} px | ${trim.finalShiftPx ?? "row gone"}${trim.finalShiftPx !== null ? " px" : ""} | ${num(trim.frameP50)} / ${num(trim.frameP95)} / ${num(trim.frameMax)} ms | ${num(trim.longFrames)} | ${num(trim.mountedMax)} |`);
   }
 }
+const hasIdle = [...runs.base, ...runs.head].some(run => run.idle);
+if (hasIdle) {
+  lines.push("", "Idle traffic with `long` open: 60 s quiet, then 60 s while `busy` (same workspace) receives writes and state changes.", "");
+  lines.push("| Idle phase | Side | requests | WS KB (tx / rx) | get_session_history | get_session_forest | forest_digest | get_config_state | state / delta | workspace_stats |");
+  lines.push("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+  const req = (phase, method) => phase?.requests?.[method] ?? 0;
+  for (const key of ["quiet", "busy"]) {
+    for (const side of ["base", "head"]) {
+      for (const [index, run] of runs[side].entries()) {
+        const phase = run.idle?.[key];
+        if (!phase) continue;
+        const stateReqs = req(phase, "state/get_state") + req(phase, "state/get_app_state") + req(phase, "state/get_app_state_delta");
+        lines.push(`| ${key} (pass ${index + 1}) | ${side} | ${phase.totalRequests} | ${Math.round(phase.wsBytes / 1024)} KB (${Math.round(phase.txBytes / 1024)} / ${Math.round(phase.rxBytes / 1024)}) | ${req(phase, "sessions/get_session_history")} | ${req(phase, "sessions/get_session_forest")} | ${req(phase, "sessions/get_session_forest_digest")} | ${req(phase, "config/get_config_state")} | ${stateReqs} | ${req(phase, "workspaces/refresh_workspace_stats")} |`);
+      }
+    }
+  }
+  const allMethods = [...new Set([...runs.base, ...runs.head].flatMap(run => [
+    ...Object.keys(run.idle?.quiet?.requests ?? {}),
+    ...Object.keys(run.idle?.busy?.requests ?? {}),
+  ]))].sort();
+  if (allMethods.length) {
+    lines.push("", "<details><summary>Idle requests by method (all passes summed)</summary>", "", "| Method | base quiet | head quiet | base busy | head busy |", "|---|---:|---:|---:|---:|");
+    const sum = (side, key, method) => runs[side].reduce((total, run) => total + (run.idle?.[key]?.requests?.[method] ?? 0), 0);
+    for (const method of allMethods) {
+      lines.push(`| \`${method}\` | ${sum("base", "quiet", method)} | ${sum("head", "quiet", method)} | ${sum("base", "busy", method)} | ${sum("head", "busy", method)} |`);
+    }
+    lines.push("", "</details>");
+  }
+  for (const side of ["base", "head"]) {
+    for (const [index, run] of runs[side].entries()) {
+      if (run.idle?.error) lines.push(`- idle ${side} pass ${index + 1}: ${run.idle.error}`);
+    }
+  }
+}
 const failures = [...runs.base, ...runs.head].flatMap(run => (run.failures ?? []).map(failure => `${run.label}: ${String(failure).split("\n")[0]}`));
 if (failures.length) lines.push("", "Failures:", ...failures.map(failure => `- ${failure}`));
 console.log(lines.join("\n"));

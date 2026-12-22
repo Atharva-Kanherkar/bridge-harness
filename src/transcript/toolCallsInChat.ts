@@ -14,6 +14,7 @@
 import type { ToolCallsInChat } from "../protocol/generated/protocol";
 import { delegationFacet, toolCallDisplay } from "../conversation";
 import { agentSharingApprovalId } from "./agentArtifactChange";
+import { orgChangeApprovalId } from "./orgChange";
 import { groupItems, isToolItem } from "./grouping";
 import { isHtmlRenderItem } from "./htmlRender";
 import { subagentSource, type ConversationItem } from "./item";
@@ -60,7 +61,7 @@ function alwaysDrawn(item: ConversationItem): boolean {
       return delegationNeedsTheReader(item);
     default:
       return item.data.staleBase === true || isHtmlRenderItem(item) || isOutgoingItem(item) || isPersonalAppItem(item)
-        || isShellRunItem(item) || agentSharingApprovalId(item) !== undefined;
+        || isShellRunItem(item) || agentSharingApprovalId(item) !== undefined || orgChangeApprovalId(item) !== undefined;
   }
 }
 

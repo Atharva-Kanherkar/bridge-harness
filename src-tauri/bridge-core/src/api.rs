@@ -3318,6 +3318,8 @@ pub fn list_archived_projects(
 #[serde(rename_all = "camelCase")]
 pub struct ForestDigest {
     pub digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_digest: Option<String>,
 }
 
 pub use bridge_protocol::messages::{
@@ -3330,8 +3332,10 @@ pub fn get_session_forest_digest(
     core: &Arc<BridgeCore>,
     session_id: &str,
 ) -> Result<ForestDigest, BridgeError> {
+    let parts = core.session_forest_digest_parts(session_id)?;
     Ok(ForestDigest {
-        digest: core.session_forest_digest(session_id)?,
+        digest: parts.digest,
+        history_digest: Some(parts.history_digest),
     })
 }
 
@@ -7989,7 +7993,7 @@ pub fn unarchive_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Br
         }
         tx.commit()?;
     }
-    core.events.publish(CoreEvent::StateChanged);
+    core.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Sessions));
     Ok(())
 }
 
@@ -7998,7 +8002,7 @@ pub fn archive_chat(
     session_id: &str,
 ) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
     let result = archive_chat_quietly(core, session_id, None)?;
-    core.events.publish(CoreEvent::StateChanged);
+    core.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Sessions));
     Ok(result)
 }
 
@@ -8013,6 +8017,7 @@ pub(crate) fn archive_chat_quietly(
 ) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
     // An incognito chat is not put away: it ends, and Bridge erases it.
     if crate::incognito::end(core, session_id)? {
+        crate::org_changes::expire_for_session(session_id);
         return Ok(worktree_registry::ArchiveChatResult { archived: true, bytes_freed: 0, worktree_detail: None });
     }
     put_chat_away(core, session_id, project)
@@ -8104,6 +8109,18 @@ fn put_chat_away(
             )?;
         }
         tx.commit()?;
+    }
+    finish_chat_archive(core, session_id, &family, reclaim)
+}
+
+fn finish_chat_archive(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    family: &[String],
+    reclaim: Option<worktree_registry::WorktreeReclaimResult>,
+) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
+    for id in family {
+        crate::org_changes::expire_for_session(id);
     }
     {
         let db = core.db.lock().unwrap();
@@ -8697,7 +8714,7 @@ pub fn save_harness_config(
     }
     // Every window's model picker lists the accounts; let them re-read.
     if accounts_may_change {
-        core.events.publish(crate::events::CoreEvent::StateChanged);
+        core.events.publish(crate::events::CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
     }
     // Turning a harness on or off changes what an unpinned memory model is.
     publish_memory_model_inputs_changed(core);
@@ -8716,7 +8733,7 @@ pub fn reset_harness_config(
         core.chat_prewarm.stop_all(core);
     }
     if crate::provider_accounts::supports_accounts(id) || has_env_var_driver {
-        core.events.publish(crate::events::CoreEvent::StateChanged);
+        core.events.publish(crate::events::CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
     }
     publish_memory_model_inputs_changed(core);
     if id == "opencode" {
@@ -9037,7 +9054,7 @@ pub fn save_permission_policy(
 ) -> Result<agent_config::ConfigState, BridgeError> {
     let next = agent_config::save_permission_policy(&core.db.lock().unwrap(), policy)?;
     // The badge in the app chrome renders from state, so a flip has to push.
-    core.events.publish(CoreEvent::StateChanged);
+    core.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
     Ok(next)
 }
 
@@ -9048,7 +9065,7 @@ pub fn reset_all_config(core: &Arc<BridgeCore>) -> Result<agent_config::ConfigSt
     // Reset deletes every configuration row, the permission policy among them, so
     // the chrome badge has to hear about it or it keeps advertising a bypass that
     // is no longer in effect.
-    core.events.publish(CoreEvent::StateChanged);
+    core.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
     let directory = opencode_directory(None)?;
     let _ = core
         .adapter_registry
@@ -12557,6 +12574,16 @@ pub fn acknowledge_managed_notice(core: &Arc<BridgeCore>) -> Result<wire::SyncSt
 /// organization that manages them, and how the uploads are going.
 pub fn telemetry_status(core: &Arc<BridgeCore>) -> Result<wire::TeamTelemetryStatus, BridgeError> {
     crate::team_telemetry::telemetry_status(core)
+}
+
+/// A change to the organization an agent asked for, as its card reads it.
+pub fn get_org_change(core: &Arc<BridgeCore>, params: &wire::GetOrgChangeParams) -> Result<wire::OrgChange, BridgeError> {
+    crate::org_changes::get_change(core, &params.id)
+}
+
+/// The person approves or declines an agent's organization change.
+pub fn decide_org_change(core: &Arc<BridgeCore>, params: &wire::DecideOrgChangeParams) -> Result<wire::OrgChange, BridgeError> {
+    crate::org_changes::decide_change(core, &params.id, params.decision == wire::ArtifactAccessDecision::Approve)
 }
 
 pub fn acknowledge_telemetry_notice(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { asWireKind } from "./transcript/wire";
 import type { AgentEvent, Session } from "./types";
-import { actionLabel, formatElapsed, liveAction, rememberRunning, runningChats, runningDetail, turnInFlight, turnStartedAt, type RunningChat } from "./sidebarRunning";
+import { actionLabel, formatElapsed, liveAction, rememberRunning, runningChats, runningDetail, turnFrames, turnInFlight, turnStartedAt, type RunningChat } from "./sidebarRunning";
 
 const NOW = Date.parse("2026-11-21T10:00:00Z");
 
@@ -216,5 +216,50 @@ describe("formatElapsed", () => {
     expect(formatElapsed(3_723_000)).toBe("1:02:03");
     expect(formatElapsed(-5_000)).toBe("0:00");
     expect(formatElapsed(Number.NaN)).toBe("0:00");
+  });
+});
+
+describe("running chats' actions across batches", () => {
+  it("names the same action as a fresh fold after every batch from either chat", () => {
+    const chats = [session("a", { activeTurnId: "t" }), session("b", { activeTurnId: "t" })];
+    const stream = [
+      frame("a", "turn.started"),
+      frame("b", "turn.started"),
+      frame("a", "tool.started", { itemId: "r1", status: "inProgress", data: { type: "commandExecution", command: "cargo test" } }),
+      frame("b", "tool.started", { itemId: "r2", status: "inProgress", data: { type: "commandExecution", command: "bun run build" } }),
+      frame("a", "tool.completed", { itemId: "r1", status: "completed", data: { type: "commandExecution", command: "cargo test" } }),
+      frame("a", "tool.started", { itemId: "r3", status: "inProgress", data: { type: "commandExecution", command: "git status" } }),
+      frame("b", "turn.started"),
+      frame("b", "tool.started", { itemId: "r4", status: "inProgress", data: { type: "commandExecution", command: "ls" } }),
+    ];
+    for (let at = 1; at <= stream.length; at += 1) {
+      const events = stream.slice(0, at);
+      const rows = runningChats({ chats, events, now: NOW });
+      for (const row of rows) {
+        const own = events.filter(event => event.sessionId === row.chat.id);
+        let from = own.length - 1;
+        while (from >= 0 && String(own[from].kind) !== "turn.started") from -= 1;
+        expect(row.action).toBe(liveAction(from < 0 ? own : own.slice(from)));
+      }
+    }
+    expect(runningChats({ chats, events: stream, now: NOW }).every(row => row.action !== null)).toBe(true);
+  });
+});
+
+describe("turnFrames", () => {
+  it("hands a chat the same frames while only another chat streams", () => {
+    const first = [frame("a", "turn.started"), frame("a", "message.delta", { itemId: "m", text: "hi" }), frame("b", "turn.started")];
+    const a = turnFrames(first, "a");
+    expect(a.map(event => event.id)).toEqual([first[0].id, first[1].id]);
+    // A batch from b only: a's frames are the same array, so its fold is skipped.
+    const second = [...first, frame("b", "message.delta", { itemId: "n", text: "yo" })];
+    expect(turnFrames(second, "a")).toBe(a);
+    expect(turnFrames(second, "b")).toHaveLength(2);
+    // A batch for a: a new array, from a's newest turn on.
+    const third = [...second, frame("a", "turn.started"), frame("a", "message.delta", { itemId: "k", text: "again" })];
+    const next = turnFrames(third, "a");
+    expect(next).not.toBe(a);
+    expect(next.map(event => event.id)).toEqual(third.slice(-2).map(event => event.id));
+    expect(turnFrames(third, "c")).toEqual([]);
   });
 });

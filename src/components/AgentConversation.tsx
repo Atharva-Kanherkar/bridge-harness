@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
-import { alignTurns, answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, groupItems, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, reduceConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
+import { alignTurns, answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
 import { isToolLive } from "../transcript/toolCall";
 import { LAUNCH_STEPS, humanizeApprovalReason, humanizeCheckKind, humanizeCheckStatus, humanizeLaunchFailure, humanizeResolution, launchFailureStep } from "../humanize";
 import { projectGreetingLines, welcomeHeadline, type GreetingPart } from "../greetings";
@@ -32,6 +32,8 @@ import { OutgoingCard } from "./OutgoingCard";
 import { isOutgoingItem } from "../transcript/outgoing";
 import { agentSharingApprovalId } from "../transcript/agentArtifactChange";
 import { AgentSharingCard } from "./AgentSharingCard";
+import { OrgChangeCard } from "./OrgChangeCard";
+import { orgChangeApprovalId } from "../transcript/orgChange";
 import { isShellRunItem } from "../transcript/shellRun";
 import { ShellRunCard } from "./ShellRunCard";
 import { openExternalUrl } from "../externalLinks";
@@ -69,6 +71,8 @@ import { describeTurnEnds, keepStable as keepStableTurnEnds, type TurnEnd } from
 import { keepStable, keepStableBlocks, sameRendered, transcriptBlocks, type TranscriptBlock } from "../transcript/blocks";
 import type { InteractionResolutionResult, SessionEntryWindowSummary } from "../protocol/generated/protocol";
 import type { EarlierHistory } from "../earlierHistory";
+import { createLiveReducer } from "../transcript/incremental";
+import { createGrouper } from "../transcript/grouping";
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
@@ -1016,8 +1020,13 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     () => forestEntries?.length ? projectSessionConversation(forestEntries, activeLeafId ?? null) : [],
     [forestEntries, activeLeafId],
   );
+  // The live window folded a batch at a time: a delta streaming into a long
+  // turn folds just what it added, not the whole turn again.
+  // One per mounted transcript, kept for its life; a chat switch hands it a
+  // different window, which it folds from the start.
+  const [reducer] = useState(createLiveReducer);
   const visibleItems = useMemo(() => {
-    const nextLiveItems = reduceConversation(events);
+    const nextLiveItems = reducer.reduce(events);
     const items = mergeConversationProjections(durableItems, nextLiveItems);
     // Folded after the merge, not inside either projection: mid-run the spawn is
     // already durable while the result is still only live.
@@ -1033,7 +1042,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     // their own start, so mid-turn a run carries two indices and the grouping
     // walk cuts it at the seam. See `alignTurns`.
     return alignTurns(folded);
-  }, [durableItems, events]);
+  }, [durableItems, events, reducer]);
   // The reader's thinking preference, read ahead of every derived list so one
   // subscription feeds every thought row through `ShowThinking`.
   const [showThinking] = useShowThinking();
@@ -1049,7 +1058,9 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     () => drawnItems(visibleItems, toolCallsInChat, { liveTurn: turnActive ? latestTurn : null, settledAnswer, keepEntryId: highlightEntryId }),
     [visibleItems, toolCallsInChat, turnActive, latestTurn, settledAnswer, highlightEntryId],
   );
-  const renderedItems = useMemo(() => groupItems(drawn), [drawn]);
+  // Settled turns keep their grouped rows; only the open turn is walked again.
+  const [grouper] = useState(createGrouper);
+  const renderedItems = useMemo(() => grouper.group(drawn), [drawn, grouper]);
   // One card per delegation, drawn at its first worker row; the rows it holds
   // skip their own slot. Read through context so a later worker's row moving
   // re-draws the card even when the row it is anchored at did not change.
@@ -1321,7 +1332,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // render through the normal path below so a turn that starts mid-fetch is
   // never hidden behind the skeleton.
   const historyPending = !!session && !preview && forestEntries === undefined;
-  if (historyPending && !visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_at_boundary" && continuationFidelity !== "projected_mid_turn") {
+  if (historyPending && !visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_mid_turn") {
     return historyError
       ? <ChatHistoryError message={historyError.message} onRetry={historyError.retry} />
       : <ChatHistorySkeleton density={density} besideOverview={besideOverview} />;
@@ -1329,7 +1340,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // A chat Bridge closed mid-turn says so even when it has no rows to show:
   // the greeting would read as a fresh chat.
   const cutOff = isInterrupted(session) && !working;
-  if (!visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_at_boundary" && continuationFidelity !== "projected_mid_turn" && !cutOff) return empty ?? <GreetingEmpty projectName={projectName} />;
+  if (!visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_mid_turn" && !cutOff) return empty ?? <GreetingEmpty projectName={projectName} />;
   // A send is answered only by a user turn newer than the newest identical one
   // the chat already had when it was sent, so repeating "yes" or "continue"
   // still shows its bubble at once. A send with neither words nor images has
@@ -1370,6 +1381,10 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     const item = drawn[index];
     if (item.type === "message" && item.role === "assistant") latestReplyKey = item.key;
   }
+  // The first page of a chat with heavy tool output can start partway through
+  // a turn whose beginning is already drawn from the live stream. The rest is
+  // still paged in, but nothing is missing above the first row.
+  const startShown = events.some(event => event.sequence === 1 && event.sessionId === session?.id);
   const olderHidden = entryWindow ? Math.max(0, entryWindow.total - entryWindow.returned) : 0;
   // Ask for the next earlier page only once every row already held is
   // mounted: while rows still hydrate above the reader there is something to
@@ -1397,7 +1412,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       if (entry.kind === "group") { openActivityKey = entry.key; break; }
       if (entry.kind === "item") {
         if (entry.item.type === "reasoning" || entry.item.type === "plan") continue;
-        if (isToolItem(entry.item) && !isHtmlRenderItem(entry.item) && !isPersonalAppItem(entry.item) && !isOutgoingItem(entry.item) && !agentSharingApprovalId(entry.item) && !isShellRunItem(entry.item)) {
+        if (isToolItem(entry.item) && !isHtmlRenderItem(entry.item) && !isPersonalAppItem(entry.item) && !isOutgoingItem(entry.item) && !agentSharingApprovalId(entry.item) && !orgChangeApprovalId(entry.item) && !isShellRunItem(entry.item)) {
           openActivityKey = entry.key;
         }
         break;
@@ -1452,13 +1467,12 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       {pendingAdoptions.map(binding => <AdoptionCard key={binding.sessionId} binding={binding} onResolve={readOnly ? undefined : onResolveAdoption}/>)}
       {completion && <VerificationCard summary={completion} onWaive={readOnly ? undefined : onWaiveCompletion}/>}
       {repositoryDivergence === "diverged" && <div role="alert" className={NOTICE}>This branch&apos;s context predates the current file state.</div>}
-      {continuationFidelity === "projected_at_boundary" && <div role="status" className={NOTICE}>Continuation restored from a phase-boundary projection; provider reasoning state was not transferred.</div>}
       {continuationFidelity === "projected_mid_turn" && <div role="alert" className={NOTICE}>Continuation fidelity degraded: context was projected mid-turn and provider reasoning state was lost.</div>}
       {/* Older history still on its way, from the daemon or from an idle
           slice: draw its placeholder where it will land. The head of the chat
           (`leading`) waits for the head to be mounted; drawn early, it read as
           the start of the chat while the rest was still loading. */}
-      {olderPending || windowStart > 0 || (earlier?.available && !earlier.failed)
+      {olderPending || windowStart > 0 || (earlier?.available && !earlier.failed && !startShown)
         ? <EarlierHistorySkeleton/>
         : earlier?.failed
         ? <div role="alert" className={cn(NOTICE, "flex items-center gap-3")}>
@@ -2306,6 +2320,8 @@ const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, rea
   if (isOutgoingItem(item)) return <OutgoingCard item={item} sessionId={sessionId} readOnly={readOnly}/>;
   const sharingApproval = agentSharingApprovalId(item);
   if (sharingApproval) return <AgentSharingCard approvalId={sharingApproval} sessionId={sessionId} readOnly={readOnly}/>;
+  const orgApproval = orgChangeApprovalId(item);
+  if (orgApproval) return <OrgChangeCard approvalId={orgApproval} sessionId={sessionId} readOnly={readOnly}/>;
   if (isShellRunItem(item)) return <ShellRunCard item={item} onStop={sessionId && !readOnly ? stopShellRun(sessionId) : undefined}/>;
   return <ActivityGroup items={[item]} turnActive={turnActive} openRun={openRun} autoExpandEditActivity={autoExpandEditActivity}/>;
 });

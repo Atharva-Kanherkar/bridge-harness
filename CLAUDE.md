@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Read [`AGENTS.md`](AGENTS.md) too — it carries the styling rules and UI conventions in full. The most important one: **this project styles exclusively with Tailwind CSS v4** (CSS-first config in `src/index.css`, no `tailwind.config.js`, no CSS-in-JS, no extra `.css` files, no inline `style` for anything a utility can express). The parts every screen is built from, and the button standard CI enforces (`bridge/button-standard`), are in [`docs/design/design-system.md`](docs/design/design-system.md).
+Read [`AGENTS.md`](AGENTS.md) too — it carries the styling rules, UI conventions, and the comment / no-workaround policy in full. The most important ones: **this project styles exclusively with Tailwind CSS v4** (CSS-first config in `src/index.css`, no `tailwind.config.js`, no CSS-in-JS, no extra `.css` files, no inline `style` for anything a utility can express), and **never sneak in workarounds or useless/futile comments** (`bun run lint` enforces `comment-baseline.json` alongside `lint-baseline.json`). The parts every screen is built from, and the button standard CI enforces (`bridge/button-standard`), are in [`docs/design/design-system.md`](docs/design/design-system.md).
 
 ## Commands
 
@@ -11,7 +11,7 @@ bun install                # deps for the root app and the sidecar workspace
 bun run dev                # Vite only, http://127.0.0.1:1420 (frontend runs on mock data)
 bun run tauri dev          # full desktop app: Rust shell, SQLite, adapters, PTY
 bun run check              # tsc -b + cargo check --workspace
-bun run lint               # oxlint against lint-baseline.json; a file may never gain a violation
+bun run lint               # oxlint + comment-audit against lint-baseline.json and comment-baseline.json; counts only go down
 bun run test               # sidecar node:test + vitest run + cargo test --workspace
 bun run build              # tsc -b && vite build
 ```

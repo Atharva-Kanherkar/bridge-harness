@@ -43,6 +43,7 @@ import {
   ownerAccess,
   registerDevice,
   revokeDevice,
+  type AgentStamp,
   type Device,
   type OwnerAccess,
 } from "./directory";
@@ -215,6 +216,8 @@ export interface Context {
   now: number;
   /** The page token this call came with (A6); null for a WorkOS token. */
   pageToken?: PageToken | null;
+  /** Validated agent stamp (`x-bridge-via` + `x-bridge-chat`), or null. */
+  agent?: AgentStamp | null;
 }
 
 export interface Route {

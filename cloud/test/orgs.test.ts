@@ -573,6 +573,15 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       (await callJson(`/v1/owners/${orgOwner.id}/members`, { token: outsider.token, device: outsider.device })).status,
     ).toBe(404);
 
+    // A team admin reads who is in the organization, by name and email: the approval card for a team add needs it.
+    await env.DB.prepare("UPDATE persons SET name = 'Mem Ber', email = 'mem@roster.test' WHERE id = ?1").bind(member.sub).run();
+    const roster = await callJson<{ members: { person_id: string; name: string | null; email: string | null }[] }>(
+      `/v1/owners/${orgOwner.id}/members`,
+      { token: lead.token, device: lead.device },
+    );
+    expect(roster.status).toBe(200);
+    expect(roster.body.members).toContainEqual(expect.objectContaining({ person_id: member.sub, name: "Mem Ber", email: "mem@roster.test" }));
+
     // Member can list members, cannot create team, cannot edit team, cannot invite, cannot change roles.
     expect(
       (await callJson<{ members: unknown[] }>(`/v1/owners/${team.id}/members`, {
@@ -1344,5 +1353,29 @@ describe("/v1/me asks WorkOS only about the caller's own invitations (#1539)", (
     workosState.failNext = true;
     expect((await me(invitee)).owners).not.toContain(owner.id);
     expect((await me(invitee)).owners).toContain(owner.id);
+  });
+
+  it("rejects a malformed agent stamp before sending a WorkOS invitation or storing a pending invite", async () => {
+    const founder = await person("bad_stamp_founder");
+    const { organization } = await createOrg(founder, "Stamp Org");
+    const beforeCount = workosState.invitations.size;
+    const rejected = await callJson(`/v1/organizations/${organization.id}/invitations`, {
+      method: "POST",
+      token: founder.token,
+      device: founder.device,
+      headers: { "x-bridge-via": "bridge-org" },
+      body: { email: "nope@stamp.test" },
+    });
+    expect(rejected.status).toBe(400);
+    expect(workosState.invitations.size).toBe(beforeCount);
+    const listed = await callJson<{ invitations: { id: string }[] }>(`/v1/organizations/${organization.id}/invitations`, {
+      token: founder.token,
+      device: founder.device,
+    });
+    expect(listed.body.invitations).toEqual([]);
+    const audits = await env.DB.prepare("SELECT action FROM audit_events WHERE org_id = ?1 AND action = 'invitation.create'")
+      .bind(organization.id)
+      .all<{ action: string }>();
+    expect(audits.results).toEqual([]);
   });
 });

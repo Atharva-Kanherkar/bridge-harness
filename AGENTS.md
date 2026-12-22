@@ -29,6 +29,20 @@ If a design need seems to require stepping outside Tailwind, that is a signal to
 - **After any UI change run `bun run lint` and fix every error it prints.** Each error names the fix. The baseline in `lint-baseline.json` only goes down: never raise a count, and run `bun run lint:update` when you lower one.
 - **UI changes need before and after screenshots** in the PR, dark and light.
 
+## Comments and no sneaky workarounds
+
+**Never paper over bugs, races, or lint/type errors with sneaky workarounds or misleading comments.** Fix the root cause. Do not add blind sleeps, silent `.catch(() => {})` fallbacks, dead shims, or unexplained suppressions that confuse future contributors and agents.
+
+- **Only keep load-bearing comments.** Write a comment only when it captures information the code cannot express on its own: `// SAFETY:` invariants on `unsafe` blocks, concurrency/ordering/deadlock constraints, security checks, OS/WebKit/SQLite quirks, external spec URLs, and public API or protocol doc comments (`///`, `//!`, JSDoc).
+- **Never add useless, workaround, or futile comments.** CI runs `scripts/comment-audit.mjs` as part of `bun run lint` and fails if any file gains a violation of:
+  - `comment/workaround` — `TODO`, `FIXME`, `XXX`, `HACK`, `KLUDGE`, `workaround`, `band-aid`, `monkey-patch`, `paper over`, temporary/quick/dirty hack/fix markers, or `for now`.
+  - `comment/unexplained-suppression` — `@ts-ignore`, `@ts-nocheck`, bare `@ts-expect-error`, bare `eslint-disable*`/`oxlint-disable*` (missing `-- <why>`), bare Python `type: ignore`/`noqa`, or bare `shellcheck disable=`.
+  - `comment/commented-out-code` — dead code left in comments.
+  - `comment/divider` — decorative ASCII/Unicode section rules and banners.
+  - `comment/issue-reference` — PR, issue, or review numbers (`#1234`, `PR #123`) in code comments; state the invariant itself instead.
+  - `comment/futile-narration` — empty comments, closing-brace labels (`// end if`), generic labels (`// Helpers`, `// Imports`), and inline comments that merely restate the next line.
+- **Ratchet discipline.** Existing violations are tracked in `comment-baseline.json` and may only go down. Never raise a count; after auditing and removing existing bad comments, lock in the drop with `bun run lint:comments:update`.
+
 ## UI copy
 
 Keep interface text brief. Cut repeated headings, filler, and instructions that restate visible controls. Aim for one or two short sentences. Keep privacy limits, irreversible consequences, and recovery steps visible.
@@ -41,7 +55,7 @@ bun run dev          # vite dev server on http://127.0.0.1:1420
 bun run tauri dev    # full desktop app (Rust + webview)
 bun run build        # tsc -b && vite build
 bun run check        # tsc -b + cargo check
-bun run lint         # oxlint design and correctness rules, against the ratchet
+bun run lint         # oxlint and comment-audit ratchets (lint-baseline.json + comment-baseline.json)
 bun run test         # vitest run + cargo test
 ```
 

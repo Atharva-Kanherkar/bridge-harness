@@ -41,7 +41,7 @@ function texts(content: unknown): string[] {
 }
 
 /** Every place a harness may have put the tool's answer, most structured first. */
-function answers(item: ConversationItem): unknown[] {
+export function answers(item: ConversationItem): unknown[] {
   const data = item.data;
   const result = objectValue(data.result);
   const state = objectValue(data.state);
@@ -55,7 +55,7 @@ function answers(item: ConversationItem): unknown[] {
   ];
 }
 
-function parsed(value: unknown): Data | undefined {
+export function parsed(value: unknown): Data | undefined {
   if (typeof value !== "string") return objectValue(value);
   try {
     return objectValue(JSON.parse(value));

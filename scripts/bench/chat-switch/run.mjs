@@ -24,7 +24,7 @@ import { cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFi
 import { cpus, totalmem, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PAGE_SCRIPT, serve, startWriter } from "./page.mjs";
-import { startDaemon, stopDaemon } from "./rpc.mjs";
+import { connect, startDaemon, stopDaemon } from "./rpc.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (name, fallback) => {
@@ -46,6 +46,7 @@ const TIMEOUT_MS = Number(flag("--timeout", 20000));
 const SCROLL_TARGETS = String(flag("--scroll-rows", "100,1000")).split(",").map(Number).filter(Boolean);
 const SWEEP_FRAMES = Number(flag("--sweep-frames", 120));
 const SWEEP_STEP = Number(flag("--sweep-step", 90));
+const IDLE_MS = Number(flag("--idle-ms", 60_000));
 const artifacts = resolve(flag("--artifacts", join(tmpdir(), `chat-switch-${label}`)));
 const fixture = JSON.parse(readFileSync(join(fixtureDir, "fixture.json"), "utf8"));
 // Scratch space outside the artifacts: the data directory copy and the
@@ -171,6 +172,7 @@ async function main() {
   await cdp.opened;
   const results = { label, startedAt: new Date().toISOString(), machine: { cpus: cpus().length, cpuModel: cpus()[0]?.model, memoryGb: Math.round(totalmem() / 1e9), node: process.version }, fixture: fixture.sizes, scenarios: {}, samples: {} };
   let wsBytes = 0;
+  let trafficCapture = null;
   const failures = [];
   try {
     await cdp.send("Page.enable");
@@ -178,8 +180,30 @@ async function main() {
     await cdp.send("Network.enable");
     await cdp.send("Performance.enable");
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    cdp.on("Network.webSocketFrameReceived", params => { wsBytes += params.response?.payloadData?.length ?? 0; });
-    cdp.on("Network.webSocketFrameSent", params => { wsBytes += params.response?.payloadData?.length ?? 0; });
+    cdp.on("Network.webSocketFrameReceived", params => {
+      const payload = params.response?.payloadData ?? "";
+      wsBytes += payload.length;
+      if (!trafficCapture) return;
+      trafficCapture.rxBytes += Buffer.byteLength(payload, "utf8");
+      try {
+        const frame = JSON.parse(payload);
+        if (typeof frame.method === "string" && frame.id === undefined) {
+          trafficCapture.notifications[frame.method] = (trafficCapture.notifications[frame.method] ?? 0) + 1;
+        }
+      } catch { /* non-JSON frame */ }
+    });
+    cdp.on("Network.webSocketFrameSent", params => {
+      const payload = params.response?.payloadData ?? "";
+      wsBytes += payload.length;
+      if (!trafficCapture) return;
+      trafficCapture.txBytes += Buffer.byteLength(payload, "utf8");
+      try {
+        const frame = JSON.parse(payload);
+        if (typeof frame.method === "string" && frame.id !== undefined) {
+          trafficCapture.requests[frame.method] = (trafficCapture.requests[frame.method] ?? 0) + 1;
+        }
+      } catch { /* non-JSON frame */ }
+    });
     cdp.on("Runtime.exceptionThrown", params => failures.push(params.exceptionDetails?.exception?.description ?? params.exceptionDetails?.text));
 
     const token = readFileSync(join(dataDir, "daemon.token"), "utf8").trim();
@@ -304,6 +328,85 @@ async function main() {
       }
     } catch (error) {
       results.trim = { ...(results.trim ?? {}), error: String(error?.message ?? error) };
+    }
+    // Idle traffic with one chat open: 60 s quiet, then 60 s while another chat
+    // in the same workspace receives writes and state changes.
+    if (IDLE_MS > 0) {
+      const measureIdle = async (phase, whileMeasuring) => {
+        const capture = { txBytes: 0, rxBytes: 0, requests: {}, notifications: {} };
+        const started = Date.now();
+        trafficCapture = capture;
+        let extra = {};
+        try {
+          extra = (await whileMeasuring?.()) ?? {};
+        } finally {
+          trafficCapture = null;
+        }
+        const totalRequests = Object.values(capture.requests).reduce((sum, count) => sum + count, 0);
+        const totalNotifications = Object.values(capture.notifications).reduce((sum, count) => sum + count, 0);
+        return {
+          phase,
+          durationMs: Date.now() - started,
+          wsBytes: capture.txBytes + capture.rxBytes,
+          txBytes: capture.txBytes,
+          rxBytes: capture.rxBytes,
+          totalRequests,
+          totalNotifications,
+          requests: capture.requests,
+          notifications: capture.notifications,
+          ...extra,
+        };
+      };
+      results.idle = {};
+      try {
+        await open("long");
+        // Let the open's initial digest/details settle before the quiet window starts.
+        await new Promise(done => setTimeout(done, 2500));
+        results.idle.quiet = await measureIdle("quiet", async () => {
+          await new Promise(done => setTimeout(done, IDLE_MS));
+        });
+        console.log(`${label}: idle quiet done (${results.idle.quiet.totalRequests} reqs, ${Math.round(results.idle.quiet.wsBytes / 1024)} KB)`);
+        results.idle.busy = await measureIdle("busy", async () => {
+          const stopBusyWriter = startWriter(dataDir, fixture.sessions.busy);
+          const rpc = await connect(dataDir);
+          let archived = false;
+          let stateChanges = 0;
+          let stateErrors = 0;
+          let stopped = false;
+          const nudge = async () => {
+            if (stopped) return;
+            try {
+              if (archived) {
+                await rpc.call("sessions/unarchive_chat", { sessionId: fixture.sessions.busy });
+                archived = false;
+              } else {
+                await rpc.call("sessions/archive_chat", { sessionId: fixture.sessions.busy });
+                archived = true;
+              }
+              stateChanges += 1;
+            } catch {
+              stateErrors += 1;
+            }
+          };
+          // Kick once early, then every 3 s, while the writer appends to `busy`.
+          let inflight = nudge();
+          const timer = setInterval(() => { inflight = inflight.then(nudge); }, 3000);
+          try {
+            await new Promise(done => setTimeout(done, IDLE_MS));
+          } finally {
+            stopped = true;
+            clearInterval(timer);
+            stopBusyWriter();
+            await inflight.catch(() => undefined);
+            if (archived) await rpc.call("sessions/unarchive_chat", { sessionId: fixture.sessions.busy }).catch(() => undefined);
+            rpc.close();
+          }
+          return { stateChanges, stateErrors };
+        });
+        console.log(`${label}: idle busy done (${results.idle.busy.totalRequests} reqs, ${Math.round(results.idle.busy.wsBytes / 1024)} KB)`);
+      } catch (error) {
+        results.idle.error = String(error?.message ?? error);
+      }
     }
   } catch (error) {
     failures.push(String(error?.stack ?? error));

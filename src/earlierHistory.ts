@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { bridgeApi } from "./api";
 import { READING_FROM, chatViewState } from "./chatViewState";
 import { OLDER_HISTORY_PAGE, RETAINED_HISTORY_ENTRIES, bounded, type HistoryCursors } from "./sessionHistory";
 import type { SessionEntry } from "./types";
+import { useLatest } from "./useLatest";
 
 /**
  * Entries one earlier page asks for. A snapshot carries a chat's newest 1,500
@@ -134,8 +135,10 @@ export function useEarlierHistory(sessionId: string | undefined, windowEntries: 
   const anchor = useMemo(() => earlierAnchor(entries, activeLeafId), [entries, activeLeafId]);
   const available = ready && !!sessionId && anchor !== null && !status.exhausted.has(anchor);
 
-  const latest = useRef({ sessionId, anchor, own, available, cursors });
-  useEffect(() => { latest.current = { sessionId, anchor, own, available, cursors }; });
+  // Current before any passive effect runs: the transcript, a child, asks for
+  // the page from its own effect on the very commit that makes one available,
+  // and in a chat too short to scroll nothing asks a second time.
+  const latest = useLatest({ sessionId, anchor, own, available, cursors });
   const inFlight = useRef<string | null>(null);
 
   const load = useCallback(() => {
@@ -176,7 +179,7 @@ export function useEarlierHistory(sessionId: string | undefined, windowEntries: 
       if (latest.current.sessionId !== target) return;
       setStatus(previous => ({ ...(previous.sessionId === target ? previous : idle(target)), loading: false, failed: true }));
     });
-  }, []);
+  }, [latest]);
 
   return useMemo(() => ({ entries, available, loading: status.loading, failed: status.failed, load }), [entries, available, status.loading, status.failed, load]);
 }
