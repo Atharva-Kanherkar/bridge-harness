@@ -178,6 +178,22 @@ describe("reader", () => {
     expect(host.querySelector("iframe")?.getAttribute("sandbox")).toBe("");
   });
 
+  it("fills the reading area with a page that is one HTML block, and not with a block among words (A15)", async () => {
+    vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    const spy = vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, markdown: "\n```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    expect(host.querySelector("[data-page-mode] [data-interactive-block=calc][data-fill] iframe")).not.toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    spy.mockResolvedValue({ ...base, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
+    expect(host.querySelector("[data-page-mode], [data-fill]")).toBeNull();
+  });
+
   it("pauses an HTML block from outside the reader's organization until they run it, once per content (A15)", async () => {
     const base = await bridgeApi.readArtifact(ROADMAP);
     vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, artifact: { ...base.artifact, orgId: "org_elsewhere" }, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });

@@ -89,6 +89,12 @@ export function splitBundlePieces(markdown: string, options: { notices?: boolean
   return splitLines(markdown.replaceAll("\r\n", "\n").split("\n"), options.notices ?? true, blocks);
 }
 
+/** The one HTML block a page is made of, or null when it holds anything else. */
+export function onlyHtmlBlock(pieces: readonly BundlePiece[]): Extract<BundlePiece, { kind: "html" }> | null {
+  const [piece] = pieces;
+  return pieces.length === 1 && piece?.kind === "html" ? piece : null;
+}
+
 interface HtmlCount {
   interactive: boolean;
   /** HTML fences seen so far. */

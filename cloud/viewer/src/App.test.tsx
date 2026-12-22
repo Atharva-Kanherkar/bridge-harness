@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, REVALIDATE_MS } from "./App";
 import type { Boot } from "./boot";
+import { NOT_CHECKED } from "./Page";
 import shellHtml from "../index.html?raw";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -117,6 +118,51 @@ describe("reading a page", () => {
     expect(host.querySelector("[data-interactive-block=calc]")).not.toBeNull();
     expect(host.textContent).not.toContain("This HTML block shows in Bridge only.");
     expect(host.querySelector("b")).toBeNull();
+  });
+
+  it.each([
+    ["an HTML block", "Before\n\n```html\n<b>x</b>\n```", true],
+    ["an HTML block inside a toggle", "<details><summary>More</summary>\n\n```html\n<b>x</b>\n```\n\n</details>", true],
+    ["an app block", 'Before\n\n```app\n{"app":"issues"}\n```', true],
+    ["no block", "Before\n\n```ts\nlet x = 1;\n```", false],
+  ])("says who made a public page with %s", async (_, markdown, said) => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(bundle(markdown)));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, sandboxOrigin: "https://sandbox.example" });
+    expect(host.querySelector("article")).not.toBeNull();
+    const note = [...host.querySelectorAll("[role=note]")].find((found) => found.textContent === NOT_CHECKED);
+    expect(note !== undefined).toBe(said);
+    // An export copies the article, so the warning stays out of it.
+    if (note) expect(note.closest("article")).toBeNull();
+  });
+
+  it("gives no such warning on a private page, in an embed, or on a site that runs no blocks", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(bundle("Before\n\n```html\n<b>x</b>\n```")));
+    window.history.replaceState(null, "", `/a/${ART}`);
+    await render({ mode: "private", title: "Launch plan", artifactId: ART, role: "owner", version: HASH, currentVersion: HASH, viewerSharedWrites: false, sandboxOrigin: "https://sandbox.example" } as Boot);
+    expect(host.querySelector("iframe")).not.toBeNull();
+    expect(host.textContent).not.toContain(NOT_CHECKED);
+    for (const boot of [{ embed: true }, {}]) {
+      act(() => root.unmount());
+      root = createRoot(host);
+      window.history.replaceState(null, "", boot.embed ? "/p/pub_token/embed" : "/p/pub_token");
+      await render({ mode: "public", title: "Launch plan", currentVersion: HASH, ...boot });
+      expect(host.textContent).toContain("Before");
+      expect(host.textContent).not.toContain(NOT_CHECKED);
+    }
+  });
+
+  it("fills the reading area with a page that is one HTML block, and not with a block among words", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(bundle("\n```html id=calc\n<b>x</b>\n```\n")));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, sandboxOrigin: "https://sandbox.example" });
+    expect(host.querySelector("[data-page-mode] [data-interactive-block=calc][data-fill] iframe")).not.toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    fetch.mockImplementation(async () => Response.json(bundle("Before\n\n```html id=calc\n<b>x</b>\n```\n")));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, sandboxOrigin: "https://sandbox.example" });
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
+    expect(host.querySelector("[data-page-mode], [data-fill]")).toBeNull();
   });
 
   it("moves to a newer version once when an image misses after a republish", async () => {

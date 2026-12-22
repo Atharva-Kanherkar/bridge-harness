@@ -1,5 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import type { PagesEnv } from "../src/env";
+import { publicRoute } from "../src/public";
 import { hex, seedArtifact, seedAsset, seedVersion } from "./seed";
 
 const get = (path: string, init: RequestInit = {}) => exports.default.fetch(new Request(`https://pages.test${path}`, init));
@@ -190,6 +192,20 @@ describe("public links", () => {
     const ok = await get(`/p/${allowed.token}`);
     expect(ok.status).toBe(200);
     expect(ok.headers.get("cache-tag")).toContain(`org:${allowed.orgId}`);
+  });
+
+  it("reaches no Durable Object: the page, its bundle and its pointer answer without one (A15)", async () => {
+    const seeded = await seedArtifact();
+    const touched: string[] = [];
+    const refuse = (name: string) => new Proxy({}, { get: (_, key) => { touched.push(`${name}.${String(key)}`); throw new Error(`${name} was touched`); } });
+    const target = { ...(env as unknown as PagesEnv), PAGE_ROOM: refuse("PAGE_ROOM"), PURGE_QUEUE: refuse("PURGE_QUEUE"), SANDBOX_ORIGIN: "https://sb.example" } as unknown as PagesEnv;
+    for (const parts of [[seeded.token], [seeded.token, "bundle", `${seeded.version}.json`], [seeded.token, "pointer"]]) {
+      const url = new URL(`https://pages.test/p/${parts.join("/")}`);
+      const response = await publicRoute(new Request(url), target, url, parts);
+      expect(response.status, url.pathname).toBe(200);
+      await response.arrayBuffer();
+    }
+    expect(touched).toEqual([]);
   });
 
   it("refuses anything but GET and HEAD", async () => {
