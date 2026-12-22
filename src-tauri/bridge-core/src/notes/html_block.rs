@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use super::drawing::{find_fences, Fence};
 use super::service::{EditPage, NotesService};
-use super::tool::{bad, required, service_error, summary, text, with_rev, ToolError};
+use super::tool::{bad, required, service_error, summary, text, with_page_html_problems, with_rev, ToolError};
 use crate::html_render::{self, preview, Appearance};
 
 /// The fence language of an HTML block.
@@ -41,13 +41,40 @@ pub fn find(markdown: &str) -> Vec<Fence> {
     find_fences(markdown, LANG)
 }
 
-/// The whole fence for `source`, ending in a newline. Its backtick run is
-/// longer than any in the source, so nothing inside can close it.
+/// A new block's whole fence for `source`.
 pub fn fence(source: &str) -> String {
+    fence_with(LANG, source)
+}
+
+/// The whole fence for `source` under the info string `info`, ending in a
+/// newline. Its backtick run is longer than any in the source, so nothing
+/// inside can close it.
+fn fence_with(info: &str, source: &str) -> String {
     let longest = source.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let ticks = "`".repeat((longest + 1).max(3));
     let newline = if source.ends_with('\n') || source.is_empty() { "" } else { "\n" };
-    format!("{ticks}{LANG}\n{source}{newline}{ticks}\n")
+    format!("{ticks}{info}\n{source}{newline}{ticks}\n")
+}
+
+/// A block's info string. An `id=` word in it keys the block's saved data, so
+/// a change to the block keeps it. A backtick fence cannot hold one with a
+/// backtick, which only a tilde fence can have.
+fn info_of<'a>(markdown: &'a str, fence: &Fence) -> &'a str {
+    let info = markdown[fence.start..fence.body_start].trim().trim_start_matches(['`', '~']).trim();
+    if info.contains('`') { LANG } else { info }
+}
+
+/// An argument that was given. A harness that fills in every optional field
+/// sends null for the ones the model left out.
+fn given<'a>(args: &'a Value, key: &str) -> Option<&'a Value> {
+    args.get(key).filter(|value| !value.is_null())
+}
+
+/// A block number from 1, if one was given.
+pub(super) fn block_number(args: &Value) -> Result<Option<usize>, ToolError> {
+    given(args, "block")
+        .map(|value| value.as_u64().and_then(|number| usize::try_from(number).ok()).filter(|number| *number >= 1).ok_or_else(|| bad("block must be a number from 1")))
+        .transpose()
 }
 
 /// The document's `<title>`, if it has one.
@@ -188,12 +215,12 @@ pub fn run(notes: &NotesService, actor: &str, args: &Value, capture: Capture<'_>
     let id = required(args, "id")?;
     let if_rev = text(args, "ifRev");
     let new = args.get("new").and_then(Value::as_bool).unwrap_or(false);
-    if new && args.get("block").is_some() {
+    let wanted = block_number(args)?;
+    if new && wanted.is_some() {
         return Err(bad("pass new or a block number, not both"));
     }
-    let html = args.get("html").map(|html| html.as_str().map(str::to_owned).ok_or_else(|| bad("html must be a string: the whole HTML document"))).transpose()?;
-    let edits: Option<Vec<NoteTextEdit>> = args
-        .get("edits")
+    let html = given(args, "html").map(|html| html.as_str().map(str::to_owned).ok_or_else(|| bad("html must be a string: the whole HTML document"))).transpose()?;
+    let edits: Option<Vec<NoteTextEdit>> = given(args, "edits")
         .map(|edits| serde_json::from_value(edits.clone()).map_err(|_| bad("edits must be a list of {oldStr, newStr}")))
         .transpose()?;
     match (&html, &edits) {
@@ -205,6 +232,9 @@ pub fn run(notes: &NotesService, actor: &str, args: &Value, capture: Capture<'_>
     let page = notes.read(&id).map_err(service_error)?;
     let markdown = page.markdown;
     let fences = find(&markdown);
+    if let Some(number) = wanted.filter(|number| *number > fences.len().max(1)) {
+        return Err(missing(fences.len(), number));
+    }
     let fresh = new || fences.is_empty();
     if fresh && edits.is_some() {
         return Err(bad(if fences.is_empty() { "this page has no HTML block to edit; pass html to add one" } else { "a new block takes html, not edits" }));
@@ -212,10 +242,7 @@ pub fn run(notes: &NotesService, actor: &str, args: &Value, capture: Capture<'_>
     let (number, old) = if fresh {
         (fences.len() + 1, None)
     } else {
-        let number = match args.get("block") {
-            None => 1,
-            Some(value) => value.as_u64().and_then(|number| usize::try_from(number).ok()).filter(|number| *number >= 1).ok_or_else(|| bad("block must be a number from 1"))?,
-        };
+        let number = wanted.unwrap_or(1);
         (number, Some(fences.get(number - 1).ok_or_else(|| missing(fences.len(), number))?.clone()))
     };
     let source = match (html, edits, &old) {
@@ -223,7 +250,10 @@ pub fn run(notes: &NotesService, actor: &str, args: &Value, capture: Capture<'_>
         (None, Some(edits), Some(fence)) => edited(&markdown[fence.body_start..fence.body_end], &edits, number)?,
         _ => unreachable!("edits without a block were refused above"),
     };
-    let block = fence(&source);
+    let block = match &old {
+        Some(old) => fence_with(info_of(&markdown, old), &source),
+        None => fence(&source),
+    };
     let next = match &old {
         Some(fence) => format!("{}{block}{}", &markdown[..fence.start], &markdown[fence.end..]),
         None => {
@@ -235,6 +265,10 @@ pub fn run(notes: &NotesService, actor: &str, args: &Value, capture: Capture<'_>
             next
         }
     };
+    let landed = find(&next).get(number - 1).is_some_and(|landed| next[landed.body_start..landed.body_end].trim_end_matches('\n') == source.trim_end_matches('\n'));
+    if !landed {
+        return Err(bad("Nothing was saved: the page ends inside a code block that is never closed, so a new block would land inside it. Close that code block with notes_edit, then call notes_html again."));
+    }
     let alone = next.trim() == block.trim();
     let mut found = problems(&source, alone);
     if next.len() > MAX_PAGE_BYTES {
@@ -256,7 +290,7 @@ pub fn run(notes: &NotesService, actor: &str, args: &Value, capture: Capture<'_>
         Err(reason) => Err(reason),
     };
     let result = write(notes, actor, &id, &markdown, page.note.seq, old.as_ref(), &block, next, if_rev)?;
-    answer(notes, &id, number, &source, &result, shot)
+    answer(notes, &id, (number, alone), &source, &result, shot)
 }
 
 /// Block `number`'s source with `edits` applied, each matching once.
@@ -313,7 +347,7 @@ fn write(
 }
 
 /// What `notes_html` answers after a write.
-fn answer(notes: &NotesService, id: &str, number: usize, source: &str, result: &NoteEditResult, shot: Result<preview::Capture, String>) -> Result<Value, ToolError> {
+fn answer(notes: &NotesService, id: &str, (number, alone): (usize, bool), source: &str, result: &NoteEditResult, shot: Result<preview::Capture, String>) -> Result<Value, ToolError> {
     let mut answer = json!({
         "page": summary(&result.note),
         "block": number,
@@ -328,6 +362,12 @@ fn answer(notes: &NotesService, id: &str, number: usize, source: &str, result: &
             answer["note"] = json!(format!(
                 "The picture is block {number} at {PREVIEW_WIDTH} px in the dark theme. Check it reads well and shows everything asked for, and fix every console error with another notes_html call before you reply."
             ));
+            if !alone && shot.content_height > html_render::BLOCK_MAX_HEIGHT {
+                answer["tooTall"] = json!(format!(
+                    "The note shows a block at most {} px tall, and this one is {} px, so the reader scrolls inside it. Make it shorter or split it into smaller blocks.",
+                    html_render::BLOCK_MAX_HEIGHT, shot.content_height
+                ));
+            }
             answer["image"] = json!({"mimeType": "image/png", "data": shot.png_base64});
         }
         Err(reason) => {
@@ -337,6 +377,8 @@ fn answer(notes: &NotesService, id: &str, number: usize, source: &str, result: &
             ));
         }
     }
+    // A block that was the page's only content may now have neighbors.
+    with_page_html_problems(notes, id, &mut answer);
     with_rev(notes, id, answer)
 }
 

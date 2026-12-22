@@ -189,7 +189,7 @@ pub(super) fn required(args: &Value, key: &str) -> Result<String, ToolError> {
 /// The `offset` of a paged tool: 0 when absent, else a non-negative integer.
 pub(crate) fn offset(args: &Value) -> Result<usize, ToolError> {
     match args.get("offset") {
-        None => Ok(0),
+        None | Some(Value::Null) => Ok(0),
         Some(value) => value.as_u64().and_then(|offset| usize::try_from(offset).ok()).ok_or_else(|| bad("offset must be a non-negative integer")),
     }
 }
@@ -361,13 +361,13 @@ pub fn run(notes: &NotesService, access: Access, actor: &str, tool: &str, args: 
             // the agent's next edit check against the older one, never skip it.
             let (rev, shared) = notes.revision(&id).map_err(service_error)?;
             let page = notes.read(&id).map_err(service_error)?;
-            if let Some(block) = args.get("block") {
+            if let Some(number) = super::html_block::block_number(args)? {
                 // One HTML block's source, a part at a time.
-                let number = block.as_u64().and_then(|number| usize::try_from(number).ok()).filter(|number| *number >= 1).ok_or_else(|| bad("block must be a number from 1"))?;
                 let mut part = super::html_block::source_part(&page.markdown, number, offset)?;
                 part["page"] = summary(&page.note);
                 part["rev"] = json!(rev);
                 part["isShared"] = json!(shared);
+                part["note"] = json!(READ_NOTE);
                 return Ok(part);
             }
             // Drawings come as descriptions, never as their JSON, and HTML
@@ -543,7 +543,7 @@ fn with_html_problems(answer: &mut Value, markdown: &str) {
 }
 
 /// [`with_html_problems`] for the page as it is after the write.
-fn with_page_html_problems(notes: &NotesService, id: &str, answer: &mut Value) {
+pub(super) fn with_page_html_problems(notes: &NotesService, id: &str, answer: &mut Value) {
     if let Ok(page) = notes.read(id) {
         with_html_problems(answer, &page.markdown);
     }
@@ -2002,6 +2002,49 @@ mod tests {
         let full = run(&notes, Access::Write, actor, "notes_create", &json!({"title": "Big", "content": format!("{third}\n\n{third}")})).unwrap()["created"]["id"].as_str().unwrap().to_owned();
         let over = html_call(&notes, actor, json!({"id": full, "html": format!("<p>{}</p>", "z".repeat(100 * 1024))})).unwrap_err();
         assert!(over.message.contains("the page would be"), "{}", over.message);
+    }
+
+    #[test]
+    fn notes_html_keeps_a_blocks_id_so_its_saved_data_stays_with_it() {
+        let (_dir, notes) = service();
+        let actor = "agent:claude:chat-1";
+        let content = "Intro\n\n```html id=calc\n<p>one</p>\n```\n\n~~~html id=board\n<p>two</p>\n~~~\n";
+        let id = run(&notes, Access::Write, actor, "notes_create", &json!({"title": "Tools", "content": content})).unwrap()["created"]["id"].as_str().unwrap().to_owned();
+        html_call(&notes, actor, json!({"id": id, "html": "<pre>```</pre>"})).unwrap();
+        html_call(&notes, actor, json!({"id": id, "block": 2, "edits": [{"oldStr": "two", "newStr": "2"}]})).unwrap();
+        let text = notes.read(&id).unwrap().markdown;
+        assert!(text.contains("````html id=calc\n<pre>```</pre>\n````\n") && text.contains("```html id=board\n<p>2</p>\n```\n"), "{text}");
+    }
+
+    #[test]
+    fn notes_html_takes_null_as_left_out_and_never_writes_inside_an_open_code_block() {
+        let (_dir, notes) = service();
+        let actor = "agent:codex:chat-1";
+        let id = run(&notes, Access::Write, actor, "notes_create", &json!({"title": "Nulls", "content": "Intro"})).unwrap()["created"]["id"].as_str().unwrap().to_owned();
+        html_call(&notes, actor, json!({"id": id, "block": null, "new": null, "html": "<p>one</p>", "edits": null, "ifRev": null})).unwrap();
+        html_call(&notes, actor, json!({"id": id, "block": null, "new": true, "html": "<p>two</p>", "edits": null})).unwrap();
+        assert!(run(&notes, Access::ReadOnly, actor, "notes_read", &json!({"id": id, "block": null, "offset": null})).unwrap()["markdown"].is_string());
+        let part = run(&notes, Access::ReadOnly, actor, "notes_read", &json!({"id": id, "block": 2, "offset": null})).unwrap();
+        assert_eq!((part["source"].clone(), part["note"].clone()), (json!("<p>two</p>\n"), json!(READ_NOTE)));
+
+        let open = run(&notes, Access::Write, actor, "notes_create", &json!({"title": "Open", "content": "```sh\nls"})).unwrap()["created"]["id"].as_str().unwrap().to_owned();
+        let before = notes.read(&open).unwrap().markdown;
+        assert!(html_call(&notes, actor, json!({"id": open, "html": "<p>x</p>"})).unwrap_err().message.contains("never closed"));
+        assert!(html_call(&notes, actor, json!({"id": open, "block": 2, "html": "<p>x</p>"})).unwrap_err().message.contains("0 HTML block"));
+        assert_eq!(notes.read(&open).unwrap().markdown, before);
+    }
+
+    #[test]
+    fn notes_html_reports_a_block_too_tall_for_the_note_and_one_a_new_neighbor_breaks() {
+        let (_dir, notes) = service();
+        let actor = "agent:claude:chat-1";
+        let id = run(&notes, Access::Write, actor, "notes_create", &json!({"title": "Full"})).unwrap()["created"]["id"].as_str().unwrap().to_owned();
+        let tall = |args: Value| super::super::html_block::run(&notes, actor, &args, &|_, _, _| Ok(crate::html_render::preview::Capture { content_height: 1201, ..shot() })).unwrap();
+        let alone = tall(json!({"id": id, "html": "<div style=\"height:100vh\">x</div>"}));
+        assert!(alone.get("tooTall").is_none() && alone.get("htmlProblems").is_none(), "{alone}");
+        let beside = tall(json!({"id": id, "new": true, "html": "<p>second</p>"}));
+        assert!(beside["tooTall"].as_str().unwrap().contains("1200 px"));
+        assert!(beside["htmlProblems"][0].as_str().unwrap().starts_with("html block 1: "), "{beside}");
     }
 
     #[test]
