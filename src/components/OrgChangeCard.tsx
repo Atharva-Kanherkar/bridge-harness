@@ -38,7 +38,6 @@ export function OrgChangeCard({ approvalId, sessionId, readOnly = false }: {
   const decidingRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const activeKeyRef = useRef(requestKey);
-  activeKeyRef.current = requestKey;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -51,6 +50,7 @@ export function OrgChangeCard({ approvalId, sessionId, readOnly = false }: {
   const error = errorState?.key === requestKey ? errorState.message : null;
 
   useEffect(() => {
+    activeKeyRef.current = requestKey;
     let live = true;
     bridgeApi.getOrgChange(approvalId)
       .then(found => {
