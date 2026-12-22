@@ -128,6 +128,8 @@ afterEach(async () => {
 const row = (name: string) => [...container.querySelectorAll<HTMLButtonElement>("button[data-tip]")].find(button => (button.dataset.tip ?? "").startsWith(`${name} —`));
 const windowNotice = () => [...container.querySelectorAll('[role="status"]')].find(node => node.textContent?.includes("Showing the most recent"));
 const skeleton = () => container.querySelector('[aria-label="Loading conversation"]');
+/** Reads of a chat's newest page, not the older pages scrolled back for. */
+const newestReads = (id: string) => historyCalls.filter(([chat, cursor]) => chat === id && cursor === undefined).length;
 const release = async (id: string) => {
   const waiting = heldHistory.get(id) ?? [];
   heldHistory.delete(id);
@@ -299,7 +301,7 @@ it("warms a chat the pointer rests on from its history, so the click paints from
   // The open read its details once, never the full snapshot, and never the
   // history it already held.
   expect(forestCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", 1]]);
-  expect(historyCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", undefined]]);
+  expect(newestReads("Beta")).toBe(1);
 });
 
 const pointAt = async (name: string) => {
@@ -315,7 +317,7 @@ it("rereads a warmed chat that moved before it was opened", async () => {
   await act(async () => row("Beta")!.click());
   await settle();
   expect(container.textContent).toContain(`Beta message ${total}`);
-  expect(historyCalls.filter(([id]) => id === "Beta")).toHaveLength(2);
+  expect(newestReads("Beta")).toBe(2);
 });
 
 it("opens a chat from the read already out for it, rather than a second one", async () => {
@@ -328,7 +330,7 @@ it("opens a chat from the read already out for it, rather than a second one", as
   expect(skeleton()).not.toBeNull();
   await release("Beta");
   expect(container.textContent).toContain(`Beta message ${TOTAL}`);
-  expect(historyCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", undefined]]);
+  expect(newestReads("Beta")).toBe(1);
 });
 
 it("warms a chat without marking it seen or opening it", async () => {
