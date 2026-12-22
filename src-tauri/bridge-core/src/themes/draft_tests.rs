@@ -400,3 +400,16 @@ fn the_tools_are_cheap_for_every_other_chat() {
     assert!((1..=2_400).contains(&bytes), "{bytes} bytes");
     assert!(cafe().to_string().len() <= 1_024);
 }
+
+#[test]
+fn the_kept_eval_results_can_be_read_and_each_one_passes() {
+    let kept: HashMap<String, Passed> = serde_json::from_str(PASSED_FILE).unwrap();
+    for (harness, run) in &kept {
+        assert!(run.holds(), "{harness} is listed without a passing run");
+    }
+    let run = |used, left_alone, changed| Passed { model: "a".into(), on: "b".into(), used, left_alone, changed };
+    assert!(run(37, 60, 18).holds());
+    for short in [run(36, 60, 20), run(40, 59, 20), run(40, 60, 17)] {
+        assert!(!short.holds());
+    }
+}

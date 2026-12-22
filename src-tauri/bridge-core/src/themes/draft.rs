@@ -29,9 +29,10 @@ pub const DRAFT_TOOL: &str = "themes_draft";
 pub const TOOLS: [&str; 2] = [READ_TOOL, DRAFT_TOOL];
 
 /// The agents with a passing run of `scripts/eval-themes.mjs`, and what it
-/// scored. An agent that is not in here is not offered the tools.
-static PASSED: LazyLock<HashMap<String, Passed>> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../../../../testing/evals/themes/passed.json")).expect("the passed agents are valid"));
+/// scored. An agent that is not in here is not offered the tools, and a file
+/// that does not parse offers them to nobody.
+const PASSED_FILE: &str = include_str!("../../../../testing/evals/themes/passed.json");
+static PASSED: LazyLock<HashMap<String, Passed>> = LazyLock::new(|| serde_json::from_str(PASSED_FILE).unwrap_or_default());
 
 /// A run in full: 40 requests for Bridge, 60 for something else, 20 changes.
 #[derive(Debug, Deserialize)]
