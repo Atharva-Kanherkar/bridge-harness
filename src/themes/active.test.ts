@@ -510,7 +510,7 @@ describe("following the core", () => {
 
   it("tells who listens, until they leave", async () => {
     const app = createThemes(core().api);
-    expect(app.state()).toEqual({ library: null, choice: {} });
+    expect(app.state()).toEqual({ library: null, choice: {}, picks: 0 });
     const heard = vi.fn();
     const stop = app.subscribe(heard);
     await app.refresh();
