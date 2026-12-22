@@ -1078,7 +1078,21 @@ fn preserves_qualifiers(body: &str, source: &str) -> bool {
     qualifier_sequence(body) == qualifier_sequence(source)
 }
 
-pub(crate) fn has_transient_marker(text: &str) -> bool {
+/// Wording extraction refuses to activate on its own. Stricter than
+/// [`has_relative_time_marker`]: at that point nothing has reviewed the claim,
+/// and a year in a person's message is as likely a deadline as a fact.
+fn has_transient_marker(text: &str) -> bool {
+    has_relative_time_marker(text)
+        || words(text)
+            .iter()
+            .filter_map(|token| token.parse::<u32>().ok())
+            .any(|year| (1_900..=2_200).contains(&year))
+}
+
+/// Wording that holds only near the moment it was said: "today",
+/// "this sprint". An absolute date is the opposite. It says when, so the claim
+/// still reads true later, and the extraction prompt asks for one.
+pub(crate) fn has_relative_time_marker(text: &str) -> bool {
     const MARKERS: &[&str] = &[
         "at the moment",
         "current task",
@@ -1266,14 +1280,6 @@ pub(crate) fn has_transient_marker(text: &str) -> bool {
     }) {
         return true;
     }
-    if tokens.iter().any(|token| {
-        token
-            .parse::<u32>()
-            .ok()
-            .is_some_and(|year| (1_900..=2_200).contains(&year))
-    }) {
-        return true;
-    }
     DAY_QUALIFIERS.iter().any(|qualifier| {
         DAYS.iter()
             .any(|day| padded.contains(&format!(" {qualifier} {day} ")))
@@ -1337,15 +1343,16 @@ pub(crate) fn matches_deleted_claim(
     }))
 }
 
+const RELATIONAL_MARKERS: &[&str] = &[
+    "avoid", "cannot", "cant", "except", "must", "never", "not", "only", "require", "versus",
+    "without",
+];
+
 fn has_relational_marker(text: &str) -> bool {
-    const MARKERS: &[&str] = &[
-        "avoid", "cannot", "cant", "except", "must", "never", "not", "only", "require", "versus",
-        "without",
-    ];
     words(text)
         .into_iter()
         .map(lexical_term)
-        .any(|word| MARKERS.contains(&word.as_str()))
+        .any(|word| RELATIONAL_MARKERS.contains(&word.as_str()))
 }
 
 fn relation_family(text: &str) -> Option<&'static str> {
@@ -1627,6 +1634,45 @@ pub(crate) fn likely_related_claim(left: &str, right: &str) -> bool {
         overlap >= 2 && overlap * 3 >= smaller * 2
     };
     dense_overlap || (overlap >= 1 && (has_relational_marker(left) || has_relational_marker(right)))
+}
+
+/// Whether two claims are close enough that they may contradict, for a claim a
+/// model has already reviewed. [`likely_related_claim`] takes one shared word
+/// as enough when both open with the same kind of verb, so every pair of
+/// decisions about one product conflicts. Here the overlap has to be a real
+/// part of the smaller claim. Numbers do not count, since two claims stated on
+/// the same day are not about the same thing, and neither does the "never" or
+/// "only" that sets one claim against another.
+pub(crate) fn may_contradict(left: &str, right: &str) -> bool {
+    let subject = |text: &str| {
+        lexical_terms(text)
+            .into_iter()
+            .filter(|term| !term.chars().all(|character| character.is_ascii_digit()))
+            .filter(|term| !RELATIONAL_MARKERS.contains(&term.as_str()))
+            .collect::<BTreeSet<_>>()
+    };
+    let (left_terms, right_terms) = (subject(left), subject(right));
+    let smaller = left_terms.len().min(right_terms.len());
+    let overlap = left_terms.intersection(&right_terms).count();
+    let same_relation = relation_family(left).is_some_and(|family| relation_family(right) == Some(family));
+    if same_relation && left_terms.len() <= 1 && right_terms.len() <= 1 {
+        return true;
+    }
+    if overlap == 0 {
+        return false;
+    }
+    let opposable = same_relation || has_relational_marker(left) || has_relational_marker(right);
+    overlap * 3 >= smaller * 2 || (opposable && overlap * 2 >= smaller)
+}
+
+/// The user message a proposal's rationale names, in the chat the proposal
+/// came from. `None` when there is none, or when it holds a secret: a claim
+/// that cannot be shown beside its source cannot be reviewed.
+pub(crate) fn cited_message_of(db: &Connection, proposal: &MemoryRecord) -> Result<Option<String>, BridgeError> {
+    let Some(session_id) = proposal.source_session_id.as_deref() else {
+        return Ok(None);
+    };
+    Ok(cited_user_message(db, session_id, proposal.rationale.as_deref())?.filter(|text| !contains_secret_material(text)))
 }
 
 /// A semantic conflict cannot be proven from the extractor's four fields. The

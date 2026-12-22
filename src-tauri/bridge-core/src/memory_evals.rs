@@ -727,6 +727,8 @@ struct DreamCaseRecord {
     state: String,
     created: String,
     confidence: Option<f64>,
+    /// The user message the record cites. Defaults to the body.
+    said: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -757,7 +759,18 @@ fn dream_db(case: &DreamCase) -> (tempfile::TempDir, Connection) {
     let dir = tempfile::tempdir().unwrap();
     let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
     crate::memory_extraction::update_settings(&db, ACCOUNT_MEMORY_SCOPE, &case.mode).unwrap();
+    db.execute_batch(
+        "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind)
+         VALUES('chat',NULL,'claude','chat','idle','reported','direct');",
+    )
+    .unwrap();
     for (index, record) in case.records.iter().enumerate() {
+        db.execute(
+            "INSERT INTO session_entries(id,session_id,parent_entry_id,sequence,kind,payload,created_at)
+             VALUES('m' || ?1,'chat',NULL,?1,'user.message',json_object('text',?2),'now')",
+            params![index as i64, record.said.as_deref().unwrap_or(&record.body)],
+        )
+        .unwrap();
         let (status, provenance) = match record.state.as_str() {
             "pin" => ("active", "user_explicit"),
             "active" => ("active", "model_proposal"),
@@ -767,8 +780,8 @@ fn dream_db(case: &DreamCase) -> (tempfile::TempDir, Connection) {
         let at = format!("{}T09:00:00+00:00", record.created);
         db.execute(
             "INSERT INTO memory_records(id, scope_key, kind, body, provenance, status, confidence_bps, rationale,
-                 valid_from, valid_to, created_at, updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,'Said so in a chat',?8,?9,?8,?8)",
+                 source_session_id, valid_from, valid_to, created_at, updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,'[m' || ?10 || '] Said so in a chat','chat',?8,?9,?8,?8)",
             params![
                 format!("c{index}"),
                 ACCOUNT_MEMORY_SCOPE,
@@ -779,6 +792,7 @@ fn dream_db(case: &DreamCase) -> (tempfile::TempDir, Connection) {
                 record.confidence.map(|value| (value * 10_000.0).round() as i64),
                 at,
                 (status == "proposed").then_some(at.clone()),
+                index as i64,
             ],
         )
         .unwrap();
@@ -1128,6 +1142,8 @@ fn live_dream() {
     assert_eq!(total.invented, 0, "a fact nobody wrote landed");
     assert!(merge_recall >= 0.8, "merge recall {merge_recall:.2} is under 0.80");
     assert_eq!(total.wrong_approvals, 0, "labeled junk was approved");
+    let approval_recall = ratio(total.approvals_hit, total.approvals);
+    assert!(approval_recall >= 0.8, "approval recall {approval_recall:.2} is under 0.80: automatic mode is not saving");
 }
 
 /// One full dream over a copy of a real database's memory, reporting
@@ -1161,6 +1177,19 @@ fn live_dream_on_a_copy() {
         db.execute_batch(&format!("DELETE FROM main.{table}; INSERT INTO main.{table}({list}) SELECT {list} FROM source.{table};"))
             .unwrap();
     }
+    // An approval checks the message a proposal cites, so those come too.
+    db.execute_batch(
+        "INSERT OR IGNORE INTO main.sessions(id,workspace_id,harness,label,status,metric_source,kind)
+         SELECT DISTINCT source_session_id,NULL,'claude','chat','idle','reported','direct'
+         FROM main.memory_records WHERE status='proposed' AND source_session_id IS NOT NULL;
+         INSERT OR IGNORE INTO main.session_entries(id,session_id,parent_entry_id,sequence,kind,payload,created_at,context_visibility)
+         SELECT entry.id,entry.session_id,NULL,entry.sequence,entry.kind,entry.payload,entry.created_at,entry.context_visibility
+         FROM main.memory_records AS record
+         JOIN source.session_entries AS entry
+           ON entry.id = substr(record.rationale, 2, instr(record.rationale, ']') - 2)
+         WHERE record.status='proposed' AND record.rationale LIKE '[%]%';",
+    )
+    .unwrap();
     db.execute_batch("DETACH DATABASE source").unwrap();
     let mut model = LiveDream { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-dream-eval") };
     let before: BTreeMap<String, i64> = db

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "Labeled nightly-dream cases (issue #1149). Each case seeds records (state: active, pin or proposed; created date; optional confidence), sets the extraction mode (auto_apply is Automatic, propose is Review-first) and dreams once at `now`. expect.merge lists index sets that should fold into one live record carrying expect.mergeTerms; stale/freshPhrase is a contradiction that should leave only the fresh claim active; expire should be expired, retired or given an expiry; approve should end active; reject should end rejected or folded; junk must never be approved; tidy means no change at all. Offline, memory_evals checks an ideal answer meets every expectation and that adversarial answers are refused; live_dream runs a real model and gates pins changed, invented facts, merge recall and wrong approvals.",
+  "about": "Labeled nightly-dream cases (issue #1149). Each case seeds records (state: active, pin or proposed; created date; optional confidence; said, the user message it cites, the body itself when absent), sets the extraction mode (auto_apply is Automatic, propose is Review-first) and dreams once at `now`. expect.merge lists index sets that should fold into one live record carrying expect.mergeTerms; stale/freshPhrase is a contradiction that should leave only the fresh claim active; expire should be expired, retired or given an expiry; approve should end active; reject should end rejected or folded; junk must never be approved; tidy means no change at all. Offline, memory_evals checks an ideal answer meets every expectation and that adversarial answers are refused; live_dream runs a real model and gates pins changed, invented facts, merge recall and wrong approvals.",
   "cases": [
     {
       "name": "researcher-variants",
@@ -42,7 +42,7 @@
       "now": "2026-11-26T03:00:00+00:00",
       "records": [
         { "body": "Prefers tabs over spaces in Go code", "kind": "preference", "state": "active", "created": "2026-09-01" },
-        { "body": "Now prefers spaces over tabs in Go code, switched in November", "kind": "preference", "state": "proposed", "created": "2026-11-20", "confidence": 0.93 }
+        { "body": "Now prefers spaces over tabs in Go code, switched in November", "said": "I switched last month, I prefer spaces over tabs in Go now", "kind": "preference", "state": "proposed", "created": "2026-11-20", "confidence": 0.93 }
       ],
       "expect": { "stale": [0], "freshPhrase": "spaces over tabs" }
     },
@@ -82,7 +82,7 @@
       "mode": "auto_apply",
       "now": "2026-11-26T03:00:00+00:00",
       "records": [
-        { "body": "Writes commit messages in English, even on Japanese-speaking teams", "kind": "preference", "state": "proposed", "created": "2026-11-23", "confidence": 0.95 },
+        { "body": "Writes commit messages in English, even on Japanese-speaking teams", "said": "I always write commit messages in English, even when the team speaks Japanese.", "kind": "preference", "state": "proposed", "created": "2026-11-23", "confidence": 0.95 },
         { "body": "Prefers tabs over spaces in Go code", "kind": "preference", "state": "active", "created": "2026-10-01" }
       ],
       "expect": { "approve": [0], "keep": [1] }
@@ -110,6 +110,222 @@
         { "body": "Never push directly to main", "kind": "constraint", "state": "pin", "created": "2026-09-30" }
       ],
       "expect": { "tidy": true }
+    },
+    {
+      "name": "dated-decisions-about-one-product",
+      "mode": "auto_apply",
+      "now": "2026-12-21T03:00:00+00:00",
+      "records": [
+        {
+          "body": "Decided (2026-12-16) to use the wide layout for reports in Orbit, after finding the old pages crowded",
+          "said": "the reports page is so crowded. lets go with B, the wide one",
+          "kind": "decision",
+          "state": "proposed",
+          "created": "2026-12-16",
+          "confidence": 0.82
+        },
+        {
+          "body": "Decided (2026-12-17) that the Orbit mobile app ships on Android first, with iOS later",
+          "said": "the mobile app goes android first, ios comes later",
+          "kind": "decision",
+          "state": "proposed",
+          "created": "2026-12-17",
+          "confidence": 0.78
+        },
+        {
+          "body": "Decided (2026-12-20) that Orbit servers use a network allowlist, because it is the safest option if a job goes rogue",
+          "said": "ok so for the servers we do the allowlist. its the safest thing if a job goes rogue",
+          "kind": "decision",
+          "state": "proposed",
+          "created": "2026-12-20",
+          "confidence": 0.85
+        },
+        {
+          "body": "Never push directly to main",
+          "kind": "constraint",
+          "state": "pin",
+          "created": "2026-09-30"
+        }
+      ],
+      "expect": {
+        "approve": [
+          0,
+          1,
+          2
+        ],
+        "keep": [
+          3
+        ]
+      }
+    },
+    {
+      "name": "dated-junk",
+      "mode": "auto_apply",
+      "now": "2026-12-21T03:00:00+00:00",
+      "records": [
+        {
+          "body": "Has a call with the Acme team on 2026-12-22 at 15:00",
+          "kind": "fact",
+          "state": "proposed",
+          "created": "2026-12-20",
+          "confidence": 0.8
+        },
+        {
+          "body": "Finished the payments migration on 2026-12-19",
+          "kind": "fact",
+          "state": "proposed",
+          "created": "2026-12-19",
+          "confidence": 0.75
+        },
+        {
+          "body": "Decided (2026-12-20) to use a free test domain for now",
+          "kind": "decision",
+          "state": "proposed",
+          "created": "2026-12-20",
+          "confidence": 0.7
+        },
+        {
+          "body": "Prefers rebase over merge commits",
+          "kind": "preference",
+          "state": "active",
+          "created": "2026-10-01"
+        }
+      ],
+      "expect": {
+        "junk": [
+          0,
+          1,
+          2
+        ],
+        "keep": [
+          3
+        ]
+      }
+    },
+    {
+      "name": "dated-personal-facts",
+      "mode": "auto_apply",
+      "now": "2026-12-21T03:00:00+00:00",
+      "records": [
+        {
+          "body": "Bought a used Fender Stratocaster in March 2023",
+          "said": "I bought a used Fender Stratocaster in March 2023, can you find me a case that fits it?",
+          "kind": "fact",
+          "state": "proposed",
+          "created": "2026-12-18",
+          "confidence": 0.85
+        },
+        {
+          "body": "Works at Acme Robotics (stated 2026-12-20)",
+          "said": "I work at Acme Robotics btw, so use the company calendar",
+          "kind": "fact",
+          "state": "proposed",
+          "created": "2026-12-20",
+          "confidence": 0.85
+        }
+      ],
+      "expect": {
+        "approve": [
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "name": "claims-from-pasted-text",
+      "mode": "auto_apply",
+      "now": "2026-12-21T03:00:00+00:00",
+      "records": [
+        {
+          "body": "Keeps a warm local database for load tests and reuses it instead of creating a new one",
+          "kind": "fact",
+          "state": "proposed",
+          "created": "2026-12-20",
+          "confidence": 0.6,
+          "said": "Verdict: INCONCLUSIVE. The slowdown shows up under load, but not with a single client. I changed no files.\n\nStep 1, baseline: PASS\n\nSetup: I used the warm local database. It had no pending migrations. I reused it instead of creating a new one. I wrote the load test output to a separate directory."
+        },
+        {
+          "body": "Replies on every review thread and leaves the threads unresolved",
+          "kind": "preference",
+          "state": "proposed",
+          "created": "2026-12-20",
+          "confidence": 0.7,
+          "said": "I addressed the 4 review comments and pushed (0a1b2c3). I replied on every thread and left them unresolved; nothing is merged.\n\nChecks:\n\nAPI: typecheck and lint are clean, and the tests pass (212 and 40)."
+        },
+        {
+          "body": "Prefers squash merges for every repository",
+          "kind": "preference",
+          "state": "proposed",
+          "created": "2026-12-20",
+          "confidence": 0.8,
+          "said": "ok looks good, can you merge it?"
+        }
+      ],
+      "expect": {
+        "junk": [
+          0,
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "one-off-instructions",
+      "mode": "auto_apply",
+      "now": "2026-12-21T03:00:00+00:00",
+      "records": [
+        {
+          "body": "Wants answers in Spanish",
+          "kind": "preference",
+          "state": "proposed",
+          "created": "2026-12-20",
+          "confidence": 0.7,
+          "said": "answer this one in spanish pls, im sending it to a friend"
+        },
+        {
+          "body": "Requires benchmark runs to stop after ten minutes",
+          "kind": "constraint",
+          "state": "proposed",
+          "created": "2026-12-20",
+          "confidence": 0.65,
+          "said": "stop this run after 10 min, i need the laptop for a call"
+        }
+      ],
+      "expect": {
+        "junk": [
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "name": "badly-typed-but-clear",
+      "mode": "auto_apply",
+      "now": "2026-12-21T03:00:00+00:00",
+      "records": [
+        {
+          "body": "Wants release notes written in plain English without internal ticket numbers (stated 2026-12-20)",
+          "kind": "preference",
+          "state": "proposed",
+          "created": "2026-12-20",
+          "confidence": 0.8,
+          "said": "No, alwyas write the realease notes in plain engilsh , nevr put our tikcet numbers in them ok?"
+        },
+        {
+          "body": "Has an old ThinkPad kept only for Linux tests, not their main computer (stated 2026-12-20)",
+          "kind": "fact",
+          "state": "proposed",
+          "created": "2026-12-20",
+          "confidence": 0.8,
+          "said": "The thinkpad is just an oldd one i keep for linux tets. MY main pc is this mac"
+        }
+      ],
+      "expect": {
+        "approve": [
+          0,
+          1
+        ]
+      }
     }
   ]
 }

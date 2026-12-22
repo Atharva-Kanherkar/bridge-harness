@@ -1230,6 +1230,12 @@ pub(crate) fn merge_proposals(
         .max()
         .unwrap_or(at)
         .to_string();
+    // A merge holds the agent's words too, so it stays the agent's suggestion.
+    let provenance = if sources.iter().any(|source| source.provenance == PROVENANCE_AGENT_PROPOSAL) {
+        PROVENANCE_AGENT_PROPOSAL
+    } else {
+        PROVENANCE_MODEL_PROPOSAL
+    };
     let id = Uuid::new_v4().to_string();
     with_savepoint(db, || {
         db.execute(
@@ -1242,7 +1248,7 @@ pub(crate) fn merge_proposals(
                 first.scope_key,
                 kind,
                 body,
-                PROVENANCE_MODEL_PROPOSAL,
+                provenance,
                 first.source_session_id,
                 confidence.map(i64::from),
                 first.rationale,
