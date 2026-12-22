@@ -76,7 +76,7 @@ fn a_new_draft_keeps_what_was_asked_and_answers_with_its_identity() {
 #[test]
 fn a_new_theme_needs_a_name_a_mode_and_a_background_in_hex() {
     let (_dir, core) = core();
-    assert!(refused(&core, json!({"appearance": "dark", "background": "#2a1f1a"})).starts_with("name:"));
+    assert_eq!(refused(&core, json!({"appearance": "dark", "background": "#2a1f1a"})), "name: give the theme a short name");
     assert!(refused(&core, json!({"name": 7, "appearance": "dark", "background": "#2a1f1a"})).starts_with("name:"));
     assert!(refused(&core, json!({"name": "Cafe", "background": "#2a1f1a"})).starts_with("appearance:"));
     assert!(refused(&core, json!({"name": "Cafe", "appearance": "dim", "background": "#2a1f1a"})).starts_with("appearance:"));
@@ -411,5 +411,11 @@ fn the_kept_eval_results_can_be_read_and_each_one_passes() {
     assert!(run(37, 60, 18).holds());
     for short in [run(36, 60, 20), run(40, 59, 20), run(40, 60, 17)] {
         assert!(!short.holds());
+    }
+    let passed = HashMap::from([("good".to_owned(), run(40, 60, 20)), ("weak".to_owned(), run(36, 60, 20))]);
+    assert_eq!(["good", "weak", "new"].map(|harness| offers(&passed, harness, false)), [true, false, false]);
+    assert_eq!(["good", "weak", "new"].map(|harness| offers(&passed, harness, true)), [true; 3]);
+    if std::env::var_os("BRIDGE_THEME_EVALS").is_none() {
+        assert!(!offered("an agent without a run"));
     }
 }
