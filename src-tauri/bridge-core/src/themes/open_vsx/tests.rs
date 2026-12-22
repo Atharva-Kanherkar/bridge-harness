@@ -177,6 +177,40 @@ fn shows_only_what_can_be_added() {
     });
     let found = client(&site).search("x", OpenVsxSort::Downloads).unwrap();
     assert_eq!(found.iter().map(|each| each.id.as_str()).collect::<Vec<_>>(), ["ann.a", "ann.b", "ann.c", "ann.d", "ann.e", "ann.f", "ann.g", "ann.h"]);
+    // The license as it was found, not "SEE LICENSE IN LICENSE".
+    assert!(found.iter().all(|each| each.license == "MIT"), "{found:?}");
+}
+
+#[test]
+fn takes_what_is_exactly_as_large_as_allowed() {
+    assert_eq!((MAX_ANSWER, MAX_PACKAGE), (524_288, 20_971_520));
+    let sized = |version: usize, size: u64| {
+        site(move |path, origin| {
+            if path != "/api/ann/dusk" {
+                return good(path, origin);
+            }
+            let mut detail = detail(origin, "ann", "dusk");
+            (detail["version"], detail["downloadSizes"]) = ("1".repeat(version).into(), json!({ "universal": size }));
+            Ok(detail.to_string().into_bytes())
+        })
+    };
+    assert!(client(&sized(128, MAX_PACKAGE)).addable("ann", "dusk").unwrap().is_some());
+    assert!(client(&sized(128, MAX_PACKAGE + 1)).addable("ann", "dusk").unwrap().is_none());
+    client(&sized(129, 1)).addable("ann", "dusk").unwrap_err();
+    let site = site(|_, _| Ok(vec![b' '; 100]));
+    let get = |most| client(&site).get(Url::parse(&site.origin).unwrap(), most, ANSWER_TIME);
+    assert_eq!(get(100).unwrap().len(), 100);
+    get(99).unwrap_err();
+}
+
+#[test]
+fn knows_a_name_that_is_safe_in_an_address() {
+    for name in ["ann", "_ann", "4.u-x_y", &"a".repeat(128)] {
+        assert!(is_name(name), "{name}");
+    }
+    for name in ["", "-ann", ".ann", "ann/x", "ann x", "änn", &"a".repeat(129)] {
+        assert!(!is_name(name), "{name}");
+    }
 }
 
 #[test]
