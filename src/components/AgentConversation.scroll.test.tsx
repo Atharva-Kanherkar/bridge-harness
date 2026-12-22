@@ -93,7 +93,7 @@ describe("AgentConversation scroll placement", () => {
   // so the transcript used to mount at `scrollTop = 0` and stay there.
   it("lands on the latest message when history arrives after mount", async () => {
     const session = chat("late");
-    const el = await show({ session, continuationFidelity: "projected_at_boundary" }, 0);
+    const el = await show({ session, continuationFidelity: "projected_mid_turn" }, 0);
     expect(el.scrollTop).toBe(0);
 
     const entries = history("late", 40);

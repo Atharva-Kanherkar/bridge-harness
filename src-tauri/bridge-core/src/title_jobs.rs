@@ -556,7 +556,8 @@ const QUOTES: [char; 9] = ['"', '\'', '`', '*', '#', '“', '”', '‘', '’']
 fn clean(raw: &str) -> Option<String> {
     let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
     let mut title = line.trim_matches(|c: char| QUOTES.contains(&c) || c.is_whitespace());
-    if title.len() > 6 && title[..6].eq_ignore_ascii_case("title:") {
+    // `get`, not a slice: byte 6 can fall inside a multi-byte character.
+    if title.len() > 6 && title.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("title:")) {
         title = title[6..].trim_matches(|c: char| QUOTES.contains(&c) || c.is_whitespace());
     }
     let title = title
@@ -711,6 +712,36 @@ struct Pending {
     outcome: Outcome,
 }
 
+/// What the model's reply says about one chat, cleaned and checked.
+enum Answer {
+    /// The reply left this chat out.
+    Missing,
+    /// Rungs for a title the chat already has.
+    Ladder { anchor: String, rungs: Option<Vec<String>> },
+    NoTopic,
+    /// A name that is not usable, as the model wrote it.
+    Rejected(String),
+    Title { title: String, rungs: Option<Vec<String>> },
+}
+
+impl Answer {
+    fn read(named: Option<&Named>, anchor: Option<&str>) -> Self {
+        let Some(named) = named else {
+            return Self::Missing;
+        };
+        if let Some(anchor) = anchor {
+            return Self::Ladder { anchor: anchor.to_owned(), rungs: ladder(&named.ladder, anchor) };
+        }
+        if named.title.trim().is_empty() {
+            return Self::NoTopic;
+        }
+        match guard(&named.title) {
+            Some(title) => Self::Title { rungs: ladder(&named.ladder, &title), title },
+            None => Self::Rejected(named.title.clone()),
+        }
+    }
+}
+
 /// Claim one batch and see it through. The database is locked only to read
 /// candidates and to write results; transcript reads and the model turn run
 /// without it.
@@ -808,11 +839,19 @@ pub fn drain_once(
         .collect();
     let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
     let generation = backend.generate(&harness, model.as_deref(), INSTRUCTIONS, &batch_prompt(&items));
+    // Read the model's text before taking the lock: a panic on unexpected text
+    // while holding it would poison the database for the whole app.
+    let generation = generation.map(|generation| {
+        let titles = parse_titles(&generation.text, &ids);
+        let answers: Vec<Answer> =
+            ids.iter().zip(&batch).map(|(id, pending)| Answer::read(titles.get(id), pending.anchor.as_deref())).collect();
+        (generation, answers)
+    });
 
     let db = db.lock().unwrap();
     let session_ids: Vec<String> = batch.iter().map(|pending| pending.candidate.session_id.clone()).collect();
-    let generation = match generation {
-        Ok(generation) => generation,
+    let (generation, answers) = match generation {
+        Ok(read) => read,
         Err(detail) => {
             for session_id in &session_ids {
                 settle_failure(&db, session_id, &detail, now())?;
@@ -822,45 +861,36 @@ pub fn drain_once(
         }
     };
     record_usage(&db, &session_ids, model.as_deref(), &harness, generation.tokens, generation.spend_microusd)?;
-    let titles = parse_titles(&generation.text, &ids);
-    for (id, pending) in ids.iter().zip(&batch) {
+    for (pending, answer) in batch.iter().zip(answers) {
         let session_id = &pending.candidate.session_id;
-        let Some(named) = titles.get(id) else {
-            settle_failure(&db, session_id, "the reply did not name this chat", now())?;
-            continue;
-        };
-        if let Some(anchor) = &pending.anchor {
-            match ladder(&named.ladder, anchor) {
-                Some(rungs) if store_ladder(&db, session_id, anchor, &rungs)? => {
-                    settle_done(&db, session_id, pending.outcome, Some(anchor), now())?
-                }
-                // renamed while the turn ran; the next turn re-arms it.
-                Some(_) => settle_done(&db, session_id, Outcome::Unchanged, Some(anchor), now())?,
-                None => settle_failure(&db, session_id, &format!("rejected ladder for: {}", clip(anchor, 80)), now())?,
+        match answer {
+            Answer::Missing => settle_failure(&db, session_id, "the reply did not name this chat", now())?,
+            Answer::Ladder { anchor, rungs: Some(rungs) } => {
+                // Unchanged when renamed while the turn ran; the next turn re-arms it.
+                let stored = store_ladder(&db, session_id, &anchor, &rungs)?;
+                let outcome = if stored { pending.outcome } else { Outcome::Unchanged };
+                settle_done(&db, session_id, outcome, Some(&anchor), now())?
             }
-            continue;
-        }
-        if named.title.trim().is_empty() {
+            Answer::Ladder { anchor, rungs: None } => {
+                settle_failure(&db, session_id, &format!("rejected ladder for: {}", clip(&anchor, 80)), now())?
+            }
             // the model judged it topicless; a later turn may change that.
-            settle_done(&db, session_id, Outcome::NoTopic, None, now())?;
-            continue;
-        }
-        let Some(title) = guard(&named.title) else {
-            settle_failure(&db, session_id, &format!("rejected title: {}", clip(&named.title, 80)), now())?;
-            continue;
-        };
-        let renamed = session_titles::commit(&db, session_id, &title, TitleSource::Generated)?;
-        // A rejected ladder leaves the title standing; the next open asks again.
-        if ladder_anchor(&db, session_id)?.as_deref() == Some(title.as_str()) {
-            if let Some(rungs) = ladder(&named.ladder, &title) {
-                store_ladder(&db, session_id, &title, &rungs)?;
+            Answer::NoTopic => settle_done(&db, session_id, Outcome::NoTopic, None, now())?,
+            Answer::Rejected(raw) => settle_failure(&db, session_id, &format!("rejected title: {}", clip(&raw, 80)), now())?,
+            Answer::Title { title, rungs } => {
+                let renamed = session_titles::commit(&db, session_id, &title, TitleSource::Generated)?;
+                // A rejected ladder leaves the title standing; the next open asks again.
+                if let Some(rungs) = rungs {
+                    if ladder_anchor(&db, session_id)?.as_deref() == Some(title.as_str()) {
+                        store_ladder(&db, session_id, &title, &rungs)?;
+                    }
+                }
+                if renamed {
+                    report.renamed += 1;
+                }
+                let outcome = if renamed { Outcome::Generated } else { Outcome::Unchanged };
+                settle_done(&db, session_id, outcome, Some(&title), now())?
             }
-        }
-        if renamed {
-            report.renamed += 1;
-            settle_done(&db, session_id, Outcome::Generated, Some(&title), now())?;
-        } else {
-            settle_done(&db, session_id, Outcome::Unchanged, Some(&title), now())?;
         }
     }
     Ok(report)
@@ -1116,6 +1146,15 @@ mod tests {
         assert_eq!(guard("  `kairo PR #43 review`  \nmore").as_deref(), Some("kairo PR #43 review"));
         assert_eq!(guard("Why the WAL keeps growing?").as_deref(), Some("Why the WAL keeps growing"));
         assert_eq!(guard("“Chat titles backfill”").as_deref(), Some("Chat titles backfill"));
+    }
+
+    #[test]
+    fn guard_reads_a_multi_byte_character_across_the_title_prefix_length() {
+        for name in ["Kairo本番デプロイ", "Fixes🚀 rollout"] {
+            assert_eq!(guard(name).as_deref(), Some(name));
+        }
+        assert_eq!(guard("Title: Kairo本番デプロイ").as_deref(), Some("Kairo本番デプロイ"));
+        assert_eq!(guard("title:日本語の翻訳").as_deref(), Some("日本語の翻訳"));
     }
 
     #[test]
@@ -1511,6 +1550,24 @@ mod tests {
         assert!(!fake.prompts.borrow()[0].2.contains("<current_title>"), "a new chat has no title to keep");
         // the next open has nothing to ask for.
         assert_eq!(enqueue_backfill(&conn, at(1)).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_japanese_title_and_ladder_land_and_leave_the_database_usable() {
+        let db = drained(store(), |db| {
+            chat(db, "a", "codex", "direct", None, None, "2026-10-02");
+            said(db, "a", "user.message", "Kairo本番デプロイの手順を直して");
+        });
+        let fake = Fake {
+            db: &db,
+            provider: HashMap::new(),
+            reply: Ok(r#"{"titles":[{"id":"c1","title":"Kairo本番デプロイ手順","ladder":["Kairo本番","Kairo本番デプロイ","Kairo本番デプロイ手順"]}]}"#.into()),
+            prompts: RefCell::new(Vec::new()),
+        };
+        assert_eq!(drain_once(&db, &fake, "host", || at(0)).unwrap().renamed, 1);
+        let conn = db.lock().expect("the database lock is not poisoned");
+        assert_eq!(title(&conn, "a"), (Some("Kairo本番デプロイ手順".into()), Some("generated".into())));
+        assert_eq!(stored_ladder(&conn, "a").0, ["Kairo本番", "Kairo本番デプロイ", "Kairo本番デプロイ手順"]);
     }
 
     #[test]

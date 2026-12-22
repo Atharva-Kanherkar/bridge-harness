@@ -1315,10 +1315,13 @@ describe("AgentConversation", () => {
     expect(html).toContain("ORCHESTRATOR NOT TOLD");
   });
 
-  it("surfaces projected continuation fidelity with stronger mid-turn warning", () => {
-    const boundary = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} continuationFidelity="projected_at_boundary"/>);
-    expect(boundary).toContain("phase-boundary projection");
-    expect(boundary).toContain('role="status"');
+  it("draws the loading skeleton, and no notice, for a chat continued at a turn boundary", () => {
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} continuationFidelity="projected_at_boundary"/>);
+    expect(html).toContain('aria-label="Loading conversation"');
+    expect(html).not.toContain("Continuation");
+  });
+
+  it("warns when a chat was continued mid-turn", () => {
     const midTurn = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} continuationFidelity="projected_mid_turn"/>);
     expect(midTurn).toContain("Continuation fidelity degraded");
     expect(midTurn).toContain('role="alert"');
