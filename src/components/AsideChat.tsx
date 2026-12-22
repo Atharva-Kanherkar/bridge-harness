@@ -52,7 +52,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   working: boolean;
   queuedFollowUpCount?: number;
   /** Workspace paths for the same `@` mention typeahead the main composer uses. */
-  workspaceFiles?: string[];
+  workspaceFiles?: readonly string[];
   /** Slash commands already loaded by the host; the aside does not refetch them. */
   slashCommands?: SlashCommand[];
   suggestionSettings?: SuggestionSettingsSnapshot;

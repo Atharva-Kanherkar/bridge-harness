@@ -8,6 +8,7 @@ import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPa
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { adoptWarming, createChatPrefetch, type HistoryRead, type WarmingRead } from "./chatPrefetch";
 import { ForestCache } from "./forestCache";
+import { chatFolder, MENTION_MAX_AGE_MS, useWorkspaceFiles, WorkspaceFileCache } from "./workspaceFiles";
 import { decideForestPoll, EMPTY_FOREST_KEYS, SAFETY_NET_POLL_INTERVAL, type ForestDigestPair, type ForestPollKeys } from "./forestPoll";
 import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
@@ -435,7 +436,6 @@ function AppContent() {
   const [composerSelection, setComposerSelection] = useState<[number, number]>();
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
-  const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionDismissed, setMentionDismissed] = useState(false);
@@ -1296,6 +1296,20 @@ function AppContent() {
   // What this chat's own turns changed, for the Review badge and the dock's
   // Changes count. The folder's whole uncommitted state is the fallback.
   const chatChanges = useChatChanges(session?.id, hasRepo && !!workspace);
+  // The checkout's files, for `@file` suggestions and the transcript's file
+  // links, shared by every chat in the same folder.
+  const [fileLists] = useState(() => new WorkspaceFileCache(id => bridgeApi.listWorkspaceFiles(id)));
+  const filesFolder = hasRepo ? chatFolder(session, workspace) : undefined;
+  const workspaceFiles = useWorkspaceFiles(fileLists, filesFolder, session?.id);
+  useEffect(() => { fileLists.sync(state.sessions, state.workspaces); }, [fileLists, state.sessions, state.workspaces]);
+  useEffect(() => bridgeApi.onBackendAttached(() => fileLists.expire()), [fileLists]);
+  const gitSignal = workspace && `${workspace.branch ?? ""}:${workspace.dirtyFiles}`;
+  const turnSignal = chatChanges.result && `${chatChanges.result.turns}:${chatChanges.result.changes?.totalFiles ?? chatChanges.result.changes?.files.length ?? 0}`;
+  useEffect(() => {
+    if (filesFolder === undefined) return;
+    if (gitSignal !== undefined) fileLists.observe(filesFolder, `git:${workspace?.id}`, gitSignal);
+    if (turnSignal !== undefined) fileLists.observe(filesFolder, `chat:${session?.id}`, turnSignal);
+  }, [fileLists, filesFolder, workspace?.id, gitSignal, session?.id, turnSignal]);
   const review = workspace ? reviewBadge(chatChanges.result, chatChanges.loaded, workspace) : null;
   // The same count, for the cut-off warning's Review action. Kept stable so
   // the memoized transcript does not redraw on every poll.
@@ -1801,6 +1815,8 @@ function AppContent() {
     if (!asideLifecycle || asideLifecycle.sourceSessionId !== session?.id) return undefined;
     return state.sessions.find(candidate => candidate.id === asideLifecycle.sessionId);
   }, [asideLifecycle, session?.id, state.sessions]);
+  // A side chat may run in a worktree of its own.
+  const asideFiles = useWorkspaceFiles(fileLists, asideSession && hasRepo ? chatFolder(asideSession, state.workspaces.find(item => item.id === asideSession.workspaceId)) : undefined, asideSession?.id);
   const asidePending = useMemo(
     () => pending.filter(item => item.sessionId === asideLifecycle?.sessionId),
     [pending, asideLifecycle?.sessionId],
@@ -2289,16 +2305,11 @@ function AppContent() {
     active?.scrollIntoView({ block: "nearest" });
   }, [harnessShortcutOpen, harnessShortcutIndex]);
 
-  // Load the connected workspace's file list for @mention autocomplete.
+  // Typing `@` is when a list a little out of date would show.
+  const mentioning = mentionQuery != null;
   useEffect(() => {
-    if (!session?.id || !hasRepo) { setWorkspaceFiles([]); return; }
-    setWorkspaceFiles([]);
-    let active = true;
-    void bridgeApi.listWorkspaceFiles(session.id)
-      .then(files => { if (active) setWorkspaceFiles(files); })
-      .catch(() => { if (active) setWorkspaceFiles([]); });
-    return () => { active = false; };
-  }, [session?.id, hasRepo]);
+    if (mentioning && filesFolder !== undefined && session?.id) fileLists.freshen(filesFolder, session.id, MENTION_MAX_AGE_MS);
+  }, [fileLists, mentioning, filesFolder, session?.id]);
 
   useEffect(() => {
     if (!mentionOpen) return;
@@ -5092,7 +5103,7 @@ function AppContent() {
             pendingMessages={asidePending}
             queuedFollowUpCount={queuedFollowUps(asideSession.id, state.events).length}
             working={!!asideSession.activeTurnId || asideSession.status === "working"}
-            workspaceFiles={hasRepo ? workspaceFiles : []}
+            workspaceFiles={asideFiles}
             slashCommands={asideSlashCommands}
             suggestionSettings={suggestionSettings}
             modelSwitch={modelSwitch?.sessionId === asideSession.id ? modelSwitch : null}
