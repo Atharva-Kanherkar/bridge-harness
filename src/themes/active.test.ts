@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { currentAppearance, onAppearance } from "../appearance";
 import type { ThemeFile } from "../protocol/generated/protocol";
 import { applySkin, applyTheme, followThemeAcrossWindows } from "../theme";
-import { createThemes, paint, paintedFor, PALETTE_STORAGE_KEY, readPainted, type ThemesApi } from "./active";
+import { allThemes, BUILT_IN_THEMES, createThemes, onPainted, paint, paintedFor, paintedGround, paintFromStorage, PALETTE_STORAGE_KEY, readPainted, sheetFor, type ThemesApi } from "./active";
 import { createMockThemes } from "./mockThemes";
 import palettes from "./palettes.json";
 
@@ -50,6 +50,67 @@ describe("the theme on the page", () => {
     expect(css).toContain("@media (prefers-contrast:more){");
     paint(null);
     expect([sheet(), root.dataset.palette]).toEqual([null, undefined]);
+  });
+
+  it("writes the sheet to the letter", () => {
+    const palette = (background: string) => ({ variables: { background, ring: "#111111" }, moreContrast: { border: "#222222", input: "#333333" }, moved: {} });
+    const [light, dark] = [":not(.dark)", ".dark"].map(half => `html[data-palette]:not([data-skin="omarchy"])${half},html[data-palette]:not([data-skin="omarchy"])${half} [data-look]`);
+    const both = sheetFor({ light: palette("#aaaaaa"), dark: palette("#bbbbbb") })!;
+    expect(both.css).toBe(`${light}{--background:#aaaaaa;--ring:#111111}\n${dark}{--background:#bbbbbb;--ring:#111111}\n@media (prefers-contrast:more){${light}{--border:#222222;--input:#333333}\n${dark}{--border:#222222;--input:#333333}}`);
+    expect(both.grounds).toEqual({ light: "#aaaaaa", dark: "#bbbbbb" });
+    // The key is the FNV-1a hash of the sheet: the same colors are the same key in every run.
+    let value = 2_166_136_261;
+    for (const character of both.css) value = Math.imul(value ^ character.charCodeAt(0), 16_777_619);
+    expect(both.key).toBe((value >>> 0).toString(36));
+    expect(sheetFor({ dark: palette("#bbbbbb"), light: null })!.grounds).toEqual({ dark: "#bbbbbb" });
+    expect(sheetFor({})).toBeNull();
+  });
+
+  it("offers Bridge's four before any answer, then the saved ones too", () => {
+    expect(allThemes(null)).toEqual([...BUILT_IN_THEMES]);
+    expect(allThemes({ state: { revision: 1 }, themes: [mine], damaged: [] }).map(theme => theme.id)).toEqual(["grove", "ocean", "ember", "iris", "mine"]);
+  });
+
+  it("names the background only when it is a plain color", () => {
+    const ground = (dark: unknown) => { paint({ key: `k${String(dark)}`, css: "", grounds: { dark: dark as string } }); return paintedGround("dark"); };
+    expect(ground("#17212b")).toBe("#17212b");
+    for (const odd of ["x#17212b", "#17212b80", "url(x)", 5, ["#17212b"], undefined]) expect(ground(odd), JSON.stringify(odd)).toBeNull();
+    paint(null);
+    expect(paintedGround("dark")).toBeNull();
+  });
+
+  it("tells a listener about each new sheet until it leaves", () => {
+    const heard = vi.fn();
+    const stop = onPainted(heard);
+    paint(paintedFor(null, { dark: "ocean" }));
+    paint(paintedFor(null, { dark: "ocean" }));
+    expect(heard).toHaveBeenCalledTimes(1);
+    paint(null);
+    expect(heard).toHaveBeenCalledTimes(2);
+    stop();
+    paint(paintedFor(null, { dark: "iris" }));
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses a stored copy only when every part of it is there", () => {
+    const good = { key: "k", css: "html{}", grounds: { dark: "#000000" } };
+    const read = (value: unknown) => readPainted({ getItem: name => (name === PALETTE_STORAGE_KEY ? JSON.stringify(value) : null) });
+    expect(read({ ...good, more: 1 })).toEqual(good);
+    for (const odd of [null, 5, { ...good, key: 1 }, { ...good, css: undefined }, { ...good, css: ["x"] }, { ...good, grounds: null }, { ...good, grounds: "x" }, { ...good, grounds: undefined }]) expect(read(odd), JSON.stringify(odd)).toBeNull();
+    expect(readPainted({ getItem: () => { throw new Error("no storage"); } })).toBeNull();
+    localStorage.setItem(PALETTE_STORAGE_KEY, JSON.stringify(good));
+    paintFromStorage();
+    expect([root.dataset.palette, sheet()]).toEqual(["k", "html{}"]);
+  });
+
+  it("still changes theme when nothing can be stored", async () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
+    try {
+      const app = createThemes(core().api);
+      await app.refresh();
+      await app.pick("dark", "ocean");
+      expect(root.dataset.palette).toBe(paintedFor(null, { dark: "ocean" })!.key);
+    } finally { setItem.mockRestore(); }
   });
 
   it("gives a theme that is gone, or has no such half, Bridge's own look", () => {
@@ -237,6 +298,108 @@ describe("following the core", () => {
     expect(root.dataset.palette).toBe(before.key);
     await done;
     expect(root.dataset.palette).toBe(paintedFor(themes.list(), { light: "grove", dark: "mine" })!.key);
+  });
+
+  it("waits longer each time the core is away, up to half a minute, and stops asking when it is told to", async () => {
+    vi.useFakeTimers();
+    try {
+      const { api } = core();
+      const asked: number[] = [];
+      const began = Date.now();
+      api.listThemes.mockImplementation(async () => { asked.push(Date.now() - began); throw new Error("away"); });
+      const stop = createThemes(api).start();
+      await vi.advanceTimersByTimeAsync(130_000);
+      expect(asked.slice(1).map((at, index) => at - asked[index])).toEqual([250, 500, 1000, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000]);
+      stop();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(asked).toHaveLength(11);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("starts waiting from the beginning after an answer, and hints while waiting do not add more questions", async () => {
+    vi.useFakeTimers();
+    try {
+      const { api, themes } = core();
+      let hint = () => {};
+      const left = vi.fn();
+      api.onThemesChanged.mockImplementation(async handler => { hint = handler; return left; });
+      api.listThemes.mockRejectedValueOnce(new Error("away")).mockRejectedValueOnce(new Error("away"));
+      const stop = createThemes(api).start();
+      await vi.advanceTimersByTimeAsync(750);
+      expect(api.listThemes).toHaveBeenCalledTimes(3);
+      api.listThemes.mockRejectedValueOnce(new Error("away")).mockRejectedValueOnce(new Error("away"));
+      hint(); await vi.advanceTimersByTimeAsync(0);
+      hint(); await vi.advanceTimersByTimeAsync(0);
+      expect(api.listThemes).toHaveBeenCalledTimes(5);
+      themes.select({ expectedRevision: 0, dark: "ember" });
+      // The first wait is the short one again, and there is only one.
+      await vi.advanceTimersByTimeAsync(250);
+      expect(api.listThemes).toHaveBeenCalledTimes(6);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(api.listThemes).toHaveBeenCalledTimes(6);
+      expect(root.dataset.palette).toBe(paintedFor(null, { dark: "ember" })!.key);
+      expect(left).not.toHaveBeenCalled();
+      stop();
+      expect(left).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("leaves the core's hints alone when it stopped before they were connected", async () => {
+    const { api } = core();
+    const left = vi.fn();
+    api.onThemesChanged.mockResolvedValueOnce(left);
+    createThemes(api).start()();
+    await settled();
+    expect(left).toHaveBeenCalledTimes(1);
+    api.onThemesChanged.mockRejectedValueOnce(new Error("no events"));
+    const stop = createThemes(api).start();
+    await settled();
+    expect(stop).not.toThrow();
+  });
+
+  it("asks once more after a hint that came during a question, and never twice at a time", async () => {
+    const { api, themes } = core();
+    const app = createThemes(api);
+    let open = 0;
+    let most = 0;
+    api.listThemes.mockImplementation(async () => { const answer = themes.list(); open += 1; most = Math.max(most, open); await settled(); open -= 1; return answer; });
+    const first = app.refresh();
+    themes.select({ expectedRevision: 0, dark: "iris" });
+    const more = [app.refresh(), app.refresh()];
+    await Promise.all([first, ...more]);
+    expect([api.listThemes.mock.calls.length, most, app.state().choice.dark]).toEqual([2, 1, "iris"]);
+    await app.refresh();
+    expect(api.listThemes).toHaveBeenCalledTimes(3);
+  });
+
+  it("tells who listens, until they leave", async () => {
+    const app = createThemes(core().api);
+    expect(app.state()).toEqual({ library: null, choice: {} });
+    const heard = vi.fn();
+    const stop = app.subscribe(heard);
+    await app.refresh();
+    expect(heard).toHaveBeenCalledTimes(1);
+    stop();
+    await app.refresh();
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks the core once for many picks, writes four times at most, and keeps a pick on screen until the last is written", async () => {
+    const { api, themes } = core();
+    const app = createThemes(api);
+    await app.pick("dark", "ocean");
+    await app.pick("dark", "iris");
+    expect(api.listThemes).toHaveBeenCalledTimes(1);
+    const first = app.pick("dark", "ember");
+    const second = app.pick("light", "grove");
+    await first;
+    expect(app.state().choice).toEqual({ light: "grove", dark: "ember" });
+    await second;
+    expect(themes.list().state).toMatchObject({ light: "grove", dark: "ember" });
+    api.selectThemes.mockClear();
+    api.selectThemes.mockResolvedValue({ outcome: "stale", state: themes.list().state });
+    await expect(app.pick("dark", "iris")).rejects.toThrow("The theme choice kept changing somewhere else. Try again.");
+    expect(api.selectThemes).toHaveBeenCalledTimes(4);
   });
 
   it("never lets an older answer win", async () => {

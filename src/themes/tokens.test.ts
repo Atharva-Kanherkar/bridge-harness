@@ -6,84 +6,15 @@ import { checkTheme } from "./check";
 import { parseThemeColor, themeColorToHex } from "./color";
 import fades from "./fades.json";
 import { themeFromTwoColors, withThemeColor } from "./generate";
+import { contrast, lum, percentOf, random, rgb, states, unreadable, weakest } from "./measure";
 import palettes from "./palettes.json";
 import { THEME_COLOR_ROLES } from "./roles";
-import { completeColors, EXEMPT, paletteFor, paletteOf, seeThroughContrast, SEE_THROUGH, STATUS_INKS, STATUS_SOURCE, type Palette } from "./tokens";
-
-// The checks measure on their own: nothing here comes from readable.ts.
-type Rgb = [number, number, number];
-const rgb = (hex: string): Rgb => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16)) as Rgb;
-const LINEAR = Array.from({ length: 256 }, (_, c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4));
-const lum = (c: Rgb) => 0.2126 * LINEAR[c[0]] + 0.7152 * LINEAR[c[1]] + 0.0722 * LINEAR[c[2]];
-const contrast = (a: Rgb, b: Rgb) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-const seen = (ink: Rgb, alpha: number, on: Rgb) => on.map((c, i) => Math.round(c + (ink[i] - c) * alpha)) as Rgb;
+import { completeColors, EXEMPT, paletteFor, paletteOf, seeThroughContrast, SEE_THROUGH, STATUS_INKS, STATUS_SOURCE } from "./tokens";
 
 const builtIn = palettes.builtIn as unknown as ThemeFile[];
 const shipped = builtIn.flatMap(theme => (["light", "dark"] as const).map(mode => ({ name: `${theme.id} ${mode}`, theme, mode, palette: paletteOf(theme, mode)! })));
 
-const SURFACES = ["background", "card", "popover", "menu", "muted", "secondary", "bubble", "selection", "code", "composer", "sidebar", "sidebar-accent"];
-const UNDER_TINTS = ["background", "card", "popover", "menu", "muted", "code", "sidebar"];
-const ON_CODE = ["code", "background", "card"];
-const INKS = ["foreground", "card-foreground", "popover-foreground", "body", "accent-foreground", "secondary-foreground", "code-foreground", "code-ink", "selection-foreground", "muted-foreground", "faint", "faint-2", "sidebar-foreground", "sidebar-accent-foreground", "ring", "sidebar-ring", ...STATUS_INKS];
-const percentOf = (value: string) => Number(/([\d.]+)%/.exec(value)![1]);
-
-/** Every state text is drawn on, as the CSS mixes it. */
-function states({ variables: v }: Palette) {
-  const accent = { ink: rgb(/#[0-9a-f]{6}/.exec(v.accent)![0]), at: percentOf(v.accent) / 100 };
-  const highlight = { ink: rgb(/#[0-9a-f]{6}/.exec(v["code-highlight"])![0]), at: percentOf(v["code-highlight"]) / 100 };
-  const wash = (code: boolean) => Object.entries(fades.wash).filter(([color]) => color.startsWith("syn-") === code)
-    .flatMap(([color, percents]) => percents.flatMap(percent => (code ? ON_CODE : UNDER_TINTS).map(on => seen(rgb(v[color]), percentOf(v[`wash-${color}-${percent}`] ?? `${percent}%`) / 100, rgb(v[on])))));
-  const lit = (names: string[]) => names.map(on => seen(accent.ink, accent.at, rgb(v[on])));
-  const once = (colors: Rgb[]) => [...new Map(colors.map(color => [color.join(), color])).values()];
-  return {
-    text: once([...SURFACES.map(name => rgb(v[name])), ...lit(SURFACES.filter(name => name !== "bubble" && name !== "code")), ...wash(false)]),
-    code: once([...ON_CODE.map(name => rgb(v[name])), ...lit(["background", "card"]), seen(highlight.ink, highlight.at, rgb(v.code)), ...wash(true)]),
-  };
-}
-
-/** Every place where `palette` is harder to read than it should be. */
-function unreadable(palette: Palette): string[] {
-  const v = palette.variables;
-  const { text, code } = states(palette);
-  const wrong: string[] = [];
-  const need = (what: string, got: number, least = 4.5) => { if (got < least) wrong.push(`${what}: ${got.toFixed(3)}`); };
-  const lowest = (ink: Rgb, alpha: number, on: Rgb[]) => {
-    let least = 99;
-    for (const s of on) {
-      const x = 0.2126 * LINEAR[Math.round(s[0] + (ink[0] - s[0]) * alpha)] + 0.7152 * LINEAR[Math.round(s[1] + (ink[1] - s[1]) * alpha)] + 0.0722 * LINEAR[Math.round(s[2] + (ink[2] - s[2]) * alpha)];
-      const y = 0.2126 * LINEAR[s[0]] + 0.7152 * LINEAR[s[1]] + 0.0722 * LINEAR[s[2]];
-      const got = x > y ? (x + 0.05) / (y + 0.05) : (y + 0.05) / (x + 0.05);
-      if (got < least) least = got;
-    }
-    return least;
-  };
-  for (const ink of INKS) need(ink, lowest(rgb(v[ink]), 1, text));
-  for (const ink of Object.keys(v).filter(name => name.startsWith("syn-"))) need(ink, lowest(rgb(v[ink]), 1, code));
-  for (const [ink, percents] of Object.entries(fades.ink)) for (const percent of percents) {
-    const drawn = percentOf(v[`ink-${ink}-${percent}`] ?? `${percent}%`);
-    if (drawn < percent) wrong.push(`${ink}/${percent} was made fainter`);
-    need(`${ink}/${percent}`, lowest(rgb(v[ink]), drawn / 100, ink === "selection-foreground" ? [rgb(v.selection)] : text));
-  }
-  for (const percent of fades.dim) for (const ink of ["foreground", "muted-foreground"]) need(`${ink} at opacity ${percent}`, lowest(rgb(v[ink]), percentOf(v[`dim-${percent}`] ?? `${percent}%`) / 100, text));
-  for (const [fill, label] of [["primary", "primary-foreground"], ["foreground", "background"], ["destructive", "destructive-foreground"], ["success", "success-foreground"], ["warning", "warning-foreground"], ["info", "info-foreground"], ["sidebar-primary", "sidebar-primary-foreground"]]) {
-    need(`${label} on ${fill}`, contrast(rgb(v[label]), rgb(v[fill])));
-    for (const percent of (fades.fill as Record<string, number[]>)[fill] ?? []) for (const on of SURFACES) need(`${label} on ${fill}/${percent}`, contrast(rgb(v[label]), seen(rgb(v[fill]), percentOf(v[`fill-${fill}-${percent}`] ?? `${percent}%`) / 100, rgb(v[on]))));
-  }
-  return wrong;
-}
-
 const oklch = (hex: string) => parseThemeColor(hex)!.color;
-const weakest = (ink: string, palette: Palette) => Math.min(...states(palette).text.map(surface => contrast(rgb(palette.variables[ink]), surface)));
-
-/** mulberry32: the same 10,000 palettes on every run. */
-function random(seed: number) {
-  return () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
-  };
-}
 
 describe("a theme on Bridge", () => {
   it("A1: every text, faded or not, reads at 4.5 on every surface of the shipped themes", () => {
@@ -108,6 +39,23 @@ describe("a theme on Bridge", () => {
       if (weakest("foreground", palette) < weakest("muted-foreground", palette)) wrong.push(`${index}: gray text is stronger than main text`);
       const what = unreadable(palette);
       if (what.length) wrong.push(`${index} ${canvas}: ${what.slice(0, 3).join(", ")}`);
+    }
+    expect(wrong.slice(0, 20)).toEqual([]);
+  });
+
+  it("B1: any background and accent a person picks, in either mode, gives a readable theme on that background", { timeout: 300_000 }, () => {
+    const next = random(1686);
+    const channel = (from = 0, to = 256) => Math.floor(from + next() * (to - from)).toString(16).padStart(2, "0");
+    const wrong: string[] = [];
+    // 10,000 for a release: THEME_PAIRS=10000.
+    for (let index = 0; index < Number(process.env.THEME_PAIRS ?? 1_000); index += 1) {
+      const gray = channel(90, 150);
+      const canvas = index % 5 === 0 ? `#${gray}${gray}${gray}` : `#${channel()}${channel()}${channel()}`;
+      const accent = `#${channel()}${channel()}${channel()}`;
+      const mode = (["light", "dark"] as const)[index % 2];
+      const palette = paletteFor(themeFromTwoColors(mode, canvas, accent), null, mode);
+      const what = [...(palette.variables.background === canvas ? [] : ["the background moved"]), ...unreadable(palette)];
+      if (what.length) wrong.push(`${mode} ${canvas} ${accent}: ${what.slice(0, 3).join(", ")}`);
     }
     expect(wrong.slice(0, 20)).toEqual([]);
   });

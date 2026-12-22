@@ -49,6 +49,17 @@ describe("opening a theme file", () => {
     expect(field(file({ variants: { light: { text: "currentColor" } } }))).toBe("variants.light.text");
   });
 
+  it("takes a hex color only when all of it is one", () => {
+    const said = (color: unknown) => { try { return openThemeFile(file({ canvas: color })).theme.canvas; } catch (error) { return (error as Error).message; } };
+    expect(said("#12345678")).toBe("#12345678");
+    const refused = "This theme was not accepted. canvas: use a CSS color such as oklch(0.62 0.2 280)";
+    for (const color of ["#1234567", "#123456789", "x#123456", "#12345g", "", 5, ["#123456"], null]) expect(said(color), JSON.stringify(color)).toBe(refused);
+    // Code colors that are not hex are left out, one by one.
+    const tokens = Object.fromEntries(["#1234567", "#123456789", "x#123456", "#123456zz", 5, ["#123456"], "#ABCDEF", "#ABCDEF80"].map((color, at) => [`t${at}`, { color, font_weight: 700 }]));
+    const kept = openThemeFile(file({ syntax: { dark: tokens } })).theme.syntax!.dark!;
+    expect(Object.values(kept).map(style => style?.color)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined, "#abcdef", "#abcdef80"]);
+  });
+
   it("leaves custom CSS out and says so", () => {
     const opened = openThemeFile(file({ css: "body{display:none}" }));
     expect(opened.leftOutCss).toBe(true);
@@ -72,6 +83,10 @@ describe("opening a theme file", () => {
     for (const copy of ["1", "2"]) expect(themeIdFromName(long + copy)).toMatch(new RegExp(`^theme-[a-z0-9]+-[a-z0-9][a-z0-9-]*-${copy}$`));
     expect(themeIdFromName(`${long}1`).length).toBeLessThanOrEqual(48);
     expect(field(file({ name: "Grove" }))).toBe("id");
+    expect(themeIdFromName("--Night -- Sky--")).toBe("night-sky");
+    // T3's own hash, worked out by hand for one letter.
+    expect(themeIdFromName("夜")).toBe(`theme-${(Math.imul(2_166_136_261 ^ 0x591c, 16_777_619) >>> 0).toString(36)}`);
+    expect(themeIdFromName(`夜 ${"a".repeat(20)}---${"b".repeat(40)}`)).not.toContain("--");
   });
 
   it("tidies what T3 tidies: spaces around names, a byte order mark, code colors it cannot read", () => {
@@ -85,6 +100,10 @@ describe("opening a theme file", () => {
 
   it("names the field at fault", () => {
     expect(field("[]")).toBe("file");
+    expect(() => openThemeFile("[]")).toThrow("file: a theme file holds one JSON object");
+    expect(field(file({ collection: { id: "p", label: 5 } }))).toBe("collection.label");
+    // A byte order mark is only skipped at the start.
+    expect(field(file({ id: "mine", name: "a\ufeffb" }))).toBe("name");
     expect(field("{")).toBe("file");
     expect(field(file({ version: 2 }))).toBe("version");
     expect(field(file({ name: 5 }))).toBe("id");
