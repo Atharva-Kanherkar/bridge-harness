@@ -4,7 +4,7 @@
 import { useRef, useState } from "react";
 import { CircleCheck, Copy, FileDown, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react";
 import { useDarkTheme } from "../../appearance";
-import { friendlyError } from "../../errors";
+import { errorMessage, friendlyError } from "../../errors";
 import { saveExportFile } from "../../pageExport";
 import type { ThemeAppearance, ThemeFile } from "../../protocol/generated/protocol";
 import { allThemes, BUILT_IN_THEMES, paletteFrom, useThemesState, type ThemeChoice } from "../../themes/active";
@@ -86,7 +86,7 @@ function YourThemes({ saved, worn }: { saved: readonly ThemeFile[]; worn: ThemeC
       themeEditor.openFile(await chosen.text(), half);
     } catch (error) {
       // A fault names the field. The short form of an error would leave that out.
-      setProblem(error instanceof ThemeFault ? error.message : friendlyError(error, "Couldn't open that file."));
+      setProblem(error instanceof ThemeFault ? errorMessage(error) : friendlyError(error, "Couldn't open that file."));
     }
   };
   const save = (theme: ThemeFile) => {
