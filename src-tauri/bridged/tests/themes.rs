@@ -2,6 +2,9 @@
 //! save, two windows at once, and how long the calls take
 //! (testing/feat-themes-foundation.md, S4, S5 and S8).
 
+// A test harness: a failed unwrap or expect in a helper is the test failing.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -14,8 +17,8 @@ struct Bridged(Child);
 
 impl Bridged {
     fn start(data_dir: &Path) -> Bridged {
-        let _ = std::fs::remove_file(data_dir.join(bridged::SOCKET_FILE_NAME));
-        let _ = std::fs::remove_file(data_dir.join(bridged::TOKEN_FILE_NAME));
+        std::fs::remove_file(data_dir.join(bridged::SOCKET_FILE_NAME)).ok();
+        std::fs::remove_file(data_dir.join(bridged::TOKEN_FILE_NAME)).ok();
         let log = std::fs::File::create(data_dir.join("daemon-test.stderr")).unwrap();
         let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_bridged"))
             .args(["--data-dir", data_dir.to_str().unwrap(), "--health-addr", "none"])
@@ -28,7 +31,7 @@ impl Bridged {
             let log = || std::fs::read_to_string(data_dir.join("daemon-test.stderr")).unwrap_or_default();
             assert!(child.try_wait().unwrap().is_none(), "the daemon exited: {}", log());
             if Instant::now() > deadline {
-                let _ = child.kill();
+                child.kill().ok();
                 panic!("the daemon never came up: {}", log());
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -39,8 +42,8 @@ impl Bridged {
 
 impl Drop for Bridged {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        self.0.kill().ok();
+        self.0.wait().ok();
     }
 }
 

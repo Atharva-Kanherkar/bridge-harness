@@ -12690,7 +12690,7 @@ pub fn list_themes(core: &Arc<BridgeCore>) -> Result<wire::ThemeLibrary, BridgeE
     if let Some(library) = core.with_read(crate::themes::library)? {
         return Ok(library);
     }
-    let db = core.db.lock().unwrap();
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     crate::themes::repair(&db)?;
     Ok(crate::themes::library(&db)?.unwrap_or_default())
 }
@@ -12704,7 +12704,7 @@ pub fn select_themes(core: &Arc<BridgeCore>, params: &wire::SelectThemesParams) 
     write_themes(core, |db| crate::themes::select(db, params.expected_revision, params.light.as_deref(), params.dark.as_deref()))
 }
 fn write_themes(core: &Arc<BridgeCore>, write: impl FnOnce(&Connection) -> Result<wire::ThemeWriteResult, BridgeError>) -> Result<wire::ThemeWriteResult, BridgeError> {
-    let result = write(&core.db.lock().unwrap())?;
+    let result = write(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
     if result.outcome == wire::ThemeWriteOutcome::Applied {
         core.events.publish(CoreEvent::ThemesChanged);
     }
