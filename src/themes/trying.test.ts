@@ -106,6 +106,15 @@ describe("trying a theme from a chat", () => {
     expectStored(window);
   });
 
+  it("ends when the theme that is chosen already is picked again", async () => {
+    const window = open();
+    await window.themes.refresh();
+    window.trials.start(trialOf());
+    await window.themes.pick("dark", null);
+    expect(window.trials.state()).toBeNull();
+    expectStored(window);
+  });
+
   it("goes on while themes are saved that are not chosen", async () => {
     const window = open();
     await window.themes.refresh();
@@ -206,7 +215,7 @@ describe("trying a theme from a chat", () => {
     const listening = new Set<{ from: number; heard: () => void }>();
     const windows = Array.from({ length: 4 }, (_, from) => {
       let worn = false;
-      const themes = { state: () => ({ library: { state: { revision: 0 }, themes: [], damaged: [] }, choice: {} }), subscribe: () => () => {}, preview: (shown: unknown) => { worn = shown !== null; } };
+      const themes = { state: () => ({ library: { state: { revision: 0 }, themes: [], damaged: [] }, choice: {}, picks: 0 }), subscribe: () => () => {}, preview: (shown: unknown) => { worn = shown !== null; } };
       const trials = createTrials(themes, { state: () => null, subscribe: () => () => {} }, () => {}, {
         started: () => [...listening].filter(each => each.from !== from).forEach(each => each.heard()),
         onStarted: heard => { const mine = { from, heard }; listening.add(mine); return () => listening.delete(mine); },

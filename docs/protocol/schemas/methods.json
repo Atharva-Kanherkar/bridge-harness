@@ -982,6 +982,13 @@
       "resultSchema": "open-vsx-pack.json"
     },
     {
+      "command": "get_theme_draft",
+      "domain": "config",
+      "method": "config/get_theme_draft",
+      "paramsSchema": "get-theme-draft-params.json",
+      "resultSchema": "theme-draft.json"
+    },
+    {
       "command": "resolve_chat_settings",
       "domain": "sessions",
       "method": "sessions/resolve_chat_settings",
@@ -3966,7 +3973,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 129
+    "minor": 130
   },
   "reserved": {
     "cancel": "$/cancel",
