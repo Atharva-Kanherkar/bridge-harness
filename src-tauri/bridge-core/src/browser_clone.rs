@@ -543,7 +543,7 @@ impl CdpPipe {
     /// Send a command and do not wait for its reply. Used for a Fetch verdict
     /// dispatched from the event thread, which must not block on a reply the
     /// reader thread it is downstream of would have to deliver.
-    fn send_no_wait(&self, session_id: Option<&str>, method: &str, params: Value) {
+    pub(crate) fn send_no_wait(&self, session_id: Option<&str>, method: &str, params: Value) {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let mut message = json!({ "id": id, "method": method, "params": params });
         if let Some(session_id) = session_id {

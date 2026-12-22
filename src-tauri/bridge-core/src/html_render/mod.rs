@@ -160,10 +160,56 @@ pub fn page_head(theme_rule: &str) -> String {
     )
 }
 
+/// The policy an HTML block in a note runs under (A15): inline code, the six
+/// library hosts and Google Fonts, no other network. The same text as
+/// `HTML_POLICY` in `shared/interactive/frame.ts`; a test holds them equal.
+pub const BLOCK_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ https://cdn.tailwindcss.com https://code.jquery.com https://unpkg.com https://cdn.plot.ly; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com; img-src data: blob:; media-src data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+/// The base style a note's block gets, as `initialStyle` in
+/// `src/components/interactive/widget.ts` writes it; a test holds them equal.
+pub const BLOCK_BODY_CSS: &str = "body{margin:0;font-family:var(--font-sans,system-ui);color:var(--color-text-primary,CanvasText);background:transparent}";
+/// The tallest a block in a note grows before it scrolls inside its frame:
+/// `LIMITS.maxHeight` in `src/components/interactive/rpc.ts`.
+pub const BLOCK_MAX_HEIGHT: u32 = 1200;
+/// The MCP Apps names a block also gets, each from one of the page's own
+/// variables, as `src/mcp-apps/styleVariables.ts` maps them.
+pub const BLOCK_ALIASES: [(&str, &str); 6] = [
+    ("--color-background-primary", "--card"),
+    ("--color-background-secondary", "--muted"),
+    ("--color-text-primary", "--foreground"),
+    ("--color-text-secondary", "--muted-foreground"),
+    ("--color-border-primary", "--border"),
+    ("--color-ring-primary", "--ring"),
+];
+/// What a block meets in its sandboxed frame that a plain page does not: no
+/// storage or cookies, no dialogs, and `window.bridge` with nothing saved.
+const BLOCK_SANDBOX: &str = r#"(()=>{"use strict";
+const refuse=()=>{throw new DOMException("The document is sandboxed and lacks the 'allow-same-origin' flag.","SecurityError");};
+for(const name of ["localStorage","sessionStorage"])Object.defineProperty(window,name,{get:refuse});
+Object.defineProperty(document,"cookie",{get:refuse,set:refuse});
+window.alert=()=>undefined;window.confirm=()=>false;window.prompt=()=>null;window.print=()=>undefined;
+const storage=Object.freeze({get:async()=>({value:null,rev:0}),set:async()=>({rev:1}),delete:async()=>({deleted:false}),list:async()=>({items:[],cursor:null})});
+Object.defineProperty(window,"bridge",{value:Object.freeze({storage,download:async()=>({saved:false}),resize:()=>undefined})});
+})();"#;
+
+/// A note's HTML block as the preview loads it: the policy, theme and base
+/// style its frame in the note has, on the note's own background.
+pub fn block_document(html: &str, appearance: Appearance) -> String {
+    let aliases: String = BLOCK_ALIASES.iter().map(|(name, source)| format!("{name}:var({source});")).collect();
+    let head = format!(
+        "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{BLOCK_CSP}\"><style>{}:root{{{aliases}}}html{{background:var(--background)}}{BLOCK_BODY_CSS}</style><script>{BLOCK_SANDBOX}</script>",
+        theme_rule(appearance)
+    );
+    with_head(html, &head)
+}
+
 /// The page as a browser loads it: a leading doctype, then the head, then the
 /// model's markup.
 pub fn page_document(html: &str, appearance: Appearance) -> String {
-    let head = page_head(&theme_rule(appearance));
+    with_head(html, &page_head(&theme_rule(appearance)))
+}
+
+fn with_head(html: &str, head: &str) -> String {
     match leading_doctype().and_then(|pattern| pattern.find(html)) {
         Some(doctype) => format!("{}{head}{}", doctype.as_str().trim_start(), &html[doctype.end()..]),
         None => format!("<!doctype html>{head}{html}"),

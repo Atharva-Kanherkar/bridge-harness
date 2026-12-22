@@ -103,6 +103,14 @@ describe("InteractiveBlock frame", () => {
     stranger.remove();
   });
 
+  it("gives an HTML block the variables notes_html tells agents to color with", () => {
+    const { iframe, post } = render();
+    for (const [name, value] of Object.entries({ "--background": "#0b0b0c", "--card": "#141417", "--ctx-1": "#5688cf" })) iframe.style.setProperty(name, value);
+    ready(iframe.contentWindow);
+    const html = String((post.mock.calls[0]![0] as { html: unknown }).html);
+    for (const declaration of ["--background:#0b0b0c", "--card:#141417", "--chart-1:#5688cf", "--radius:10px", "--color-background-primary:#141417"]) expect(html).toContain(declaration);
+  });
+
   it("stays hidden until the relay has the host's theme", () => {
     const { iframe, post } = render({ theme: "light" });
     expect(iframe.className).toContain("invisible");

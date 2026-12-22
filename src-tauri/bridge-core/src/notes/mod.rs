@@ -18,6 +18,7 @@ pub mod publish;
 #[cfg(test)]
 mod evals;
 pub mod guards;
+pub mod html_block;
 pub mod ids;
 pub mod jobs;
 pub mod live;

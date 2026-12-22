@@ -58,6 +58,7 @@ const SPECS: &[Spec] = &[
             ("notes_append", true),
             ("notes_set", true),
             ("notes_draw", true),
+            ("notes_html", true),
             ("notes_publish", true),
             ("notes_share", true),
             ("artifacts_list", false),

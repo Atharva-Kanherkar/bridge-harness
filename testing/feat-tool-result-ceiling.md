@@ -22,7 +22,7 @@ paging for Bridge tool results (T2)" on the issue of this change.
 | `List` | 32 KiB | `notes_search`, `memory_search` | `pages`, `records` | items |
 | `Document` | 32 KiB | `notes_read` | `markdown` | characters |
 | `Bounded` | 32 KiB | `chats_search`, `chats_read`, `settings_read`, `visualize` | none | none |
-| `Write` | 32 KiB | `apps_draft`, `apps_open`, `notes_create`, `notes_edit`, `notes_append`, `notes_draw`, `notes_set`, `memory_propose`, `outgoing_draft`, `settings_change`, `notify_user` | none | none |
+| `Write` | 32 KiB | `apps_draft`, `apps_open`, `notes_create`, `notes_edit`, `notes_append`, `notes_draw`, `notes_html`, `notes_set`, `memory_propose`, `outgoing_draft`, `settings_change`, `notify_user` | none | none |
 
 - An error reply (`isError: true`) of each tool has one ceiling of 8 KiB.
 - The values are provisional. They change when the size distribution from a
