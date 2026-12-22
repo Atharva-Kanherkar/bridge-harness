@@ -42,7 +42,7 @@ function useDrag(move: (x: number, y: number) => void, end: () => void) {
 const PLANE = "linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent)";
 const HUES = "linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)";
 
-const THUMB = "pointer-events-none absolute size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white ring-1 ring-black/40";
+const THUMB = "pointer-events-none absolute size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white ring-1 ring-foreground/40";
 const FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover";
 
 function Plane({ label, value, onChange, onEnd }: { label: string; value: HsvColor; onChange: (next: HsvColor) => void; onEnd: () => void }) {

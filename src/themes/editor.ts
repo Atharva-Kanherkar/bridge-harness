@@ -2,6 +2,7 @@
 // gone without a trace unless it is saved: until then nothing is written, here
 // or in the core. The panel only shows this state (ThemeEditor.tsx).
 import { useSyncExternalStore } from "react";
+import { errorMessage } from "../errors";
 import type { ThemeAppearance, ThemeFile } from "../protocol/generated/protocol";
 import { showMode } from "../theme";
 import { ThemeMoved, type Themes } from "./active";
@@ -174,7 +175,7 @@ export function createThemeEditor(themes: Themes, show: (mode: ThemeAppearance |
       try {
         await themes.save(theme, now.base ?? over);
       } catch (error) {
-        update({ saving: false, error: error instanceof Error ? error.message : String(error), ...(error instanceof ThemeMoved ? { base: error.now } : {}) });
+        update({ saving: false, error: errorMessage(error), ...(error instanceof ThemeMoved ? { base: error.now } : {}) });
         return;
       }
       const worn = now.base ? null : themes.putOn(theme);
