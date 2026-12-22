@@ -70,6 +70,8 @@ VS Code themes come from [Open VSX](https://open-vsx.org) through Settings > App
 
 A chat proposes a theme with two tools, `themes_read` and `themes_draft` (`bridge_core::themes::draft`). A draft is kept beside the themes and is only shown: neither tool saves or chooses anything, and `settings_change` has no key for it. The card (`src/components/ThemeDraftCall.tsx`) reads the draft with `config/get_theme_draft`, works out its colors with the theme editor's functions, and Try it (`src/themes/trying.ts`) shows it on all of Bridge until the person stops. The test contract is [feat-themes-chat](../testing/feat-themes-chat.md).
 
+A theme is shared through a page. **Share** (`config/share_theme`, `bridge_core::themes::share`) puts the theme on a page of Notes as one `bridge-theme` block, publishes that page and answers its artifact; the normal Share dialog then decides who can open it, and the first time that is nobody. The name, the colors and the credit leave the Mac, nothing else does, and only on Share. A reader's Bridge checks the block (`src/themes/shared.ts`), shows it, and **Add and use** saves a copy with an id of its own, which nothing done to the page reaches. The test contract is [feat-themes-share](../testing/feat-themes-share.md).
+
 ## Marketplace
 
 **Apps** connect services and tools to supported coding agents. **Skills** add reusable instructions and workflows. Coding-agent installation lives in Settings, under Coding agents. Scheduled tasks have their own sidebar destination.
