@@ -31,6 +31,7 @@ import { spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, totalmem, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createHistoryCapture } from "./history-capture.mjs";
 import { PAGE_SCRIPT, serve, startWriter } from "./page.mjs";
 import { connect, startDaemon, stopDaemon } from "./rpc.mjs";
 
@@ -58,7 +59,6 @@ const IDLE_MS = Number(flag("--idle-ms", 60_000));
 const HOVER_ROUNDS = Number(flag("--hover-rounds", 2));
 const HOVER_REST_MS = 300;
 const HOVER_EARLY_MS = 100;
-const HISTORY_METHOD = "sessions/get_session_history";
 const artifacts = resolve(flag("--artifacts", join(tmpdir(), `chat-switch-${label}`)));
 const fixture = JSON.parse(readFileSync(join(fixtureDir, "fixture.json"), "utf8"));
 // Scratch space outside the artifacts: the data directory copy and the
@@ -185,14 +185,7 @@ async function main() {
   const results = { label, startedAt: new Date().toISOString(), machine: { cpus: cpus().length, cpuModel: cpus()[0]?.model, memoryGb: Math.round(totalmem() / 1e9), node: process.version }, fixture: fixture.sizes, scenarios: {}, samples: {} };
   let wsBytes = 0;
   let trafficCapture = null;
-  // History reads as the wire sees them: how many, how many out at once, and
-  // the bytes their answers carried.
   let historyCapture = null;
-  const frameId = payload => {
-    try { return JSON.parse(payload).id; } catch { return undefined; }
-  };
-  const startHistoryCapture = () => { historyCapture = { reads: 0, most: 0, bytes: 0, out: new Set() }; };
-  const historyReads = () => ({ reads: historyCapture.reads, mostAtOnce: historyCapture.most, bytes: historyCapture.bytes });
   const failures = [];
   try {
     await cdp.send("Page.enable");
@@ -203,9 +196,7 @@ async function main() {
     cdp.on("Network.webSocketFrameReceived", params => {
       const payload = params.response?.payloadData ?? "";
       wsBytes += payload.length;
-      if (historyCapture?.out.size) {
-        if (historyCapture.out.delete(frameId(payload))) historyCapture.bytes += payload.length;
-      }
+      historyCapture?.received(payload);
       if (!trafficCapture) return;
       trafficCapture.rxBytes += Buffer.byteLength(payload, "utf8");
       try {
@@ -218,11 +209,7 @@ async function main() {
     cdp.on("Network.webSocketFrameSent", params => {
       const payload = params.response?.payloadData ?? "";
       wsBytes += payload.length;
-      if (historyCapture && payload.includes(HISTORY_METHOD)) {
-        historyCapture.reads += 1;
-        historyCapture.out.add(frameId(payload));
-        historyCapture.most = Math.max(historyCapture.most, historyCapture.out.size);
-      }
+      historyCapture?.sent(payload);
       if (!trafficCapture) return;
       trafficCapture.txBytes += Buffer.byteLength(payload, "utf8");
       try {
@@ -456,23 +443,23 @@ async function main() {
         await pause(SETTLE_MS);
       };
       const hoverOpen = async (name, restMs) => {
-        startHistoryCapture();
+        historyCapture = createHistoryCapture();
         if (restMs) {
           const point = await cdp.evaluate(`window.__bench.point(${JSON.stringify(name)})`);
           if (!point) throw new Error(`no sidebar row for ${name}`);
           await movePointer(point);
           await pause(restMs);
         }
-        // A hit: the chat's history had already landed when the click came.
-        const hit = historyCapture.reads > 0 && historyCapture.out.size === 0;
+        const reused = historyCapture.click(fixture.sessions[name]);
         const sample = await open(name);
-        const read = historyReads();
+        const hit = reused();
+        const read = historyCapture.totals();
         await parkPointer();
         return { ...sample, hit, historyReads: read.reads, historyBytes: read.bytes };
       };
       const sweep = async (stepMs, visit) => {
         await freshPage();
-        startHistoryCapture();
+        historyCapture = createHistoryCapture();
         await cdp.evaluate("window.__bench.startFrames()");
         for (const name of mediums) {
           await visit(name);
@@ -482,7 +469,7 @@ async function main() {
         await cdp.evaluate("document.activeElement?.blur()");
         await pause(SETTLE_MS);
         const frames = await cdp.evaluate("window.__bench.stopFrames()");
-        return { rows: mediums.length, ...historyReads(), ...frames };
+        return { rows: mediums.length, ...historyCapture.totals(), ...frames };
       };
       const pointAt = async name => movePointer(await cdp.evaluate(`window.__bench.point(${JSON.stringify(name)})`));
       const focusOn = name => cdp.evaluate(`window.__bench.focus(${JSON.stringify(name)})`);

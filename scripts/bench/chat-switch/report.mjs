@@ -143,7 +143,7 @@ if (hasIdle) {
 }
 if ([...runs.base, ...runs.head].some(run => run.hover)) {
   const loads = ["quiet", "+writer"];
-  lines.push("", "Pointing at a cold chat before the click, with a real pointer. `none` is the same chats clicked without pointing. A hit had its history before the click. Pooled over every pass.", "");
+  lines.push("", "Pointing at a cold chat before the click, with a real pointer. `none` is the same chats clicked without pointing. A hit is a history page that landed for the chat before the click, with no newest-page read after it. Pooled over every pass.", "");
   lines.push("| Scenario | Side | n | p50 | p95 | max | timeouts | hit rate | history reads / open | history KB / open |");
   lines.push("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
   const mean = (samples, value) => samples.reduce((sum, sample) => sum + value(sample), 0) / samples.length;
