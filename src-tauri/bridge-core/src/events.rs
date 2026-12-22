@@ -27,13 +27,35 @@ use tokio::sync::broadcast;
 /// legal (receivers replay durable events from the store) but should be rare.
 const EVENT_BUS_CAPACITY: usize = 1024;
 
+/// Which slice of application state moved on a [`CoreEvent::StateChangedScoped`]
+/// hint. Clients always re-read app state, and re-read config only for `Config`
+/// or an unscoped [`CoreEvent::StateChanged`] hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateChangeScope {
+    Sessions,
+    Config,
+}
+
+impl StateChangeScope {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sessions => "sessions",
+            Self::Config => "config",
+        }
+    }
+}
+
 /// A typed core event. Wire kind and payload match today's Tauri emits
 /// exactly; the exhaustive [`CoreEvent::kind`] mapping keeps this enum and
 /// the protocol notification registry from drifting.
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
-    /// Refetch hint: application state changed; clients re-read the snapshot.
+    /// Refetch hint: application state changed; clients re-read the snapshot
+    /// and config.
     StateChanged,
+    /// Scoped refetch hint: clients re-read app state, and config only when
+    /// the scope is [`StateChangeScope::Config`].
+    StateChangedScoped(StateChangeScope),
     /// Refetch hint: adapter availability changed.
     AdaptersChanged,
     /// Conversation event. Positive sequences are durable session-forest
@@ -173,7 +195,9 @@ impl CoreEvent {
     /// registry names it and assigns a delivery class.
     pub fn kind(&self) -> NotificationName {
         match self {
-            CoreEvent::StateChanged => NotificationName::StateChanged,
+            CoreEvent::StateChanged | CoreEvent::StateChangedScoped(_) => {
+                NotificationName::StateChanged
+            }
             CoreEvent::AdaptersChanged => NotificationName::AdaptersChanged,
             CoreEvent::Agent(_) => NotificationName::AgentEvent,
             CoreEvent::LearningJobChanged(_) => NotificationName::LearningJobChanged,
@@ -222,6 +246,7 @@ impl CoreEvent {
     pub fn payload(&self) -> Value {
         match self {
             CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::ChatLayoutChanged | CoreEvent::ProjectLayoutChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
+            CoreEvent::StateChangedScoped(scope) => serde_json::json!({ "scope": scope.as_str() }),
             CoreEvent::Agent(event) => serde_json::to_value(event).expect("agent event serializes"),
             CoreEvent::LearningJobChanged(payload) => payload.clone(),
             // The scope only. Rebuilding a record from the hint would leave a
@@ -530,7 +555,9 @@ impl EventBus {
         {
             let mut state = self.reconciliation.lock().unwrap();
             match &event {
-                CoreEvent::StateChanged => state.state_changed = true,
+                CoreEvent::StateChanged | CoreEvent::StateChangedScoped(_) => {
+                    state.state_changed = true
+                }
                 CoreEvent::AdaptersChanged => state.adapters_changed = true,
                 CoreEvent::LearningJobChanged(payload) => {
                     state.learning_job_changed = Some(payload.clone())
@@ -750,6 +777,8 @@ mod tests {
     fn every_event_kind_maps_into_the_protocol_registry() {
         let events = [
             CoreEvent::StateChanged,
+            CoreEvent::StateChangedScoped(StateChangeScope::Sessions),
+            CoreEvent::StateChangedScoped(StateChangeScope::Config),
             CoreEvent::AdaptersChanged,
             CoreEvent::Agent(agent_event(1)),
             CoreEvent::LearningJobChanged(serde_json::json!({"id":"run"})),
@@ -915,6 +944,14 @@ mod tests {
     #[test]
     fn payloads_match_the_legacy_emit_shapes() {
         assert_eq!(CoreEvent::StateChanged.payload(), Value::Null);
+        assert_eq!(
+            CoreEvent::StateChangedScoped(StateChangeScope::Sessions).payload(),
+            serde_json::json!({"scope": "sessions"})
+        );
+        assert_eq!(
+            CoreEvent::StateChangedScoped(StateChangeScope::Config).payload(),
+            serde_json::json!({"scope": "config"})
+        );
         let output = CoreEvent::SessionOutput {
             session_id: "s".into(),
             terminal_id: "t1".into(),
@@ -1045,6 +1082,32 @@ mod tests {
             event,
             CoreEvent::MemoryChanged { scope_key } if scope_key == "account:local"
         )));
+    }
+
+    #[test]
+    fn lagged_scoped_state_change_reconciles_as_unscoped() {
+        let bus = EventBus::new();
+        let mut receiver = bus.subscribe();
+        bus.publish(CoreEvent::StateChangedScoped(StateChangeScope::Sessions));
+        for index in 0..=EVENT_BUS_CAPACITY {
+            bus.publish(CoreEvent::SessionOutput {
+                session_id: "s".into(),
+                terminal_id: "t1".into(),
+                data: index.to_string(),
+            });
+        }
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(broadcast::error::TryRecvError::Lagged(_))
+        ));
+        let recovered = receiver.reconciliation_events();
+        let state_hints: Vec<_> = recovered
+            .iter()
+            .filter(|event| event.kind() == NotificationName::StateChanged)
+            .collect();
+        assert_eq!(state_hints.len(), 1);
+        assert!(matches!(state_hints[0], CoreEvent::StateChanged));
+        assert_eq!(state_hints[0].payload(), Value::Null);
     }
 
     fn agent_of_kind(sequence: i64, kind: &str) -> AgentEvent {

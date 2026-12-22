@@ -50,6 +50,8 @@ export interface CachedForest {
   value: SessionForestSnapshot;
   /** The forest digest the value was read under, when the caller knew it. */
   digest?: string;
+  /** The session-only digest paired with `digest`, when the daemon returned one. */
+  historyDigest?: string;
   /** Only the newest entries: show it, then fetch the full window. */
   partial: boolean;
 }
@@ -75,9 +77,9 @@ export class ForestCache {
     if (!entry) return undefined;
     this.entries.delete(id);
     this.entries.set(id, entry);
-    return { value: entry.value, digest: entry.digest, partial: entry.partial };
+    return { value: entry.value, digest: entry.digest, historyDigest: entry.historyDigest, partial: entry.partial };
   }
-  set(id: string, value: SessionForestSnapshot, digest?: string) {
+  set(id: string, value: SessionForestSnapshot, digest?: string, historyDigest?: string) {
     const old = this.entries.get(id);
     if (old) { this.bytes -= old.bytes; this.entries.delete(id); }
     let stored = value;
@@ -90,7 +92,7 @@ export class ForestCache {
       bytes = estimateForestBytes(stored);
     }
     if (bytes > this.maxBytes) return;
-    this.entries.set(id, { value: stored, digest: partial ? undefined : digest, partial, bytes });
+    this.entries.set(id, { value: stored, digest: partial ? undefined : digest, historyDigest: partial ? undefined : historyDigest, partial, bytes });
     this.bytes += bytes;
     while (this.entries.size > this.maxEntries || this.bytes > this.maxBytes) {
       const oldest = this.entries.keys().next().value!;

@@ -7,6 +7,7 @@ import type { ActiveTurnInput, ArrangeChatsParams, ArrangeProjectsParams, ChatDe
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { ForestCache } from "./forestCache";
+import { decideForestPoll, EMPTY_FOREST_KEYS, SAFETY_NET_POLL_INTERVAL, type ForestDigestPair, type ForestPollKeys } from "./forestPoll";
 import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
@@ -224,7 +225,7 @@ import { isCodexVersionError } from "./codexUpdate";
 import { useCodexUpdate } from "./useCodexUpdate";
 import { CodexUpdateDialog } from "./components/CodexUpdateDialog";
 import { useShallowStableArray, useStableCallback } from "./useStableProps";
-import { createCoalescedRefresh, startSerialPoll } from "./polling";
+import { createCoalescedRefresh, startSerialPoll, subscribeWindowWake } from "./polling";
 import { withWorkspace } from "./workspaceStats";
 import { reviewBadge, useChatChanges } from "./chatChanges";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -726,7 +727,7 @@ function AppContent() {
   // the delivery effect can only ever hand it to that chat — never to a session that
   // became active while the create awaited (#350).
   const pendingWelcomeMessageRef = useRef<{ sessionId: string; text: string; attachments: ComposerAttachment[] } | null>(null);
-  const forestKeyRef = useRef("");
+  const forestKeyRef = useRef<ForestPollKeys>(EMPTY_FOREST_KEYS);
   // One entry per session, so switching back to a chat that already loaded its
   // forest shows it immediately instead of flashing to empty while the poll
   // refetches. Never read across sessions.
@@ -780,26 +781,39 @@ function AppContent() {
   const workError = workBoard === undefined ? workQueryError : undefined;
   const workRefreshError = workBoard === undefined ? undefined : workBriefingError ?? workQueryError;
 
-  const reload = useMemo(() => createCoalescedRefresh(async () => {
-    const [nextState, config] = await Promise.all([bridgeApi.state(), bridgeApi.configState()]);
+  const reloadCoalesced = useMemo(() => createCoalescedRefresh<boolean>(async (withConfig) => {
+    const [nextState, config] = await Promise.all([
+      bridgeApi.state(),
+      withConfig ? bridgeApi.configState() : Promise.resolve(undefined),
+    ]);
     setState(nextState);
     setStateLoaded(true);
-    // Re-read with the state it was published alongside: `save_permission_policy`
-    // publishes StateChanged precisely so the badge repaints, and another window
-    // flipping the switch has to reach this one too.
-    setPermissionPolicy(config.permissionPolicy);
-    setAgentShortcutTargets(config.agents);
-    const enabledHarnesses = new Set(config.harnesses.filter(harness => harness.enabled).map(harness => harness.id));
-    setConfiguredAgents(config.agents.filter(agent => enabledHarnesses.has(agent.harness)));
-    setProviderAccounts(accountChoices(config.harnesses));
-    setHarnessConfigs(config.harnesses);
-  }, { maxPauseMs: STATE_RELOAD_MAX_PAUSE_MS }), []);
+    if (config) {
+      // Re-read with the state it was published alongside: `save_permission_policy`
+      // publishes StateChanged precisely so the badge repaints, and another window
+      // flipping the switch has to reach this one too.
+      setPermissionPolicy(config.permissionPolicy);
+      setAgentShortcutTargets(config.agents);
+      const enabledHarnesses = new Set(config.harnesses.filter(harness => harness.enabled).map(harness => harness.id));
+      setConfiguredAgents(config.agents.filter(agent => enabledHarnesses.has(agent.harness)));
+      setProviderAccounts(accountChoices(config.harnesses));
+      setHarnessConfigs(config.harnesses);
+    }
+  }, {
+    maxPauseMs: STATE_RELOAD_MAX_PAUSE_MS,
+    merge: (pending, incoming) => Boolean(pending || incoming),
+  }), []);
+  const reload = useCallback((withConfig = true) => reloadCoalesced(withConfig), [reloadCoalesced]);
   // The first reload can fail because a browser tab's daemon was not up yet.
   // When it attaches, load again and drop an error that only said so.
   useEffect(() => bridgeApi.onBackendAttached(() => {
-    void reload()
+    void reload(true)
       .then(() => setError(current => isTransportError(current) ? undefined : current))
       .catch(value => setError(errorMessage(value)));
+  }), [reload]);
+  // Returning to the window catches up state and config at once.
+  useEffect(() => subscribeWindowWake(() => {
+    void reload(true).catch(value => setError(errorMessage(value)));
   }), [reload]);
   useEffect(() => {
     void reload().catch(value => setError(errorMessage(value)));
@@ -811,8 +825,8 @@ function AppContent() {
     let offProviderLogin: (() => void) | undefined;
     let active = true;
     const reloadHealth = invalidateHealth;
-    void bridgeApi.onStateChanged(() => {
-      void reload().catch(value => { if (active) setError(errorMessage(value)); });
+    void bridgeApi.onStateChanged(scope => {
+      void reload(scope !== "sessions").catch(value => { if (active) setError(errorMessage(value)); });
     }).then(fn => {
       if (!active) { fn(); return; }
       offState = fn;
@@ -870,7 +884,7 @@ function AppContent() {
     void bridgeApi.onStreamLagged(() => {
       // Frames were dropped: refill them now, and make the next forest poll
       // refetch instead of trusting a digest it may already have seen.
-      forestKeyRef.current = "";
+      forestKeyRef.current = EMPTY_FOREST_KEYS;
       liveReplay.lagged();
     }).then(fn => {
       if (!active) { fn(); return; }
@@ -2310,7 +2324,8 @@ function AppContent() {
     const id = session?.id;
     const entries = earlierHistory.entries;
     if (!id || forest?.sessionId !== id || !entries || entries === forest.entries) return;
-    forestCacheRef.current.set(id, { ...forest, entries }, forestCacheRef.current.peek(id)?.digest);
+    const cached = forestCacheRef.current.peek(id);
+    forestCacheRef.current.set(id, { ...forest, entries }, cached?.digest, cached?.historyDigest);
   }, [earlierHistory.entries, forest, session?.id]);
   const pendingStopIds = useMemo(() => new Set(pending.map(item => item.sessionId)), [pending]);
   const sessionStops = useSessionStops(state.sessions, pendingStopIds,
@@ -2324,7 +2339,7 @@ function AppContent() {
 
   useEffect(() => {
     const sessionId = session?.id;
-    forestKeyRef.current = "";
+    forestKeyRef.current = EMPTY_FOREST_KEYS;
     setPendingAdoptions([]);
     setHistoryFailure(null);
     if (!sessionId) { setForest(undefined); return; }
@@ -2335,7 +2350,9 @@ function AppContent() {
     setForest(cached?.value);
     // A forest cached with its details under a known digest needs no reread
     // while the digest holds: reopening an unchanged chat costs one digest read.
-    forestKeyRef.current = cached && !cached.partial ? cached.digest ?? "" : "";
+    forestKeyRef.current = cached && !cached.partial && cached.digest
+      ? { digest: cached.digest, ...(cached.historyDigest !== undefined ? { historyDigest: cached.historyDigest } : {}) }
+      : EMPTY_FOREST_KEYS;
     let active = true;
     let pollsSinceFullFetch = 0;
     let opening = true;
@@ -2408,17 +2425,27 @@ function AppContent() {
       if (shown?.sessionId === sessionId) return;
       setHistoryFailure({ sessionId, message: friendlyError(error, "Bridge will keep trying.") });
     };
-    const trust = (digest: string) => {
-      forestKeyRef.current = digest;
+    const trust = (next: ForestDigestPair) => {
+      forestKeyRef.current = next;
       setForest(current => {
-        if (current?.sessionId === sessionId) forestCacheRef.current.set(sessionId, current, digest);
+        if (current?.sessionId === sessionId) forestCacheRef.current.set(sessionId, current, next.digest, next.historyDigest);
         return current;
       });
+    };
+    const readDetailsOnly = async (next: ForestDigestPair) => {
+      const [details, adoptions] = await readDetails();
+      if (!active) return;
+      setPendingAdoptions(adoptions);
+      if (details) {
+        showDetails(details);
+        pollsSinceFullFetch = 0;
+        trust(next);
+      }
     };
     // The history read is the paint; the details (still Git) and adoptions
     // run beside it and land whenever they do. `trusted` says whether the pair
     // may be keyed by `digest`.
-    const readBoth = async (history: Promise<Awaited<ReturnType<typeof readHistory>>>, digest: string | undefined, trusted: (read: Awaited<ReturnType<typeof readHistory>>, details: SessionForestSnapshot) => boolean) => {
+    const readBoth = async (history: Promise<Awaited<ReturnType<typeof readHistory>>>, digest: ForestDigestPair | undefined, trusted: (read: Awaited<ReturnType<typeof readHistory>>, details: SessionForestSnapshot) => boolean) => {
       const shownHistory = history.then(value => {
         if (active) showHistory(value);
         return value;
@@ -2435,7 +2462,7 @@ function AppContent() {
       pollsSinceFullFetch = 0;
       const both = read && (read.details ?? details);
       if (read && both && digest !== undefined && trusted(read, both)) trust(digest);
-      else forestKeyRef.current = "";
+      else forestKeyRef.current = EMPTY_FOREST_KEYS;
     };
     // First open with nothing cached. The history read starts at once and is
     // the paint; the digest and the details follow beside it. The pair is
@@ -2448,7 +2475,7 @@ function AppContent() {
       // Settled here as well, so a failure is never an unhandled rejection
       // while the digest is read.
       void history.catch(() => undefined);
-      const digest = await bridgeApi.sessionForestDigest(sessionId).catch(() => undefined);
+      const digest = await bridgeApi.sessionForestDigests(sessionId).catch(() => undefined);
       if (!active) return;
       await readBoth(history, digest, (read, details) => detailsMatchHistory(details, read.page));
     };
@@ -2460,10 +2487,13 @@ function AppContent() {
       // between, they are newer than their key and the next poll safely
       // reads again; reading the key afterwards could acknowledge state they
       // never saw.
-      const digest = await bridgeApi.sessionForestDigest(sessionId).catch(() => undefined);
-      const force = pollsSinceFullFetch >= 9 || digest === undefined;
+      const digest = await bridgeApi.sessionForestDigests(sessionId).catch(() => undefined);
       if (!active) return;
-      if (!force && digest === forestKeyRef.current) {
+      const action = decideForestPoll(forestKeyRef.current, digest, pollsSinceFullFetch);
+      if (action === "none") {
+        if (digest?.historyDigest !== undefined && forestKeyRef.current.historyDigest === undefined) {
+          trust(digest);
+        }
         pollsSinceFullFetch += 1;
         // Adoptions are not cached: a reopen served from the cache still
         // needs them once.
@@ -2473,10 +2503,21 @@ function AppContent() {
         }
         return;
       }
+      if (action === "details" && digest) {
+        await readDetailsOnly(digest);
+        return;
+      }
       // Both reads start after the digest, so the pair may carry its key.
       await readBoth(readHistory(), digest, () => true);
     };
-    const stop = startSerialPoll(refresh, 3000);
+    const stop = startSerialPoll(refresh, 3000, {
+      hiddenIntervalMs: 15_000,
+      wakeOnFocus: true,
+      onWake: wake => bridgeApi.onBackendAttached(() => {
+        pollsSinceFullFetch = SAFETY_NET_POLL_INTERVAL;
+        wake();
+      }),
+    });
     return () => { active = false; stop(); };
   }, [liveReplay, session?.id, historyAttempt]);
 
@@ -2488,7 +2529,11 @@ function AppContent() {
     const stop = startSerialPoll(async () => {
       const next = await bridgeApi.refreshWorkspaceStats(workspaceId).catch(() => undefined);
       if (active && next) setState(current => withWorkspace(current, next));
-    }, 5000);
+    }, 5000, {
+      hiddenIntervalMs: 30_000,
+      wakeOnFocus: true,
+      onWake: wake => bridgeApi.onBackendAttached(wake),
+    });
     return () => { active = false; stop(); };
   }, [workspace?.id, hasRepo]);
 
@@ -2593,7 +2638,7 @@ function AppContent() {
       // The branch moved: what was cached and every cursor page the old one.
       forestCacheRef.current.delete(sessionId);
       historyCursorsRef.current.forget(sessionId);
-      forestKeyRef.current = "";
+      forestKeyRef.current = EMPTY_FOREST_KEYS;
       setForest(undefined);
     } catch (reason) {
       setError(friendlyError(reason, "Couldn't rewind to that message."));
@@ -4154,7 +4199,7 @@ function AppContent() {
     }
     await bridgeApi.compactSession(sessionId);
     if (selectedSessionId === sessionId) {
-      forestKeyRef.current = "";
+      forestKeyRef.current = EMPTY_FOREST_KEYS;
       const next = await bridgeApi.sessionForest(sessionId);
       forestCacheRef.current.set(sessionId, next);
       setForest(next);
@@ -4178,7 +4223,7 @@ function AppContent() {
       bridgeApi.pendingWorkerAdoptions(session.id).catch(() => []),
     ]);
     // Out-of-band fetch: reset the digest so the next poll reconciles.
-    forestKeyRef.current = "";
+    forestKeyRef.current = EMPTY_FOREST_KEYS;
     forestCacheRef.current.set(session.id, next);
     setForest(next);
     setPendingAdoptions(adoptions);

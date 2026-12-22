@@ -142,9 +142,11 @@ interface Props {
   actions?: React.ReactNode;
   /** The write sheet, when the data is live. */
   review?: React.ReactNode;
+  /** From outside the reader's organization: the view opens paused (A15). */
+  outside?: boolean;
 }
 
-export function AppBlockView({ info, view, blockId, frame, storage, consent, theme, callTool, input, snapshotAt, status, actions, review }: Props) {
+export function AppBlockView({ info, view, blockId, frame, storage, consent, theme, callTool, input, snapshotAt, status, actions, review, outside }: Props) {
   const latest = useLatest(callTool);
   // The frame keeps one host for the view; calls always reach the newest caller.
   const app = useMemo<AppHooks>(() => ({ view, input: input ?? {}, callTool: (tool, args) => latest.current(tool, args) }), [view, input, latest]);
@@ -165,7 +167,7 @@ export function AppBlockView({ info, view, blockId, frame, storage, consent, the
         {actions}
       </div>
       {status && <div className="border-b border-border px-3 py-2 text-meta text-muted-foreground">{status}</div>}
-      <InteractiveBlock html={view} blockId={blockId} frame={frame} storage={storage} consent={consent} theme={theme} app={app} className="my-0" />
+      <InteractiveBlock html={view} blockId={blockId} frame={frame} storage={storage} consent={consent} theme={theme} app={app} outside={outside} className="my-0" />
       {review}
     </div>
   );

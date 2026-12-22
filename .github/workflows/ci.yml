@@ -25,6 +25,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       - uses: oven-sh/setup-bun@v2
 
@@ -42,8 +45,31 @@ jobs:
       - name: Typecheck + build (tsc -b && vite build)
         run: bun run build
 
-      - name: Lint ratchet (oxlint, design system and correctness)
-        run: bun run lint
+      - name: Lint ratchet (oxlint, design system, correctness and comment audit)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BASE_BRANCH: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          zero=0000000000000000000000000000000000000000
+          base_ref=""
+          if [ "$EVENT" = "pull_request" ]; then
+            if [ -n "$PR_BASE" ] && (git cat-file -e "$PR_BASE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 --filter=blob:none origin "$PR_BASE" 2>/dev/null); then
+              base_ref="$PR_BASE"
+            elif [ -n "$BASE_BRANCH" ]; then
+              base_ref="$(git merge-base "origin/$BASE_BRANCH" HEAD 2>/dev/null || true)"
+            fi
+          elif [ "$REF_NAME" = "$DEFAULT_BRANCH" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "$zero" ]; then
+            if git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 --filter=blob:none origin "$PUSH_BEFORE" 2>/dev/null; then
+              base_ref="$PUSH_BEFORE"
+            fi
+          elif [ -n "$DEFAULT_BRANCH" ]; then
+            base_ref="$(git merge-base "origin/$DEFAULT_BRANCH" HEAD 2>/dev/null || true)"
+          fi
+          COMMENT_AUDIT_BASE_REF="$base_ref" bun run lint
 
       - name: Design gallery (coverage, geometry, themes and interactions)
         timeout-minutes: 10

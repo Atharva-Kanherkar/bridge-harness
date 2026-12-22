@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
-import { alignTurns, answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, groupItems, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, reduceConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
+import { alignTurns, answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
 import { isToolLive } from "../transcript/toolCall";
 import { LAUNCH_STEPS, humanizeApprovalReason, humanizeCheckKind, humanizeCheckStatus, humanizeLaunchFailure, humanizeResolution, launchFailureStep } from "../humanize";
 import { projectGreetingLines, welcomeHeadline, type GreetingPart } from "../greetings";
@@ -71,6 +71,8 @@ import { describeTurnEnds, keepStable as keepStableTurnEnds, type TurnEnd } from
 import { keepStable, keepStableBlocks, sameRendered, transcriptBlocks, type TranscriptBlock } from "../transcript/blocks";
 import type { InteractionResolutionResult, SessionEntryWindowSummary } from "../protocol/generated/protocol";
 import type { EarlierHistory } from "../earlierHistory";
+import { createLiveReducer } from "../transcript/incremental";
+import { createGrouper } from "../transcript/grouping";
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
@@ -1018,8 +1020,13 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     () => forestEntries?.length ? projectSessionConversation(forestEntries, activeLeafId ?? null) : [],
     [forestEntries, activeLeafId],
   );
+  // The live window folded a batch at a time: a delta streaming into a long
+  // turn folds just what it added, not the whole turn again.
+  // One per mounted transcript, kept for its life; a chat switch hands it a
+  // different window, which it folds from the start.
+  const [reducer] = useState(createLiveReducer);
   const visibleItems = useMemo(() => {
-    const nextLiveItems = reduceConversation(events);
+    const nextLiveItems = reducer.reduce(events);
     const items = mergeConversationProjections(durableItems, nextLiveItems);
     // Folded after the merge, not inside either projection: mid-run the spawn is
     // already durable while the result is still only live.
@@ -1035,7 +1042,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     // their own start, so mid-turn a run carries two indices and the grouping
     // walk cuts it at the seam. See `alignTurns`.
     return alignTurns(folded);
-  }, [durableItems, events]);
+  }, [durableItems, events, reducer]);
   // The reader's thinking preference, read ahead of every derived list so one
   // subscription feeds every thought row through `ShowThinking`.
   const [showThinking] = useShowThinking();
@@ -1051,7 +1058,9 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     () => drawnItems(visibleItems, toolCallsInChat, { liveTurn: turnActive ? latestTurn : null, settledAnswer, keepEntryId: highlightEntryId }),
     [visibleItems, toolCallsInChat, turnActive, latestTurn, settledAnswer, highlightEntryId],
   );
-  const renderedItems = useMemo(() => groupItems(drawn), [drawn]);
+  // Settled turns keep their grouped rows; only the open turn is walked again.
+  const [grouper] = useState(createGrouper);
+  const renderedItems = useMemo(() => grouper.group(drawn), [drawn, grouper]);
   // One card per delegation, drawn at its first worker row; the rows it holds
   // skip their own slot. Read through context so a later worker's row moving
   // re-draws the card even when the row it is anchored at did not change.

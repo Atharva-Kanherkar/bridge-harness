@@ -18,6 +18,7 @@ const call=(method,params)=>new Promise((resolve,reject)=>{const id=next++;pendi
 const theme=t=>{if(!t||typeof t!=="object")return;const root=document.documentElement;if(t.variables&&typeof t.variables==="object")for(const [name,value] of Object.entries(t.variables))if(/^--[a-z0-9-]+$/i.test(name)&&typeof value==="string")root.style.setProperty(name,value);if(t.theme==="light"||t.theme==="dark")root.style.colorScheme=t.theme;};
 addEventListener("message",event=>{if(event.source!==parent)return;const m=event.data;if(!m||m.bridge!==1)return;
 if(m.type==="theme"){theme(m.theme);return;}
+if(m.type==="ping"){parent.postMessage({bridge:1,id:0,method:"host.pong",params:{nonce:m.nonce}},"*");return;}
 const waiting=pending.get(m.id);if(!waiting)return;pending.delete(m.id);
 if(m.error){const error=new Error(typeof m.error.message==="string"?m.error.message:String(m.error.code));Object.assign(error,m.error);waiting.reject(error);}else waiting.resolve(m.result);}); // raw-error: the block's own Error, built inside the frame
 const opts=o=>o&&typeof o==="object"?o:{};
