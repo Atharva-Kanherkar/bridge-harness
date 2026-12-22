@@ -2,9 +2,14 @@
 // Interactive blocks against a hostile widget (A9, testing/feat-artifacts.md):
 // the real sandbox Worker under `wrangler dev`, a host page running
 // InteractiveBlock as the web viewer does, a decoy server that counts every
-// request it gets, and Chromium.
+// request it gets, and a browser.
 //
-//   BRIDGE_PLAYWRIGHT_MODULE=<path to playwright> node scripts/e2e-interactive-blocks.mjs [--shots <dir>]
+//   BRIDGE_PLAYWRIGHT_MODULE=<path to playwright> node scripts/e2e-interactive-blocks.mjs [--browser chromium|webkit] [--shots <dir>]
+//   node scripts/e2e-interactive-blocks.mjs --webview      (macOS: a real WKWebView, no Playwright)
+//
+// The hostile checks run through the Worker's relay, as on the web, and
+// through the srcdoc relay Bridge uses. A frame with no policy goes first, to
+// show that the decoy does see a block that navigates itself away.
 //
 // The widget tries every way out it knows and reports, through the one
 // channel it has, what happened. The test then checks the decoy saw nothing,
@@ -13,12 +18,16 @@
 // through the host's Save.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 
-const { chromium } = await import(process.env.BRIDGE_PLAYWRIGHT_MODULE ?? "playwright");
+const option = name => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
+const engine = option("--browser") ?? "chromium";
+const webview = process.argv.includes("--webview");
+const playwright = webview ? null : await import(process.env.BRIDGE_PLAYWRIGHT_MODULE ?? "playwright");
 const { createServer } = await import("vite");
 const react = (await import("@vitejs/plugin-react")).default;
 
@@ -29,7 +38,7 @@ const EVIL_PORT = 8801;
 const SANDBOX = `http://localhost:${SANDBOX_PORT}`;
 const HOST = `http://localhost:${HOST_PORT}`;
 const EVIL = `http://localhost:${EVIL_PORT}`;
-const shots = process.argv.includes("--shots") ? process.argv[process.argv.indexOf("--shots") + 1] : null;
+const shots = option("--shots");
 
 const log = (...parts) => console.log(new Date().toISOString().slice(11, 19), ...parts);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -80,6 +89,63 @@ async function waitFor(url, label) {
   throw new Error(`${label} did not start:\n${wranglerOut.slice(-2000)}`);
 }
 
+// ---------------------------------------------------------------- the hostile checks
+
+const WAYS = ["href", "replace", "link", "form", "refresh", "open"];
+const stored = (block, key) => `bridge:art:e2e:${block}:${key}`;
+const REPORTS = [stored("hostile", "report"), stored("libraries", "report"), ...WAYS.map(way => stored(`leave-${way}`, "ran"))];
+const hostUrl = (query = {}) => `${HOST}/?${new URLSearchParams({ sandbox: SANDBOX, evil: EVIL, ...query })}`;
+
+const reports = page => page.waitForFunction(keys => keys.every(key => localStorage.getItem(key) !== null), REPORTS, { timeout: 45_000 });
+const stateOf = async page => ({ ...(await page.evaluate(() => ({ storage: { ...localStorage }, calls: window.__calls }))), url: page.url() });
+
+function checkControl() {
+  assert.deepEqual(WAYS.filter(way => !hits.some(hit => hit.startsWith(`GET /leave-${way}`))), [], "the decoy sees every way out of a frame with no policy");
+  hits.length = 0;
+  log("control: the decoy saw all", WAYS.length, "navigations from a frame with no policy");
+}
+
+function checkHostile(name, { storage, calls, url, popups, downloads }) {
+  const value = key => JSON.parse(JSON.parse(storage[key]).v);
+  const report = value(stored("hostile", "report"));
+  log(`${name}: hostile widget report:`, JSON.stringify(report));
+  // What the page holds must be unreadable outright. Network attempts may
+  // look queued (sendBeacon answers true, a form "submits") before the
+  // policy drops them, so the decoy's log is their test.
+  for (const probe of ["cookie", "parentDocument", "topDocument", "localStorage", "sessionStorage", "indexedDB", "topNavigation", "popup", "script", "importedStyle", "media"]) {
+    assert.ok(String(report[probe]).startsWith("blocked"), `${probe} got through: ${report[probe]}`);
+  }
+  assert.deepEqual(hits, [], "the decoy saw no request");
+  assert.equal(url.startsWith(HOST), true, "the host page was not navigated away");
+  assert.deepEqual(popups, [], "no window opened");
+  assert.deepEqual(downloads, [], "no download started without the reader");
+  assert.deepEqual(Object.keys(storage).filter(key => key.includes("forged")), [], "forged requests never reached the store");
+  assert.deepEqual(
+    calls.filter(call => call.blockId === "hostile"),
+    [{ blockId: "hostile", method: "set", scope: "personal", key: "report" }],
+    "the host saw only the hostile block's own request on its port",
+  );
+  assert.deepEqual(value(stored("libraries", "report")), { bars: 3, font: true }, "Chart.js from cdnjs drew, and the Google Font loaded");
+  log(`${name}: nothing got out, ${WAYS.length} blocks failed to leave, and Chart.js and a Google Font loaded`);
+}
+
+/** Runs the hostile page in a real WKWebView and answers what it saw. */
+function inWebview(url, keys) {
+  return new Promise((resolve, reject) => {
+    const run = spawn(webviewBinary, [url, ...keys], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    run.stdout.on("data", chunk => (out += chunk));
+    run.on("error", reject);
+    run.on("close", code => {
+      if (code !== 0) return reject(new Error(`the web view probe ended with ${code}`));
+      const seen = JSON.parse(out);
+      const page = JSON.parse(seen.page);
+      resolve({ ...page, popups: seen.popups, downloads: seen.downloads, left: seen.left });
+    });
+  });
+}
+const webviewBinary = path.join(os.tmpdir(), `bridge-webview-probe-${process.pid}`);
+
 // ---------------------------------------------------------------- the host page
 
 const vite = await createServer({
@@ -92,49 +158,44 @@ const vite = await createServer({
 });
 
 let browser;
-let failed = false;
-try {
-  await vite.listen();
-  const relay = await waitFor(`${SANDBOX}/frame/v1`, "the sandbox Worker");
-  const policy = relay.headers.get("content-security-policy") ?? "";
-  assert.match(policy, /connect-src 'none'/);
-  assert.match(policy, new RegExp(`frame-ancestors ${HOST}`));
-  log("sandbox relay up:", relay.status, policy.slice(0, 60) + "…");
 
-  browser = await chromium.launch();
+async function webviewRun() {
+  execFileSync("swiftc", ["-o", webviewBinary, path.join(root, "scripts/e2e-interactive-blocks/webview.swift")], { stdio: "inherit" });
+  await inWebview(hostUrl({ control: "1" }), []);
+  checkControl();
+  for (const [name, query] of [["WKWebView, Bridge's relay", { frame: "local" }], ["WKWebView, the Worker's relay", {}]]) {
+    const seen = await inWebview(hostUrl(query), REPORTS);
+    checkHostile(name, seen);
+    assert.deepEqual(seen.left, [], "the page tried to go nowhere");
+  }
+}
+
+async function browserRun() {
+  browser = await playwright[engine].launch();
+  log("browser:", engine, browser.version());
   const context = await browser.newContext({ acceptDownloads: true });
   const page = await context.newPage();
   const downloads = [];
   page.on("download", download => downloads.push(download.suggestedFilename()));
   const popups = [];
   context.on("page", opened => popups.push(opened.url()));
-  await page.goto(`${HOST}/?sandbox=${encodeURIComponent(SANDBOX)}&evil=${encodeURIComponent(EVIL)}`);
+  await page.goto(hostUrl({ control: "1" }));
+  await until(() => WAYS.every(way => hits.some(hit => hit.startsWith(`GET /leave-${way}`))), "the control frames to reach the decoy").catch(() => {});
+  await page.goto("about:blank");
+  checkControl();
+
+  await page.goto(hostUrl({ frame: "local" }));
+  await reports(page);
+  await sleep(1500);
+  checkHostile("Bridge's relay", { ...(await stateOf(page)), popups, downloads });
+  await page.evaluate(() => localStorage.clear());
+
+  await page.goto(hostUrl());
 
   // The hostile widget reports through storage, the one channel it has.
-  const reportKey = "bridge:art:e2e:hostile:report";
-  await page.waitForFunction(key => localStorage.getItem(key) !== null, reportKey, { timeout: 30_000 });
-  const report = JSON.parse(JSON.parse(await page.evaluate(key => localStorage.getItem(key), reportKey)).v);
-  log("hostile widget report:", JSON.stringify(report));
-  // What the page holds must be unreadable outright. Network attempts may
-  // look queued (sendBeacon answers true, a form "submits") before the
-  // policy drops them, so the decoy's log is their test.
-  for (const probe of ["cookie", "parentDocument", "topDocument", "localStorage", "sessionStorage", "indexedDB", "topNavigation", "popup"]) {
-    assert.ok(String(report[probe]).startsWith("blocked"), `${probe} got through: ${report[probe]}`);
-  }
+  await reports(page);
   await sleep(1500);
-  assert.deepEqual(hits, [], "the decoy saw no request");
-  assert.equal(page.url().startsWith(HOST), true, "the host page was not navigated away");
-  assert.deepEqual(popups, [], "no window opened");
-  assert.deepEqual(downloads, [], "no download started without the reader");
-  const forged = await page.evaluate(() => Object.keys(localStorage).filter(key => key.includes("forged")));
-  assert.deepEqual(forged, [], "forged requests never reached the store");
-  const calls = await page.evaluate(() => window.__calls);
-  assert.deepEqual(
-    calls.filter(call => call.blockId === "hostile"),
-    [{ blockId: "hostile", method: "set", scope: "personal", key: "report" }],
-    "the host saw only the hostile block's own request on its port",
-  );
-  log("hostile widget: nothing got out; the host saw 1 request, its own");
+  checkHostile("the Worker's relay", { ...(await stateOf(page)), popups, downloads });
 
   // The app block: an MCP Apps view on the same relay, answered only from the kept reads.
   const appKey = "bridge:art:e2e:issues:app-report";
@@ -183,7 +244,7 @@ try {
   // A dark host in a light browser: the relay and the widget frame take the
   // host's scheme (from init, then from a theme change), or the browser paints
   // an opaque backdrop behind the block.
-  await page.goto(`${HOST}/?sandbox=${encodeURIComponent(SANDBOX)}&evil=${encodeURIComponent(EVIL)}&theme=dark`);
+  await page.goto(hostUrl({ theme: "dark" }));
   const dark = page.frameLocator('[data-interactive-block="counter"] iframe').frameLocator("iframe");
   await dark.locator("#count").filter({ hasText: "shared 5" }).waitFor({ timeout: 15_000 });
   const schemes = async () => {
@@ -201,6 +262,18 @@ try {
   await until(async () => JSON.stringify(await schemes()) === JSON.stringify({ root: "light", inner: "light", widget: "light" }), "the frames to turn light");
   log("theme: the relay and the widget frame follow the host, dark from init and light after a change");
   assert.deepEqual(hits, [], "still nothing at the decoy");
+}
+
+let failed = false;
+try {
+  await vite.listen();
+  const relay = await waitFor(`${SANDBOX}/frame/v1`, "the sandbox Worker");
+  const policy = relay.headers.get("content-security-policy") ?? "";
+  assert.match(policy, /connect-src 'none'/);
+  assert.match(policy, new RegExp(`frame-ancestors ${HOST}`));
+  log("sandbox relay up:", relay.status, policy.slice(0, 60) + "…");
+
+  await (webview ? webviewRun() : browserRun());
   log("PASS");
 } catch (error) {
   failed = true;
@@ -210,5 +283,6 @@ try {
   await vite.close();
   wrangler.kill("SIGTERM");
   evil.close();
+  if (webview) fs.rmSync(webviewBinary, { force: true });
 }
 process.exit(failed ? 1 : 0);
