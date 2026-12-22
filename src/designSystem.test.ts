@@ -24,6 +24,10 @@ const COLOR_LITERAL_ALLOWLIST = new Set([
   "linkCard.ts",
   // The color picker names an example of a color to type.
   "components/themes/ThemeEditor.tsx",
+  // The colors VS Code draws with when a theme leaves them out, and sample
+  // themes for a browser without the daemon: data, like palettes.json.
+  "themes/vscode.ts",
+  "themes/mockThemes.ts",
 ]);
 
 const BANNED_PALETTES = [

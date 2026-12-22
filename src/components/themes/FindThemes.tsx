@@ -42,10 +42,10 @@ export function FindThemes({ onClose }: { onClose: () => void }) {
     return <li key={id}><ListRow rule="always" title={name}
       description={<><span className="block">{publisher}, {count.format(downloads)} downloads, {license} license</span>{description && <span className="mt-0.5 line-clamp-2">{description}</span>}</>}
       end={<>
-        <Button variant="quiet" size="icon-sm" aria-label={`${name} on Open VSX`} tooltip="Open its page" onClick={() => void openExternalUrl(url)}><ExternalLink /></Button>
+        <Button variant="ghost" size="icon-compact" aria-label={`${name} on Open VSX`} tooltip="Open its page" onClick={() => void openExternalUrl(url)}><ExternalLink /></Button>
         {adding === id
-          ? <Button variant="outline" size="sm" aria-label={`Stop adding ${name}`} onClick={finder.cancel}>Cancel</Button>
-          : <Button variant="outline" size="sm" aria-label={`${has ? "Update" : "Add"} ${name}`} disabled={adding !== null} onClick={() => void finder.add(extension, half)}>{has ? "Update" : "Add"}</Button>}
+          ? <Button variant="outline" size="compact" aria-label={`Stop adding ${name}`} onClick={finder.cancel}>Cancel</Button>
+          : <Button variant="outline" size="compact" aria-label={`${has ? "Update" : "Add"} ${name}`} disabled={adding !== null} onClick={() => void finder.add(extension, half)}>{has ? "Update" : "Add"}</Button>}
       </>} /></li>;
   };
 
@@ -67,7 +67,7 @@ export function FindThemes({ onClose }: { onClose: () => void }) {
         {addError && <p role="alert" className="mt-3 text-meta text-destructive">{addError}</p>}
         <div className="mt-3 h-96 overflow-y-auto" aria-busy={searching}>
           {searchError
-            ? <div role="alert" className="py-6 text-ui text-foreground/65"><p>{searchError}</p><Button className="mt-3" variant="outline" size="sm" onClick={finder.searchNow}>Try again</Button></div>
+            ? <div role="alert" className="py-6 text-ui text-foreground/65"><p>{searchError}</p><Button className="mt-3" variant="outline" size="compact" onClick={finder.searchNow}>Try again</Button></div>
             : !found || searching
               ? <SkeletonRows label="Searching for themes" rows={5} trailing framed={false} />
               : found.length
