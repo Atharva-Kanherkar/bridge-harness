@@ -103,9 +103,18 @@ export const MOCK_THEME_DRAFT: ThemeDraft = {
   name: "Coffee shop",
   steps: [{ appearance: "dark", background: "#2a1f1a", accent: "#d9a066" }],
 };
+const drafted = new Map<string, ThemeDraft>([[MOCK_THEME_DRAFT.contentHash, MOCK_THEME_DRAFT]]);
 export const mockThemeDrafts = {
+  /** The `number`th theme of a chat that proposes many. */
+  add(number: number): { draftId: string; contentHash: string; name: string } {
+    const hex = number.toString(16);
+    const draft: ThemeDraft = { draftId: `draft-${hex.padStart(12, "0")}`, contentHash: `sha256:${hex.padStart(64, "0")}`, name: `Theme ${number}`, steps: [{ appearance: number % 2 ? "dark" : "light", background: `${number % 2 ? "#2a1f" : "#faf3"}${(number % 256).toString(16).padStart(2, "0")}`, accent: "#d9a066" }] };
+    drafted.set(draft.contentHash, draft);
+    return { draftId: draft.draftId, contentHash: draft.contentHash, name: draft.name };
+  },
   get({ contentHash }: GetThemeDraftParams): ThemeDraft {
-    if (contentHash !== MOCK_THEME_DRAFT.contentHash) throw new Error("This draft is no longer kept. Ask for it again.");
-    return structuredClone(MOCK_THEME_DRAFT);
+    const draft = drafted.get(contentHash);
+    if (!draft) throw new Error("This draft is no longer kept. Ask for it again.");
+    return structuredClone(draft);
   },
 };
