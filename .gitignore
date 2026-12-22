@@ -19,3 +19,4 @@ testing/evals/personal-apps/results/
 
 # The admin console build (bun run admin:build)
 cloud/admin/dist/
+.stryker-tmp/

@@ -600,10 +600,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `reviews/start_review`, and `resumedFromSha` on a review pass. Additive: a
 /// 1.126 client leaves `fresh` out, which follows the setting; a 1.126 daemon
 /// would refuse the field.
+///
+/// **1.128 adds saved color themes**: `config/list_themes`,
+/// `config/save_theme`, `config/remove_theme`, `config/select_themes` and the
+/// `config/themes_changed` hint. Additive: a 1.127 client still pairs and never
+/// calls them; a 1.127 daemon refuses a 1.128 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: REVIEW_MEMORY_MINOR,
+    minor: THEMES_MINOR,
 };
+
+/// The minor that added saved color themes.
+pub const THEMES_MINOR: u32 = 128;
 
 /// The minor that added re-reviews that continue the earlier session.
 pub const REVIEW_MEMORY_MINOR: u32 = 127;
@@ -2150,7 +2158,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ORG_CHANGES_MINOR };
         let memory = ProtocolVersion { major: 1, minor: REVIEW_MEMORY_MINOR };
         assert_eq!(REVIEW_MEMORY_MINOR, ORG_CHANGES_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, memory);
+        assert!(PROTOCOL_VERSION.accepts(memory));
         assert!(memory.accepts(before), "a 1.126 client never sends `fresh`");
         assert!(!before.accepts(memory), "a 1.126 daemon refuses `fresh`");
         let old: crate::messages::StartReviewParams = serde_json::from_value(json!({"workspaceId": "w", "number": 7})).unwrap();
@@ -2268,6 +2276,19 @@ mod tests {
             "workspaces/arrange_projects",
             "workspaces/set_project_collapsed",
         ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn themes_are_additive_over_1_127() {
+        let before = ProtocolVersion { major: 1, minor: REVIEW_MEMORY_MINOR };
+        let themes = ProtocolVersion { major: 1, minor: THEMES_MINOR };
+        assert_eq!(THEMES_MINOR, REVIEW_MEMORY_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(themes));
+        assert!(themes.accepts(before), "a 1.127 client never calls the theme methods");
+        assert!(!before.accepts(themes), "a 1.128 client reads config/list_themes");
+        for method in ["config/list_themes", "config/save_theme", "config/remove_theme", "config/select_themes"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }

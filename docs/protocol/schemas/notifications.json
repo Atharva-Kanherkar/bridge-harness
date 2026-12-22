@@ -143,6 +143,10 @@
     },
     {
       "delivery": "transient",
+      "notification": "config/themes_changed"
+    },
+    {
+      "delivery": "transient",
       "notification": "account/changed"
     },
     {

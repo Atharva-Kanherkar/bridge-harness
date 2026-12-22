@@ -64,6 +64,8 @@ The list is closed on purpose. A chat cannot change default access, permissions,
 
 Appearance and transcript choices are stored by the core (`config/get_app_preferences`, `config/save_app_preferences`) and announced with `config/app_preferences_changed`, so a change from a chat, Settings or another window reaches every window. Each window keeps a copy in localStorage only to paint its first frame. The live eval is `settings_tools_eval` in bridge-core; the test contract is [feat-bridge-control-mcp](../testing/feat-bridge-control-mcp.md).
 
+Saved color themes are their own records (`config/list_themes`, `config/save_theme`, `config/remove_theme`, `config/select_themes`, announced with `config/themes_changed`), not app preferences: an older Bridge resets the preferences record when it holds a field it does not know. A write names the revision it was based on; `stale` means read again and retry, and `exists` means another theme has that id and `replace` was not set. `bridge_core::themes::check` decides what is stored, `src/themes/check.ts` gives the same answers in the app, and `src/themes/open.ts` reads theme files, T3 Code's included. A new or changed rule goes in both checks and in the shared examples: edit `scripts/theme-fixtures.mjs`, run it, then run `UPDATE_THEME_DIGEST=1 bunx vitest run src/themes`. The test contract is [feat-themes-foundation](../testing/feat-themes-foundation.md).
+
 ## Marketplace
 
 **Apps** connect services and tools to supported coding agents. **Skills** add reusable instructions and workflows. Coding-agent installation lives in Settings, under Coding agents. Scheduled tasks have their own sidebar destination.

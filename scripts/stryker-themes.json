@@ -1,0 +1,25 @@
+{
+  "plugins": [
+    "./node_modules/@stryker-mutator/vitest-runner/dist/src/index.js"
+  ],
+  "testRunner": "vitest",
+  "vitest": {
+    "configFile": "scripts/vitest-themes.config.mjs"
+  },
+  "mutate": [
+    "src/themes/check.ts",
+    "src/themes/open.ts"
+  ],
+  "ignorePatterns": [
+    "/src-tauri",
+    "/cloud",
+    "/landing",
+    "/.worktrees",
+    "/docs-site"
+  ],
+  "concurrency": 3,
+  "reporters": [
+    "clear-text"
+  ],
+  "tempDirName": ".stryker-tmp"
+}

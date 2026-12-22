@@ -18,7 +18,8 @@ import { mockArrangeProjects, mockCreateProjectGroup, mockDeleteProjectGroup, mo
 import { projectWorld } from "./projectLayoutRules";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
-import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
+import type { AppPreferences, AppPreferenceValues, RemoveThemeParams, SaveThemeParams, SelectThemesParams, ThemeLibrary, ThemeWriteResult } from "./protocol/generated/protocol";
+import { createMockThemes } from "./themes/mockThemes";
 import type { UnavailableKind } from "./protocol/generated/protocol";
 import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus, CloudOwners, MyPlaybooks, Playbook, PlaybookDrafts, ProposePlaybookParams, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult, ShareTasteRuleResult, SyncDevices, SyncStatus, DraftOrgPlaybookParams, UsageDraftOrgPlaybookResult } from "./protocol/generated/protocol";
 import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
@@ -402,6 +403,7 @@ export function parseStateChangeScope(payload: unknown): StateChangeScope | unde
 
 const stateListeners = new Set<(scope?: StateChangeScope) => void>();
 const memoryListeners = new Set<(payload: MemoryChangedPayload) => void>();
+const mockThemes = createMockThemes();
 // Mock app preferences: the core's record, held in memory for browser mode.
 let mockAppPreferences: AppPreferences = { revision: 0, values: {} };
 const appPreferenceListeners = new Set<() => void>();
@@ -2818,6 +2820,14 @@ export const bridgeApi = {
     appPreferenceListeners.add(handler);
     return () => { appPreferenceListeners.delete(handler); };
   },
+  /** Saved color themes and the chosen ones. Each write names the revision it
+   *  was based on; on `stale`, read again and retry. */
+  listThemes: async (): Promise<ThemeLibrary> => hasBackend() ? call("config/list_themes") : mockThemes.list(),
+  saveTheme: async (params: SaveThemeParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/save_theme", params) : mockThemes.save(params),
+  removeTheme: async (params: RemoveThemeParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/remove_theme", params) : mockThemes.remove(params),
+  selectThemes: async (params: SelectThemesParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/select_themes", params) : mockThemes.select(params),
+  /** Refetch hint: a theme was saved, removed or chosen. Carries nothing. */
+  onThemesChanged: async (handler: () => void): Promise<UnlistenFn> => hasBackend() ? subscribe("config/themes_changed", () => handler()) : mockThemes.onChanged(handler),
   getChatDefaults: async (projectId?: string | null): Promise<ChatDefaultsView> => hasBackend() ? call("config/get_chat_defaults", { projectId: projectId ?? null }) : Promise.resolve(mockDefaultsView(mockState, projectId)),
   saveChatDefaults: async (params: SaveChatDefaultsParams): Promise<ChatDefaultsView> => {
     if (hasBackend()) return call("config/save_chat_defaults", params);

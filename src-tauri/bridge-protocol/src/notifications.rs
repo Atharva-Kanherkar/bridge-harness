@@ -169,6 +169,10 @@ notifications![
     // display), whether a person or a chat changed it. Transient: a client that
     // missed it rereads `config/get_app_preferences`, whose revision is the truth.
     (AppPreferencesChanged, "config/app_preferences_changed", Transient),
+    // Refetch hint: a theme was saved or removed, or another one was chosen.
+    // Empty payload; clients reread `config/list_themes`, whose revision is
+    // the truth.
+    (ThemesChanged, "config/themes_changed", Transient),
     // Refetch hint: who is signed in to Bridge changed, or a sign-in started
     // or ended. Empty payload on purpose: the status comes from
     // `account/account_status`, and a hint that carried it would be one more

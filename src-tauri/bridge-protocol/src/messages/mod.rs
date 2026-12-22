@@ -75,6 +75,7 @@ mod storage;
 mod sync;
 mod taste;
 mod terminal;
+mod themes;
 mod trails;
 mod usage;
 mod work;
@@ -135,6 +136,7 @@ pub use storage::*;
 pub use sync::*;
 pub use taste::*;
 pub use terminal::*;
+pub use themes::*;
 pub use trails::*;
 pub use usage::*;
 pub use work::*;
@@ -618,6 +620,10 @@ typed_methods![
     (ResetPhoneLink, _, PhoneLinkStatus),
     (GetAppPreferences, _, AppPreferences),
     (SaveAppPreferences, SaveAppPreferencesParams, AppPreferences),
+    (ListThemes, _, ThemeLibrary),
+    (SaveTheme, SaveThemeParams, ThemeWriteResult),
+    (RemoveTheme, RemoveThemeParams, ThemeWriteResult),
+    (SelectThemes, SelectThemesParams, ThemeWriteResult),
     (ResolveChatSettings, ResolveChatSettingsParams, ResolvedChatSettings),
     (CreateConfiguredChat, CreateConfiguredChatParams, ConfiguredChatResult),
     (
