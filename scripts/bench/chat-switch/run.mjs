@@ -23,7 +23,7 @@
 // to a chat's row before the click, over chats the cache does not hold:
 //   none         the click alone, the same chats without a pointer
 //   hover        the pointer rests on the row, then clicks
-//   hover-early  the click lands while the warm read is likely still out
+//   hover-early  the click lands just after the row's 90 ms of rest
 //   sweeps       the pointer or the keyboard crosses every row and clicks
 //                nothing, so every byte read is wasted
 
@@ -463,10 +463,12 @@ async function main() {
           await movePointer(point);
           await pause(restMs);
         }
+        // A hit: the chat's history had already landed when the click came.
+        const hit = historyCapture.reads > 0 && historyCapture.out.size === 0;
         const sample = await open(name);
         const read = historyReads();
         await parkPointer();
-        return { ...sample, historyReads: read.reads, historyBytes: read.bytes };
+        return { ...sample, hit, historyReads: read.reads, historyBytes: read.bytes };
       };
       const sweep = async (stepMs, visit) => {
         await freshPage();

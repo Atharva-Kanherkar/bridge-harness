@@ -49,7 +49,7 @@ Verification runs in GitHub Actions only (no local test runs for this branch).
 Chat-switch bench (CI, base against head), new `hover` scenarios with a real pointer:
 
 - `hover`: rest 300 ms on a cold chat, then click. Click latency, hit rate, history reads and bytes per open.
-- `hover-early`: click about 100 ms after the pointer arrives.
+- `hover-early`: click about 100 ms after the pointer arrives, just after the 90 ms rest.
 - `evicted` is the same chats clicked with no hover, which is the "without prefetch" number.
 - `sweep`: pointer over every row at 30 ms and at 150 ms a row, and keyboard focus at 30 ms a row, with no click. History reads, most reads out at once, wasted bytes.
 - All of them again under write load.
@@ -59,3 +59,5 @@ Chat-switch bench (CI, base against head), new `hover` scenarios with a real poi
 ## Manual / cURL Tests
 
 N/A: there is no new wire method.
+
+Real-browser check (Chromium and WebKit), `complete`: a short chat whose one turn is larger than a history page loads its first message without a scroll, and no loading placeholder is left above it.

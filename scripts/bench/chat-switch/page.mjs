@@ -97,12 +97,11 @@ window.__bench = {
       requestAnimationFrame(tick);
       let dom = null;
       let shown = null;
-      let inClick = false;
       const finish = (extra) => {
         setTimeout(() => {
           watching = false;
           const long = frames.filter(ms => ms > 1000 / 60 * 1.5);
-          resolve({ dom, shown, inClick, longFrames: long.length, worstFrame: Math.max(0, ...frames), ...extra });
+          resolve({ dom, shown, longFrames: long.length, worstFrame: Math.max(0, ...frames), ...extra });
         }, settleMs);
       };
       const found = () => {
@@ -123,7 +122,7 @@ window.__bench = {
       const t0 = performance.now();
       button.click();
       // A cache hit commits inside the click.
-      if (document.body.textContent.includes(marker)) { inClick = true; found(); }
+      if (document.body.textContent.includes(marker)) found();
     });
   },
   /** Scroll at once. The transcript's scroller scrolls smoothly by default,

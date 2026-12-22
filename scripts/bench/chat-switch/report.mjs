@@ -143,7 +143,7 @@ if (hasIdle) {
 }
 if ([...runs.base, ...runs.head].some(run => run.hover)) {
   const loads = ["quiet", "+writer"];
-  lines.push("", "Pointing at a cold chat before the click, with a real pointer. `none` is the same chats clicked without pointing. A hit is painted inside the click. Pooled over every pass.", "");
+  lines.push("", "Pointing at a cold chat before the click, with a real pointer. `none` is the same chats clicked without pointing. A hit had its history before the click. Pooled over every pass.", "");
   lines.push("| Scenario | Side | n | p50 | p95 | max | timeouts | hit rate | history reads / open | history KB / open |");
   lines.push("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
   const mean = (samples, value) => samples.reduce((sum, sample) => sum + value(sample), 0) / samples.length;
@@ -153,7 +153,7 @@ if ([...runs.base, ...runs.head].some(run => run.hover)) {
         const samples = runs[side].flatMap(run => run.hover?.[load]?.samples?.[kind] ?? []);
         if (!samples.length) continue;
         const shown = samples.map(sample => sample.shown).filter(value => typeof value === "number");
-        lines.push(`| ${kind}${load === "quiet" ? "" : load} | ${side} | ${samples.length} | ${ms(percentile(shown, 50))} | ${ms(percentile(shown, 95))} | ${ms(percentile(shown, 100))} | ${samples.length - shown.length} | ${Math.round(mean(samples, sample => sample.inClick ? 100 : 0))}% | ${mean(samples, sample => sample.historyReads).toFixed(2)} | ${kb(mean(samples, sample => sample.historyBytes / 1024))} |`);
+        lines.push(`| ${kind}${load === "quiet" ? "" : load} | ${side} | ${samples.length} | ${ms(percentile(shown, 50))} | ${ms(percentile(shown, 95))} | ${ms(percentile(shown, 100))} | ${samples.length - shown.length} | ${Math.round(mean(samples, sample => sample.hit ? 100 : 0))}% | ${mean(samples, sample => sample.historyReads).toFixed(2)} | ${kb(mean(samples, sample => sample.historyBytes / 1024))} |`);
       }
     }
   }
