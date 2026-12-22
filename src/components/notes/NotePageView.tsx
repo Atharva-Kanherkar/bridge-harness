@@ -16,6 +16,7 @@ import { relativeTime } from "../../connectorSurface";
 import { linkChoices, noteDisplayTitle, quoteText } from "../../notesDraft";
 import { noteTaskStatus } from "../../notesTask";
 import { streamingStructure, streamingTasks, type StreamingStructure } from "../../notesPass";
+import type { NoteBlockFix } from "../../blockFix";
 import type { AdapterDescriptor, Note, NoteJob, NotePage, NotePassProgressPayload, Session, StructuredView, Workspace } from "../../types";
 import { harnessLabel } from "../../utils";
 import { HarnessMark } from "../harnessMarks";
@@ -111,6 +112,8 @@ export interface NotePageViewProps {
   /** A shared page's editable copy from outside the reader's organization:
    *  its blocks open paused (A15). Null while that is being worked out. */
   blocksOutside?: boolean | null;
+  /** Sends a broken block's error to the chat that wrote the page. */
+  blockFix?: NoteBlockFix;
 }
 
 /** Where a page can be moved: every page besides tasks, itself and its
@@ -130,7 +133,7 @@ function moveTargetsOf(notes: Note[] | undefined, self: string): Note[] {
 }
 
 export function NotePageView(props: NotePageViewProps) {
-  const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy, blocksOutside = false } = props;
+  const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy, blocksOutside = false, blockFix } = props;
   const { note } = page;
   const propertiesId = useId();
   const presence = useLivePage(note.id);
@@ -168,6 +171,12 @@ export function NotePageView(props: NotePageViewProps) {
   }, [note.id]);
   /** Everything typed, stored. Passes, chats and restores read the stored page. */
   const flush = () => { editor.current?.commit(); return draft.flush(); };
+
+  // The chat reads the stored page, so what was typed goes first.
+  const fixBlock = async (block: number, problem: string) => {
+    if (!blockFix || !(await flush())) throw new Error("The page could not be saved.");
+    return blockFix.send(note, block, problem);
+  };
 
   const startersParent = ancestors[ancestors.length - 1];
   const fail = (error: unknown, fallback: string) => onError(friendlyError(error, fallback));
@@ -359,7 +368,7 @@ export function NotePageView(props: NotePageViewProps) {
             renderDatabase: (id, viewId) => <DatabaseView databaseId={id} viewId={viewId} bounded hostPageId={note.id} workspaces={workspaces} chatTitle={chatTitle} onOpenChat={onOpenChat} onOpenPage={onOpenPage} onError={onError} />,
             // The owner is never asked before a shared write; an editor of a
             // shared page's copy is, once per block.
-            interactiveBlocks: isolated ? { pageId: note.id, consent: sharedCopy ? blockId => sharedConsent(`bridge:${note.id}`, blockId) : () => null, outside: blocksOutside } : undefined,
+            interactiveBlocks: isolated ? { pageId: note.id, consent: sharedCopy ? blockId => sharedConsent(`bridge:${note.id}`, blockId) : () => null, outside: blocksOutside, fix: blockFix?.available(note) ? { send: fixBlock } : null } : undefined,
           }}
           // A child page waits for this one's save; a [[ page stands alone and
           // is made at once, so a click on its new link finds it in flight.

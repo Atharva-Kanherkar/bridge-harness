@@ -38,6 +38,7 @@ import { ViewToolbar } from "./notes/database/ViewToolbar";
 import { chatName } from "./sidebarChats";
 import { copyOutside, isAccessRemoved, isCopyWiped, SHARED_SYNC_MS, SharedBadge, SharedCopyBar, SharedCopyLocked, SharedPagesContext, SharedReader, SharedSection, useReaderOrgs } from "./notes/SharedPages";
 import { parseArtifactLink } from "../artifactLinks";
+import type { NoteBlockFix } from "../blockFix";
 import type { Artifact, SharedPage } from "../types";
 import { NotePageView } from "./notes/NotePageView";
 import { NotesAgentPanel } from "./notes/NotesAgentPanel";
@@ -95,6 +96,8 @@ export interface NotesScreenProps {
   onAddToTrail?: (note: Note) => void;
   onError: (message: string) => void;
   copilot?: NotesCopilotHost;
+  /** Sends a broken block to the chat that wrote its page. */
+  blockFix?: NoteBlockFix;
   /** How often to re-read while a Structure or Tasks pass is queued. */
   pollMs?: number;
 }
@@ -106,7 +109,7 @@ const allTab = (notes: Note[]) => notes.filter(note => note.state !== "archived"
 /** The harness that wrote a page, when an agent did. */
 const agentHarness = (note: Note) => /^agent:([^:]+):/.exec(note.lastActor)?.[1] ?? /^agent:([^:]+):/.exec(note.createdBy)?.[1];
 
-export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, captureRequest, listToggleRequest, openRequest, onOpenRequestHandled, artifactOpenRequest, onArtifactOpenRequestHandled, onStartChat, onOpenChat, onAddToTrail, onError, copilot, pollMs = JOB_POLL_MS }: NotesScreenProps) {
+export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, captureRequest, listToggleRequest, openRequest, onOpenRequestHandled, artifactOpenRequest, onArtifactOpenRequestHandled, onStartChat, onOpenChat, onAddToTrail, onError, copilot, blockFix, pollMs = JOB_POLL_MS }: NotesScreenProps) {
   const [list, setList] = useState<NotesList | null>(null);
   // Every note, search or not: links, moves and breadcrumbs resolve against
   // all pages, never just the ones a search shows.
@@ -781,6 +784,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
           ? <SharedCopyBar shared={copy.shared} ownerKind={copy.ownerKind} pinning={pinning} notice={copyNotice} onPin={pinned => void pinCopy(pinned)} />
           : undefined}
         blocksOutside={copy?.shared.pageId === page.note.id ? copyOutside(copy, readerOrgs) : undefined}
+        blockFix={blockFix}
         page={page}
         jobs={list?.jobs.filter(job => job.pageId === page.note.id) ?? []}
         adapters={adapters}

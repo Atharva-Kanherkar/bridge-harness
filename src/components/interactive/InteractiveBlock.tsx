@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Download, Pause } from "lucide-react";
+import { Copy, Download, Pause, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { FRAME_VERSION, HTML_FRAME_PATH, HTML_POLICY, relayDocument } from "../../../shared/interactive/frame";
@@ -23,7 +23,7 @@ import { themeVariables } from "../../html-render/themeVariables";
 import { styleVariables } from "../../mcp-apps/styleVariables";
 import { useLatest } from "../../useLatest";
 import { appDocument, isJsonRpc, startAppHost, type AppHooks, type AppHost } from "./appHost";
-import { answer, type BlockFile, type BlockStorage, type HostHooks } from "./rpc";
+import { answer, problemLine, type BlockFile, type BlockStorage, type HostHooks } from "./rpc";
 import { widgetDocument, type FrameTheme } from "./widget";
 import { blockGuard, guardKey as digestKey, pauseReason, type BlockRun, type PauseReason } from "./guard";
 
@@ -34,6 +34,11 @@ export type BlockFrame = { origin: string } | "local";
 export interface SharedConsent {
   given(): boolean;
   remember(): void;
+}
+
+/** Sends a broken block to the chat that can repair it, and resolves to that chat's name. */
+export interface BlockFix {
+  send(problem: string): Promise<string>;
 }
 
 interface Props {
@@ -54,6 +59,9 @@ interface Props {
   /** The page comes from outside the reader's organization: the block opens
    *  paused until the reader runs it, once per content (A15). */
   outside?: boolean;
+  /** Set where a block's errors are worth showing: with someone to send them
+   *  to, or null with nobody. Absent, as on the web, the block says nothing. */
+  fix?: BlockFix | null;
   className?: string;
 }
 
@@ -71,6 +79,15 @@ function browserSave(file: BlockFile): Promise<boolean> {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
   return Promise.resolve(true);
+}
+
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function sizeLabel(bytes: number): string {
@@ -169,7 +186,8 @@ function GuardedBlock(props: Props & { relay: string | null; guardKey: string })
   const [outside] = useState(() => props.outside === true || blockGuard(props.guardKey).flaggedOutside());
   const [paused, setPaused] = useState(() => pauseReason(blockGuard(props.guardKey), outside, props.relay === null));
   const [source, setSource] = useState(false);
-  if (paused === null) return <BlockFrameView {...props} />;
+  // An error from outside content is a stranger's text: it never goes to a chat.
+  if (paused === null) return <BlockFrameView {...props} fix={outside && props.fix ? null : props.fix} />;
   // Each Run answers the card on screen. Running a block that froze does not
   // okay it as outside content: that warning comes next, if it applies.
   const run = () => {
@@ -196,7 +214,7 @@ function GuardedBlock(props: Props & { relay: string | null; guardKey: string })
   );
 }
 
-function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, theme, save = browserSave, app, fill = false, className }: Props & { relay: string | null; guardKey: string }) {
+function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, theme, save = browserSave, app, fill = false, fix, className }: Props & { relay: string | null; guardKey: string }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const port = useRef<MessagePort | null>(null);
   const sizeKey = contentKey(app ? "app" : "html", app?.view ?? html);
@@ -206,6 +224,10 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
   const [started, setStarted] = useState(false);
   const [asking, setAsking] = useState(false);
   const [offer, setOffer] = useState<BlockFile | null>(null);
+  const [copyOffer, setCopyOffer] = useState<{ text: string; failed: boolean } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [fixing, setFixing] = useState<{ state: "sending" | "failed" } | { state: "sent"; chat: string } | null>(null);
+  const copyWaiter = useRef<((copied: boolean) => void) | null>(null);
   const consentWaiters = useRef<((ok: boolean) => void)[]>([]);
   const offerWaiter = useRef<((saved: boolean) => void) | null>(null);
   const latest = useLatest({ storage, consent, theme, save, app });
@@ -233,6 +255,27 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
     if (keep && file) saved = await latest.current.save(file).catch(() => false);
     resolve?.(saved);
   }, [latest]);
+
+  const settleCopy = useCallback(async (text: string | null) => {
+    const copied = text !== null && await writeClipboard(text);
+    if (text !== null && !copied) {
+      setCopyOffer({ text, failed: true });
+      return;
+    }
+    copyWaiter.current?.(copied);
+    copyWaiter.current = null;
+    setCopyOffer(null);
+  }, []);
+
+  const sendFix = async () => {
+    if (!fix || problem === null) return;
+    setFixing({ state: "sending" });
+    try {
+      setFixing({ state: "sent", chat: await fix.send(problem) });
+    } catch {
+      setFixing({ state: "failed" });
+    }
+  };
 
   useLayoutEffect(() => {
     const node = iframe.current;
@@ -282,6 +325,19 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
           offerWaiter.current = resolve;
           setOffer(file);
         }),
+      focused: () => document.hasFocus() && document.activeElement === node,
+      copy: async text => {
+        if (await writeClipboard(text)) return true;
+        // WebKit allows a write only inside a click it saw, and this click was
+        // in the sandbox. The reader's click on Copy is one.
+        if (!live) return false;
+        return new Promise<boolean>(resolve => {
+          copyWaiter.current?.(false);
+          copyWaiter.current = resolve;
+          setCopyOffer({ text, failed: false });
+        });
+      },
+      problem: isApp ? undefined : text => { if (live) setProblem(current => current ?? text); },
       resize,
     };
     const initial: FrameTheme = { theme: latest.current.theme, variables: styleVariables(node) };
@@ -373,6 +429,8 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
       appHost.current = null;
       offerWaiter.current?.(false);
       offerWaiter.current = null;
+      copyWaiter.current?.(false);
+      copyWaiter.current = null;
       for (const resolve of consentWaiters.current) resolve(false);
       consentWaiters.current = [];
     };
@@ -384,7 +442,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
   }, [theme]);
 
   return (
-    <div className={cn(fill ? "h-full" : "my-3", className)} data-interactive-block={blockId} data-fill={fill ? "" : undefined}>
+    <div className={cn(fill ? "flex h-full flex-col" : "my-3", className)} data-interactive-block={blockId} data-fill={fill ? "" : undefined}>
       {failed ? (
         <p role="status" className="rounded-md border border-border px-3 py-2 text-meta text-muted-foreground">
           This block could not start. Reload the page to try again.
@@ -395,7 +453,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
           title={`Interactive block ${blockId}`}
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
-          className={cn("block w-full rounded-md border-0 bg-transparent", fill && "h-full", theme === "dark" ? "[color-scheme:dark]" : "[color-scheme:light]", !started && "invisible")}
+          className={cn("block w-full rounded-md border-0 bg-transparent", fill && "h-full min-h-0", theme === "dark" ? "[color-scheme:dark]" : "[color-scheme:light]", !started && "invisible")}
           style={fill ? undefined : { height }}
         />
       )}
@@ -422,6 +480,31 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
           <Button size="compact" onClick={() => void settleOffer(true, offer)}>
             Save
           </Button>
+        </div>
+      )}
+      {copyOffer && (
+        <div role="alertdialog" aria-label="Copy text from this block" className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-meta">
+          <Copy aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">{copyOffer.failed ? "Couldn't copy it. Try again." : <>Copy “{problemLine(copyOffer.text)}”?</>}</span>
+          <Button size="compact" variant="outline" onClick={() => void settleCopy(null)}>
+            Dismiss
+          </Button>
+          <Button size="compact" onClick={() => void settleCopy(copyOffer.text)}>
+            Copy
+          </Button>
+        </div>
+      )}
+      {fix !== undefined && problem !== null && (
+        <div role="status" data-block-problem="" className="mt-2 flex items-center gap-2 text-meta text-muted-foreground">
+          <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
+          <span className="line-clamp-2 min-w-0 flex-1 break-words">
+            {fixing?.state === "sent" ? `Sent to ${fixing.chat}.` : fixing?.state === "failed" ? "Couldn't send this error to its chat." : `This block has an error: ${problem}`}
+          </span>
+          {fix && fixing?.state !== "sent" && (
+            <Button size="compact" variant="outline" disabled={fixing?.state === "sending"} onClick={() => void sendFix()}>
+              Fix
+            </Button>
+          )}
         </div>
       )}
     </div>

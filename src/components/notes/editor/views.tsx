@@ -16,7 +16,7 @@ import { assetUrl } from "./assets";
 import { RichFence, richFenceKind, useDarkTheme } from "../../Markdown";
 import { InteractiveBlock, type SharedConsent } from "../../interactive/InteractiveBlock";
 import { bridgeStorage } from "../../interactive/bridgeStorage";
-import { editorBlockId } from "../../interactive/editorBlocks";
+import { editorBlockId, editorHtmlBlockNumber } from "../../interactive/editorBlocks";
 import { PageAppBlock } from "../../interactive/PageAppBlock";
 import { appFenceBody, blockKindOf } from "../../../artifactBundle";
 import { DrawingBlock, isDrawingFence, readsAsDrawing } from "./drawing";
@@ -41,6 +41,9 @@ export interface EditorPages {
     /** The page is a copy of one from outside the reader's organization: its
      *  blocks open paused (A15). Null while that is being worked out. */
     outside?: boolean | null;
+    /** Sends a block's error to the chat that wrote the page, by the block's
+     *  number; null when there is no such chat. */
+    fix?: { send: (block: number, problem: string) => Promise<string> } | null;
   };
 }
 export const EditorPagesContext = createContext<EditorPages>({ title: () => undefined, open: () => undefined });
@@ -335,10 +338,17 @@ function useOnlyBlock(editor: ReactNodeViewProps["editor"], getPos: ReactNodeVie
 // way here, through the chat's own renderer. The source stays in the document,
 // hidden, and comes back while the cursor is in it.
 /** An HTML block that runs, keeping its state on the page's room. */
-function InteractiveFence({ html, blockId, blocks, page }: { html: string; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]>; page: boolean }) {
+function InteractiveFence({ html, blockId, blockNumber, blocks, page }: { html: string; blockId: string; blockNumber: () => number | null; blocks: NonNullable<EditorPages["interactiveBlocks"]>; page: boolean }) {
   const dark = useDarkTheme();
   if (blocks.outside === null) return <div data-block-waiting="" className="my-3 h-24 rounded-md bg-muted/40" />;
-  const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} fill={page} outside={blocks.outside === true} />;
+  const send = blocks.fix?.send;
+  // Counted when Fix is pressed: a block added above since has moved this one.
+  const fix = send ? { send: async (problem: string) => {
+    const number = blockNumber();
+    if (number === null) throw new Error("This block is no longer on the page.");
+    return send(number, problem);
+  } } : blocks.fix;
+  const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} fill={page} outside={blocks.outside === true} fix={fix} />;
   // A page that is only this block is a plain artifact: the block takes the
   // reading area's height, so its own `100vh` means the reading area.
   return page ? <div data-page-mode="" className="h-[calc(100dvh-12rem)] min-h-80">{block}</div> : block;
@@ -380,7 +390,7 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
     {drawing && <DrawingBlock body={body} onSave={save} />}
     {figure && !drawing && <div contentEditable={false} data-rich-fence="" onMouseDown={edit} className="cursor-text font-sans">
       {blocks && app ? <AppFence app={app} blockId={blockIdAt(editor.state.doc, getPos(), "app")} blocks={blocks} onSnapshot={snapshot => save(JSON.stringify(snapshot ? { app: app.appId, snapshot: true } : { app: app.appId }))} />
-        : blocks && richFenceKind(lang) === "html" ? <InteractiveFence html={body} blockId={blockIdAt(editor.state.doc, getPos(), "html")} blocks={blocks} page={only} /> : <RichFence lang={lang} body={body} />}
+        : blocks && richFenceKind(lang) === "html" ? <InteractiveFence html={body} blockId={blockIdAt(editor.state.doc, getPos(), "html")} blockNumber={() => blockNumberAt(editor.state.doc, getPos())} blocks={blocks} page={only} /> : <RichFence lang={lang} body={body} />}
     </div>}
     <pre hidden={figure}><NodeViewContent<"code"> as="code" className={lang ? `language-${lang}` : undefined} /></pre>
   </NodeViewWrapper>;
@@ -388,6 +398,10 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
 
 function blockIdAt(doc: Parameters<typeof editorBlockId>[0], at: number | undefined, kind: "html" | "app"): string {
   return (typeof at === "number" ? editorBlockId(doc, at) : null) ?? `${kind}-1`;
+}
+
+function blockNumberAt(doc: Parameters<typeof editorBlockId>[0], at: number | undefined): number | null {
+  return typeof at === "number" ? editorHtmlBlockNumber(doc, at) : null;
 }
 
 export const NoteCodeBlock = FencedCodeBlock.extend({

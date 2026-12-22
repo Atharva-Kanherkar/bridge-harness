@@ -30,3 +30,19 @@ export function editorHtmlBlockId(doc: ProseMirrorNode, at: number): string | nu
   const node = doc.nodeAt(at);
   return node && blockKindOf(String(node.attrs.language ?? "")) === "html" ? editorBlockId(doc, at) : null;
 }
+
+/** Which HTML block of the page the one at `at` is, counting from 1: the number
+ *  `notes_html` takes. Null when there is none there. */
+export function editorHtmlBlockNumber(doc: ProseMirrorNode, at: number): number | null {
+  let count = 0;
+  let found: number | null = null;
+  doc.descendants((node, pos) => {
+    if (found !== null) return false;
+    if (node.type.name !== "codeBlock") return true;
+    if (blockKindOf(String(node.attrs.language ?? "")) !== "html") return false;
+    count += 1;
+    if (pos === at) found = count;
+    return false;
+  });
+  return found;
+}

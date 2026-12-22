@@ -189,7 +189,7 @@ for(const name of ["localStorage","sessionStorage"])Object.defineProperty(window
 Object.defineProperty(document,"cookie",{get:refuse,set:refuse});
 window.alert=()=>undefined;window.confirm=()=>false;window.prompt=()=>null;window.print=()=>undefined;
 const storage=Object.freeze({get:async()=>({value:null,rev:0}),set:async()=>({rev:1}),delete:async()=>({deleted:false}),list:async()=>({items:[],cursor:null})});
-Object.defineProperty(window,"bridge",{value:Object.freeze({storage,download:async()=>({saved:false}),resize:()=>undefined})});
+Object.defineProperty(window,"bridge",{value:Object.freeze({storage,download:async()=>({saved:false}),copy:async()=>({copied:false}),resize:()=>undefined})});
 })();"#;
 
 /// A note's HTML block as the preview loads it: the policy, theme and base
