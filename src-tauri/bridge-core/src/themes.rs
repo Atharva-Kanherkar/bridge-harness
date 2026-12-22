@@ -9,6 +9,7 @@
 //! still the current one, so two windows cannot undo each other.
 
 pub mod check;
+pub mod draft;
 pub mod open_vsx;
 
 use bridge_protocol::messages::{ThemeAppearance, ThemeFile, ThemeLibrary, ThemeState, ThemeWriteOutcome, ThemeWriteResult};
@@ -23,8 +24,8 @@ const STATE: &str = "theme_state_v1";
 const STATE_ID: &str = "application";
 /// Copies of records that could not be read, made before writing over them.
 const DAMAGED: &str = "theme_damaged_v1";
-/// Every kind above, for `agent_config::reset_all` to leave alone.
-pub(crate) const KINDS: [&str; 3] = [THEME, STATE, DAMAGED];
+/// Every kind of theme record, for `agent_config::reset_all` to leave alone.
+pub(crate) const KINDS: [&str; 4] = [THEME, STATE, DAMAGED, draft::DRAFT];
 pub const MAX_THEMES: usize = 100;
 /// The largest whole number every client can hold.
 const MAX_REVISION: u64 = (1 << 53) - 1;

@@ -627,6 +627,7 @@ typed_methods![
     (SaveThemePack, SaveThemePackParams, ThemeWriteResult),
     (SearchOpenVsx, SearchOpenVsxParams, OpenVsxSearchResult),
     (DownloadOpenVsxPack, DownloadOpenVsxPackParams, OpenVsxPack),
+    (GetThemeDraft, GetThemeDraftParams, ThemeDraft),
     (ResolveChatSettings, ResolveChatSettingsParams, ResolvedChatSettings),
     (CreateConfiguredChat, CreateConfiguredChatParams, ConfiguredChatResult),
     (

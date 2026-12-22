@@ -8,7 +8,7 @@ import { errorMessage, friendlyError } from "../../errors";
 import { openExternalUrl } from "../../externalLinks";
 import { saveExportFile } from "../../pageExport";
 import type { ThemeAppearance, ThemeFile } from "../../protocol/generated/protocol";
-import { allThemes, BUILT_IN_THEMES, paletteFrom, useThemesState, type ThemeChoice } from "../../themes/active";
+import { allThemes, BUILT_IN_THEMES, useThemesState, type ThemeChoice } from "../../themes/active";
 import { THEME_LIMITS, ThemeFault } from "../../themes/check";
 import { halvesOf } from "../../themes/draft";
 import { themeEditor } from "../../themes/editor";
@@ -21,6 +21,7 @@ import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPopup, Dia
 import { MoreMenu } from "@/components/ui/more-menu";
 import { RowButton } from "@/components/ui/row";
 import { Select, SettingsGroup, SettingsRow } from "./kit";
+import { previewColors } from "../themes/previewColors";
 import { radioKeys, WindowPreview, type Ground } from "./WindowPreview";
 
 const FindThemes = lazy(() => import("../themes/FindThemes").then(module => ({ default: module.FindThemes })));
@@ -29,14 +30,6 @@ const HALVES: { half: ThemeAppearance; label: string; own: string; ground: Groun
   { half: "light", label: "In light mode", own: "Paper", ground: "paper" },
   { half: "dark", label: "In dark mode", own: "Graphite", ground: "graphite" },
 ];
-
-/** The preview's own variables, in a theme's drawn colors. */
-function previewColors(theme: ThemeFile, half: ThemeAppearance, ground: Ground): Record<string, string> | undefined {
-  const colors = paletteFrom(theme, half)?.variables;
-  if (!colors) return undefined;
-  const parts = { sidebar: colors.sidebar, canvas: colors.background, line: colors["muted-foreground"], head: colors.foreground, field: colors.primary };
-  return Object.fromEntries(Object.entries(parts).map(([part, color]) => [`--preview-${ground}-${part}`, color]));
-}
 
 export function ThemePicker() {
   const { library, choice } = useThemesState(themes);
@@ -50,7 +43,7 @@ export function ThemePicker() {
       // One card for a pack: the theme of it that is worn, or else its first.
       const cards = packsOf(allThemes(library).filter(theme => halfOf(theme, half))).map(pack => {
         const shown = pack.themes.find(theme => theme.id === choice[half]) ?? pack.themes[0];
-        return { id: shown.id, name: pack.name, colors: previewColors(shown, half, ground), themes: pack.themes };
+        return { id: shown.id, name: pack.name, colors: previewColors(shown, half), themes: pack.themes };
       });
       const options = [{ id: null, name: own, colors: undefined, themes: [] }, ...cards];
       // A chosen theme that is gone shows Bridge's own look, so that is what is checked.

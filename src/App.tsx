@@ -142,6 +142,7 @@ import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
 import { AppTitleBar } from "./components/AppTitleBar";
 import { ThemeEditorHost } from "./components/themes/ThemeEditorHost";
+import { TrialBar } from "./components/themes/TrialBar";
 import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
 // The connector Inbox pane is unmounted until it works end to end. The code
 // stays; flip this to bring the tab and its toasts back.
@@ -5840,6 +5841,7 @@ function AppContent() {
       />
     )}
     <ThemeEditorHost />
+    <TrialBar />
   </div></WindowLook></AppNavigationContext.Provider>;
 }
 

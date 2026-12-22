@@ -185,6 +185,7 @@ methods![
     (SaveThemePack, "config", "save_theme_pack"),
     (SearchOpenVsx, "config", "search_open_vsx"),
     (DownloadOpenVsxPack, "config", "download_open_vsx_pack"),
+    (GetThemeDraft, "config", "get_theme_draft"),
     (ResolveChatSettings, "sessions", "resolve_chat_settings"),
     (CreateConfiguredChat, "sessions", "create_configured_chat"),
     (CreateConfiguredChatSession, "sessions", "create_configured_chat_session"),

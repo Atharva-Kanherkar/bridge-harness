@@ -183,6 +183,44 @@ pub struct SaveThemePackParams {
     pub themes: Vec<serde_json::Value>,
 }
 
+/// The theme draft behind a card in a chat, by what the tool answered.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetThemeDraftParams {
+    pub draft_id: String,
+    pub content_hash: String,
+}
+
+/// One change to a draft. Each color is hex, or `darker` or `lighter` than it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeDraftStep {
+    pub appearance: ThemeAppearance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    /// By color role.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub colors: BTreeMap<String, String>,
+}
+
+/// A theme a chat proposes. It is not saved and not applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeDraft {
+    pub draft_id: String,
+    pub content_hash: String,
+    pub name: String,
+    /// The built-in theme it starts from. Without this and `base` it starts from Bridge's own look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_in: Option<String>,
+    /// The saved theme it starts from, as it was then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<ThemeFile>,
+    pub steps: Vec<ThemeDraftStep>,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OpenVsxSort {
