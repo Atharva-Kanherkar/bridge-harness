@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { currentAppearance, onAppearance } from "../appearance";
 import type { ThemeFile } from "../protocol/generated/protocol";
 import { applySkin, applyTheme, followThemeAcrossWindows } from "../theme";
-import { allThemes, BUILT_IN_THEMES, createThemes, onPainted, paint, paintedFor, paintedGround, paintFromStorage, painting, PALETTE_STORAGE_KEY, readPainted, sheetOf, type ThemesApi } from "./active";
+import { allThemes, BUILT_IN_THEMES, createThemes, onPainted, paint, paintedFor, paintedGround, paintFromStorage, painting, PALETTE_STORAGE_KEY, readPainted, sheetOf, type ThemeChoice, type ThemesApi } from "./active";
 import { createMockThemes } from "./mockThemes";
 import { colorsOnPage, random } from "./measure";
 import palettes from "./palettes.json";
@@ -31,6 +31,9 @@ function core() {
   } satisfies ThemesApi;
   return { themes, api };
 }
+/** The copy a run with `choice` leaves for the next one. */
+const copyOf = (choice: ThemeChoice) => JSON.stringify({ ...paintedFor(null, choice), sheet: sheetOf(paletteOf(BUILT_IN_THEMES[0], "dark")!) });
+const saved = () => copyOf({ light: "grove", dark: "ocean" });
 const settled = () => new Promise(resolve => setTimeout(resolve, 5));
 
 beforeEach(() => {
@@ -221,8 +224,6 @@ describe("the theme on the page", () => {
 });
 
 describe("the first frame", () => {
-  const saved = () => JSON.stringify({ ...paintedFor(null, { light: "grove", dark: "ocean" }), sheet: sheetOf(paletteOf(BUILT_IN_THEMES[0], "dark")!) });
-
   it("is painted before React, in the theme of the last run", () => {
     localStorage.setItem(PALETTE_STORAGE_KEY, saved());
     localStorage.setItem("bridge.theme", "dark");
@@ -279,7 +280,7 @@ describe("following the core", () => {
   it("leaves what is painted alone while the core cannot answer, and asks again", async () => {
     vi.useFakeTimers();
     try {
-      localStorage.setItem(PALETTE_STORAGE_KEY, JSON.stringify(paintedFor(null, { dark: "ocean" })));
+      localStorage.setItem(PALETTE_STORAGE_KEY, copyOf({ dark: "ocean" }));
       start();
       const { themes, api } = core();
       themes.select({ expectedRevision: 0, dark: "iris" });
