@@ -1898,13 +1898,13 @@ pub fn launch_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Bridg
     start_chat_claimed(core, session_id.to_owned())
 }
 
-/// Start an idle chat's stopped agent while the person types
+/// Start an idle chat's stopped agent when the person opens it or types
 /// (`crate::chat_warmup`). Only the ordinary case is worth doing before the
 /// send: an idle top-level chat whose agent resumes its own saved thread in a
 /// folder that is still there. A fork, an incognito chat, a missing worktree
 /// and a first launch wait for the send, which is consent to more than this.
 /// Returns whether it started one.
-pub(crate) fn resume_while_typing(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
+pub(crate) fn resume_before_send(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
     let running = || core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(session_id);
     // Asked before the claim too: typing during a turn must never hold the
     // claim that its Stop or its queued follow-up needs.
@@ -1932,7 +1932,13 @@ pub(crate) fn resume_while_typing(core: &Arc<BridgeCore>, session_id: &str) -> R
     if !resumes {
         return Ok(false);
     }
-    start_chat_claimed_when(core, session_id.to_owned(), StartWhen::ResumesNatively)
+    // Marked before the claim goes, so a send that waits for it unmarks it.
+    core.unused_starts.started(session_id);
+    let started = start_chat_claimed_when(core, session_id.to_owned(), StartWhen::ResumesNatively);
+    if !matches!(started, Ok(true)) {
+        core.unused_starts.forget(session_id);
+    }
+    started
 }
 
 /// Where one cold chat launch spent its time before the provider process
@@ -14440,6 +14446,7 @@ fn submit_input_internal(
         resumed = true;
         timing.mark("resume");
     }
+    core.unused_starts.forget(&session_id);
 
     // A pending OpenCode question is not "a turn in flight that can take more
     // input" — it is the reason the turn cannot reach a boundary at all. Check

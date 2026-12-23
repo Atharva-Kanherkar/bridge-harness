@@ -12820,8 +12820,8 @@ pub fn cancel_chat_prewarm(
 ) -> Result<wire::CancelChatPrewarmResult, BridgeError> {
     Ok(wire::CancelChatPrewarmResult { cancelled: core.chat_prewarm.cancel(core, &params.reserved_id) })
 }
-/// The person is typing in this chat: get its agent and what a send reads
-/// ready. Answers at once; the work runs behind it.
+/// The person opened this chat or is typing in it: get its agent and what a
+/// send reads ready. Answers at once; the work runs behind it.
 pub fn warm_chat(core: &Arc<BridgeCore>, params: &wire::WarmChatParams) -> Result<(), BridgeError> {
     crate::chat_warmup::warm(core, &params.session_id)
 }

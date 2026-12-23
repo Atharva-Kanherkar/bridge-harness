@@ -524,10 +524,12 @@ fn typing_resumes_a_stopped_agent_once_and_says_nothing_to_it() {
     for harness in ["claude", "codex", "opencode"] {
         let chat = released(&core, &script, harness);
         let thread = row_of(&core, &chat).1.unwrap();
-        assert!(resume_while_typing(&core, &chat).unwrap(), "{harness}");
-        assert!(!resume_while_typing(&core, &chat).unwrap(), "{harness}: it already runs");
+        assert!(resume_before_send(&core, &chat).unwrap(), "{harness}");
+        assert!(!resume_before_send(&core, &chat).unwrap(), "{harness}: it already runs");
         assert_eq!(row_of(&core, &chat), ("ready".to_owned(), Some(thread.clone())), "{harness}");
+        assert!(core.unused_starts.snapshot().contains_key(&chat), "{harness}: nothing used it yet");
         submit_input(&core, chat.clone(), "hello".into()).unwrap();
+        assert!(core.unused_starts.snapshot().is_empty(), "{harness}: the send used it");
         assert_eq!(verbs(&asked(&script)), [("resume", Some(thread.as_str()))], "{harness}: the send starts nothing");
         let sent = std::mem::take(&mut script.lock().unwrap().sent);
         assert!(sent.len() == 1 && sent[0].1.contains("hello"), "{harness}: {sent:?}");
@@ -550,9 +552,10 @@ fn typing_starts_nothing_that_a_send_must_decide() {
     let missing = dir.path().join("gone").to_string_lossy().into_owned();
     core.db.lock().unwrap().execute("UPDATE sessions SET cwd=?2 WHERE id=?1", params![gone, missing]).unwrap();
     for (what, chat) in [("first launch", &first), ("working", &working), ("archived", &archived), ("fork", &fork), ("no folder", &gone)] {
-        assert!(!resume_while_typing(&core, chat).unwrap(), "{what}");
+        assert!(!resume_before_send(&core, chat).unwrap(), "{what}");
     }
     assert!(asked(&script).is_empty());
+    assert!(core.unused_starts.snapshot().is_empty());
 }
 
 #[test]
@@ -563,7 +566,7 @@ fn a_send_during_a_start_by_typing_waits_for_it() {
     let held = script.lock().unwrap();
     let typing = std::thread::spawn({
         let (core, chat) = (core.clone(), chat.clone());
-        move || resume_while_typing(&core, &chat).unwrap()
+        move || resume_before_send(&core, &chat).unwrap()
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !core.lifecycle_claims.lock().unwrap().contains_key(&chat) {

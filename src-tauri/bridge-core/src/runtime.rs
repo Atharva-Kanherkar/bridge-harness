@@ -598,6 +598,8 @@ pub struct BridgeCore {
     pub lifecycle_claims: Mutex<HashMap<String, &'static str>>,
     /// Signalled when a claim is released.
     pub(crate) lifecycle_released: std::sync::Condvar,
+    /// Agents started before a send that have had no turn yet.
+    pub(crate) unused_starts: crate::chat_warmup::UnusedStarts,
     /// The tool choice that each warm chat launched with. `start_chat`
     /// writes an entry after a launch succeeds. A send relaunches a chat
     /// whose stored revision differs.
@@ -1000,6 +1002,7 @@ impl BridgeCore {
             sleep_guard: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
             lifecycle_released: std::sync::Condvar::new(),
+            unused_starts: Default::default(),
             applied_tools: Mutex::new(HashMap::new()),
             workspace_operations: Mutex::new(HashMap::new()),
             external_import_discoveries: Mutex::new(HashMap::new()),
@@ -1242,6 +1245,7 @@ impl BridgeCore {
             sleep_guard: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
             lifecycle_released: std::sync::Condvar::new(),
+            unused_starts: Default::default(),
             applied_tools: Mutex::new(HashMap::new()),
             workspace_operations: Mutex::new(HashMap::new()),
             external_import_discoveries: Mutex::new(HashMap::new()),
