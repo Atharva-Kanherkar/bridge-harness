@@ -658,4 +658,83 @@ describe("ChatToolsControl", () => {
     await settle();
     expect(chip()).not.toBeNull();
   });
+
+  describe("with a long list", () => {
+    const names = ["monday.com", "Google Docs", "Google Sheets", "Box", "Asana", "Figma", "Linear", "Slack", "Vercel", "Canva"];
+    function longTools(): ChatTools {
+      return {
+        ...codexTools(),
+        harness: "claude",
+        items: [
+          ...names.map(name => item({ id: `claude.ai ${name}`, group: "claude.ai", state: name === "Box" ? "off" : "on" })),
+          item({ id: "github" }),
+          item({ id: "docs-writer", kind: "skill", group: "Skills" }),
+        ],
+        selection: { revision: 3, harness: "claude", account: null, applies: true, notAppliedReason: null },
+      };
+    }
+    const shownIds = () => [...document.querySelectorAll<HTMLElement>("[data-tool-item]")].map(element => element.dataset.toolItem);
+    const field = () => document.querySelector<HTMLInputElement>('input[aria-label="Search tools"]');
+    const tabNamed = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="tab"]')].find(tab => tab.textContent?.startsWith(name));
+    const press = (key: string) => act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+    function type(text: string) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(), text);
+        field()!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    async function openLong() {
+      vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(longTools());
+      act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="claude" />); });
+      await settle();
+      await openPanel();
+    }
+
+    it("opens on sorted connectors with short names under their group", async () => {
+      await openLong();
+      expect(document.activeElement).toBe(field());
+      expect(shownIds().slice(0, 3)).toEqual(["claude.ai Asana", "claude.ai Box", "claude.ai Canva"]);
+      expect(row("claude.ai Asana")!.textContent).toBe("Asana");
+      expect(row("docs-writer")).toBeNull();
+      expect(tabNamed("Connectors")!.textContent).toBe("Connectors11");
+    });
+
+    it("searches each kind at once and says when nothing matches", async () => {
+      await openLong();
+      type("docs");
+      expect(shownIds()).toEqual(["claude.ai Google Docs", "docs-writer"]);
+      type("nothing here");
+      expect(shownIds()).toEqual([]);
+      expect(document.querySelector('[role="menu"]')!.textContent).toContain("No tools match “nothing here”.");
+    });
+
+    it("shows only the left-out items on the Off tab", async () => {
+      await openLong();
+      act(() => { tabNamed("Off")!.click(); });
+      expect(shownIds()).toEqual(["claude.ai Box"]);
+    });
+
+    it("moves from the search to the first row, and Escape clears the search before it closes the menu", async () => {
+      await openLong();
+      type("google");
+      press("Escape");
+      expect(field()!.value).toBe("");
+      type("google");
+      press("ArrowDown");
+      expect(document.activeElement).toBe(switchOf("claude.ai Google Docs"));
+      act(() => { field()!.focus(); });
+      type("");
+      press("Escape");
+      expect(document.querySelector('[role="menu"]')).toBeNull();
+    });
+  });
+
+  it("shows no search and no tabs for a short list", async () => {
+    vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(codexTools());
+    act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="codex" />); });
+    await settle();
+    await openPanel();
+    expect(document.querySelector('input[aria-label="Search tools"]')).toBeNull();
+    expect(document.querySelector('[role="menu"] [role="tab"]')).toBeNull();
+  });
 });
