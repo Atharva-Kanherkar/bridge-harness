@@ -2999,9 +2999,10 @@ landed in the notes.
   - The report is taken with the picture, not at load: a page that turns white
     180 ms after it loads fails in dark, for its text and for its box.
   - The dark mode repair is also judged by the pixels of the page and of each
-    large box that paints an image, a gradient or a canvas. A white
-    `linear-gradient` on the page, on a box or behind one, and a white canvas,
-    each fail in dark; a gradient of theme colors passes in both.
+    large box, where nothing inside the box covers it. A white
+    `linear-gradient` on the page, on a box or behind one, a white canvas, and
+    a plain white `::before` behind bars that cover most of it, each fail in
+    dark; a gradient of theme colors and a `var(--card)` one pass in both.
 
 ### A15 slice 2 review fixes
 
