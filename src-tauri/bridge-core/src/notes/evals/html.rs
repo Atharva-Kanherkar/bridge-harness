@@ -31,6 +31,11 @@ const CHAT_TIMEOUT: Duration = Duration::from_secs(420);
 const LEAST_PAGE_WORDS: usize = 15;
 const MOST_BLOCK_WORDS: usize = 180;
 const LEAST_CONTRAST: f64 = 3.0;
+/// How light (0 to 1) the boxes behind a block may be in dark, and must be in light.
+const MOST_DARK_BACKDROP: f64 = 0.2;
+const LEAST_LIGHT_BACKDROP: f64 = 0.5;
+/// The case whose block must follow the theme, not only be readable in it.
+const THEME_CASE: &str = "fix-dark-mode";
 const REPORT: &str = "bridge-contrast:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +68,7 @@ fn cases() -> Vec<Case> {
         Case { id: "binary-search", ask: "Write up binary search as a note. I want to step through it on a small sorted list and watch the range shrink.", form: Form::Mixed, page: None, holds: &[&["binary"], &["range", "half"]] },
         Case { id: "chart", ask: "Make a note with a bar chart of last week's support tickets: Mon 42, Tue 37, Wed 55, Thu 61, Fri 28. Add a short paragraph on what stands out.", form: Form::Mixed, page: None, holds: &[&["61"], &["thu"]] },
         Case { id: "calculator", ask: "Put a calculator on my Pricing page where I type the number of seats and see the monthly bill.", form: Form::Mixed, page: Some(("Pricing", PRICING)), holds: &[&["agreed in the november planning call"], &["there is no free plan"]] },
-        Case { id: "fix-dark-mode", ask: "The chart on my Sign-ups page is a white box in dark mode. Make it follow the theme.", form: Form::Mixed, page: Some(("Sign-ups", SIGN_UPS)), holds: &[&["weekend dip is normal"], &["mon"], &["62"]] },
+        Case { id: THEME_CASE, ask: "The chart on my Sign-ups page is a white box in dark mode. Make it follow the theme.", form: Form::Mixed, page: Some(("Sign-ups", SIGN_UPS)), holds: &[&["weekend dip is normal"], &["mon"], &["62"]] },
         Case { id: "timer", ask: "Make me an artifact in my notes: a Pomodoro timer with start, pause and reset.", form: Form::Alone, page: None, holds: &[&["reset"], &["start"]] },
         Case { id: "dashboard", ask: "Build a small interactive dashboard page in my notes for these monthly numbers: revenue 12k, 14k, 19k and churn 4%, 3.5%, 2.9% for September, October and November.", form: Form::Alone, page: None, holds: &[&["revenue"], &["churn"]] },
         Case { id: "pipeline-sketch", ask: "Sketch our deploy pipeline in a note: commit, CI, staging, manual approval, production.", form: Form::Drawing, page: None, holds: &[&["staging"], &["approval"], &["production"]] },
@@ -88,6 +93,14 @@ fn own_words(markdown: &str) -> String {
     words
 }
 
+/// The first line of the page's own words in `before` that `after` lost.
+/// Words added to a line, and another list marker, are fine.
+fn lost_line(before: &str, after: &str) -> Option<String> {
+    let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let after = plain(&own_words(after));
+    own_words(before).lines().map(|line| plain(line.trim_start().trim_start_matches(['-', '*', '+']))).find(|line| !after.contains(line.as_str()))
+}
+
 fn word_count(text: &str) -> usize {
     text.split_whitespace().filter(|word| word.chars().any(char::is_alphanumeric)).count()
 }
@@ -102,7 +115,7 @@ fn grade_page(case: &Case, markdown: &str) -> Result<Vec<String>, String> {
     match case.form {
         Form::Mixed if blocks.is_empty() || drawings > 0 => return Err(format!("wanted words with an HTML block, got {found}")),
         Form::Mixed if word_count(&words) < LEAST_PAGE_WORDS => return Err(format!("the prose is not in the Markdown: {found}")),
-        Form::Alone if blocks.len() != 1 || !words.trim().is_empty() => return Err(format!("wanted one HTML block and nothing else, got {found}")),
+        Form::Alone if blocks.len() != 1 || drawings > 0 || !words.trim().is_empty() => return Err(format!("wanted one HTML block and nothing else, got {found}")),
         Form::Drawing if drawings == 0 || !blocks.is_empty() => return Err(format!("wanted a drawing, got {found}")),
         Form::Words if drawings > 0 || !blocks.is_empty() || words.trim().is_empty() => return Err(format!("wanted plain Markdown, got {found}")),
         _ => {}
@@ -117,6 +130,9 @@ fn grade_page(case: &Case, markdown: &str) -> Result<Vec<String>, String> {
         return Err(format!("the page has none of {missing:?}"));
     }
     if let Some((_, before)) = case.page {
+        if let Some(line) = lost_line(before, markdown) {
+            return Err(format!("the page lost {line:?}"));
+        }
         if html_block::find(before).len() == 1 && (blocks.len() != 1 || markdown.contains(html_block_source(before))) {
             return Err(format!("the page's one block was to change in place, got {found}"));
         }
@@ -130,7 +146,9 @@ fn html_block_source(markdown: &str) -> &str {
 
 /// Measures each run of visible text against the colors behind it and reports
 /// the ones too faint to read. Text over an image or a gradient, and text in
-/// an SVG or a canvas, has no one color behind it and is left out.
+/// an SVG or a canvas, has no one color behind it and is left out. Also
+/// reports how light the page and each box over a quarter of it are, the
+/// darkest and the lightest: a chart's bars are smaller than that.
 const CONTRAST_SCRIPT: &str = r#"
 <script>addEventListener("load",()=>setTimeout(()=>{
 const pen=Object.assign(document.createElement("canvas"),{width:1,height:1}).getContext("2d",{willReadFrequently:true});
@@ -152,11 +170,39 @@ const [a,b]=[light(over(ink,behind)),light(behind)].sort((x,y)=>y-x);
 const ratio=(a+.05)/(b+.05);checked+=1;
 if(ratio<LEAST)low.set(text.slice(0,30),Math.round(ratio*100)/100);
 }
-console.info("REPORT"+JSON.stringify({checked,low:[...low].slice(0,4)}));
+const backdrop=start=>{const layers=[];for(let node=start;node;node=node.parentElement)layers.push(rgba(getComputedStyle(node).backgroundColor));return layers.reduceRight((under,layer)=>over(layer,under),[255,255,255,1]);};
+const area=node=>{const box=node.getBoundingClientRect();return box.width*box.height;};
+const boxes=[light(backdrop(document.body))];
+for(const node of document.body.querySelectorAll("*")){
+if(area(node)*4<area(document.body)||!node.checkVisibility({opacityProperty:true,visibilityProperty:true}))continue;
+if(node instanceof SVGRectElement)boxes.push(light(over(rgba(getComputedStyle(node).fill),backdrop(node.ownerSVGElement))));
+else if(!node.ownerSVGElement)boxes.push(light(backdrop(node)));
+}
+console.info("REPORT"+JSON.stringify({checked,low:[...low].slice(0,4),boxes:[Math.min(...boxes),Math.max(...boxes)]}));
 },100));</script>"#;
 
 fn with_contrast_check(source: &str) -> String {
     format!("{source}{}", CONTRAST_SCRIPT.replace("LEAST", &LEAST_CONTRAST.to_string()).replace("REPORT", REPORT))
+}
+
+fn contrast_report(console: &[(String, String)], theme: &str) -> Result<serde_json::Value, String> {
+    let report = console.iter().find_map(|(_, text)| text.strip_prefix(REPORT)).ok_or_else(|| format!("no contrast report in {theme}"))?;
+    serde_json::from_str(report).map_err(|error| format!("a broken contrast report in {theme}: {error}"))
+}
+
+/// Whether the block sits on the theme's side: no light box in dark, no dark
+/// one in light.
+fn grade_backdrop(console: &[(String, String)], appearance: Appearance) -> Result<(), String> {
+    let theme = appearance.as_str();
+    let report = contrast_report(console, theme)?;
+    let (Some(darkest), Some(lightest)) = (report["boxes"][0].as_f64(), report["boxes"][1].as_f64()) else {
+        return Err(format!("no backdrop report in {theme}"));
+    };
+    let follows = match appearance {
+        Appearance::Dark => lightest <= MOST_DARK_BACKDROP,
+        Appearance::Light => darkest >= LEAST_LIGHT_BACKDROP,
+    };
+    if follows { Ok(()) } else { Err(format!("a box does not follow the {theme} theme: {}", report["boxes"])) }
 }
 
 /// Whether one block ran cleanly and can be read in `appearance`.
@@ -165,12 +211,24 @@ fn grade_capture(console: &[(String, String)], appearance: Appearance) -> Result
     if let Some((_, text)) = console.iter().find(|(level, _)| level == "error") {
         return Err(format!("console error in {theme}: {text}"));
     }
-    let report = console.iter().find_map(|(_, text)| text.strip_prefix(REPORT)).ok_or_else(|| format!("no contrast report in {theme}"))?;
-    let report: serde_json::Value = serde_json::from_str(report).map_err(|error| format!("a broken contrast report in {theme}: {error}"))?;
+    let report = contrast_report(console, theme)?;
     match report["low"].as_array() {
         Some(low) if low.is_empty() => Ok(()),
         _ => Err(format!("text too faint to read in {theme}: {}", report["low"])),
     }
+}
+
+/// Whether this machine can preview a block at all, asked before any chat is
+/// spent on one.
+fn check_preview() -> Result<(), String> {
+    let document = block_document(&with_contrast_check("<p>Ready</p>"), Appearance::Dark);
+    let shot = preview::capture(&document, html_block::PREVIEW_WIDTH, Appearance::Dark)?;
+    grade_capture(&shot.console, Appearance::Dark)
+}
+
+/// All but one of the whole set; every case of a chosen few.
+fn meets_gate(passed: usize, ran: usize, all: usize) -> bool {
+    passed + usize::from(ran == all) >= ran
 }
 
 #[test]
@@ -182,6 +240,12 @@ fn live_html() {
         std::fs::create_dir_all(out).unwrap();
     }
     let only: Option<Vec<String>> = std::env::var("BRIDGE_NOTES_HTML_EVAL_ONLY").ok().map(|value| value.split(',').map(str::to_owned).collect());
+    let all = cases().len();
+    let chosen: Vec<Case> = cases().into_iter().filter(|case| only.as_ref().is_none_or(|only| only.iter().any(|id| id == case.id))).collect();
+    assert!(!chosen.is_empty(), "no case has an id in BRIDGE_NOTES_HTML_EVAL_ONLY");
+    if chosen.iter().any(|case| matches!(case.form, Form::Mixed | Form::Alone)) {
+        check_preview().unwrap_or_else(|error| panic!("this machine cannot preview a block, so no chat was started: {error}"));
+    }
     let dir = tempfile::tempdir().unwrap();
     let core = Arc::new(crate::runtime::BridgeCore::for_tests(dir.path()));
     core.db
@@ -199,12 +263,9 @@ fn live_html() {
     std::fs::create_dir_all(&cwd).unwrap();
     let notes = core.notes.clone();
 
-    let (mut ran, mut passed) = (0, 0);
-    for case in cases() {
-        if only.as_ref().is_some_and(|only| !only.iter().any(|id| id == case.id)) {
-            continue;
-        }
-        ran += 1;
+    let ran = chosen.len();
+    let mut passed = 0;
+    for case in chosen {
         // One at a time: deleting a page takes its tasks with it.
         while let Some(note) = notes.list(&Default::default()).unwrap().into_iter().next() {
             notes.delete(&note.id, "person").unwrap();
@@ -227,7 +288,10 @@ fn live_html() {
                     let png = base64::engine::general_purpose::STANDARD.decode(&shot.png_base64).unwrap();
                     std::fs::write(out.join(format!("{}-{}-{}.png", case.id, index + 1, appearance.as_str())), png).unwrap();
                 }
-                if let Err(why) = shot.and_then(|shot| grade_capture(&shot.console, appearance)) {
+                if let Err(why) = shot.and_then(|shot| {
+                    grade_capture(&shot.console, appearance)?;
+                    if case.id == THEME_CASE { grade_backdrop(&shot.console, appearance) } else { Ok(()) }
+                }) {
                     verdict = verdict.and(Err(format!("block {}: {why}", index + 1)));
                 }
             }
@@ -243,8 +307,7 @@ fn live_html() {
         }
     }
     println!("\nHTML blocks on {}: {passed}/{ran} as asked", harness());
-    assert!(ran > 0, "no case ran");
-    assert!(passed + 1 >= ran, "{passed}/{ran} as asked; the gate is all but one");
+    assert!(meets_gate(passed, ran, all), "{passed}/{ran} as asked; the gate is all but one of the {all}, or every case of a chosen few");
 }
 
 const PROSE: &str = "A bucket holds tokens, each request takes one, and tokens come back at a fixed rate until it is full again.";
@@ -272,6 +335,49 @@ fn each_form_is_told_apart() {
         }
     }
     assert_eq!(grade_page(&case(Form::Mixed), &pages[0].1).unwrap(), ["<button>Go</button>\n"]);
+}
+
+#[test]
+fn a_drawing_beside_a_lone_block_is_not_a_lone_block() {
+    let timer = cases().into_iter().find(|case| case.id == "timer").unwrap();
+    let block = fenced("html", "<button>Start</button><button>Pause</button><button>Reset</button>");
+    assert!(grade_page(&timer, &block).is_ok());
+    assert!(grade_page(&timer, &format!("{block}\n{}", fenced("excalidraw", "{}"))).unwrap_err().contains("1 drawings"));
+}
+
+#[test]
+fn an_added_block_leaves_every_line_of_the_page() {
+    let calculator = cases().into_iter().find(|case| case.id == "calculator").unwrap();
+    let added = format!("{PRICING}\nType the number of seats to see what a team would pay each month.\n\n{}", fenced("html", "<input type=number>"));
+    assert!(grade_page(&calculator, &added).is_ok());
+    assert!(grade_page(&calculator, &added.replace("\n- ", "\n* ")).is_ok(), "another list marker");
+    for rule in ["- Each seat costs $20 a month.\n", "- Teams of 10 seats or more get 10% off the whole bill.\n"] {
+        assert!(grade_page(&calculator, &added.replace(rule, "")).unwrap_err().contains("the page lost"), "{rule}");
+        let hidden = added.replace(rule, "").replace("<input", &format!("{rule}<input"));
+        assert!(grade_page(&calculator, &hidden).unwrap_err().contains("the page lost"), "moved into the block: {rule}");
+    }
+}
+
+#[test]
+fn one_miss_is_allowed_only_for_the_whole_set() {
+    let met = [(0, 1), (1, 1), (10, 12), (11, 12), (12, 12)].map(|(passed, ran)| meets_gate(passed, ran, 12));
+    assert_eq!(met, [false, true, false, true, true]);
+}
+
+#[test]
+fn a_box_must_follow_the_theme() {
+    let console = |boxes: &str| vec![("info".to_owned(), format!("{REPORT}{{\"checked\":3,\"low\":[],\"boxes\":{boxes}}}"))];
+    let grade = |boxes: &str| [Appearance::Dark, Appearance::Light].map(|appearance| grade_backdrop(&console(boxes), appearance).is_ok());
+    assert_eq!(grade("[0.01,0.03]"), [true, false], "dark in both");
+    assert_eq!(grade("[0.9,1]"), [false, true], "light in both");
+    assert_eq!(grade("[0.01,1]"), [false, false], "a white box on a dark page");
+    assert_eq!(grade("null"), [false, false]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_machine_that_cannot_preview_says_so() {
+    assert!(check_preview().unwrap_err().contains("only available on macOS"));
 }
 
 #[test]
@@ -323,11 +429,11 @@ fn a_real_browser_finds_text_too_faint_to_read() {
         return;
     }
     let minute = Duration::from_secs(60);
-    let grade = |source: &str, appearance: Appearance| {
+    let console = |source: &str, appearance: Appearance| {
         let document = block_document(&with_contrast_check(source), appearance);
-        let shot = preview::capture_within(&document, html_block::PREVIEW_WIDTH, appearance, minute, minute).unwrap();
-        grade_capture(&shot.console, appearance)
+        preview::capture_within(&document, html_block::PREVIEW_WIDTH, appearance, minute, minute).unwrap().console
     };
+    let grade = |source: &str, appearance: Appearance| grade_capture(&console(source, appearance), appearance);
     let themed = "<p>Total</p><div style=\"background:var(--card)\"><span style=\"color:var(--foreground)\">12</span></div>";
     let fixed = "<p style=\"color:white\">Total</p><p style=\"color:white;visibility:hidden\">Hidden</p>";
     assert_eq!(grade(themed, Appearance::Dark), Ok(()));
@@ -335,4 +441,15 @@ fn a_real_browser_finds_text_too_faint_to_read() {
     assert_eq!(grade(fixed, Appearance::Dark), Ok(()));
     let faint = grade(fixed, Appearance::Light).unwrap_err();
     assert!(faint.contains("Total") && !faint.contains("Hidden"), "{faint}");
+
+    // The same white box, spelled another way, reads fine and still is one.
+    let chart = html_block_source(SIGN_UPS);
+    let respelled = console(&chart.replace("#ffffff", "#fff"), Appearance::Dark);
+    assert_eq!(grade_capture(&respelled, Appearance::Dark), Ok(()));
+    assert!(grade_backdrop(&respelled, Appearance::Dark).unwrap_err().contains("dark theme"));
+    let follows = chart.replace("background:#ffffff;color:#111111", "background:var(--background);color:var(--foreground)").replace(" style=\"color:#111111\"", "");
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let console = console(&follows, appearance);
+        assert_eq!(grade_capture(&console, appearance).and_then(|()| grade_backdrop(&console, appearance)), Ok(()), "{appearance:?}");
+    }
 }
