@@ -1,0 +1,192 @@
+//! Lists of themes against the fake cloud: what is asked and by whom, what of
+//! a theme leaves this Mac, and that only the listed text is handed on.
+
+use bridge_protocol::messages::{self as wire, ListedThemeAction, ThemeListingState};
+use serde_json::{json, Value};
+
+use super::fake::{theme_hash, FakeCloud};
+use super::{cloud_with, Install};
+use crate::themes::lists::{act_with, browse_with, mine_with, publish_with, take_with, waiting_with};
+use crate::themes::tests::Random;
+use crate::themes::{self, check};
+
+const TEAM: &str = "own_00000000000000000000000000000003";
+
+fn list(cloud: &FakeCloud, id: &str, of: &str, theme: &Value) -> String {
+    let mut file = theme.clone();
+    file.as_object_mut().unwrap().remove("id");
+    let body = file.to_string();
+    cloud.with(|state| state.listed_themes.insert(id.into(), (of.into(), body.clone())));
+    theme_hash(&body)
+}
+
+fn save(mac: &Install, theme: &Value) {
+    let revision = mac.core.with_read(themes::library).unwrap().unwrap().state.revision;
+    themes::save(&mac.core.db.lock().unwrap(), revision, theme, true).unwrap();
+}
+
+fn browse(mac: &Install, cloud: &FakeCloud, params: wire::BrowseThemeListParams) -> crate::artifacts::Result<wire::ThemeListPage> {
+    browse_with(&mac.core, &cloud.config, &mac.auth, &params)
+}
+
+fn take(mac: &Install, cloud: &FakeCloud, of: Option<&str>, id: &str, hash: &str) -> crate::artifacts::Result<wire::ThemeFile> {
+    take_with(&mac.core, &cloud.config, &mac.auth, &wire::TakeListedThemeParams { list_id: of.map(Into::into), listing_id: id.into(), hash: hash.into() })
+}
+
+fn publish(mac: &Install, cloud: &FakeCloud, theme: &str, of: Option<&str>, listing: Option<&str>) -> crate::artifacts::Result<wire::ThemeListing> {
+    publish_with(&mac.core, &cloud.config, &mac.auth, &wire::PublishThemeParams { theme_id: theme.into(), list_id: of.map(Into::into), mine: true, listing_id: listing.map(Into::into) })
+}
+
+fn night() -> Value {
+    json!({ "version": 1, "id": "night", "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" } })
+}
+
+#[test]
+fn the_public_list_is_not_told_who_looks_and_a_broken_theme_on_it_is_left_out() {
+    for person in [None, Some("ana")] {
+        let cloud = cloud_with(&[("ana", "tok_ana")]);
+        let mac = Install::new(person, "tok_ana");
+        let hash = list(&cloud, "thl_1", "public", &night());
+        let mut broken = night();
+        broken["colors"]["canvas"] = "url(https://example.org)".into();
+        list(&cloud, "thl_2", "public", &broken);
+        list(&cloud, "thl_3", TEAM, &night());
+        let asked = wire::BrowseThemeListParams { query: Some(" a&b=c ".into()), mode: Some(wire::ThemeAppearance::Dark), sort: wire::ThemeListSort::Added, after: Some("2|x".into()), list_id: None };
+        let page = browse(&mac, &cloud, asked).unwrap();
+        assert_eq!(page.themes.iter().map(|each| (each.listing_id.as_str(), each.hash.as_str(), each.added)).collect::<Vec<_>>(), [("thl_1", hash.as_str(), 3)]);
+        assert_eq!((page.themes[0].theme.id.as_str(), page.can_decide), ("shared", false));
+        assert_eq!(cloud.requests_matching("GET /v1/themes?sort=added&mode=dark&q=a%26b%3Dc&after=2%7Cx"), 1);
+        let named = cloud.with(|state| state.credentials.iter().filter(|(token, device, url)| url.starts_with("/v1/themes?") && (token.is_some() || device.is_some())).count());
+        assert_eq!(named, 0, "{person:?}");
+    }
+}
+
+#[test]
+fn a_teams_list_is_asked_for_with_the_account() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    let hash = list(&cloud, "thl_3", TEAM, &night());
+    let page = browse(&mac, &cloud, wire::BrowseThemeListParams { list_id: Some(TEAM.into()), ..Default::default() }).unwrap();
+    assert_eq!((page.themes.len(), page.can_decide), (1, true));
+    assert_eq!(take(&mac, &cloud, Some(TEAM), "thl_3", &hash).unwrap().name, "Night");
+    assert!(browse(&mac, &cloud, wire::BrowseThemeListParams { list_id: Some("../me".into()), ..Default::default() }).is_err());
+    mac.sign_out();
+    let before = cloud.request_count();
+    assert!(browse(&mac, &cloud, wire::BrowseThemeListParams { list_id: Some(TEAM.into()), ..Default::default() }).unwrap_err().to_string().contains("Sign in"));
+    assert_eq!(cloud.request_count(), before);
+}
+
+#[test]
+fn a_thousand_themes_are_handed_on_as_listed_or_not_at_all() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    let mut random = Random(1691);
+    let (mut whole, mut refused) = (0, 0);
+    for turn in 0..1_000 {
+        let theme = random.theme("night");
+        let seen = list(&cloud, "thl_1", "public", &theme);
+        // Between the look and the press, its author changes it.
+        let changed = turn % 3 == 0 && list(&cloud, "thl_1", "public", &random.theme("night")) != seen;
+        match take(&mac, &cloud, None, "thl_1", &seen) {
+            Ok(mut taken) => {
+                taken.id = "night".into();
+                assert_eq!(taken, check::check(&theme).unwrap());
+                assert!(!changed, "turn {turn} took a version nobody looked at");
+                whole += 1;
+            }
+            Err(error) => {
+                assert!(changed && error.to_string().contains("changed since you opened the list"), "turn {turn}: {error}");
+                refused += 1;
+            }
+        }
+    }
+    assert_eq!((whole, refused), (666, 334));
+    assert_eq!(cloud.with(|state| state.theme_calls.iter().filter(|(_, call, _)| call == "POST /v1/themes/thl_1/added").count()), whole, "each one taken is counted, no other");
+}
+
+#[test]
+fn a_theme_can_be_added_without_an_account_or_a_count() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let hash = list(&cloud, "thl_1", "public", &night());
+    let out = Install::new(None, "tok_ana");
+    assert!(take(&out, &cloud, None, "thl_1", &hash).is_ok());
+    let ana = Install::new(Some("ana"), "tok_ana");
+    cloud.with(|state| state.theme_refusal = Some((500, "internal".into())));
+    assert!(take(&ana, &cloud, None, "thl_1", &hash).is_ok());
+    // The right hash of a text that is not a theme.
+    let hash = list(&cloud, "thl_1", "public", &json!({ "version": 1, "css": "body {}" }));
+    assert!(take(&ana, &cloud, None, "thl_1", &hash).unwrap_err().to_string().contains("not a theme"));
+    assert!(take(&ana, &cloud, None, "thl_9", &hash).unwrap_err().to_string().contains("not there any more"));
+}
+
+#[test]
+fn publishing_sends_the_theme_and_nothing_else_of_this_mac() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    let mut theme = night();
+    theme["id"] = "marker-id".into();
+    theme["collection"] = json!({ "id": "marker.pack", "label": "marker pack" });
+    save(&mac, &theme);
+    let listing = publish(&mac, &cloud, "marker-id", None, None).unwrap();
+    assert_eq!((listing.list_id, listing.state, listing.reason, listing.waiting), (None, ThemeListingState::Listed, None, false));
+    publish(&mac, &cloud, "marker-id", Some(TEAM), None).unwrap();
+    publish(&mac, &cloud, "marker-id", None, Some("thl_1")).unwrap();
+    let sent = json!({ "version": 1, "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" } });
+    let calls = cloud.with(|state| state.theme_calls.clone());
+    let expected = [
+        ("POST /v1/themes", json!({ "list": "public", "theme": sent, "mine": true })),
+        ("POST /v1/themes", json!({ "list": TEAM, "theme": sent, "mine": true })),
+        ("PUT /v1/themes/thl_1", json!({ "theme": sent, "mine": true })),
+    ];
+    assert_eq!(calls, expected.map(|(call, body)| ("ana".to_owned(), call.to_owned(), body)));
+
+    // A name for code Bridge does not know is free text, so it stays here.
+    theme["syntax"] = json!({ "dark": { "my-project": {} } });
+    save(&mac, &theme);
+    assert!(publish(&mac, &cloud, "marker-id", None, None).unwrap_err().to_string().contains("my-project"));
+    assert!(publish(&mac, &cloud, "gone", None, None).unwrap_err().to_string().contains("not saved"));
+    assert_eq!(cloud.with(|state| state.theme_calls.len()), 3);
+}
+
+#[test]
+fn an_admin_decides_about_the_version_that_was_shown() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    let waiting = waiting_with(&mac.core, &cloud.config, &mac.auth, &wire::ListWaitingThemesParams { list_id: TEAM.into() }).unwrap().themes;
+    assert_eq!(waiting.len(), 1, "one that is not a theme is not shown");
+    assert_eq!((waiting[0].author_name.as_deref(), waiting[0].is_update), (Some("Ben"), false));
+    let act = |action, hash: Option<&str>, reason: Option<&str>, report| {
+        act_with(&mac.core, &cloud.config, &mac.auth, &wire::ActOnListedThemeParams { listing_id: "thl_2".into(), action, hash: hash.map(Into::into), reason: reason.map(Into::into), report })
+    };
+    act(ListedThemeAction::Approve, Some(&waiting[0].hash), None, None).unwrap();
+    act(ListedThemeAction::Reject, Some("ab"), Some(" Too bright "), None).unwrap();
+    act(ListedThemeAction::Remove, None, Some("Old"), None).unwrap();
+    act(ListedThemeAction::Withdraw, None, None, None).unwrap();
+    act(ListedThemeAction::Report, None, None, Some(wire::ThemeReportReason::Stolen)).unwrap();
+    let calls: Vec<_> = cloud.with(|state| state.theme_calls.iter().skip(1).map(|(_, call, body)| (call.trim_start_matches("POST /v1/themes/thl_2/").to_owned(), body.clone())).collect());
+    let expected = [("approve", json!({ "hash": waiting[0].hash })), ("reject", json!({ "hash": "ab", "reason": "Too bright" })), ("remove", json!({ "reason": "Old" })), ("withdraw", json!({})), ("report", json!({ "reason": "stolen", "detail": "" }))];
+    assert_eq!(calls, expected.map(|(call, body)| (call.to_owned(), body)));
+}
+
+#[test]
+fn a_refusal_says_what_to_do() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    save(&mac, &night());
+    assert_eq!(mine_with(&mac.core, &cloud.config, &mac.auth).unwrap().listings[0].state, ThemeListingState::HiddenByOrganization);
+    for (status, code, says) in [
+        (409, "theme_listed_already", "exactly these colors"),
+        (429, "theme_day_limit", "five themes a day"),
+        (400, "theme_license", "license does not allow"),
+        (403, "disabled_by_policy", "Your organization"),
+        (403, "role_required", "Only an admin"),
+        (410, "list_moved", "Open it again"),
+        (429, "rate_limited", "Wait a minute"),
+        (503, "", "Bridge Cloud has a problem"),
+        (418, "", "error 418"),
+    ] {
+        cloud.with(|state| state.theme_refusal = Some((status, code.into())));
+        let error = publish(&mac, &cloud, "night", None, None).unwrap_err().to_string();
+        assert!(error.contains(says), "{code}: {error}");
+    }
+}

@@ -67,8 +67,8 @@ fn invalid(message: impl Into<String>) -> BridgeError {
     BridgeError::Invalid(message.into())
 }
 
-/// What is shared of a theme, as one line of JSON.
-fn block(theme: &ThemeFile) -> std::result::Result<String, BridgeError> {
+/// What leaves this Mac of a theme that is shared or put on a list.
+pub(super) fn fields(theme: &ThemeFile) -> std::result::Result<Value, BridgeError> {
     // Written out, so a field added to a theme later is not shared unasked.
     let ThemeFile { version, id: _, name, appearance, canvas, accent, colors, variants, collection, syntax, source } = theme;
     let halves = syntax.iter().flat_map(|syntax| [&syntax.light, &syntax.dark]).flatten();
@@ -82,6 +82,12 @@ fn block(theme: &ThemeFile) -> std::result::Result<String, BridgeError> {
             shared[field] = value;
         }
     }
+    Ok(shared)
+}
+
+/// [`fields`] as one line of JSON.
+fn block(theme: &ThemeFile) -> std::result::Result<String, BridgeError> {
+    let shared = fields(theme)?;
     // Publishing takes addresses of the person's own pages out of a page.
     // Escaped, one in a theme's name is no address, and reads the same.
     let text = canonical(&shared).replace("bridge://p/", r"bridge:\/\/p\/");
