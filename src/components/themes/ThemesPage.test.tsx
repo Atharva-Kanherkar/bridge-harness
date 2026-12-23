@@ -216,6 +216,26 @@ describe("Your team", () => {
     expect(trials.state()).toBeNull();
   });
 
+  it("stops wearing what was just decided about, and never takes another version for it", async () => {
+    let hash = "one";
+    const waiting = vi.spyOn(bridgeApi, "listWaitingThemes").mockImplementation(async list => ({ themes: list !== "own_team_eng" || !hash ? [] : [{ listingId: "thl_w", hash, isUpdate: false, authorName: "Sam", theme: { ...own, colors: { ...own.colors }, name: "Film" } }] }));
+    vi.spyOn(bridgeApi, "actOnListedTheme").mockImplementation(async () => { hash = hash === "one" ? "two" : ""; });
+    await open();
+    await until(() => named("Try on Film"));
+    await click("Try on Film");
+    await click("Approve Film");
+    expect(trials.state(), "decided").toBeNull();
+    // The next version waits already. It is not on because the one before it was.
+    await until(() => named("Try on Film"));
+    await click("Try on Film");
+    expect(trials.state()?.card).toContain("two");
+    await click("Refuse Film");
+    await type("Why", "Too dark");
+    await click("Refuse");
+    await until(() => !named("Try on Film"));
+    expect([trials.state(), waiting.mock.calls.length > 2]).toEqual([null, true]);
+  });
+
   it("an admin approves the version they see, refuses with a reason, and removes", async () => {
     const acted = vi.spyOn(bridgeApi, "actOnListedTheme");
     await open();

@@ -17,6 +17,8 @@ import { themes } from "./store";
 import { completeColors } from "./tokens";
 
 export interface EditorState {
+  /** Counts the themes that were opened, so that fields can start anew for each. */
+  opened: number;
   theme: ThemeFile;
   /** The saved theme this one replaces, as it was when it was opened. Null for one that is not saved. */
   base: ThemeFile | null;
@@ -46,6 +48,7 @@ const mustName = "Name your theme first.";
 
 export function createThemeEditor(themes: Themes, show: (mode: ThemeAppearance | null) => void = showMode) {
   let state: EditorState | null = null;
+  let opened = 0;
   /** The name and id a file came with. It keeps its id while it keeps its name. */
   let given: { name: string; id: string } | null = null;
   const listeners = new Set<() => void>();
@@ -88,7 +91,8 @@ export function createThemeEditor(themes: Themes, show: (mode: ThemeAppearance |
     given = null;
     const halves = halvesOf(theme);
     const at = halves.includes(half) ? half : halves[0];
-    set({ theme, base: null, half: at, every: !isFromTwoColors(theme, at), typed: {}, leftOutCss: null, changed: false, leaving: false, saving: false, nameError: null, error: null, ...more });
+    opened += 1;
+    set({ opened, theme, base: null, half: at, every: !isFromTwoColors(theme, at), typed: {}, leftOutCss: null, changed: false, leaving: false, saving: false, nameError: null, error: null, ...more });
   }
 
   return {

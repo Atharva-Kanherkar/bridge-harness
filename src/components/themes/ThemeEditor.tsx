@@ -205,7 +205,7 @@ function Panel({ editor, state }: { editor: ThemeEditorStore; state: EditorState
         {!groups.length && <p className="py-3 text-meta text-foreground/65">No color has that name.</p>}
         <Moved theme={theme} half={half} />
       </div>
-      <CssField editor={editor} css={theme.css ?? ""} />
+      <CssField key={`css ${state.opened}`} editor={editor} css={theme.css ?? ""} />
     </div>}
     {!small && <div className="shrink-0 border-t border-border px-4 py-3">
       {state.error && <p role="alert" className="pb-2 text-meta text-destructive">{state.error}</p>}

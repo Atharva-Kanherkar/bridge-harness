@@ -38,6 +38,11 @@ const picturesOf = (listId: string | null, listed: readonly { theme: ThemeFile }
   if (listId) for (const { theme } of listed) pictureFrom(theme, picture => bridgeApi.readListedPicture({ listId, picture }));
 };
 
+/** Names the trial of one version of a theme. The version an admin looks at and the listed one are apart. */
+const cardOf = ({ listingId, hash }: { listingId: string; hash: string }, waiting = false) => `${waiting ? "waiting" : "listed"} ${listingId} ${hash}`;
+/** What was just decided about is not worn any longer. */
+const putBack = (card: string) => { if (trials.state()?.card === card) trials.stop(); };
+
 /** One list, from its first page on, in one mode. Give it a key per list and mode. */
 export function ListedThemes({ list, half }: { list: ThemeList; half: ThemeAppearance }) {
   const listId = list.id || null;
@@ -103,9 +108,10 @@ export function ListedThemes({ list, half }: { list: ThemeList; half: ThemeAppea
     }
   };
 
-  const more = ({ listingId, theme }: ListedTheme) => admin
+  const more = ({ listingId, hash, theme }: ListedTheme) => admin
     ? { label: "Remove from the list", icon: CircleMinus, destructive: true, onSelect: () => setQuestion({ title: `Remove ${theme.name}?`, note: "It leaves the list for everyone. People who added it keep their copy. Its author sees your reason.", button: "Remove", send: async reason => {
       await bridgeApi.actOnListedTheme({ listingId, action: "remove", reason });
+      putBack(cardOf({ listingId, hash }));
       setFound(before => before && before.filter(each => each.listingId !== listingId));
       setNote(`${theme.name} is off the list.`);
     } }) }
@@ -121,7 +127,7 @@ export function ListedThemes({ list, half }: { list: ThemeList; half: ThemeAppea
     // The person who put it there, or else who the file says made it.
     const by = author ?? theme.source?.publisher;
     const mine = addedBefore(theme, library?.themes ?? []);
-    return <ThemeTile key={listingId} card={listingId} theme={theme} name={theme.name} by={by ?? undefined} half={half} worn={!!mine && halvesOf(theme).some(each => each === half && choice[each] === mine.id)} onKeep={keep(item)} onProblem={setProblem}
+    return <ThemeTile key={listingId} card={cardOf(item)} theme={theme} name={theme.name} by={by ?? undefined} half={half} worn={!!mine && halvesOf(theme).some(each => each === half && choice[each] === mine.id)} onKeep={keep(item)} onProblem={setProblem}
       note={added ? peopleText(added) : undefined} menu={hasMore ? <MoreMenu size="icon-compact" label={`More for ${theme.name}`} actions={[more(item)]} /> : undefined} />;
   };
 
@@ -164,6 +170,7 @@ function WaitingList({ listId, half, onDecided, ask }: { listId: string; half: T
     setProblem("");
     try {
       await bridgeApi.actOnListedTheme({ listingId, action: "approve", hash });
+      putBack(cardOf({ listingId, hash }, true));
       onDecided(`${theme.name} is on the list.`);
     } catch (error) {
       setProblem(friendlyError(error, "Couldn't approve this theme."));
@@ -172,13 +179,16 @@ function WaitingList({ listId, half, onDecided, ask }: { listId: string; half: T
     await load();
   };
   // Only worn, so an admin sees what the picture and the CSS do before anybody else gets them.
-  const tryOn = ({ listingId, theme }: WaitingTheme) => {
+  const tryOn = (each: WaitingTheme) => {
+    const { theme } = each;
+    const card = cardOf(each, true);
     setProblem("");
-    if (trial?.card === listingId) trials.stop();
-    else if (!trials.start({ card: listingId, theme, half: halvesOf(theme).includes(half) ? half : theme.appearance })) setProblem("Bridge can't show it right now. Close the theme editor, or try again in a moment.");
+    if (trial?.card === card) trials.stop();
+    else if (!trials.start({ card, theme, half: halvesOf(theme).includes(half) ? half : theme.appearance })) setProblem("Bridge can't show it right now. Close the theme editor, or try again in a moment.");
   };
   const refuse = ({ listingId, hash, theme }: WaitingTheme) => ask({ title: `Refuse ${theme.name}?`, note: "Its author sees your reason and can send a new version.", button: "Refuse", send: async reason => {
     await bridgeApi.actOnListedTheme({ listingId, action: "reject", hash, reason });
+    putBack(cardOf({ listingId, hash }, true));
     onDecided(`${theme.name} was refused.`);
     await load();
   } });
@@ -195,7 +205,7 @@ function WaitingList({ listId, half, onDecided, ask }: { listId: string; half: T
       <div className="flex gap-2">
         <Button size="compact" aria-label={`Approve ${each.theme.name}`} loading={busy === each.listingId} disabled={busy !== null} onClick={() => void approve(each)}>Approve</Button>
         <Button size="compact" variant="outline" aria-label={`Refuse ${each.theme.name}`} disabled={busy !== null} onClick={() => refuse(each)}>Refuse</Button>
-        <Button size="compact" variant="ghost" className="ml-auto" aria-label={`${trial?.card === each.listingId ? "Put back" : "Try on"} ${each.theme.name}`} onClick={() => tryOn(each)}>{trial?.card === each.listingId ? "Put back" : "Try on"}</Button>
+        <Button size="compact" variant="ghost" className="ml-auto" aria-label={`${trial?.card === cardOf(each, true) ? "Put back" : "Try on"} ${each.theme.name}`} onClick={() => tryOn(each)}>{trial?.card === cardOf(each, true) ? "Put back" : "Try on"}</Button>
       </div>
     </li>)}</ul>
   </section>;

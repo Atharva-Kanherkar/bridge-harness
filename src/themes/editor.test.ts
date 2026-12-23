@@ -328,21 +328,23 @@ describe("what each step changes, and nothing else", () => {
 
   it("opening", () => {
     const { editor, show, themes, heard, stop } = alone();
+    const shown = () => { const { opened: _count, ...rest } = editor.state()!; return rest; };
     editor.create(null, "dark");
-    expect(editor.state()).toEqual({ ...fresh, theme: plainTheme("dark"), base: null, half: "dark", every: false });
+    expect(shown()).toEqual({ ...fresh, theme: plainTheme("dark"), base: null, half: "dark", every: false });
     editor.create(both, "light");
-    expect(editor.state()).toEqual({ ...fresh, theme: { ...both, id: "new", name: "" }, base: null, half: "light", every: false });
+    expect(shown()).toEqual({ ...fresh, theme: { ...both, id: "new", name: "" }, base: null, half: "light", every: false });
     editor.change(dusk, "light");
     // Dusk has no light half, and no color of its own beyond the two.
-    expect(editor.state()).toEqual({ ...fresh, theme: dusk, base: dusk, half: "dark", every: false });
+    expect(shown()).toEqual({ ...fresh, theme: dusk, base: dusk, half: "dark", every: false });
     const own = { ...dusk, colors: { ...dusk.colors, text: "#ffeedd" } };
     editor.change(own, "dark");
     expect(editor.state()!.every).toBe(true);
     editor.duplicate(dusk, "dark", ["Dusk", "Dusk copy"]);
-    expect(editor.state()).toEqual({ ...fresh, theme: { ...dusk, id: "new", name: "Dusk copy 2" }, base: null, half: "dark", every: false, changed: true });
+    expect(shown()).toEqual({ ...fresh, theme: { ...dusk, id: "new", name: "Dusk copy 2" }, base: null, half: "dark", every: false, changed: true });
     editor.openFile(JSON.stringify(dusk), "dark");
-    expect(editor.state()).toEqual({ ...fresh, theme: dusk, base: null, half: "dark", every: false, changed: true });
+    expect(shown()).toEqual({ ...fresh, theme: dusk, base: null, half: "dark", every: false, changed: true });
     expect(heard).toHaveBeenCalledTimes(6);
+    expect(editor.state()!.opened, "each one counts").toBe(6);
     expect(show.mock.calls).toEqual([["dark"], ["light"], ["dark"]]);
     expect(themes.preview).toHaveBeenLastCalledWith({ theme: dusk, half: "dark" }, false);
     editor.discard();
