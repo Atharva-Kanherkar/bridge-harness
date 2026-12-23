@@ -1,7 +1,6 @@
 // bridge-sandbox-<env> (A9): the relay interactive blocks run in, on a site
-// outside the viewer's (docs/artifacts.md D4, D10). Staging runs on
-// workers.dev, a public suffix, so its host is a site of its own; production
-// waits for its own apex domain and is not deployed until then.
+// outside the viewer's (docs/artifacts.md D4, D10). workers.dev is a public
+// suffix, so these hosts are never the same site as agentclash.dev.
 // HOST_ORIGINS: the viewer origins that may frame the relay.
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
@@ -18,7 +17,7 @@
     },
     "production": {
       "name": "bridge-sandbox-production",
-      "workers_dev": false,
+      "workers_dev": true,
       "vars": { "HOST_ORIGINS": "https://bridge-pages.agentclash.dev" }
     }
   }

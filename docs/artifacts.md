@@ -31,7 +31,7 @@ flowchart LR
     Cache["Workers Cache"]
     Pages["bridge-pages Worker"]
     Browser["Viewer browser: static viewer app"]
-    Sandbox["bridge-sandbox Worker: separate apex domain"]
+    Sandbox["bridge-sandbox Worker: separate domain (workers.dev)"]
 
     Mac -->|"batched edits, publish"| Api
     Mac -.->|"presigned upload"| R2
@@ -145,9 +145,10 @@ teammates' `/a/` bookmarks keep working.
 
 Hosts: `bridge-pages-staging.agentclash.dev` and `bridge-pages.agentclash.dev`.
 Untrusted HTML and app iframes (A4, A9) run on a separate Worker
-(`bridge-sandbox-<env>`) bound to a **separate registrable apex domain**
-outside `agentclash.dev`, so cookies, `SameSite`, storage partitioning and cache
-namespaces are fully disjoint. The exact apex is chosen at staging setup.
+(`bridge-sandbox-<env>`) on a **separate registrable domain** outside
+`agentclash.dev`, so cookies, `SameSite`, storage partitioning and cache
+namespaces are fully disjoint. Both environments use `workers.dev`, a public
+suffix; a bought apex can replace it later.
 
 ### D5. Access is a union of grants plus one public switch
 
@@ -408,10 +409,10 @@ criterion.
   browser, so on the web a block may still leak a few bytes by those routes.
   Bridge runs blocks in a local srcdoc frame only once its webview has WebRTC
   off (the same switch as app previews); until then blocks stay static.
-- Staging serves the sandbox from `bridge-sandbox-staging.<account>.workers.dev`
-  (workers.dev is a public suffix, so it is a site of its own). Production
-  waits for its own apex domain; until `SANDBOX_ORIGIN` is set there, HTML
-  blocks render as a notice.
+- The sandbox is served from `bridge-sandbox-<env>.<account>.workers.dev`
+  (workers.dev is a public suffix, so it is never the same site as
+  `agentclash.dev`). Without `SANDBOX_ORIGIN`, as in local dev, HTML blocks
+  render as a notice.
 - A block's id is its `id=<id>` word when that is valid
   (`[A-Za-z0-9_-]{1,64}`, not starting `html-`, not used earlier on the page),
   else `html-<n>`, its place among the page's HTML fences. The bundle, the
@@ -818,7 +819,7 @@ Decisions are audited as `theme.approve`, `theme.reject`, `theme.remove` and
 | `ARTIFACTS_AE` (`bridge_artifacts_<env>`), `ARTIFACTS_ENV` | `bridge-cloud`, `bridge-pages` (A12) | Usage events for the cost report; unset, nothing is written |
 | WorkOS redirect URIs | AuthKit dashboard | `https://bridge-pages-staging.agentclash.dev/auth/callback`, `https://bridge-pages.agentclash.dev/auth/callback` |
 | `/p/*` query strip | `bridge-pages` zone, or the Worker fallback in R2 | Keeps `?utm_source` and `?fbclid` from splitting the cache |
-| `bridge-sandbox-<env>` + apex domain | Separate Worker (A9) | Serves the interactive block relay. Staging deploys to workers.dev; production is not deployed until it has an apex domain |
+| `bridge-sandbox-<env>` | Separate Worker (A9), on workers.dev | Serves the interactive block relay |
 | `HOST_ORIGINS` | `bridge-sandbox` (A9, a var in `sandbox/wrangler.jsonc`) | The viewer origins that may frame the relay and send it a block; anything else is ignored |
 | `SANDBOX_ORIGIN` | `bridge-pages` (A9, set by the deploy job from the sandbox's URL) | The relay origin the viewer frames, added to its `frame-src`. Unset or not `https`, HTML blocks render as a notice |
 
