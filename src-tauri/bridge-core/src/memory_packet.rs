@@ -569,7 +569,7 @@ pub fn for_session(
     // The full bodies already selected. Compared in full, never as the clipped
     // text a line carries: the clip marker would make two copies of one long
     // record look different.
-    let mut said: Vec<String> = Vec::new();
+    let mut said: Vec<crate::memory_similarity::Claim> = Vec::new();
     // Rules the person's organization and teams set come first and take
     // their share of the budget before any memory: an admin made them
     // Required for every chat. What does not fit is counted in the packet.
@@ -589,10 +589,8 @@ pub fn for_session(
             exclusions.push((row.id, EXCLUDE_CONFLICT_GROUP));
             continue;
         }
-        if said
-            .iter()
-            .any(|body| crate::memory_similarity::near_duplicate(body, &row.body))
-        {
+        let claim = crate::memory_similarity::Claim::new(&row.body);
+        if said.iter().any(|other| other.near_duplicate(&claim)) {
             exclusions.push((row.id, EXCLUDE_NEAR_DUPLICATE));
             continue;
         }
@@ -611,7 +609,7 @@ pub fn for_session(
         if let Some(group) = row.conflict_group {
             spoken_for.push(group);
         }
-        said.push(row.body);
+        said.push(claim);
         selected.push(SelectedMemory {
             record_id: row.id,
             body,
