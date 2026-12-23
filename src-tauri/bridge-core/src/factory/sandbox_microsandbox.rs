@@ -305,9 +305,13 @@ pub fn msb_network_args(egress: &EgressPolicy) -> Vec<String> {
     args
 }
 
+const UNUSED_PORT: &str = "1";
+
 /// The `msb create` flags for a VM that reaches only `door_port` on this
 /// computer. msb resumes a VM that had HTTPS interception only with
-/// interception on again (`intercepted`), though no rule here uses it.
+/// interception on again (`intercepted`). It then also opens HTTPS inside a
+/// proxy tunnel to an intercepted port, which would break the download door's
+/// tunnels to port 443, so interception moves to a port nothing uses.
 fn closed_network_args(door_port: Option<u16>, intercepted: bool) -> Vec<String> {
     let mut args = vec!["--net".to_string(), "none".into()];
     let door = door_port.map(|port| format!("allow@host:tcp:{port}"));
@@ -316,7 +320,7 @@ fn closed_network_args(door_port: Option<u16>, intercepted: bool) -> Vec<String>
         args.push(rule);
     }
     if intercepted {
-        args.push("--tls-intercept".into());
+        args.extend(["--tls-intercept", "--tls-intercept-port", UNUSED_PORT].map(String::from));
     }
     args
 }

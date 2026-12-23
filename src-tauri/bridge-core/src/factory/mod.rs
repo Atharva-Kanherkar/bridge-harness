@@ -18,6 +18,7 @@ pub mod egress_proxy;
 pub mod git_gateway;
 pub mod git_tokens;
 pub mod machine;
+pub mod package_door;
 pub mod policy_merge;
 pub mod sandbox;
 pub mod sandbox_container;

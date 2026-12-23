@@ -2,22 +2,12 @@ use serde_json::json;
 
 use super::*;
 
-const BASE: &str = "http://10.0.0.1:9000/pkg/sbx-1/pass";
-
 fn check(body: Value) -> Result<CheckedModelRequest, DoorRefusal> {
     check_model_request(&serde_json::to_vec(&body).unwrap())
 }
 
 fn sent(checked: &CheckedModelRequest) -> Value {
     serde_json::from_slice(&checked.body).unwrap()
-}
-
-fn package(rest: &str) -> Result<PackageCall, DoorRefusal> {
-    package_call("GET", rest, BASE, &PackageHosts::default())
-}
-
-fn archive(url: &str) -> Result<PackageCall, DoorRefusal> {
-    Ok(PackageCall::Archive { url: url.into() })
 }
 
 #[test]
@@ -109,88 +99,105 @@ fn a_repeated_field_cannot_hide_a_second_value() {
     assert_eq!(sent(&checked), json!({ "messages": [] }));
 }
 
-#[test]
-fn packages_resolve_to_their_registry_and_links_come_back_here() {
-    let npm = |url: &str| Ok(PackageCall::Index { url: url.into(), from: "https://registry.npmjs.org".into(), to: format!("{BASE}/npm") });
-    assert_eq!(package("npm/ms"), npm("https://registry.npmjs.org/ms"));
-    assert_eq!(package("npm/@types/node"), npm("https://registry.npmjs.org/@types%2fnode"));
-    assert_eq!(package("npm/@types%2fnode"), npm("https://registry.npmjs.org/@types%2fnode"));
-    assert_eq!(package("npm/ms/-/ms-2.1.3.tgz"), archive("https://registry.npmjs.org/ms/-/ms-2.1.3.tgz"));
-    assert_eq!(package("npm/@types/node/-/node-1.0.0.tgz"), archive("https://registry.npmjs.org/@types/node/-/node-1.0.0.tgz"));
-    assert_eq!(
-        package("pypi/simple/requests/"),
-        Ok(PackageCall::Index { url: "https://pypi.org/simple/requests/".into(), from: "https://files.pythonhosted.org".into(), to: format!("{BASE}/pypi-files") })
-    );
-    assert_eq!(package("pypi-files/packages/ab/cd/ef01/a-1.0-py3-none-any.whl"), archive("https://files.pythonhosted.org/packages/ab/cd/ef01/a-1.0-py3-none-any.whl"));
-    assert_eq!(package("crates/se/rd/serde"), archive("https://index.crates.io/se/rd/serde"));
-    assert_eq!(package("crates/1/a"), archive("https://index.crates.io/1/a"));
-    assert_eq!(package("crates-files/serde/1.0.0/download"), archive("https://static.crates.io/crates/serde/1.0.0/download"));
-    assert_eq!(package("crates/config.json"), Ok(PackageCall::Inline { body: format!("{{\"dl\":\"{BASE}/crates-files\"}}") }));
+fn download(registry: Registry, target: &str) -> Result<(), DoorRefusal> {
+    check_download(registry, "GET", target, &[])
 }
 
 #[test]
-fn uploads_and_every_other_path_are_refused() {
-    for method in ["PUT", "POST", "DELETE", "PATCH"] {
-        assert_eq!(package_call(method, "npm/ms", BASE, &PackageHosts::default()), Err(DoorRefusal::PackageWrite));
-    }
-    for rest in [
-        "npm",
-        "npm/",
-        "npm/..",
-        "npm/../x",
-        "npm/ms/../../x",
-        "npm/ms?write=true",
-        "npm/a%2f..%2fb",
-        "npm/@scope",
-        "npm/@../x",
-        "npm/-/v1/search",
-        "npm/-/npm/v1/security/audits",
-        "npm/ms/-/ms.zip",
-        "npm/a@evil.example/b",
-        "pypi/pypi/requests/json",
-        "pypi/legacy/",
-        "pypi-files/packages/../../x",
-        "pypi-files/other/a/b",
-        "crates/api/v1/crates/new",
-        "crates/me",
-        "crates-files/serde/1.0.0/upload",
-        "go/github.com/a/b",
-        "go/github.com/a/b/@v/../../x",
-        "go/github.com/a/b/@v/v1.0.0.exe",
-        "go/github.com/../x/@v/list",
-        "go/sumdb/other.example/latest",
-        "go/sumdb/sum.golang.org/tile/../../x",
-        "go/sumdb/sum.golang.org/lookup/github.com/a/b",
-        "https://example.com/x",
+fn package_reads_pass() {
+    for (registry, target) in [
+        (Registry::Npm, "/ms"),
+        (Registry::Npm, "/ms/latest"),
+        (Registry::Npm, "/@types/node"),
+        (Registry::Npm, "/@types%2fnode"),
+        (Registry::Npm, "/ms/-/ms-2.1.3.tgz"),
+        (Registry::Yarn, "/@types/node/-/node-1.0.0.tgz"),
+        (Registry::Pypi, "/simple/requests/"),
+        (Registry::Pypi, "/pypi/requests/json"),
+        (Registry::Pypi, "/pypi/requests/2.0/json"),
+        (Registry::PypiFiles, "/packages/ab/cd/ef01/a-1.0-py3-none-any.whl"),
+        (Registry::PypiFiles, "/packages/ab/cd/ef01/a-1.0-py3-none-any.whl.metadata"),
+        (Registry::CratesIndex, "/config.json"),
+        (Registry::CratesIndex, "/se/rd/serde"),
+        (Registry::CratesIndex, "/1/a"),
+        (Registry::CratesFiles, "/crates/serde/1.0.0/download"),
+        (Registry::CratesFiles, "/crates/serde/serde-1.0.0.crate"),
+        (Registry::Go, "/github.com/pkg/errors/@v/list"),
+        (Registry::Go, "/github.com/!burnt!sushi/toml/@latest"),
+        (Registry::Go, "/golang.org/x/text/@v/v0.14.0.mod"),
+        (Registry::Go, "/github.com/a/b/@v/v2.0.0+incompatible.zip"),
+        (Registry::Go, "/sumdb/sum.golang.org/supported"),
+        (Registry::Go, "/sumdb/sum.golang.org/lookup/github.com/pkg/errors@v0.9.1"),
+        (Registry::GoSums, "/lookup/github.com/pkg/errors@v0.9.1"),
+        (Registry::GoSums, "/latest"),
+        (Registry::GoSums, "/tile/8/0/x001/234.p/56"),
     ] {
-        assert_eq!(package(rest), Err(DoorRefusal::PackagePath), "{rest}");
+        assert_eq!(download(registry, target), Ok(()), "{target}");
+        assert_eq!(check_download(registry, "HEAD", target, &[]), Ok(()), "{target}");
+        for method in ["PUT", "POST", "DELETE", "PATCH", "get"] {
+            assert_eq!(check_download(registry, method, target, &[]), Err(DoorRefusal::PackageWrite), "{method} {target}");
+        }
+    }
+}
+
+#[test]
+fn every_other_path_is_refused() {
+    for (registry, target) in [
+        (Registry::Npm, ""),
+        (Registry::Npm, "/"),
+        (Registry::Npm, "ms"),
+        (Registry::Npm, "//evil.example/x"),
+        (Registry::Npm, "https://evil.example/x"),
+        (Registry::Npm, "/.."),
+        (Registry::Npm, "/ms/../../x"),
+        (Registry::Npm, "/ms?write=true"),
+        (Registry::Npm, "/ms#x"),
+        (Registry::Npm, "/a%2f..%2fb"),
+        (Registry::Npm, "/@scope"),
+        (Registry::Npm, "/@../x"),
+        (Registry::Npm, "/-/v1/search"),
+        (Registry::Npm, "/-/whoami"),
+        (Registry::Npm, "/-/npm/v1/security/audits"),
+        (Registry::Npm, "/ms/-/ms.zip"),
+        (Registry::Npm, "/a@evil.example/b"),
+        (Registry::Pypi, "/legacy/"),
+        (Registry::Pypi, "/pypi/requests/upload"),
+        (Registry::PypiFiles, "/packages/../../x"),
+        (Registry::PypiFiles, "/other/a/b"),
+        (Registry::CratesIndex, "/api/v1/crates/new"),
+        (Registry::CratesIndex, "/me"),
+        (Registry::CratesFiles, "/crates/serde/1.0.0/upload"),
+        (Registry::Go, "/github.com/a/b"),
+        (Registry::Go, "/github.com/a/b/@v/../../x"),
+        (Registry::Go, "/github.com/a/b/@v/v1.0.0.exe"),
+        (Registry::Go, "/github.com/../x/@v/list"),
+        (Registry::Go, "/sumdb/other.example/latest"),
+        (Registry::GoSums, "/tile/../../x"),
+        (Registry::GoSums, "/lookup/github.com/a/b"),
+    ] {
+        assert_eq!(download(registry, target), Err(DoorRefusal::PackagePath), "{target}");
     }
 }
 
 #[test]
 fn go_modules_download_from_known_hosts_only() {
-    for path in ["github.com/pkg/errors/@v/list", "github.com/!burnt!sushi/toml/@latest", "golang.org/x/text/@v/v0.14.0.mod", "github.com/a/b/@v/v2.0.0+incompatible.zip"] {
-        assert_eq!(package(&format!("go/{path}")), archive(&format!("https://proxy.golang.org/{path}")));
-    }
-    for path in ["lookup/github.com/pkg/errors@v0.9.1", "latest", "tile/8/0/x001/234.p/56", "tile/8/data/001"] {
-        assert_eq!(package(&format!("go/sumdb/sum.golang.org/{path}")), archive(&format!("https://sum.golang.org/{path}")));
-    }
-    assert_eq!(package("go/sumdb/sum.golang.org/supported"), Ok(PackageCall::Inline { body: String::new() }));
-
     // Google's servers would contact this host, secret and all.
-    let attacker = || Err(DoorRefusal::GoHost("attacker.example".into()));
-    assert_eq!(package("go/attacker.example/secret/@v/list"), attacker());
-    assert_eq!(package("go/attacker.example/secret/@latest"), attacker());
-    assert_eq!(package("go/sumdb/sum.golang.org/lookup/attacker.example/secret@v1.0.0"), attacker());
-    assert_eq!(package("go/github.com.attacker.example/x/@v/list"), Err(DoorRefusal::GoHost("github.com.attacker.example".into())));
-
-    let approved = PackageHosts { go_hosts: vec!["go.acme.example".into()], ..PackageHosts::default() };
-    assert!(package_call("GET", "go/go.acme.example/lib/@v/list", BASE, &approved).is_ok());
+    let refused = |host: &str| Err(DoorRefusal::GoHost(host.into()));
+    assert_eq!(download(Registry::Go, "/attacker.example/secret/@v/list"), refused("attacker.example"));
+    assert_eq!(download(Registry::Go, "/attacker.example/secret/@latest"), refused("attacker.example"));
+    assert_eq!(download(Registry::Go, "/sumdb/sum.golang.org/lookup/attacker.example/secret@v1.0.0"), refused("attacker.example"));
+    assert_eq!(download(Registry::GoSums, "/lookup/attacker.example/secret@v1.0.0"), refused("attacker.example"));
+    assert_eq!(download(Registry::Go, "/github.com.attacker.example/x/@v/list"), refused("github.com.attacker.example"));
+    assert_eq!(check_download(Registry::Go, "GET", "/go.acme.example/lib/@v/list", &["go.acme.example".into()]), Ok(()));
 }
 
 #[test]
-fn the_package_address_carries_the_sandboxs_credentials() {
-    assert_eq!(package_credentials("/pkg/sbx-1/pass/npm/ms"), Some(("sbx-1", "pass", "npm/ms")));
-    assert_eq!(package_credentials("/pkg/sbx-1/pass"), None);
-    assert_eq!(package_credentials("/git/sbx-1/pass/npm"), None);
+fn only_the_registries_own_names_open_the_door() {
+    for registry in Registry::ALL {
+        assert_eq!(Registry::at(registry.host()), Some(registry));
+        assert_eq!(Registry::at(&registry.host().to_uppercase()), Some(registry));
+    }
+    for host in ["npmjs.org", "registry.npmjs.org.", "x.registry.npmjs.org", "registry.npmjs.org.evil.example", "crates.io", ""] {
+        assert_eq!(Registry::at(host), None, "{host}");
+    }
 }

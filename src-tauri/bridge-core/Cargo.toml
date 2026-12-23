@@ -86,6 +86,9 @@ ipnet = "2"
 # Factory GitHub App JWTs (RS256). Already in the tree through rustls.
 ring = "0.17"
 
+# Certificates for a closed sandbox's package downloads. `ring` is already here.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
 security-framework-sys = "2.17"

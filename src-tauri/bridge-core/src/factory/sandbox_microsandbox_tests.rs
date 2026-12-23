@@ -1164,7 +1164,7 @@ fn closing_the_network_keeps_the_work_and_leaves_one_port() {
     let expected = [
         strings(&["snapshot", "create", &copy, "--sandbox", &name, "--full", "--quiet"]),
         strings(&["remove", "--force", &name]),
-        strings(&["create", "--from-snapshot", &copy, "--name", &name, "--quiet", "--max-duration", "6h", "--label", MSB_LABEL, "--net", "none", "--net-rule", &door, "--net-rule", "deny@host", "--tls-intercept"]),
+        strings(&["create", "--from-snapshot", &copy, "--name", &name, "--quiet", "--max-duration", "6h", "--label", MSB_LABEL, "--net", "none", "--net-rule", &door, "--net-rule", "deny@host", "--tls-intercept", "--tls-intercept-port", "1"]),
         strings(&["snapshot", "rm", &copy, "--all", "--quiet"]),
     ];
     assert_eq!(calls[..4].iter().map(|call| call.args.clone()).collect::<Vec<_>>(), expected);
