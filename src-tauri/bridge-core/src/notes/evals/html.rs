@@ -149,9 +149,9 @@ fn html_block_source(markdown: &str) -> &str {
 /// the ones too faint to read. Text over an image or a gradient, and text in
 /// an SVG or a canvas, has no one color behind it and is left out. Also
 /// reports how light the page and each box over a quarter of it are, the
-/// darkest and the lightest: a chart's bars are smaller than that. The page,
-/// and any such box that paints an image, a gradient or a canvas, is also
-/// judged by the middle tone of its pixels in the picture.
+/// darkest and the lightest: a chart's bars are smaller than that. The page
+/// and each such box are also judged by their middle tone in the picture,
+/// however it was painted; a box only where nothing inside it is on top.
 const CONTRAST_SCRIPT: &str = r#"
 (async picture=>{
 const pen=Object.assign(document.createElement("canvas"),{width:1,height:1}).getContext("2d",{willReadFrequently:true});
@@ -179,18 +179,17 @@ const bitmap=await createImageBitmap(new Blob([Uint8Array.from(atob(picture),cha
 const {width,height}=bitmap,sheet=Object.assign(document.createElement("canvas"),{width,height}).getContext("2d",{willReadFrequently:true});
 sheet.drawImage(bitmap,0,0);
 const pixels=sheet.getImageData(0,0,width,height).data;
-const seen=node=>{const box=node.getBoundingClientRect(),tones=[];for(let i=0;i<1600;i+=1){
+const middle=(node,own)=>{const box=node.getBoundingClientRect(),tones=[];for(let i=0;i<1600;i+=1){
 const x=Math.floor(box.left+box.width*(i%40+.5)/40),y=Math.floor(box.top+box.height*(Math.floor(i/40)+.5)/40);
-if(x>=0&&y>=0&&x<width&&y<height)tones.push(light([0,1,2].map(i=>pixels[(y*width+x)*4+i])));
-}return tones.sort((a,b)=>a-b).slice(tones.length>>1,(tones.length>>1)+1);};
-const paints=node=>node.matches("canvas,img,video,rect")||[null,"::before","::after"].some(part=>{const style=getComputedStyle(node,part);return style.backgroundImage!=="none"||style.boxShadow.includes("inset");});
-const boxes=[light(backdrop(document.body)),...seen(document.documentElement),...seen(document.body)];
-for(const node of document.body.querySelectorAll("*")){
+if(x>=0&&y>=0&&x<width&&y<height&&(!own||document.elementFromPoint(x,y)===node))tones.push(light([0,1,2].map(i=>pixels[(y*width+x)*4+i])));
+}return tones.length<80?[]:[tones.sort((a,b)=>a-b)[tones.length>>1]];};
+const boxes=[light(backdrop(document.body)),...middle(document.documentElement,false)];
+for(const node of document.querySelectorAll("body,body *")){
 if(area(node)*4<area(document.body)||!node.checkVisibility({opacityProperty:true,visibilityProperty:true}))continue;
 if(node instanceof SVGRectElement)boxes.push(light(over(rgba(getComputedStyle(node).fill),backdrop(node.ownerSVGElement))));
 else if(!node.ownerSVGElement)boxes.push(light(backdrop(node)));
 else continue;
-if(paints(node))boxes.push(...seen(node));
+boxes.push(...middle(node,true));
 }
 return {checked,low:[...low].slice(0,4),boxes:[Math.min(...boxes),Math.max(...boxes)]};
 })("PICTURE")"#;
@@ -483,6 +482,20 @@ fn a_real_browser_grades_the_page_as_pictured() {
         let (_, report) = capture_block(source, Appearance::Dark).unwrap();
         assert!(grade_backdrop(&report, Appearance::Dark).is_err(), "{name}: {report}");
     }
+    // A chart whose bars cover most of a backdrop that no element's color tells.
+    let chart = html_block_source(SIGN_UPS)
+        .replace("background:#ffffff;color:#111111", "background:var(--background);color:var(--foreground)")
+        .replace(" style=\"color:#111111\"", "")
+        .replace("height:60px", "height:150px")
+        .replace("height:90px", "height:140px");
+    let behind = |color: &str| format!("{chart}<style>.bars{{position:relative;isolation:isolate}}.bars::before{{content:\"\";position:absolute;inset:0;z-index:-1;background:{color}}}</style>");
+    let (_, report) = capture_block(&behind("#fff"), Appearance::Dark).unwrap();
+    assert!(grade_backdrop(&report, Appearance::Dark).is_err(), "{report}");
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let (_, report) = capture_block(&behind("var(--card)"), appearance).unwrap();
+        assert_eq!(grade_backdrop(&report, appearance), Ok(()), "{appearance:?}: {report}");
+    }
+
     let themed = "<style>body{background:linear-gradient(var(--background),var(--card))}</style><p>Total</p>";
     for appearance in [Appearance::Dark, Appearance::Light] {
         let (_, report) = capture_block(themed, appearance).unwrap();
