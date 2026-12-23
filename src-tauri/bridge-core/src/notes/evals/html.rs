@@ -149,9 +149,9 @@ fn html_block_source(markdown: &str) -> &str {
 /// the ones too faint to read. Text over an image or a gradient, and text in
 /// an SVG or a canvas, has no one color behind it and is left out. Also
 /// reports how light the page and each box over a quarter of it are, the
-/// darkest and the lightest: a chart's bars are smaller than that. The page
-/// and each such box are also judged by their middle tone in the picture,
-/// however it was painted; a box only where nothing inside it is on top.
+/// darkest and the lightest: a chart's bars are smaller than that. Each is
+/// also judged by its middle tone in the picture, however it was painted,
+/// where nothing inside it is on top.
 const CONTRAST_SCRIPT: &str = r#"
 (async picture=>{
 const pen=Object.assign(document.createElement("canvas"),{width:1,height:1}).getContext("2d",{willReadFrequently:true});
@@ -179,17 +179,17 @@ const bitmap=await createImageBitmap(new Blob([Uint8Array.from(atob(picture),cha
 const {width,height}=bitmap,sheet=Object.assign(document.createElement("canvas"),{width,height}).getContext("2d",{willReadFrequently:true});
 sheet.drawImage(bitmap,0,0);
 const pixels=sheet.getImageData(0,0,width,height).data;
-const middle=(node,own)=>{const box=node.getBoundingClientRect(),tones=[];for(let i=0;i<1600;i+=1){
+const middle=node=>{const box=node.getBoundingClientRect(),tones=[];for(let i=0;i<1600;i+=1){
 const x=Math.floor(box.left+box.width*(i%40+.5)/40),y=Math.floor(box.top+box.height*(Math.floor(i/40)+.5)/40);
-if(x>=0&&y>=0&&x<width&&y<height&&(!own||document.elementFromPoint(x,y)===node))tones.push(light([0,1,2].map(i=>pixels[(y*width+x)*4+i])));
+if(x>=0&&y>=0&&x<width&&y<height&&document.elementFromPoint(x,y)===node)tones.push(light([0,1,2].map(i=>pixels[(y*width+x)*4+i])));
 }return tones.length<80?[]:[tones.sort((a,b)=>a-b)[tones.length>>1]];};
-const boxes=[light(backdrop(document.body)),...middle(document.documentElement,false)];
-for(const node of document.querySelectorAll("body,body *")){
+const boxes=[light(backdrop(document.body))];
+for(const node of document.querySelectorAll("html,body,body *")){
 if(area(node)*4<area(document.body)||!node.checkVisibility({opacityProperty:true,visibilityProperty:true}))continue;
 if(node instanceof SVGRectElement)boxes.push(light(over(rgba(getComputedStyle(node).fill),backdrop(node.ownerSVGElement))));
 else if(!node.ownerSVGElement)boxes.push(light(backdrop(node)));
 else continue;
-boxes.push(...middle(node,true));
+boxes.push(...middle(node));
 }
 return {checked,low:[...low].slice(0,4),boxes:[Math.min(...boxes),Math.max(...boxes)]};
 })("PICTURE")"#;
