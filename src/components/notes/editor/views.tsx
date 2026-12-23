@@ -13,7 +13,8 @@ import { ArrowUpRight, FileText, Info, Lightbulb, MessageSquareWarning, OctagonA
 // text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import { assetUrl } from "./assets";
-import { RichFence, richFenceKind, useDarkTheme } from "../../Markdown";
+import { RichFence, richFenceKind } from "../../Markdown";
+import { useDarkTheme } from "../../../appearance";
 import { InteractiveBlock, type SharedConsent } from "../../interactive/InteractiveBlock";
 import { bridgeStorage } from "../../interactive/bridgeStorage";
 import { editorBlockId, editorHtmlBlockNumber } from "../../interactive/editorBlocks";

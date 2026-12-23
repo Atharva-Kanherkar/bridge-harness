@@ -28,6 +28,7 @@ import { cn } from "@/lib/utils";
 import { personalViewDocument } from "./viewDocument";
 import { useRetainedView } from "./retention";
 import { useLatest } from "../useLatest";
+import { useAppearance } from "../appearance";
 import { styleVariables } from "./styleVariables";
 export { VIEW_CSP, viewDocument } from "./viewDocument";
 
@@ -118,6 +119,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
   // Chromium keeps a module that failed to load failed until the page
   // reloads, so a second load failure offers that too. WebKit fetches again.
   const [loadFailures, setLoadFailures] = useState(0);
+  const colors = useAppearance();
   const latest = useLatest({ input, theme, displayMode, onHeight, onToolCall, onState, requireHandshake });
   // The frame is rebuilt only when the view itself changes, so the effect
   // reads it as plain values rather than as an object made each render.
@@ -225,7 +227,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
 
   useEffect(() => {
     bridge.current?.setHostContext(hostContext(theme, displayMode, frame.current));
-  }, [theme, displayMode]);
+  }, [theme, displayMode, colors]);
 
   if (failure !== null) {
     const reload = failure.load && loadFailures > 1;

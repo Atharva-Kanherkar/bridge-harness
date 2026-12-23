@@ -18,7 +18,8 @@ import { mockArrangeProjects, mockCreateProjectGroup, mockDeleteProjectGroup, mo
 import { projectWorld } from "./projectLayoutRules";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
-import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
+import type { AppPreferences, AppPreferenceValues, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, ThemeDraft, ThemeLibrary, ThemeWriteResult } from "./protocol/generated/protocol";
+import { createMockThemes, mockOpenVsx, mockThemeDrafts } from "./themes/mockThemes";
 import type { UnavailableKind } from "./protocol/generated/protocol";
 import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus, CloudOwners, MyPlaybooks, Playbook, PlaybookDrafts, ProposePlaybookParams, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult, ShareTasteRuleResult, SyncDevices, SyncStatus, DraftOrgPlaybookParams, UsageDraftOrgPlaybookResult } from "./protocol/generated/protocol";
 import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
@@ -314,7 +315,7 @@ export type PrewarmChatAnswer = PrewarmChatResult & { unsupported?: true };
 const MISSING_METHOD = /method_not_found|unknown method|unknown command|not found/i;
 
 /** Whether a rejection says the host does not have the method. */
-function isMissingMethod(error: unknown): boolean {
+export function isMissingMethod(error: unknown): boolean {
   return MISSING_METHOD.test(errorMessage(error));
 }
 
@@ -402,6 +403,7 @@ export function parseStateChangeScope(payload: unknown): StateChangeScope | unde
 
 const stateListeners = new Set<(scope?: StateChangeScope) => void>();
 const memoryListeners = new Set<(payload: MemoryChangedPayload) => void>();
+const mockThemes = createMockThemes();
 // Mock app preferences: the core's record, held in memory for browser mode.
 let mockAppPreferences: AppPreferences = { revision: 0, values: {} };
 const appPreferenceListeners = new Set<() => void>();
@@ -1632,8 +1634,10 @@ function mockForest(sessionId: string): SessionForestSnapshot {
  * to time keystrokes. `?mockLoad=chats:60,running:8,turns:400` overrides the
  * defaults. `running` counts the other chats that stream; `live:1` makes the
  * long chat stream too, as when a follow-up is typed during its reply.
+ * `drafts:100` has it propose that many themes, one after the other, once the
+ * page sends `bridge.mockDrafts` (`scripts/bench/themes.mjs --drafts`).
  */
-export type MockLoad = { chats: number; running: number; turns: number; live: number };
+export type MockLoad = { chats: number; running: number; turns: number; live: number; drafts?: number };
 export function parseMockLoad(search: string): MockLoad | null {
   const params = new URLSearchParams(search);
   if (!params.has("mockLoad")) return null;
@@ -1641,13 +1645,27 @@ export function parseMockLoad(search: string): MockLoad | null {
   for (const part of (params.get("mockLoad") ?? "").split(",")) {
     const [key, raw] = part.split(":");
     const value = Number(raw);
-    if ((key === "chats" || key === "running" || key === "turns" || key === "live") && Number.isInteger(value) && value >= 0) load[key] = value;
+    if ((key === "chats" || key === "running" || key === "turns" || key === "live" || key === "drafts") && Number.isInteger(value) && value >= 0) load[key] = value;
   }
   load.chats = Math.max(1, Math.min(load.chats, 500));
   load.running = Math.min(load.running, load.chats - 1);
   load.turns = Math.min(load.turns, 5_000);
   load.live = load.live ? 1 : 0;
   return load;
+}
+
+/** Three calls a second, each answered at once. The mark is when the answer arrives. */
+function mockProposeThemes(sessionId: string, count: number) {
+  let made = 0;
+  const timer = setInterval(() => {
+    made += 1;
+    const frame = { itemId: `load-draft-${made}`, title: "mcp__bridge__themes_draft", data: { type: "tool_use", name: "mcp__bridge__themes_draft" } };
+    appendAgent(sessionId, "tool.started", { ...frame, status: "inProgress" });
+    const answer = mockThemeDrafts.add(made);
+    performance.mark(answer.name);
+    appendAgent(sessionId, "tool.completed", { ...frame, status: "completed", data: { ...frame.data, aggregatedOutput: JSON.stringify(answer) } });
+    if (made >= count) clearInterval(timer);
+  }, 330);
 }
 
 const MOCK_LOAD_REPLY = [
@@ -1700,6 +1718,7 @@ function applyMockLoad(load: MockLoad) {
   }
   const forest = mockForest(sessionId);
   mockForests[sessionId] = { ...forest, entries, leaves: entries.slice(-1), head: { ...forest.head!, activeEntryId: entries.at(-1)?.id ?? forest.head!.activeEntryId }, entryWindow: { returned: entries.length, total: entries.length, trimmedPayloads: 0 } };
+  if (load.drafts && typeof window !== "undefined") window.addEventListener("bridge.mockDrafts", () => mockProposeThemes(sessionId, Math.min(load.drafts!, 500)), { once: true });
   // Each running chat streams a reply at about twenty frames a second, with a
   // tool call every couple of seconds: what a live turn sends.
   const streaming = sessions.filter((_, index) => streams(index));
@@ -2818,6 +2837,22 @@ export const bridgeApi = {
     appPreferenceListeners.add(handler);
     return () => { appPreferenceListeners.delete(handler); };
   },
+  /** Saved color themes and the chosen ones. Each write names the revision it
+   *  was based on; on `stale`, read again and retry. */
+  listThemes: async (): Promise<ThemeLibrary> => hasBackend() ? call("config/list_themes") : mockThemes.list(),
+  saveTheme: async (params: SaveThemeParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/save_theme", params) : mockThemes.save(params),
+  removeTheme: async (params: RemoveThemeParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/remove_theme", params) : mockThemes.remove(params),
+  selectThemes: async (params: SelectThemesParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/select_themes", params) : mockThemes.select(params),
+  /** Make `themes` all there is of one collection, in one step. */
+  saveThemePack: async (params: SaveThemePackParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/save_theme_pack", params) : mockThemes.savePack(params),
+  /** Color themes on open-vsx.org. The core asks; nothing about the person is sent. */
+  searchOpenVsx: async (params: SearchOpenVsxParams): Promise<OpenVsxSearchResult> => hasBackend() ? call("config/search_open_vsx", params) : mockOpenVsx.search(params),
+  /** The colors of one extension. Saves nothing. */
+  downloadOpenVsxPack: async (extensionId: string): Promise<OpenVsxPack> => hasBackend() ? call("config/download_open_vsx_pack", { extensionId }) : mockOpenVsx.download(extensionId),
+  /** The theme behind a `themes_draft` card. It is not saved. */
+  getThemeDraft: async (params: GetThemeDraftParams): Promise<ThemeDraft> => hasBackend() ? call("config/get_theme_draft", params) : mockThemeDrafts.get(params),
+  /** Refetch hint: a theme was saved, removed or chosen. Carries nothing. */
+  onThemesChanged: async (handler: () => void): Promise<UnlistenFn> => hasBackend() ? subscribe("config/themes_changed", () => handler()) : mockThemes.onChanged(handler),
   getChatDefaults: async (projectId?: string | null): Promise<ChatDefaultsView> => hasBackend() ? call("config/get_chat_defaults", { projectId: projectId ?? null }) : Promise.resolve(mockDefaultsView(mockState, projectId)),
   saveChatDefaults: async (params: SaveChatDefaultsParams): Promise<ChatDefaultsView> => {
     if (hasBackend()) return call("config/save_chat_defaults", params);
@@ -3052,9 +3087,9 @@ export const bridgeApi = {
   // Reviews: PR reviews as background jobs on Bridge's own runner. The browser
   // preview has no runner and no GitHub, so it lists nothing and starts nothing
   // rather than inventing a job.
-  startReview: (params: { workspaceId: string; number: number; harnesses?: string[]; trigger?: ReviewTrigger }): Promise<ReviewJobResult> =>
+  startReview: (params: { workspaceId: string; number: number; harnesses?: string[]; trigger?: ReviewTrigger; fresh?: boolean }): Promise<ReviewJobResult> =>
     hasBackend()
-      ? call("reviews/start_review", { workspaceId: params.workspaceId, number: params.number, harnesses: params.harnesses ?? null, trigger: params.trigger ?? null })
+      ? call("reviews/start_review", { workspaceId: params.workspaceId, number: params.number, harnesses: params.harnesses ?? null, trigger: params.trigger ?? null, fresh: params.fresh ?? null })
       : Promise.reject(new Error(REVIEWS_NEED_DESKTOP)),
   listReviews: (workspaceId: string, number?: number): Promise<ReviewJobList> =>
     hasBackend() ? call("reviews/list_reviews", { workspaceId, number: number ?? null }) : Promise.resolve({ jobs: [] }),

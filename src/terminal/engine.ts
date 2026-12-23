@@ -7,6 +7,7 @@ import { openExternalUrl } from "../externalLinks";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { terminalTheme } from "./theme";
+import { onAppearance } from "../appearance";
 import { attachWebgl } from "./webgl";
 import { TerminalReplay } from "./replay";
 import { TerminalInput } from "./input";
@@ -127,9 +128,7 @@ export class TerminalEngine {
       }
       return true;
     });
-    const theme = new MutationObserver(() => { this.terminal.options.theme = terminalTheme(); this.layout(); });
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
-    this.cleanups.push(() => theme.disconnect());
+    this.cleanups.push(onAppearance(() => { this.terminal.options.theme = terminalTheme(); this.layout(); }));
     this.feed = new TerminalReplay({
       snapshot: () => bridgeApi.terminalSnapshot(workspaceId, terminalId),
       restore: snapshot => this.restore(snapshot),

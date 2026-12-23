@@ -149,6 +149,7 @@ impl Access {
                 .chain(crate::outgoing_tools::WRITE_TOOLS.iter())
                 .chain(std::iter::once(&NOTIFY_USER))
                 .chain(crate::settings_tools::TOOLS.iter())
+                .chain(crate::themes::draft::TOOLS.iter())
                 // Another chat's history is the person's to share with the
                 // chat they are talking to, not with a worker it spawned.
                 .chain(crate::history_tools::TOOLS.iter())
@@ -622,6 +623,11 @@ pub(crate) fn installed_core() -> Option<Arc<BridgeCore>> {
     installed().get().and_then(Weak::upgrade)
 }
 
+/// The harness in an actor of [`agent_actor`].
+fn harness_of(actor: &str) -> &str {
+    actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent")
+}
+
 /// A session's access and the actor its writes carry.
 fn session_access(core: &BridgeCore, session_id: &str) -> Option<(Access, String)> {
     let db = core.db.lock().unwrap();
@@ -647,8 +653,9 @@ pub fn serve_http(route: &str, token: &str, body: &[u8]) -> (u16, String) {
 }
 
 /// The tool listing a chat with this access is answered: the notes, memory,
-/// settings and history tools, and the app tools when `apps` allows them.
-fn tool_listing(db: &rusqlite::Connection, access: Access, apps: bool) -> Result<Value, crate::BridgeError> {
+/// settings and history tools, the app tools when `apps` allows them, and the
+/// theme tools when `harness` passed their evals.
+fn tool_listing(db: &rusqlite::Connection, access: Access, apps: bool, harness: &str) -> Result<Value, crate::BridgeError> {
     let label = if access == Access::Write { "write" } else { "read" };
     // A worker reaches this route only for the device tools.
     let mut tools = match access {
@@ -657,6 +664,9 @@ fn tool_listing(db: &rusqlite::Connection, access: Access, apps: bool) -> Result
     };
     if !apps {
         tools.retain(|name| !name.starts_with("apps_"));
+    }
+    if !crate::themes::draft::offered(harness) {
+        tools.retain(|name| !name.starts_with(crate::themes::draft::PREFIX));
     }
     if !crate::device_tools::allowed(db) {
         tools.retain(|name| !name.starts_with(crate::device_tools::PREFIX));
@@ -671,7 +681,7 @@ fn tool_listing(db: &rusqlite::Connection, access: Access, apps: bool) -> Result
 /// will be answered. A prewarmed chat's `bridge` server asks for it while the
 /// process boots, before the row exists, and keeps it for its whole life.
 fn reservation_listing(db: &rusqlite::Connection, harness: &str) -> Result<Value, crate::BridgeError> {
-    tool_listing(db, Access::Write, crate::apps::router::CHAT_HARNESSES.contains(&harness))
+    tool_listing(db, Access::Write, crate::apps::router::CHAT_HARNESSES.contains(&harness), harness)
 }
 
 /// The tool listing a chat's `bridge` server is answered now, as the text
@@ -679,7 +689,7 @@ fn reservation_listing(db: &rusqlite::Connection, harness: &str) -> Result<Value
 /// exists. The `chatTools` component of a launch fingerprint.
 pub(crate) fn chat_tools_listing(core: &BridgeCore, session_id: &str) -> String {
     let listed = match session_access(core, session_id) {
-        Some((access, _)) => row_listing(core, session_id, access),
+        Some((access, actor)) => row_listing(core, session_id, access, harness_of(&actor)),
         None => match core.chat_prewarm.reserved_harness(session_id) {
             Some(harness) => core.try_db().and_then(|db| reservation_listing(&db, &harness)),
             None => return "unknown chat".to_owned(),
@@ -690,13 +700,13 @@ pub(crate) fn chat_tools_listing(core: &BridgeCore, session_id: &str) -> String 
 
 /// The listing for a chat's row: its access, and its app tools when the chat
 /// may use apps.
-fn row_listing(core: &BridgeCore, session_id: &str, access: Access) -> Result<Value, crate::BridgeError> {
+fn row_listing(core: &BridgeCore, session_id: &str, access: Access, harness: &str) -> Result<Value, crate::BridgeError> {
     let db = core.try_db()?;
     if access == Access::ReadOnly && !crate::device_tools::worker_writes(&db, session_id) {
         return Ok(json!({"access": "read", "tools": [], "personalApps": []}));
     }
     let apps = crate::apps::draft::eligible(&db, session_id)?;
-    tool_listing(&db, access, apps)
+    tool_listing(&db, access, apps, harness)
 }
 
 /// A request for an id with no row. A reservation lists the tools its chat
@@ -732,7 +742,7 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
         return serve_reservation(core, session_id, tool);
     };
     if tool == "tools" {
-        return match row_listing(core, session_id, access) {
+        return match row_listing(core, session_id, access, harness_of(&actor)) {
             Ok(listing) => reply(200, listing),
             Err(error) => reply(500, json!({"error": error.to_string()})),
         };
@@ -832,7 +842,7 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
     }
 }
 
-/// The tools another module runs: Android devices, and a shared page's
+/// The tools another module runs: Android devices, theme drafts, and a shared page's
 /// comments (A8) and artifact (A10) as the chat's harness. None for any other
 /// tool.
 fn tool_module_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, actor: &str, tool: &str, args: &Value) -> Option<Result<Value, ToolError>> {
@@ -840,7 +850,13 @@ fn tool_module_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, ac
         let may_use = access == Access::Write || core.with_read(|db| crate::device_tools::worker_writes(db, session_id));
         return Some(crate::device_tools::run(core, may_use, tool, args));
     }
-    let harness = actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent");
+    let harness = harness_of(actor);
+    if crate::themes::draft::TOOLS.contains(&tool) {
+        if !crate::themes::draft::offered(harness) {
+            return Some(Err(ToolError { status: 403, message: "This agent cannot propose themes yet. Tell the person to make one in Settings, Appearance.".into() }));
+        }
+        return Some(crate::themes::draft::run(core, access == Access::Write, tool, args));
+    }
     if crate::cloud_sync::comments::READ_TOOLS.contains(&tool) || crate::cloud_sync::comments::WRITE_TOOLS.contains(&tool) {
         return Some(crate::cloud_sync::comments::run_tool(core, harness, access == Access::Write, tool, args));
     }
@@ -1256,6 +1272,26 @@ mod tests {
             ("notes_set", json!({"id": id, "kind": "idea"})),
         ] {
             assert_eq!(run(&notes, Access::Write, actor, tool, &args).unwrap()["page"]["link"], link.as_str(), "{tool}");
+        }
+    }
+
+    // E6: an agent without a passing run is neither offered the theme tools nor served by them.
+    #[test]
+    fn only_an_agent_that_passed_the_evals_gets_the_theme_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(crate::runtime::BridgeCore::for_tests(dir.path()));
+        for harness in crate::apps::router::CHAT_HARNESSES.iter().chain(["never-measured"].iter()) {
+            core.db.lock().unwrap().execute("INSERT INTO sessions(id,harness,label,status,kind,title) VALUES(?1,?1,'Chat','ready','direct','Themes')", [harness]).unwrap();
+            let offered = crate::themes::draft::offered(harness);
+            assert!(!offered || *harness != "never-measured");
+            for listing in [chat_tools_listing(&core, harness), reservation_listing(&core.db.lock().unwrap(), harness).unwrap().to_string()] {
+                for tool in crate::themes::draft::TOOLS {
+                    assert_eq!(listing.contains(&format!("\"{tool}\"")), offered, "{harness} {tool}");
+                }
+                assert!(listing.contains("settings_change"), "the other tools stay: {harness}");
+            }
+            let (status, body) = serve_for(&core, harness, "themes_read", b"{}");
+            assert_eq!(status, if offered { 200 } else { 403 }, "{harness}: {body}");
         }
     }
 
@@ -1863,12 +1899,16 @@ mod tests {
         reading_list(&notes);
         let page = notes.capture("a page", "person").unwrap();
         let actor = "agent:codex:worker-1";
-        for bad_offset in [json!(-1), json!(1.5), json!("3"), json!(null), json!(true), json!([1])] {
+        for bad_offset in [json!(-1), json!(1.5), json!("3"), json!(true), json!([1])] {
             for (tool, mut args) in [("notes_search", json!({})), ("notes_search", json!({"database": "Reading list"})), ("notes_read", json!({"id": page.id}))] {
                 args["offset"] = bad_offset.clone();
                 let error = run(&notes, Access::ReadOnly, actor, tool, &args).unwrap_err();
                 assert_eq!((error.status, error.message.as_str()), (400, "offset must be a non-negative integer"), "{tool} {args}");
             }
+        }
+        // A harness that fills in every optional field sends null for one left out.
+        for (tool, args) in [("notes_search", json!({"offset": null})), ("notes_read", json!({"id": page.id, "offset": null}))] {
+            run(&notes, Access::ReadOnly, actor, tool, &args).unwrap();
         }
     }
 

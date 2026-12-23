@@ -9,7 +9,9 @@
 // chat, and types `--chars` characters `--gap` ms apart through the browser's
 // real input pipeline. Each keystroke's latency is the Event Timing API's
 // duration for its interaction: from the key press to the next paint. It
-// prints p50, p95 and max per run as JSON. Use a production build: React's
+// prints p50, p95 and max per run as JSON. With `drafts:N` in the load the chat
+// proposes N themes while the typing goes on, and every card must be there, in
+// order, at the end. Use a production build: React's
 // development build is several times slower and measures the wrong thing.
 // `--profile` also saves a CPU profile of the typing, for Chrome DevTools;
 // build with `--minify false` to keep the function names readable.
@@ -36,7 +38,9 @@ function parseArgs(argv) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function connect(port) {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
+  // A runner's first Chrome launch can take well over 10 s.
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
     try {
       const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
       const page = targets.find(target => target.type === "page");
@@ -140,6 +144,8 @@ async function main() {
       return true;
     })()`);
     if (options.profile) { await send("Profiler.enable"); await send("Profiler.setSamplingInterval", { interval: 200 }); await send("Profiler.start"); }
+    const drafts = Number(/drafts:(\d+)/.exec(options.load)?.[1] ?? 0);
+    if (drafts) await evaluate(`window.dispatchEvent(new Event("bridge.mockDrafts"))`);
     const text = "the quick brown fox jumps over the lazy dog and keeps going ";
     let typed = "";
     for (let index = 0; index < options.chars; index += 1) {
@@ -157,6 +163,11 @@ async function main() {
       return { value: field.value, sync: window.__typing.sync, slow: [...window.__typing.interactions.values()], count: window.__typing.count, longTasks: window.__typing.longTasks, longTaskMs: Math.round(window.__typing.longTaskMs) };
     })()`);
     if (result.value !== typed) throw new Error(`the composer holds ${JSON.stringify(result.value)}, expected ${JSON.stringify(typed)}`);
+    if (drafts) {
+      const names = `[...document.querySelectorAll("[data-theme-draft]")].map(card => card.getAttribute("aria-label"))`;
+      const expected = JSON.stringify(Array.from({ length: drafts }, (_, index) => `Theme draft Theme ${index + 1}`));
+      await waitFor(`JSON.stringify(${names}) === ${JSON.stringify(expected)}`, `${drafts} drafts in order`);
+    }
     // Interactions under 16 ms never reach the observer; count them as 16, the
     // threshold, so the quantiles cover every keystroke.
     const durations = result.slow.map(entry => entry.duration);

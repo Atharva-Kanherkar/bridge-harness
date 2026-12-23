@@ -6,7 +6,9 @@ import { ChatToolsControl } from "./components/ChatToolsControl";
 import type { ActiveTurnInput, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
+import { adoptWarming, createChatPrefetch, type HistoryRead, type WarmingRead } from "./chatPrefetch";
 import { ForestCache } from "./forestCache";
+import { chatFolder, MENTION_MAX_AGE_MS, useWorkspaceFiles, WorkspaceFileCache } from "./workspaceFiles";
 import { decideForestPoll, EMPTY_FOREST_KEYS, SAFETY_NET_POLL_INTERVAL, type ForestDigestPair, type ForestPollKeys } from "./forestPoll";
 import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
@@ -25,7 +27,7 @@ import { Activity, Bot, Braces, Bug, Check, Clock3, FileCode2, FileDiff, FolderG
 import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
 import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
 import { WarmStartDialog } from "./components/WarmStartDialog";
-import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, watchDaemonConnection } from "./api";
+import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, isMissingMethod, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
 import { pickPath } from "./pathPicker";
@@ -139,6 +141,8 @@ import type { HunkRange } from "./components/DiffView";
 import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
 import { AppTitleBar } from "./components/AppTitleBar";
+import { ThemeEditorHost } from "./components/themes/ThemeEditorHost";
+import { TrialBar } from "./components/themes/TrialBar";
 import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
 // The connector Inbox pane is unmounted until it works end to end. The code
 // stays; flip this to bring the tab and its toasts back.
@@ -194,6 +198,7 @@ import { projectGreetingLines, welcomeHeadline } from "./greetings";
 import { StreamingGreeting } from "./components/StreamingGreeting";
 import { useThemePreference } from "./theme";
 import { startAppPreferenceSync } from "./appPreferences";
+import { themes } from "./themes/store";
 import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
 import { pinsClassicLook, windowLook } from "./classicLook";
 import { LookProvider, WindowLook } from "@/components/ui/look";
@@ -319,6 +324,10 @@ type AsideLifecycle = {
   recoveryDraft?: string;
 };
 
+/** A chat's newest history page, settled so it can be started before it is awaited. */
+const readNewestPage = (sessionId: string): HistoryRead =>
+  bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE).then(page => ({ page }), error => ({ error }));
+
 export function App() {
   const [queryClient] = useState(createBridgeQueryClient);
   return <QueryClientProvider client={queryClient}><AppContent /></QueryClientProvider>;
@@ -434,7 +443,6 @@ function AppContent() {
   const [composerSelection, setComposerSelection] = useState<[number, number]>();
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
-  const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionDismissed, setMentionDismissed] = useState(false);
@@ -746,34 +754,30 @@ function AppContent() {
   // A cold chat's first history read, started at the moment it is selected:
   // the selection commit of an app this size takes tens of milliseconds, and
   // the read runs beside it rather than after it. The open path takes it once.
-  const earlyHistoryRef = useRef<{ sessionId: string; read: Promise<{ page?: SessionHistoryPage; error?: unknown }> } | null>(null);
-  const startHistoryRead = useCallback((sessionId: string) => {
-    if (sessionId === selectedSessionIdRef.current || forestCacheRef.current.has(sessionId) || earlyHistoryRef.current?.sessionId === sessionId) return;
-    earlyHistoryRef.current = {
-      sessionId,
-      read: bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE).then(page => ({ page }), error => ({ error })),
-    };
-  }, []);
+  // `warming` is a hover's read that was still out at the click instead.
+  const earlyHistoryRef = useRef<{ sessionId: string; read?: HistoryRead; warming?: WarmingRead } | null>(null);
   // Pointing at a chat in the sidebar reads its newest turns into the cache,
-  // so the click that usually follows paints from memory. One read per chat
-  // at a time; never over anything already cached, and never for the open
-  // chat. History alone: no Git, workspace rows or adoptions. Cached without
-  // a digest, so the open still reads the chat's details once.
-  const prefetchingRef = useRef(new Set<string>());
+  // so the click that usually follows paints from memory. History alone: no
+  // Git, workspace rows or adoptions, so the open still reads its details.
+  const [chatPrefetch] = useState(() => createChatPrefetch({
+    skip: id => id === selectedSessionIdRef.current || earlyHistoryRef.current?.sessionId === id
+      || forestCacheRef.current.has(id) || !forestCacheRef.current.hasRoomToWarm(),
+    digests: id => bridgeApi.sessionForestDigests(id),
+    history: id => bridgeApi.sessionHistory(id, FIRST_HISTORY_PAGE),
+    store: (id, page, digest) => {
+      historyCursorsRef.current.remember(id, page);
+      forestCacheRef.current.warm(id, forestFromHistory(id, page.entries, page.head ?? null, undefined, page.trimmedPayloads), digest?.historyDigest);
+    },
+  }));
   const prefetchSession = useCallback((sessionId: string) => {
-    if (sessionId === selectedSessionIdRef.current || forestCacheRef.current.has(sessionId) || prefetchingRef.current.has(sessionId)) return;
-    prefetchingRef.current.add(sessionId);
-    void (async () => {
-      try {
-        const page = await bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE).catch(() => undefined);
-        if (!page || forestCacheRef.current.has(sessionId) || sessionId === selectedSessionIdRef.current) return;
-        historyCursorsRef.current.remember(sessionId, page);
-        forestCacheRef.current.set(sessionId, forestFromHistory(sessionId, page.entries, page.head ?? null, undefined, page.trimmedPayloads));
-      } finally {
-        prefetchingRef.current.delete(sessionId);
-      }
-    })();
-  }, []);
+    chatPrefetch.want(sessionId);
+    return () => chatPrefetch.cancel(sessionId);
+  }, [chatPrefetch]);
+  const startHistoryRead = useCallback((sessionId: string) => {
+    const warming = chatPrefetch.take(sessionId);
+    if (sessionId === selectedSessionIdRef.current || forestCacheRef.current.has(sessionId) || earlyHistoryRef.current?.sessionId === sessionId) return;
+    earlyHistoryRef.current = warming ? { sessionId, warming } : { sessionId, read: readNewestPage(sessionId) };
+  }, [chatPrefetch]);
   // Durable frames the live channel dropped, put back from each session's
   // cursor. The forest poll alone was too slow to be the only recovery.
   const [liveReplay] = useState(() => createLiveReplay({
@@ -1073,7 +1077,9 @@ function AppContent() {
     if (onScreenIds.includes(chatId)) heldUnreadRef.current = new Set([...heldUnreadRef.current, chatId]);
     void bridgeApi.markAttentionUnread(chatId).catch(() => undefined);
   }, [onScreenIds]);
-  useThemePreference();
+  const { preference: modePreference, setPreference: setModePreference } = useThemePreference();
+  // The chosen color themes live in the core, and any window can change them.
+  useEffect(() => themes.start(), []);
   useEffect(() => { setNavOpen(false); setRecallOpen(false); setHighlightEntryId(null); }, [view, selectedSessionId]);
   // Navigating away from an unstarted draft discards it silently — nothing was
   // created, so there is nothing to clean up (#350). A draft only lives on the
@@ -1299,6 +1305,20 @@ function AppContent() {
   // What this chat's own turns changed, for the Review badge and the dock's
   // Changes count. The folder's whole uncommitted state is the fallback.
   const chatChanges = useChatChanges(session?.id, hasRepo && !!workspace);
+  // The checkout's files, for `@file` suggestions and the transcript's file
+  // links, shared by every chat in the same folder.
+  const [fileLists] = useState(() => new WorkspaceFileCache(id => bridgeApi.listWorkspaceFiles(id)));
+  const filesFolder = hasRepo ? chatFolder(session, workspace) : undefined;
+  const workspaceFiles = useWorkspaceFiles(fileLists, filesFolder, session?.id);
+  useEffect(() => { fileLists.sync(state.sessions, state.workspaces); }, [fileLists, state.sessions, state.workspaces]);
+  useEffect(() => bridgeApi.onBackendAttached(() => fileLists.expire()), [fileLists]);
+  const gitSignal = workspace && `${workspace.branch ?? ""}:${workspace.dirtyFiles}`;
+  const turnSignal = chatChanges.result && `${chatChanges.result.turns}:${chatChanges.result.changes?.totalFiles ?? chatChanges.result.changes?.files.length ?? 0}`;
+  useEffect(() => {
+    if (filesFolder === undefined) return;
+    if (gitSignal !== undefined) fileLists.observe(filesFolder, `git:${workspace?.id}`, gitSignal);
+    if (turnSignal !== undefined) fileLists.observe(filesFolder, `chat:${session?.id}`, turnSignal);
+  }, [fileLists, filesFolder, workspace?.id, gitSignal, session?.id, turnSignal]);
   const review = workspace ? reviewBadge(chatChanges.result, chatChanges.loaded, workspace) : null;
   // The same count, for the cut-off warning's Review action. Kept stable so
   // the memoized transcript does not redraw on every poll.
@@ -1844,6 +1864,18 @@ function AppContent() {
     if (!asideLifecycle || asideLifecycle.sourceSessionId !== session?.id) return undefined;
     return state.sessions.find(candidate => candidate.id === asideLifecycle.sessionId);
   }, [asideLifecycle, session?.id, state.sessions]);
+  // A side chat may run in a worktree of its own.
+  const asideWorkspace = asideSession && state.workspaces.find(item => item.id === asideSession.workspaceId);
+  const asideFolder = hasRepo ? chatFolder(asideSession, asideWorkspace) : undefined;
+  const asideFiles = useWorkspaceFiles(fileLists, asideFolder, asideSession?.id);
+  const freshenAsideFiles = useCallback(() => {
+    if (asideFolder !== undefined && asideSession?.id) fileLists.freshen(asideFolder, asideSession.id, MENTION_MAX_AGE_MS);
+  }, [fileLists, asideFolder, asideSession?.id]);
+  // Git and change counts are polled for the open chat alone, so a side chat's
+  // own turns say when its files may have moved.
+  useEffect(() => {
+    if (asideFolder !== undefined && asideSession?.id) fileLists.observe(asideFolder, `turn:${asideSession.id}`, asideSession.activeTurnId ?? "");
+  }, [fileLists, asideFolder, asideSession?.id, asideSession?.activeTurnId]);
   const asidePending = useMemo(
     () => pending.filter(item => item.sessionId === asideLifecycle?.sessionId),
     [pending, asideLifecycle?.sessionId],
@@ -2136,6 +2168,8 @@ function AppContent() {
   // an opinion: sending someone hunting through Agents for the switch they just
   // clicked "click to change" on is the wrong end of the promise.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [settingsRow, setSettingsRow] = useState<{ page: "general"; row: string }>();
+  useEffect(() => { if (view !== "settings") setSettingsRow(undefined); }, [view]);
   useEffect(() => {
     let active = true;
     let off: (() => void) | undefined;
@@ -2332,16 +2366,11 @@ function AppContent() {
     active?.scrollIntoView({ block: "nearest" });
   }, [harnessShortcutOpen, harnessShortcutIndex]);
 
-  // Load the connected workspace's file list for @mention autocomplete.
+  // Typing `@` is when a list a little out of date would show.
+  const mentioning = mentionQuery != null;
   useEffect(() => {
-    if (!session?.id || !hasRepo) { setWorkspaceFiles([]); return; }
-    setWorkspaceFiles([]);
-    let active = true;
-    void bridgeApi.listWorkspaceFiles(session.id)
-      .then(files => { if (active) setWorkspaceFiles(files); })
-      .catch(() => { if (active) setWorkspaceFiles([]); });
-    return () => { active = false; };
-  }, [session?.id, hasRepo]);
+    if (mentioning && filesFolder !== undefined && session?.id) fileLists.freshen(filesFolder, session.id, MENTION_MAX_AGE_MS);
+  }, [fileLists, mentioning, filesFolder, session?.id]);
 
   useEffect(() => {
     if (!mentionOpen) return;
@@ -2394,9 +2423,11 @@ function AppContent() {
     setForest(cached?.value);
     // A forest cached with its details under a known digest needs no reread
     // while the digest holds: reopening an unchanged chat costs one digest read.
-    forestKeyRef.current = cached && !cached.partial && cached.digest
-      ? { digest: cached.digest, ...(cached.historyDigest !== undefined ? { historyDigest: cached.historyDigest } : {}) }
+    // One warmed from the sidebar holds its history but no details yet.
+    forestKeyRef.current = cached && !cached.partial
+      ? { digest: cached.digest ?? "", ...(cached.historyDigest !== undefined ? { historyDigest: cached.historyDigest } : {}) }
       : EMPTY_FOREST_KEYS;
+    if (cached) liveReplay.seed(sessionId, newestHistorySequence(cached.value.entries));
     let active = true;
     let pollsSinceFullFetch = 0;
     let opening = true;
@@ -2405,7 +2436,7 @@ function AppContent() {
     let shown: SessionForestSnapshot | undefined = cached?.value;
     let latestDetails: SessionForestSnapshot | undefined;
     const cursors = historyCursorsRef.current;
-    const readHistory = async (early?: Promise<{ page?: SessionHistoryPage; error?: unknown }>): Promise<{ page: SessionHistoryPage; entries: SessionEntry[]; details?: SessionForestSnapshot }> => {
+    const readHistory = async (early?: HistoryRead): Promise<{ page: SessionHistoryPage; entries: SessionEntry[]; details?: SessionForestSnapshot }> => {
       let page: SessionHistoryPage;
       try {
         const started = early ? await early : undefined;
@@ -2513,14 +2544,16 @@ function AppContent() {
     // trusted under the digest only when the details, read after it, saw the
     // very history drawn; otherwise the next poll reads both again.
     const openFresh = async () => {
-      const early = earlyHistoryRef.current?.sessionId === sessionId ? earlyHistoryRef.current.read : undefined;
+      const early = earlyHistoryRef.current?.sessionId === sessionId ? earlyHistoryRef.current : undefined;
       earlyHistoryRef.current = null;
-      const history = readHistory(early);
+      const warming = early?.warming;
+      const started = warming ? undefined : readHistory(early?.read);
       // Settled here as well, so a failure is never an unhandled rejection
       // while the digest is read.
-      void history.catch(() => undefined);
+      void started?.catch(() => undefined);
       const digest = await bridgeApi.sessionForestDigests(sessionId).catch(() => undefined);
       if (!active) return;
+      const history = started ?? readHistory(warming && adoptWarming(warming, digest, () => readNewestPage(sessionId), isMissingMethod));
       await readBoth(history, digest, (read, details) => detailsMatchHistory(details, read.page));
     };
     const refresh = async () => {
@@ -4461,6 +4494,18 @@ function AppContent() {
       case "show-shortcuts":
         setShortcutsOpen(open => !open);
         return;
+      case "open-themes":
+        setSettingsSection("general");
+        setSettingsRow({ page: "general", row: "theme" });
+        setView("settings");
+        return;
+      case "cycle-mode":
+        setModePreference(modePreference === "light" ? "dark" : modePreference === "dark" ? "system" : "light");
+        return;
+      case "default-theme":
+        // Drawn before anything is asked of the core, so it works when little else does.
+        themes.useDefault().catch(error => setError(friendlyError(error, "Couldn't save the default theme.")));
+        return;
     }
   };
 
@@ -5046,7 +5091,7 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
+      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}
@@ -5142,7 +5187,8 @@ function AppContent() {
             pendingMessages={asidePending}
             queuedFollowUpCount={queuedFollowUps(asideSession.id, state.events).length}
             working={!!asideSession.activeTurnId || asideSession.status === "working"}
-            workspaceFiles={hasRepo ? workspaceFiles : []}
+            workspaceFiles={asideFiles}
+            onMentionStart={freshenAsideFiles}
             slashCommands={asideSlashCommands}
             suggestionSettings={suggestionSettings}
             modelSwitch={modelSwitch?.sessionId === asideSession.id ? modelSwitch : null}
@@ -5863,6 +5909,8 @@ function AppContent() {
         onFileGithubIssue={devCapture.fileGithubIssue}
       />
     )}
+    <ThemeEditorHost />
+    <TrialBar />
   </div></WindowLook></AppNavigationContext.Provider>;
 }
 

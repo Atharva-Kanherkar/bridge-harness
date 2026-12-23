@@ -18,11 +18,23 @@
 //   warm     back and forth between two chats the cache holds
 // The same scenarios then run again while a writer appends to another chat
 // (`busy`), the daemon's database under write load.
+//
+//   mentions a chat in the same checkout is clicked and `@` typed; timed from
+//            the click to the file suggestions, with the scans it took
+//
+// Last, on a page load of its own, the hover scenarios. A real pointer moves
+// to a chat's row before the click, over chats the cache does not hold:
+//   none         the click alone, the same chats without a pointer
+//   hover        the pointer rests on the row, then clicks
+//   hover-early  the click lands just after the row's 90 ms of rest
+//   sweeps       the pointer or the keyboard crosses every row and clicks
+//                nothing, so every byte read is wasted
 
 import { spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, totalmem, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createHistoryCapture } from "./history-capture.mjs";
 import { PAGE_SCRIPT, serve, startWriter } from "./page.mjs";
 import { connect, startDaemon, stopDaemon } from "./rpc.mjs";
 
@@ -47,6 +59,9 @@ const SCROLL_TARGETS = String(flag("--scroll-rows", "100,1000")).split(",").map(
 const SWEEP_FRAMES = Number(flag("--sweep-frames", 120));
 const SWEEP_STEP = Number(flag("--sweep-step", 90));
 const IDLE_MS = Number(flag("--idle-ms", 60_000));
+const HOVER_ROUNDS = Number(flag("--hover-rounds", 2));
+const HOVER_REST_MS = 300;
+const HOVER_EARLY_MS = 100;
 const artifacts = resolve(flag("--artifacts", join(tmpdir(), `chat-switch-${label}`)));
 const fixture = JSON.parse(readFileSync(join(fixtureDir, "fixture.json"), "utf8"));
 // Scratch space outside the artifacts: the data directory copy and the
@@ -173,6 +188,12 @@ async function main() {
   const results = { label, startedAt: new Date().toISOString(), machine: { cpus: cpus().length, cpuModel: cpus()[0]?.model, memoryGb: Math.round(totalmem() / 1e9), node: process.version }, fixture: fixture.sizes, scenarios: {}, samples: {} };
   let wsBytes = 0;
   let trafficCapture = null;
+  const frameId = payload => {
+    try { return JSON.parse(payload).id; } catch { return undefined; }
+  };
+  let historyCapture = null;
+  // Scans of the checkout for `@file` suggestions, and what they sent back.
+  let scanCapture = null;
   const failures = [];
   try {
     await cdp.send("Page.enable");
@@ -182,7 +203,9 @@ async function main() {
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     cdp.on("Network.webSocketFrameReceived", params => {
       const payload = params.response?.payloadData ?? "";
-      wsBytes += payload.length;
+      wsBytes += Buffer.byteLength(payload, "utf8");
+      historyCapture?.received(payload);
+      if (scanCapture?.out.size && scanCapture.out.delete(frameId(payload))) scanCapture.bytes += Buffer.byteLength(payload, "utf8");
       if (!trafficCapture) return;
       trafficCapture.rxBytes += Buffer.byteLength(payload, "utf8");
       try {
@@ -194,7 +217,12 @@ async function main() {
     });
     cdp.on("Network.webSocketFrameSent", params => {
       const payload = params.response?.payloadData ?? "";
-      wsBytes += payload.length;
+      wsBytes += Buffer.byteLength(payload, "utf8");
+      historyCapture?.sent(payload);
+      if (scanCapture && payload.includes("workspaces/list_workspace_files")) {
+        scanCapture.scans += 1;
+        scanCapture.out.add(frameId(payload));
+      }
       if (!trafficCapture) return;
       trafficCapture.txBytes += Buffer.byteLength(payload, "utf8");
       try {
@@ -208,36 +236,42 @@ async function main() {
 
     const token = readFileSync(join(dataDir, "daemon.token"), "utf8").trim();
     const link = `${APP_ORIGIN}/#bridge-daemon=${encodeURIComponent(`ws://127.0.0.1:${DAEMON_PORT}`)}&bridge-token=${encodeURIComponent(token)}`;
-    await cdp.send("Page.navigate", { url: link });
-
     // Wait for the sidebar to list the fixture chats, clearing first-run
     // screens on the way.
-    const started = Date.now();
-    let rows = [];
-    while (Date.now() - started < 60_000) {
-      await cdp.evaluate(PAGE_SCRIPT);
-      rows = await cdp.evaluate("window.__bench.rows()");
-      if (rows.length >= Object.keys(fixture.sessions).length - 1) break;
-      await cdp.evaluate(`(() => {
-        const labels = ['Use recommended defaults', 'Skip', 'Not now', 'Continue', 'Get started', 'Close'];
-        const button = [...document.querySelectorAll('button')].find(item => labels.includes((item.textContent || '').trim()));
-        if (button) button.click();
-        return !!button;
-      })()`);
-      await new Promise(done => setTimeout(done, 500));
-    }
-    if (!rows.length) throw new Error("the sidebar never listed the fixture chats");
+    const loadApp = async () => {
+      await cdp.send("Page.navigate", { url: link });
+      const started = Date.now();
+      let listed = [];
+      while (Date.now() - started < 60_000) {
+        await cdp.evaluate(PAGE_SCRIPT);
+        listed = await cdp.evaluate("window.__bench.rows()");
+        if (await cdp.evaluate(`window.__bench.listed(${Object.keys(fixture.sessions).length - 1})`)) break;
+        await cdp.evaluate(`(() => {
+          const labels = ['Use recommended defaults', 'Skip', 'Not now', 'Continue', 'Get started', 'Close'];
+          const button = [...document.querySelectorAll('button')].find(item => labels.includes((item.textContent || '').trim()));
+          if (button) button.click();
+          return !!button;
+        })()`);
+        await new Promise(done => setTimeout(done, 500));
+      }
+      if (!listed.length) throw new Error("the sidebar never listed the fixture chats");
+      return listed;
+    };
+    const rows = await loadApp();
     console.log(`${label}: sidebar lists ${rows.length} bench chats`);
 
     const markerFor = name => `[[bench:${name}:last]]`;
-    const open = async (name) => {
-      // A row folded under "Show N more" (the sidebar reorders as chats get
-      // activity) is unfolded first, outside the timed window.
+    // A row folded under "Show N more" (the sidebar reorders as chats get
+    // activity) is unfolded first, outside the timed window.
+    const reveal = async (name) => {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         if (await cdp.evaluate(`!!window.__bench.row(${JSON.stringify(name)})`)) break;
         await cdp.evaluate("window.__bench.more()");
         await new Promise(done => setTimeout(done, 300));
       }
+    };
+    const open = async (name) => {
+      await reveal(name);
       const before = wsBytes;
       const sample = await cdp.evaluate(`window.__bench.open(${JSON.stringify(name)}, ${JSON.stringify(markerFor(name))}, ${TIMEOUT_MS}, ${SETTLE_MS})`, { timeout: TIMEOUT_MS + SETTLE_MS + 5000 });
       if (sample?.error) throw new Error(sample.error);
@@ -407,6 +441,99 @@ async function main() {
       } catch (error) {
         results.idle.error = String(error?.message ?? error);
       }
+    }
+    try {
+      // The idle phase leaves `long` open, and the cycle starts there.
+      await reveal("new");
+      await cdp.evaluate(`window.__bench.click("new")`);
+      await new Promise(done => setTimeout(done, SETTLE_MS));
+      scanCapture = { scans: 0, bytes: 0, out: new Set() };
+      const samples = [];
+      for (let round = 0; round < ROUNDS; round += 1) {
+        for (const name of cycle) {
+          await reveal(name);
+          const sample = await cdp.evaluate(`window.__bench.mention(${JSON.stringify(name)}, ${TIMEOUT_MS}, ${SETTLE_MS})`, { timeout: TIMEOUT_MS + SETTLE_MS + 5000 });
+          if (sample?.error) throw new Error(sample.error);
+          samples.push(sample.suggested);
+        }
+      }
+      results.mentions = { samples, scans: scanCapture.scans, bytes: scanCapture.bytes };
+      console.log(`${label}: mentions done (${results.mentions.scans} scans in ${samples.length} switches)`);
+    } catch (error) {
+      results.mentions = { error: String(error?.message ?? error) };
+    }
+    scanCapture = null;
+    if (HOVER_ROUNDS > 0) {
+      const mediums = cycle.filter(name => name !== "long");
+      const pause = ms => new Promise(done => setTimeout(done, ms));
+      const movePointer = point => cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+      // Off the sidebar, over the transcript.
+      const parkPointer = () => movePointer({ x: 900, y: 450 });
+      // Navigating to the same link only changes the hash, so leave it first.
+      const freshPage = async () => {
+        await cdp.send("Page.navigate", { url: "about:blank" });
+        await pause(300);
+        await loadApp();
+        for (let folds = 0; folds < 5 && await cdp.evaluate("window.__bench.more()"); folds += 1) await pause(300);
+        await parkPointer();
+        await cdp.evaluate(`window.__bench.click("new")`);
+        await pause(SETTLE_MS);
+      };
+      const hoverOpen = async (name, restMs) => {
+        historyCapture = createHistoryCapture();
+        if (restMs) {
+          const point = await cdp.evaluate(`window.__bench.point(${JSON.stringify(name)})`);
+          if (!point) throw new Error(`no sidebar row for ${name}`);
+          await movePointer(point);
+          await pause(restMs);
+        }
+        const outcome = historyCapture.click(fixture.sessions[name]);
+        const sample = await open(name);
+        const read = historyCapture.totals();
+        await parkPointer();
+        return { ...sample, ...outcome(), historyReads: read.reads, historyBytes: read.bytes };
+      };
+      const sweep = async (stepMs, visit) => {
+        await freshPage();
+        historyCapture = createHistoryCapture();
+        await cdp.evaluate("window.__bench.startFrames()");
+        for (const name of mediums) {
+          await visit(name);
+          await pause(stepMs);
+        }
+        await parkPointer();
+        await cdp.evaluate("document.activeElement?.blur()");
+        await pause(SETTLE_MS);
+        const frames = await cdp.evaluate("window.__bench.stopFrames()");
+        return { rows: mediums.length, ...historyCapture.totals(), ...frames };
+      };
+      const pointAt = async name => movePointer(await cdp.evaluate(`window.__bench.point(${JSON.stringify(name)})`));
+      const focusOn = name => cdp.evaluate(`window.__bench.focus(${JSON.stringify(name)})`);
+      const hoverScenarios = async () => {
+        const samples = { none: [], hover: [], "hover-early": [] };
+        await freshPage();
+        for (let round = 0; round < HOVER_ROUNDS; round += 1) {
+          for (const [kind, restMs] of [["none", 0], ["hover", HOVER_REST_MS], ["hover-early", HOVER_EARLY_MS]]) {
+            for (const name of mediums) samples[kind].push(await hoverOpen(name, restMs));
+          }
+        }
+        const sweeps = {
+          "pointer, 30 ms a row": await sweep(30, pointAt),
+          "pointer, 150 ms a row": await sweep(150, pointAt),
+          "keyboard, 30 ms a row": await sweep(30, focusOn),
+        };
+        return { samples, sweeps };
+      };
+      results.hover = {};
+      try {
+        results.hover.quiet = await hoverScenarios();
+        const stopHoverWriter = startWriter(dataDir, fixture.sessions.busy);
+        try { results.hover["+writer"] = await hoverScenarios(); } finally { stopHoverWriter(); }
+        console.log(`${label}: hover scenarios done`);
+      } catch (error) {
+        results.hover.error = String(error?.message ?? error);
+      }
+      historyCapture = null;
     }
   } catch (error) {
     failures.push(String(error?.stack ?? error));

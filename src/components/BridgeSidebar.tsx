@@ -102,25 +102,30 @@ export function rowStatus(status: SessionStatus, liveAgents = 0, unread?: Attent
   return null;
 }
 
-/** How long the pointer rests on a row before its history is read. Long
- * enough that sweeping across the list reads nothing, short enough to finish
- * before the click. */
+/** How long the pointer or keyboard focus rests on a row before its history is
+ * read. Long enough that sweeping across the list reads nothing, short enough
+ * to finish before the click. */
 export const PREFETCH_INTENT_MS = 90;
 
-/** Hover intent for one row: a resting pointer or keyboard focus triggers the
- * callback once; a pointer that moves on before the delay does not. */
-function usePrefetchIntent(onPrefetch?: () => void) {
+/** Hover and focus intent for one row. Resting on it starts the prefetch;
+ * leaving it before or after that calls it off. */
+function usePrefetchIntent(onPrefetch?: () => (() => void) | undefined) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const callOff = useRef<(() => void) | undefined>(undefined);
   const latest = useLatest(onPrefetch);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  return useMemo(() => ({
-    start: () => {
+  const intent = useMemo(() => ({
+    rest: () => {
       clearTimeout(timer.current);
-      timer.current = setTimeout(() => latest.current?.(), PREFETCH_INTENT_MS);
+      timer.current = setTimeout(() => { callOff.current = latest.current?.(); }, PREFETCH_INTENT_MS);
     },
-    cancel: () => clearTimeout(timer.current),
-    now: () => { clearTimeout(timer.current); latest.current?.(); },
+    leave: () => {
+      clearTimeout(timer.current);
+      callOff.current?.();
+      callOff.current = undefined;
+    },
   }), [latest]);
+  useEffect(() => intent.leave, [intent]);
+  return intent;
 }
 
 /**
@@ -130,8 +135,8 @@ function usePrefetchIntent(onPrefetch?: () => void) {
  */
 type ChatRowActions = {
   open: (chatId: string) => void;
-  /** Warm a chat's history before the click lands. */
-  prefetch?: (chatId: string) => void;
+  /** Warm a chat's history before the click lands. Returns how to call it off. */
+  prefetch?: (chatId: string) => (() => void) | undefined;
   archive?: (chat: Session) => void;
   markRead?: (chatId: string) => void;
   markUnread?: (chatId: string) => void;
@@ -251,9 +256,10 @@ const ChatRow = memo(function ChatRow({
         actions.moveBy?.(chat.id, event.key === "ArrowUp" ? -1 : 1);
       } : undefined}
       onClick={onClick}
-      onPointerEnter={intent.start}
-      onPointerLeave={intent.cancel}
-      onFocus={intent.now}
+      onPointerEnter={intent.rest}
+      onPointerLeave={intent.leave}
+      onFocus={intent.rest}
+      onBlur={intent.leave}
       aria-description={movable ? DRAG_TO_ARRANGE : DRAG_TO_MISSION_CONTROL}
       aria-keyshortcuts={movable && actions.moveBy ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
       aria-current={active ? "page" : undefined}
@@ -755,8 +761,9 @@ export type BridgeSidebarProps = {
   railTrailing?: React.ReactNode;
   onOpenSettings: () => void;
   onOpenSession: (id: string) => void;
-  /** The pointer is resting on (or focus reached) a chat: warm its history. */
-  onPrefetchSession?: (id: string) => void;
+  /** The pointer or focus is resting on a chat: warm its history. Returns how
+   * to call it off, for when the reader moves on. */
+  onPrefetchSession?: (id: string) => (() => void) | undefined;
   /** Open the search field on `query` and search deeper, as `/find` does,
    * or put an earlier search back as it was. A new `nonce` repeats the
    * request for the same query. */

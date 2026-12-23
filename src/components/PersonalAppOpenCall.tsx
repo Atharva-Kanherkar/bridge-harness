@@ -6,7 +6,7 @@ import { errorMessage, friendlyError } from "../errors";
 import type { PersonalAppOpen } from "../protocol/generated/protocol";
 import { McpAppFrame, useRetainedFrame } from "../mcp-apps/McpAppFrame";
 import { ConnectorApprovalSheet } from "./ConnectorApprovalSheet";
-import { useDarkTheme } from "./Markdown";
+import { useDarkTheme } from "../appearance";
 import { accountName, connectionExtras, connectionLabel, connectionNote, connectionPhrase, LIVE_READS_UNAVAILABLE, projectName } from "./personalAppShared";
 import { FrameActionsContext } from "../mcp-apps/frameActions";
 import { useLatest } from "../useLatest";

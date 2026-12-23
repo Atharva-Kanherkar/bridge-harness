@@ -128,6 +128,9 @@ pub enum Incremental {
     Full,
     /// A re-review of the commits since this one, an ancestor of the head.
     Since(String),
+    /// A re-review of the very commit the last posted review looked at, with
+    /// nothing pushed since: the whole change, and the earlier findings.
+    SecondLook(String),
     /// Meant as a re-review since this commit, which is no longer in the PR's
     /// history (a force-push): the whole change is reviewed instead.
     FellBack(String),
@@ -140,6 +143,7 @@ impl Incremental {
         match self {
             Incremental::Full => None,
             Incremental::Since(from) => Some(format!("Re-review of {}..{}", short(from), short(head))),
+            Incremental::SecondLook(at) => Some(format!("Second look at {}: no new commits since the last posted review.", short(at))),
             Incremental::FellBack(from) => Some(format!(
                 "Full review: {} is no longer in this PR's history (force-pushed), so this reviews the whole change.",
                 short(from)

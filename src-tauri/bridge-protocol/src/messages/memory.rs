@@ -238,11 +238,12 @@ pub struct ReviewMemoryRecordsResult {
 /// Extraction has three account-local modes. `propose` is the safe default and
 /// queues every gated candidate for review. `remember` stops future extraction;
 /// new memory is then saved only explicitly, while existing active extracted
-/// records remain active. `auto_apply` runs the same extractor but promotes
-/// only candidates at or above 90% confidence grounded in a cited, visible user
-/// message and cleared by the deterministic stability, tombstone, and conflict
-/// guards. Other validated candidates that fit the scope budget remain proposed
-/// for review; invalid, unsafe, duplicate, or over-budget output is refused.
+/// records remain active. `auto_apply` runs the same extractor and lets the
+/// nightly dream approve waiting candidates that cite a user message from their
+/// own chat and clear the deterministic stability, tombstone, and conflict
+/// guards. A candidate at or above 90% confidence that restates its message is
+/// promoted at once. The rest that fit the scope budget remain proposed for
+/// review; invalid, unsafe, duplicate, or over-budget output is refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateExtractionSettingsParams {

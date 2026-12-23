@@ -4,7 +4,8 @@
 
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ChevronRight, Code2, FileText, Table2 } from "lucide-react";
-import { Markdown, loadMath, useDarkTheme } from "@/components/Markdown";
+import { useDarkTheme } from "@/appearance";
+import { Markdown, loadMath } from "@/components/Markdown";
 import { InteractiveBlock } from "@/components/interactive/InteractiveBlock";
 import { AppBlockView } from "@/components/interactive/AppBlock";
 import { snapshotCaller } from "@/components/interactive/appHost";

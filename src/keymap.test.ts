@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { chordLabel, formatChord, isTypingTarget, isWindowLevel, matchShortcut, SHORTCUTS, shortcutFor, shortcutsInGroup, strokeDigit, type KeyStroke, type Shortcut } from "./keymap";
+import { chordLabel, formatChord, isTypingTarget, isWindowLevel, matchShortcut, MENU_ONLY_COMMANDS, SHORTCUTS, shortcutFor, shortcutsInGroup, strokeDigit, type KeyStroke, type Shortcut } from "./keymap";
 
 function stroke(overrides: Partial<KeyStroke> = {}): KeyStroke {
   return { key: "", code: "", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...overrides };
@@ -160,6 +160,20 @@ describe("the keymap", () => {
     expect(isTypingTarget(null)).toBe(false);
   });
 
+  it("opens the themes and switches the mode, also mid-sentence, on keys nothing else answers", () => {
+    expect(matchShortcut(stroke({ key: "å", code: "KeyA", metaKey: true, altKey: true }), true)?.shortcut.id).toBe("open-themes");
+    expect(matchShortcut(stroke({ key: "Å", code: "KeyA", metaKey: true, altKey: true, shiftKey: true }), true)?.shortcut.id).toBe("cycle-mode");
+    // Every stroke any entry answers to is answered by that entry alone.
+    for (const shortcut of SHORTCUTS.filter(item => !item.digits)) {
+      const { chord } = shortcut;
+      for (const key of chord.keys ?? [chord.key ?? ""]) for (const shiftKey of chord.shiftOptional ? [false, true] : [!!chord.shift]) {
+        const own = stroke({ key, code: chord.code ?? "", metaKey: true, altKey: !!chord.alt, shiftKey });
+        // The first match wins, so a second entry on these keys would not find itself here.
+        expect(matchShortcut(own)?.shortcut.id, `${key} ${shiftKey}`).toBe(shortcut.id);
+      }
+    }
+  });
+
   it("gives every command a chord of its own", () => {
     const spellings = SHORTCUTS.map(shortcut => JSON.stringify({ ...shortcut.chord, digits: !!shortcut.digits }));
     expect(new Set(spellings).size).toBe(SHORTCUTS.length);
@@ -208,12 +222,16 @@ describe("the keymap", () => {
 // silently — the menu is the only place a binding is written twice.
 describe("the shell's menu", () => {
   const source = readFileSync(join(process.cwd(), "src-tauri/src/menu.rs"), "utf8");
-  const declared = [...source.matchAll(/Command\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)"\)/g)]
+  const declared = [...source.matchAll(/Command\("([^"]+)",\s*"([^"]+)",\s*"([^"]*)"\)/g)]
     .map(([, id, label, accelerator]) => ({ id, label, accelerator }));
 
   it("names commands the keymap declares", () => {
     expect(declared.length).toBeGreaterThan(0);
     for (const item of declared) {
+      if (MENU_ONLY_COMMANDS.some(id => id === item.id)) {
+        expect(item.accelerator, `${item.id} has no chord to spell`).toBe("");
+        continue;
+      }
       const shortcut = SHORTCUTS.find(candidate => candidate.id === item.id);
       expect(shortcut, `${item.id} is a keymap command`).toBeDefined();
       expect(shortcut!.accelerator, `${item.id} accelerator`).toBe(item.accelerator);
@@ -221,7 +239,7 @@ describe("the shell's menu", () => {
   });
 
   it("carries every command the keymap sends to a submenu", () => {
-    const menued = SHORTCUTS.filter(shortcut => shortcut.menu).map(shortcut => shortcut.id).sort();
+    const menued = SHORTCUTS.filter(shortcut => shortcut.menu).map(shortcut => shortcut.id).concat(MENU_ONLY_COMMANDS).sort();
     expect(declared.map(item => item.id).sort()).toEqual(menued);
   });
 });

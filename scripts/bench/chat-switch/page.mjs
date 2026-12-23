@@ -34,9 +34,15 @@ window.__bench = {
   },
   /** Unfold the sidebar's "Show N more" rows. */
   more() {
-    const button = [...document.querySelectorAll('button')].find(item => /^Show \d+ more$/.test((item.textContent || '').trim()));
+    const button = [...document.querySelectorAll('button')].find(item => /^Show \\d+ more$/.test((item.textContent || '').trim()));
     if (button) button.click();
     return !!button;
+  },
+  /** Whether the sidebar has listed its chats: all of them, or its first ones
+   *  above a "Show N more". */
+  listed(total) {
+    const rows = this.rows().length;
+    return rows >= total || (rows > 0 && [...document.querySelectorAll('button')].some(item => /^Show \\d+ more$/.test((item.textContent || '').trim())));
   },
   click(name) {
     const button = this.row(name);
@@ -45,6 +51,64 @@ window.__bench = {
   },
   rows() {
     return [...document.querySelectorAll('button[data-tip]')].map(button => button.dataset.tip || '').filter(tip => tip.startsWith('Bench '));
+  },
+  /** The middle of a chat's row, on screen, for a real pointer to rest on. */
+  point(name) {
+    const button = this.row(name);
+    if (!button) return null;
+    button.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    const box = button.getBoundingClientRect();
+    return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+  },
+  focus(name) {
+    const button = this.row(name);
+    if (button) button.focus();
+    return !!button;
+  },
+  /** Frame times from here until \`stopFrames\`. */
+  startFrames() {
+    const watch = this.watch = { frames: [], on: true };
+    let last = performance.now();
+    const tick = () => {
+      const now = performance.now();
+      watch.frames.push(now - last);
+      last = now;
+      if (watch.on) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  },
+  stopFrames() {
+    this.watch.on = false;
+    return { longFrames: this.watch.frames.filter(ms => ms > 1000 / 60 * 1.5).length, worstFrame: Math.round(Math.max(0, ...this.watch.frames)) };
+  },
+  /** Click a chat, type \`@\` as soon as it is the open one, and time the
+   *  file suggestions from the click. The composer is left empty. A chat that
+   *  is already open would time no switch, so it is refused. */
+  mention(name, timeoutMs, settleMs) {
+    const button = this.row(name);
+    if (!button) return Promise.resolve({ error: 'no sidebar row for ' + name });
+    if (button.getAttribute('aria-current') === 'page') return Promise.resolve({ error: name + ' is already open' });
+    const type = text => {
+      const box = document.querySelector('textarea');
+      if (!box || box.value === text) return;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, text);
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    return new Promise(resolve => {
+      const t0 = performance.now();
+      const finish = suggested => { type(''); setTimeout(() => resolve({ suggested }), settleMs); };
+      const step = () => {
+        const waited = performance.now() - t0;
+        if (button.isConnected ? button.getAttribute('aria-current') === 'page' : this.row(name)?.getAttribute('aria-current') === 'page') {
+          if (document.querySelector('#file-mention-listbox [role="option"]')) { finish(waited); return; }
+          type('@');
+        }
+        if (waited > timeoutMs) { finish(null); return; }
+        requestAnimationFrame(step);
+      };
+      button.click();
+      requestAnimationFrame(step);
+    });
   },
   open(name, marker, timeoutMs, settleMs) {
     const button = this.row(name);

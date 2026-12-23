@@ -10,16 +10,18 @@ import { useShowWorkerChatsInMissionControl } from "../../missionControlSettings
 import { TOOL_CALLS_IN_CHAT, useAutoExpandEditActivity, useShowThinking, useToolCallsInChat } from "../../transcriptSettings";
 import type { ToolCallsInChat } from "../../protocol/generated/protocol";
 import { Select, SettingsFold, SettingsGroup, SettingsPage, SettingsRow, Switch, TextButton } from "./kit";
-import { cn } from "@/lib/utils";
 import { canZoom, stepZoom, useZoomLevel } from "../../zoom";
 import { useOmarchyTheme } from "../../omarchy";
 import { chordLabel } from "../../keymap";
 import { PAGES } from "./sections";
+import { ThemePicker } from "./ThemePicker";
+import { radioKeys, WindowPreview, type Ground } from "./WindowPreview";
+import { allThemes, useThemesState } from "../../themes/active";
+import { themes } from "../../themes/store";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { SegmentedRadio } from "@/components/ui/segmented";
 
-type Ground = "paper" | "graphite";
 const MODES: { id: ThemePreference; label: string; hint: string; sidebar: Ground; canvas: Ground }[] = [
   { id: "system", label: "Match macOS", hint: "Follows your system appearance", sidebar: "paper", canvas: "graphite" },
   { id: "light", label: "Paper", hint: "Light mode", sidebar: "paper", canvas: "paper" },
@@ -41,41 +43,12 @@ const TOOL_CALLS_LABEL: Record<ToolCallsInChat, string> = {
 };
 const TOOL_CALLS_OPTIONS = TOOL_CALLS_IN_CHAT.map(value => ({ value, label: TOOL_CALLS_LABEL[value] }));
 
-const GROUND = {
-  paper: { sidebar: "bg-[var(--preview-paper-sidebar)]", canvas: "bg-[var(--preview-paper-canvas)]", line: "bg-[var(--preview-paper-line)]", head: "bg-[var(--preview-paper-head)]", field: "bg-[var(--preview-paper-field)]" },
-  graphite: { sidebar: "bg-[var(--preview-graphite-sidebar)]", canvas: "bg-[var(--preview-graphite-canvas)]", line: "bg-[var(--preview-graphite-line)]", head: "bg-[var(--preview-graphite-head)]", field: "bg-[var(--preview-graphite-field)]" },
-} as const;
-
-/** A small Bridge window in the mode's own grounds. */
-function WindowPreview({ sidebar, canvas }: { sidebar: Ground; canvas: Ground }) {
-  const side = GROUND[sidebar], main = GROUND[canvas];
-  return <span aria-hidden="true" className="flex h-[73px] w-[122px] overflow-hidden rounded-control border border-foreground/15 shadow-md">
-    <span className={cn("flex w-9 flex-col gap-2 p-1.5", side.sidebar)}>
-      <span className="flex gap-1">{[0, 1, 2].map(dot => <span key={dot} className={cn("size-1 rounded-full", side.head)} />)}</span>
-      {[0, 1, 2].map(line => <span key={line} className={cn("h-[3px] rounded-full", side.line)} />)}
-    </span>
-    <span className={cn("flex flex-1 flex-col px-3 pt-4", main.canvas)}>
-      <span className={cn("h-1 w-8 rounded-full", main.head)} />
-      <span className={cn("mt-2 h-[3px] rounded-full", main.line)} />
-      <span className={cn("mt-1 h-[3px] w-10 rounded-full", main.line)} />
-      <span className={cn("mt-3 h-3 rounded-xs", main.field)} />
-    </span>
-  </span>;
-}
-
 function ModePicker({ value, onChange }: { value: ThemePreference; onChange: (next: ThemePreference) => void }) {
   return <div role="radiogroup" aria-label="Mode" className="mt-3 mb-2 grid gap-4 @min-[580px]/settings:grid-cols-3">
     {MODES.map((mode, index) => {
       const selected = mode.id === value;
       return <RowButton key={mode.id} size="bare" tone="tile" shape="app" role="radio" aria-checked={selected} aria-describedby={`mode-${mode.id}`} tabIndex={selected ? 0 : -1}
-        onKeyDown={event => {
-          const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
-          if (!step && event.key !== "Home" && event.key !== "End") return;
-          event.preventDefault();
-          const next = event.key === "Home" ? 0 : event.key === "End" ? MODES.length - 1 : (index + step + MODES.length) % MODES.length;
-          onChange(MODES[next].id);
-          event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
-        }}
+        onKeyDown={event => radioKeys(event, index, MODES.length, next => onChange(MODES[next].id))}
         onClick={() => onChange(mode.id)}>
         <span className="flex w-full flex-col items-center gap-4 px-3 py-5">
           <WindowPreview sidebar={mode.sidebar} canvas={mode.canvas} />
@@ -115,15 +88,19 @@ export function AppearancePage() {
   // A stored `omarchy` without a payload renders as Graphite, so say so.
   const shownSkin: ThemeSkin = skin === "omarchy" && !omarchy ? "graphite" : skin;
   const onOmarchy = shownSkin === "omarchy" && omarchy;
+  const { library, choice } = useThemesState(themes);
+  const theme = allThemes(library).find(each => each.id === choice[resolved]);
   return <SettingsPage
     title={PAGES.general.label}
   >
     <div>
       <SettingsGroup anchor="mode" label="Appearance" note={onOmarchy
         ? `Following your Omarchy theme${omarchy.themeName ? ` (${omarchy.themeName})` : ""}, which decides light or dark`
-        : `Showing ${resolved === "dark" ? "Graphite" : "Paper"}`}>
+        : `Showing ${theme?.name ?? (resolved === "dark" ? "Graphite" : "Paper")}`}>
         <ModePicker value={preference} onChange={setPreference} />
       </SettingsGroup>
+      {/* Omarchy's skin paints its own colors, so a choice here would do nothing. */}
+      {!onOmarchy && <ThemePicker />}
       <SettingsGroup className="mt-4">
         <SettingsRow anchor="window-background" label="Window background"
           control={<SegmentedRadio label="Shell" value={shownSkin} options={skins} onChange={setSkin} />} />

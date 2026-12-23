@@ -595,10 +595,41 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sync/get_org_change` and `sync/decide_org_change`, the card behind every
 /// `bridge-org` write tool. Additive: a 1.125 client still pairs and never
 /// calls them; a 1.125 daemon refuses a 1.126 client.
+///
+/// **1.127 lets a review continue the one before it**: `fresh` on
+/// `reviews/start_review`, and `resumedFromSha` on a review pass. Additive: a
+/// 1.126 client leaves `fresh` out, which follows the setting; a 1.126 daemon
+/// would refuse the field.
+///
+/// **1.128 adds saved color themes**: `config/list_themes`,
+/// `config/save_theme`, `config/remove_theme`, `config/select_themes` and the
+/// `config/themes_changed` hint. Additive: a 1.127 client still pairs and never
+/// calls them; a 1.127 daemon refuses a 1.128 client.
+///
+/// **1.129 adds themes from Open VSX**: `config/search_open_vsx`,
+/// `config/download_open_vsx_pack` and `config/save_theme_pack`. Additive: a
+/// 1.128 client still pairs and never calls them; a 1.128 daemon refuses a
+/// 1.129 client.
+///
+/// **1.130 adds color themes a chat proposes**: `config/get_theme_draft`, the
+/// card behind the `themes_draft` tool. Additive: a 1.129 client still pairs
+/// and never calls it; a 1.129 daemon refuses a 1.130 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: ORG_CHANGES_MINOR,
+    minor: THEME_DRAFTS_MINOR,
 };
+
+/// The minor that added color themes a chat proposes.
+pub const THEME_DRAFTS_MINOR: u32 = 130;
+
+/// The minor that added themes from Open VSX.
+pub const OPEN_VSX_MINOR: u32 = 129;
+
+/// The minor that added saved color themes.
+pub const THEMES_MINOR: u32 = 128;
+
+/// The minor that added re-reviews that continue the earlier session.
+pub const REVIEW_MEMORY_MINOR: u32 = 127;
 
 /// The minor that added agents' organization changes.
 pub const ORG_CHANGES_MINOR: u32 = 126;
@@ -2138,11 +2169,23 @@ mod tests {
     }
 
     #[test]
+    fn review_memory_is_additive_over_1_126() {
+        let before = ProtocolVersion { major: 1, minor: ORG_CHANGES_MINOR };
+        let memory = ProtocolVersion { major: 1, minor: REVIEW_MEMORY_MINOR };
+        assert_eq!(REVIEW_MEMORY_MINOR, ORG_CHANGES_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(memory));
+        assert!(memory.accepts(before), "a 1.126 client never sends `fresh`");
+        assert!(!before.accepts(memory), "a 1.126 daemon refuses `fresh`");
+        let old: crate::messages::StartReviewParams = serde_json::from_value(json!({"workspaceId": "w", "number": 7})).unwrap();
+        assert_eq!(old.fresh, None);
+    }
+
+    #[test]
     fn org_changes_are_additive_over_1_125() {
         let before = ProtocolVersion { major: 1, minor: SHARED_SKILLS_MINOR };
         let changes = ProtocolVersion { major: 1, minor: ORG_CHANGES_MINOR };
         assert_eq!(ORG_CHANGES_MINOR, SHARED_SKILLS_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, changes);
+        assert!(PROTOCOL_VERSION.accepts(changes));
         assert!(changes.accepts(before), "a 1.125 client never calls the org change methods");
         assert!(!before.accepts(changes), "a 1.126 client calls sync/decide_org_change");
         for method in ["sync/get_org_change", "sync/decide_org_change"] {
@@ -2248,6 +2291,43 @@ mod tests {
             "workspaces/arrange_projects",
             "workspaces/set_project_collapsed",
         ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn themes_are_additive_over_1_127() {
+        let before = ProtocolVersion { major: 1, minor: REVIEW_MEMORY_MINOR };
+        let themes = ProtocolVersion { major: 1, minor: THEMES_MINOR };
+        assert_eq!(THEMES_MINOR, REVIEW_MEMORY_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(themes));
+        assert!(themes.accepts(before), "a 1.127 client never calls the theme methods");
+        assert!(!before.accepts(themes), "a 1.128 client reads config/list_themes");
+        for method in ["config/list_themes", "config/save_theme", "config/remove_theme", "config/select_themes"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn theme_drafts_are_additive_over_1_129() {
+        let before = ProtocolVersion { major: 1, minor: OPEN_VSX_MINOR };
+        let drafts = ProtocolVersion { major: 1, minor: THEME_DRAFTS_MINOR };
+        assert_eq!(THEME_DRAFTS_MINOR, OPEN_VSX_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(drafts));
+        assert!(drafts.accepts(before), "a 1.129 client never reads a draft");
+        assert!(!before.accepts(drafts), "a 1.130 client calls config/get_theme_draft");
+        assert!(MethodName::parse("config/get_theme_draft").is_some());
+    }
+
+    #[test]
+    fn open_vsx_themes_are_additive_over_1_128() {
+        let before = ProtocolVersion { major: 1, minor: THEMES_MINOR };
+        let open_vsx = ProtocolVersion { major: 1, minor: OPEN_VSX_MINOR };
+        assert_eq!(OPEN_VSX_MINOR, THEMES_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(open_vsx));
+        assert!(open_vsx.accepts(before), "a 1.128 client never looks for themes");
+        assert!(!before.accepts(open_vsx), "a 1.129 client calls config/search_open_vsx");
+        for method in ["config/search_open_vsx", "config/download_open_vsx_pack", "config/save_theme_pack"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }

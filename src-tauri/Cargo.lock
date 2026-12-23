@@ -476,6 +476,7 @@ dependencies = [
  "iana-time-zone",
  "ipnet",
  "libc",
+ "plist",
  "portable-pty",
  "proptest",
  "qrcode",

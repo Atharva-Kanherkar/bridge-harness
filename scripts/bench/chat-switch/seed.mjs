@@ -110,6 +110,25 @@ function turnEntries(name, turn, last) {
   return entries;
 }
 
+/** A new chat's one turn, heavy with tool output: past a history page's 1 MB,
+ *  yet a few rows on screen, so there is nothing to scroll. */
+function heavyTurnEntries(name) {
+  const turnId = `${name}-turn-1`;
+  const entries = [
+    ["user.message", { role: "user", status: "completed", text: `${sentence(12)} [[bench:${name}:u1]]`, data: { delivery: "direct" } }],
+    ["turn.started", { status: "working", data: { turnId, turnIndex: 1 } }],
+  ];
+  for (let index = 0; index < 24; index += 1) {
+    const callId = `${turnId}-cmd-${index}`;
+    const command = `bun run check --step ${index}`;
+    entries.push(["command.started", { itemId: callId, status: "inProgress", title: command, data: { type: "tool_use", id: callId, name: "Bash", input: { command }, phase: "running", command } }]);
+    entries.push(["command.completed", { itemId: callId, status: "completed", text: "", data: { tool_use_id: callId, type: "tool_result", content: "", is_error: false, durationMs: 900, command, aggregatedOutput: output(1200) } }]);
+  }
+  entries.push(["assistant.message", { itemId: `${turnId}-reply`, role: "assistant", status: "completed", text: `${sentence(12)} [[bench:${name}:last]]`, data: {} }]);
+  entries.push(["turn.completed", { status: "completed", data: { result: "success" } }]);
+  return entries;
+}
+
 function writeHistory(db, sessionId, name, turns, columns) {
   const start = Date.parse("2026-12-01T00:00:00.000Z");
   let sequence = 0;
@@ -118,7 +137,7 @@ function writeHistory(db, sessionId, name, turns, columns) {
   const insert = db.prepare(`INSERT INTO session_entries (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`);
   db.exec("BEGIN");
   for (let turn = 1; turn <= turns; turn += 1) {
-    for (const [kind, body] of turnEntries(name, turn, turn === turns)) {
+    for (const [kind, body] of name === "heavy" ? heavyTurnEntries(name) : turnEntries(name, turn, turn === turns)) {
       sequence += 1;
       const id = `${name}-e${sequence}`;
       const payload = JSON.stringify({ protocolVersion: 2, itemId: null, role: null, title: null, text: null, providerMeta: { adapter: "claude" }, ...body });
@@ -161,7 +180,7 @@ async function main() {
   // Chats are written straight into the store, the way the daemon's own tests
   // seed them: creating one through the daemon needs a working provider, and
   // the bench must never start one. `claude` is only a label here.
-  const names = ["long", ...Array.from({ length: MEDIUM }, (_, index) => `medium-${String(index + 1).padStart(2, "0")}`), "busy", "new"];
+  const names = ["long", ...Array.from({ length: MEDIUM }, (_, index) => `medium-${String(index + 1).padStart(2, "0")}`), "busy", "new", "heavy"];
   const ids = Object.fromEntries(names.map(name => [name, `bench-${name}`]));
   const harness = "claude";
   const db = new DatabaseSync(join(dataDir, "bridge.db"));
@@ -178,14 +197,14 @@ async function main() {
   const insertSession = db.prepare(`INSERT INTO sessions (${known.join(",")}) VALUES (${known.map(() => "?").join(",")})`);
   // Oldest first. The sidebar folds a project's oldest chats under "Show
   // more"; `busy` is the one the runner never clicks.
-  const age = ["busy", "new", ...names.filter(name => name.startsWith("medium-")), "long"];
+  const age = ["heavy", "busy", "new", ...names.filter(name => name.startsWith("medium-")), "long"];
   names.forEach(name => {
     const values = sessionValues(name, age.indexOf(name));
     insertSession.run(...known.map(column => values[column]));
   });
   const columns = db.prepare("PRAGMA table_info(session_entries)").all().map(row => row.name);
   const sizes = {};
-  const turnsFor = name => name === "long" ? LONG_TURNS : name === "busy" ? BUSY_TURNS : name === "new" ? 0 : MEDIUM_TURNS;
+  const turnsFor = name => name === "long" ? LONG_TURNS : name === "busy" ? BUSY_TURNS : name === "new" ? 0 : name === "heavy" ? 1 : MEDIUM_TURNS;
   for (const name of names) {
     sizes[name] = turnsFor(name) ? writeHistory(db, ids[name], name, turnsFor(name), columns) : { entries: 0, payloadBytes: 0, turns: 0 };
     console.log(`${name.padEnd(10)} ${String(sizes[name].entries).padStart(6)} entries ${(sizes[name].payloadBytes / 1e6).toFixed(2)} MB`);

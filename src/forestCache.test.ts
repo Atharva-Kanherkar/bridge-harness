@@ -71,3 +71,49 @@ describe("long chats", () => {
     expect(pageIsComplete({} as SessionForestSnapshot)).toBe(true);
   });
 });
+
+describe("warmed chats", () => {
+  it("keeps the newest two, beside every visited chat", () => {
+    const cache = new ForestCache(2);
+    cache.set("a", snapshot("a"));
+    cache.set("b", snapshot("b"));
+    for (const id of ["w1", "w2", "w3"]) cache.warm(id, snapshot(id), `h-${id}`);
+    expect(["a", "b", "w1", "w2", "w3"].filter(id => cache.has(id))).toEqual(["a", "b", "w2", "w3"]);
+  });
+
+  it("counts a warmed chat as visited once it is opened", () => {
+    const cache = new ForestCache(2);
+    cache.set("a", snapshot("a"));
+    cache.set("b", snapshot("b"));
+    cache.warm("w", snapshot("w"), "h-w");
+    expect(cache.peek("w")).toMatchObject({ digest: undefined, historyDigest: "h-w", partial: false });
+    expect(cache.has("a")).toBe(false);
+    for (const id of ["w1", "w2", "w3"]) cache.warm(id, snapshot(id));
+    expect(cache.has("w")).toBe(true);
+  });
+
+  it("gives way to a visited chat when bytes run short, and never the other way round", () => {
+    const cache = new ForestCache(10, 1000);
+    cache.set("a", snapshot("x".repeat(150)));
+    cache.warm("w", snapshot("x".repeat(150)));
+    expect(cache.has("w")).toBe(true);
+    cache.set("b", snapshot("x".repeat(150)));
+    expect(["a", "b", "w"].filter(id => cache.has(id))).toEqual(["a", "b"]);
+    cache.warm("w", snapshot("x".repeat(150)));
+    expect(["a", "b", "w"].filter(id => cache.has(id))).toEqual(["a", "b"]);
+    expect(cache.retainedBytes).toBeLessThanOrEqual(1000);
+  });
+
+  it("never replaces a chat already cached", () => {
+    const cache = new ForestCache();
+    const visited = snapshot("visited");
+    cache.set("a", visited, "d", "h");
+    cache.warm("a", snapshot("warmed"), "h2");
+    expect(cache.peek("a")).toMatchObject({ value: visited, digest: "d", historyDigest: "h" });
+  });
+
+  it("says when visited chats leave no room", () => {
+    expect(new ForestCache().hasRoomToWarm()).toBe(true);
+    expect(new ForestCache(8, 1000).hasRoomToWarm()).toBe(false);
+  });
+});

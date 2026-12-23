@@ -64,6 +64,8 @@ cap-std = "4.0.2"
 tar = "0.4"
 flate2 = "1"
 bzip2 = "0.6"
+# TextMate color files, which VS Code themes can point to.
+plist = "1.10"
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2"] }
 tempfile = { workspace = true }
 # Notes pages are Yjs documents (CRDTs): concurrent edits from a person and an
