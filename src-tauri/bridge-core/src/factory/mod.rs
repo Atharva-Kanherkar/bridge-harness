@@ -10,6 +10,7 @@
 //! drains the outbox.
 
 pub mod admission;
+pub mod agent_gateway;
 pub mod blueprint;
 pub mod canonical;
 pub mod egress;

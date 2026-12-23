@@ -453,7 +453,7 @@ impl ContainerSandboxProvider {
             upstream: self.config.git_upstream.clone(),
             token: secrets.git_token.clone(),
         };
-        let grant = SandboxGrant { sandbox_id: id.to_string(), pass: Zeroizing::new(pass.to_string()), policy: egress.clone(), git: Some(route) };
+        let grant = SandboxGrant { sandbox_id: id.to_string(), pass: Zeroizing::new(pass.to_string()), policy: egress.clone(), git: Some(route), doors: None };
         self.open_network(id, &task.run_id, &task.task_id, grant)?;
         let (container, _, network) = names(id);
         let mut run = strings(&["run", "-d", "--init", "--name"]);
@@ -566,7 +566,7 @@ impl ContainerSandboxProvider {
     fn build_snapshot(&self, id: &str, pass: &str, key: &SnapshotKey, recipe: &SnapshotRecipe, redactor: &Redactor) -> Result<String, SandboxError> {
         let digest = key.digest();
         self.ensure_image(&recipe.base_image)?;
-        let grant = SandboxGrant { sandbox_id: id.to_string(), pass: Zeroizing::new(pass.to_string()), policy: recipe.egress()?, git: None };
+        let grant = SandboxGrant { sandbox_id: id.to_string(), pass: Zeroizing::new(pass.to_string()), policy: recipe.egress()?, git: None, doors: None };
         self.open_network(id, "snapshot", &digest[..16], grant)?;
         let (container, _, network) = names(id);
         let mut create = strings(&["create", "--init", "--name"]);

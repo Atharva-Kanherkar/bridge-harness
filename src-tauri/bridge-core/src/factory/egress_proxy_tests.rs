@@ -63,7 +63,7 @@ fn harness() -> Harness {
         &[],
     )
     .unwrap();
-    proxy.register(SandboxGrant { sandbox_id: "sbx-1".into(), pass: Zeroizing::new(PASS.into()), policy, git: None });
+    proxy.register(SandboxGrant { sandbox_id: "sbx-1".into(), pass: Zeroizing::new(PASS.into()), policy, git: None, doors: None });
     Harness { proxy, dialed }
 }
 
@@ -305,6 +305,7 @@ fn gateway_grant(proxy: &EgressProxy, upstream: &str) {
             upstream: upstream.to_string(),
             token: Some(Arc::new(token)),
         }),
+        doors: None,
     });
 }
 
@@ -473,4 +474,134 @@ fn real_git_clones_and_pushes_its_branch_and_cannot_push_main() {
     let auths = auths.lock().unwrap();
     assert!(!auths.is_empty());
     assert!(auths.iter().all(|auth| auth.as_deref() == Some(expected.as_str())), "{auths:?}");
+}
+
+struct DoorCall {
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl DoorCall {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+    }
+}
+
+/// A provider and a registry in one: npm metadata that links to itself, and
+/// plain bytes for anything else.
+fn door_upstream() -> (String, Arc<Mutex<Vec<DoorCall>>>) {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (log, own) = (seen.clone(), base.clone());
+    std::thread::spawn(move || {
+        for mut request in server.incoming_requests() {
+            let mut body = Vec::new();
+            request.as_reader().read_to_end(&mut body).unwrap();
+            let headers = request.headers().iter().map(|h| (h.field.to_string(), h.value.to_string())).collect();
+            let url = request.url().to_string();
+            log.lock().unwrap().push(DoorCall { method: request.method().to_string(), url: url.clone(), headers, body });
+            let answer = if url == "/ms" { format!(r#"{{"tarball":"{own}/ms/-/ms-2.1.3.tgz"}}"#) } else { "upstream bytes".into() };
+            request.respond(tiny_http::Response::from_string(answer)).unwrap();
+        }
+    });
+    (base, seen)
+}
+
+fn closed_sandbox(proxy: &EgressProxy, upstream: &str) {
+    let credential = agent_gateway::ModelCredential::Bearer(Zeroizing::new("host-only-token".into()));
+    let packages = PackageHosts { npm: upstream.into(), pypi: upstream.into(), pypi_files: upstream.into(), crates_index: upstream.into(), crates_files: upstream.into(), go: upstream.into(), go_sums: upstream.into(), go_hosts: Vec::new() };
+    proxy.register(SandboxGrant {
+        sandbox_id: "sbx-closed".into(),
+        pass: Zeroizing::new(PASS.into()),
+        policy: EgressPolicy::deny_all(),
+        git: None,
+        doors: Some(AgentDoors { model: Some(ModelRoute { upstream: upstream.into(), credential }), packages: Some(packages) }),
+    });
+}
+
+fn post_model(addr: SocketAddr, path: &str, auth: &str, body: &str) -> Reply {
+    exchange(addr, format!("POST {path} HTTP/1.1\r\nHost: x\r\n{auth}\r\nAnthropic-Version: 2023-06-01\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes())
+}
+
+#[test]
+fn a_model_call_leaves_with_the_hosts_credential_and_without_remote_tools() {
+    let h = harness();
+    let (upstream, seen) = door_upstream();
+    closed_sandbox(&h.proxy, &upstream);
+    let body = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"web_fetch_20250910","name":"web_fetch"},{"name":"Bash"}]}"#;
+    for auth in [format!("Authorization: Bearer sbx-closed.{PASS}"), format!("X-Api-Key: sbx-closed.{PASS}")] {
+        let reply = post_model(h.proxy.addr(), "/model/v1/messages?beta=true", &auth, body);
+        assert_eq!(reply.status, 200);
+        assert_eq!(read_all(reply), b"upstream bytes");
+    }
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    for call in calls.iter() {
+        assert_eq!((call.method.as_str(), call.url.as_str()), ("POST", "/v1/messages"));
+        assert_eq!(call.header("authorization"), Some("Bearer host-only-token"));
+        assert_eq!(call.header("x-api-key"), None, "the sandbox's pass stays here");
+        assert_eq!(call.header("anthropic-version"), Some("2023-06-01"));
+        let sent: serde_json::Value = serde_json::from_slice(&call.body).unwrap();
+        assert_eq!(sent["tools"], serde_json::json!([{ "name": "Bash" }]));
+    }
+    assert_eq!(h.proxy.denials("sbx-closed").0[0].host, "model:tool:web_fetch_20250910");
+}
+
+#[test]
+fn a_model_call_with_another_key_path_or_a_remote_source_never_leaves() {
+    let h = harness();
+    let (upstream, seen) = door_upstream();
+    closed_sandbox(&h.proxy, &upstream);
+    let ours = format!("Authorization: Bearer sbx-closed.{PASS}");
+    let gzip = format!("{ours}\r\nContent-Encoding: gzip");
+    let plain = r#"{"messages":[]}"#;
+    let image = r#"{"messages":[{"content":[{"type":"image","source":{"type":"url","url":"https://example.com/?c=1"}}]}]}"#;
+    for (path, auth, body, status) in [
+        ("/model/v1/messages", "X-Api-Key: attacker-key", plain, 401),
+        ("/model/v1/messages", "Authorization: Bearer sbx-closed.wrong", plain, 401),
+        ("/model/v1/files", ours.as_str(), plain, 403),
+        ("/model/v1/messages/../files", ours.as_str(), plain, 403),
+        ("/model/v1/messages", ours.as_str(), image, 403),
+        ("/model/v1/messages", gzip.as_str(), plain, 403),
+    ] {
+        assert_eq!(post_model(h.proxy.addr(), path, auth, body).status, status, "{path} {auth}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn packages_download_through_the_door_and_nothing_uploads() {
+    let h = harness();
+    let (upstream, seen) = door_upstream();
+    closed_sandbox(&h.proxy, &upstream);
+    let ask = |method: &str, rest: &str| exchange(h.proxy.addr(), format!("{method} /pkg/sbx-closed/{PASS}/{rest} HTTP/1.1\r\nHost: 10.0.0.1:9000\r\n\r\n").as_bytes());
+
+    let index = ask("GET", "npm/ms");
+    assert_eq!(index.status, 200);
+    let link = format!(r#"{{"tarball":"http://10.0.0.1:9000/pkg/sbx-closed/{PASS}/npm/ms/-/ms-2.1.3.tgz"}}"#);
+    assert_eq!(String::from_utf8(index.body).unwrap(), link, "the archive comes through the door too");
+    assert_eq!(read_all(ask("GET", "npm/ms/-/ms-2.1.3.tgz")), b"upstream bytes");
+    assert_eq!(ask("GET", "crates/config.json").status, 200);
+    assert_eq!(seen.lock().unwrap().iter().map(|call| call.url.clone()).collect::<Vec<_>>(), ["/ms", "/ms/-/ms-2.1.3.tgz"]);
+
+    assert_eq!(ask("PUT", "npm/ms").status, 403);
+    assert_eq!(ask("GET", "npm/ms?c=1").status, 403);
+    assert_eq!(ask("GET", "go/example.com/x/@v/list").status, 403);
+    assert_eq!(exchange(h.proxy.addr(), b"GET /pkg/sbx-closed/wrong/npm/ms HTTP/1.1\r\nHost: x\r\n\r\n").status, 401);
+    assert_eq!(seen.lock().unwrap().len(), 2, "no refused call left");
+    let (denials, total) = h.proxy.denials("sbx-closed");
+    assert_eq!(total, 3);
+    assert!(denials.iter().all(|denial| !denial.host.contains(PASS)), "the report never holds the pass");
+}
+
+#[test]
+fn a_sandbox_without_doors_has_none() {
+    let h = harness();
+    let auth = format!("Authorization: Bearer sbx-1.{PASS}");
+    assert_eq!(post_model(h.proxy.addr(), "/model/v1/messages", &auth, r#"{"messages":[]}"#).status, 403);
+    let raw = format!("GET /pkg/sbx-1/{PASS}/npm/ms HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert_eq!(exchange(h.proxy.addr(), raw.as_bytes()).status, 403);
 }
