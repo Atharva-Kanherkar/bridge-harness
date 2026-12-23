@@ -1,5 +1,5 @@
 import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
-import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
@@ -1727,6 +1727,15 @@ function scrollInstantly(el: HTMLElement, top: number): number {
   return target;
 }
 
+/// Whether the reader has scrolled since the viewport was at `top`. A viewport
+/// resting on the end of a transcript too short for `top` has not been
+/// scrolled: the browser cut its offset when the transcript got shorter.
+function readerLeft(el: HTMLElement, top: number): boolean {
+  if (Math.abs(el.scrollTop - top) <= 1) return false;
+  const end = el.scrollHeight - el.clientHeight;
+  return top <= end + 1 || el.scrollTop < end - 1;
+}
+
 /// Whether a wheel turned up over `target` scrolls something inside the
 /// transcript (a tool's output, a long code block) and not the transcript.
 function scrollsInside(target: EventTarget | null, el: HTMLElement): boolean {
@@ -1742,8 +1751,11 @@ function scrollsInside(target: EventTarget | null, el: HTMLElement): boolean {
 interface ScrollerHandle {
   /** The scroller, once it is attached. */
   element(): HTMLDivElement | null;
+  /** Put the offset back to what it was before a commit that swapped rows. */
+  restore(top: number): void;
   /** Put the first row on screen back where it was before the layout above it
-   *  moved. False when there is no row to hold (no layout, nothing drawn). */
+   *  moved, or the newest message while the reader follows it. False when there
+   *  is nothing to hold (no layout, nothing drawn). */
   holdView(): boolean;
   /** How far the first row on screen has moved down since it was read, in
    *  pixels; undefined when there is no row to hold or the reader is following
@@ -1777,6 +1789,8 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
   const placedTop = useRef<number | null>(null);
   // The offset last placed or scrolled to: which way the next scroll goes.
   const lastTop = useRef(0);
+  // The scroller's size at that moment.
+  const lastBox = useRef({ width: 0, height: 0 });
   // The row the reader last clicked in, and its height then. Growing right
   // after the click means they opened something there.
   const clicked = useRef<{ row: HTMLElement; height: number; until: number } | null>(null);
@@ -1810,6 +1824,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     const target = scrollInstantly(el, top);
     placedTop.current = target;
     lastTop.current = target;
+    lastBox.current = { width: el.clientWidth, height: el.clientHeight };
     // Following the newest message again: no row up the chat needs keeping.
     if (pin && chatViewState.get(sessionKey, READING_FROM) !== undefined) chatViewState.set(sessionKey, READING_FROM, undefined);
     viewAnchor.current = readView(el);
@@ -1828,46 +1843,33 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     chatViewState.set(sessionKey, READING_FROM, view.anchor.entryId);
   }, [sessionKey]);
 
-  /// The view held across a layout change above it. Our own scroll, like any
-  /// placement, so the `scroll` event it raises does not read as the reader's.
-  const holdView = useCallback((): boolean => {
-    const el = ref.current;
-    if (!el || trackedFor.current !== sessionKey) return false;
-    const view = viewAnchor.current;
-    // Nothing was on screen to hold (the viewport was over a spacer), or the
-    // viewport moved since the row was read: a scroll whose event has not
-    // arrived yet (WebKit delivers a programmatic scroll's event late). That
-    // move is the reader's; hold whatever is on screen now from here on.
-    if (!view || Math.abs(el.scrollTop - view.top) > 1) {
-      reread(el);
-      return false;
-    }
-    const top = anchorTop(el, view.anchor);
-    if (top === undefined) {
-      reread(el);
-      return false;
-    }
-    if (Math.abs(top - el.scrollTop) <= 1) return true;
-    const target = scrollInstantly(el, top);
-    placedTop.current = target;
-    lastTop.current = target;
-    // Clamped at an end: the row could not go back all the way, so the view
-    // is held from where it now is.
-    viewAnchor.current = Math.abs(target - top) > 1 ? readView(el) : { anchor: view.anchor, top: target };
-    return true;
-  }, [sessionKey, reread]);
-
   const drift = useCallback((): number | undefined => {
     const el = ref.current;
     const view = viewAnchor.current;
     if (!el || !view || pinned.current || trackedFor.current !== sessionKey) return undefined;
     // Moved since it was read: the reader's scroll, nothing to put back.
-    if (Math.abs(el.scrollTop - view.top) > 1) return undefined;
+    if (readerLeft(el, view.top)) return undefined;
     const top = anchorTop(el, view.anchor);
     return top === undefined ? undefined : top - el.scrollTop;
   }, [sessionKey]);
 
   const release = useCallback(() => { viewAnchor.current = null; }, []);
+
+  const restore = useCallback((top: number) => {
+    const el = ref.current;
+    if (!el || Math.abs(el.scrollTop - top) <= 1) return;
+    const target = scrollInstantly(el, top);
+    // Back where it was last read: nothing the reader did. Otherwise their
+    // scroll is still to be reported, and its event says so.
+    if (Math.abs(top - lastTop.current) <= 1) placedTop.current = target;
+  }, []);
+
+  /// Follow the newest message from its real end: the height floor a scroll
+  /// leaves behind can be taller than the rows.
+  const toNewest = useCallback((el: HTMLDivElement) => {
+    if (el.firstElementChild instanceof HTMLElement) el.firstElementChild.style.minHeight = "";
+    return place(el, el.scrollHeight, true);
+  }, [place]);
 
   /// Stop following the newest message: the view stays on what is on screen.
   const stay = useCallback((el: HTMLDivElement) => {
@@ -1886,8 +1888,43 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
       stay(el);
       return;
     }
-    place(el, el.scrollHeight, true);
-  }, [place, stay]);
+    toNewest(el);
+  }, [toNewest, stay]);
+
+  /// The view held across a layout change above it. Our own scroll, like any
+  /// placement, so the `scroll` event it raises does not read as the reader's.
+  const holdView = useCallback((): boolean => {
+    const el = ref.current;
+    if (!el || trackedFor.current !== sessionKey) return false;
+    if (pinned.current) {
+      if (!landed.current || readerLeft(el, lastTop.current)) return false;
+      const floor = el.firstElementChild instanceof HTMLElement && el.firstElementChild.style.minHeight;
+      if (floor || el.scrollHeight - el.scrollTop - el.clientHeight > 1) follow(el);
+      return true;
+    }
+    const view = viewAnchor.current;
+    // Nothing was on screen to hold (the viewport was over a spacer), or the
+    // viewport moved since the row was read: a scroll whose event has not
+    // arrived yet (WebKit delivers a programmatic scroll's event late). That
+    // move is the reader's; hold whatever is on screen now from here on.
+    if (!view || readerLeft(el, view.top)) {
+      reread(el);
+      return false;
+    }
+    const top = anchorTop(el, view.anchor);
+    if (top === undefined) {
+      reread(el);
+      return false;
+    }
+    if (Math.abs(top - el.scrollTop) <= 1) return true;
+    const target = scrollInstantly(el, top);
+    placedTop.current = target;
+    lastTop.current = target;
+    // Clamped at an end: the row could not go back all the way, so the view
+    // is held from where it now is.
+    viewAnchor.current = Math.abs(target - top) > 1 ? readView(el) : { anchor: view.anchor, top: target };
+    return true;
+  }, [sessionKey, reread, follow]);
 
   /// The opening placement: the last-read position when this chat has one, the
   /// latest message otherwise.
@@ -1996,9 +2033,9 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     if (more) {
       clicked.current = null;
       heldAnchor.current = null;
-      rememberReadPosition(sessionKey, { top: place(el, el.scrollHeight, true), pinned: true });
+      rememberReadPosition(sessionKey, { top: toNewest(el), pinned: true });
     } else if (pinned.current) follow(el);
-  }, [land, place, follow, sessionKey, populated, signature, sending]);
+  }, [land, toNewest, follow, sessionKey, populated, signature, sending]);
 
   // The layout can change with no commit here: an image decodes, a diagram
   // draws, a tool card expands, the window or the message box takes another
@@ -2065,14 +2102,14 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     const el = ref.current;
     if (!el) return;
     clicked.current = null;
-    const top = place(el, el.scrollHeight, true);
+    const top = toNewest(el);
     // Our own move never reaches the scroll handler, so forget the row the
     // reader left here: a return lands on the newest message, and history
     // retention no longer keeps that row.
     heldAnchor.current = null;
     rememberReadPosition(sessionKey, { top, pinned: true });
     chatViewState.set(sessionKey, READING_FROM, undefined);
-  }, [place, sessionKey]);
+  }, [toNewest, sessionKey]);
 
   // A jump to an entry (search, a reply card) whose row was not mounted: it is
   // centred at once, so the smooth scroll the caller asks for next has nowhere
@@ -2095,7 +2132,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     placedListeners.current.add(listener);
     return () => { placedListeners.current.delete(listener); };
   }, []);
-  const handle = useMemo<ScrollerHandle>(() => ({ element: () => ref.current, holdView, drift, release, reveal, subscribe }), [holdView, drift, release, reveal, subscribe]);
+  const handle = useMemo<ScrollerHandle>(() => ({ element: () => ref.current, restore, holdView, drift, release, reveal, subscribe }), [restore, holdView, drift, release, reveal, subscribe]);
 
   return <><div ref={attach} className={className} onScroll={event => {
     const el = event.currentTarget;
@@ -2104,6 +2141,16 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     // Our own move, arriving back as an event. Leave `pinned` alone: this is
     // what used to disarm live follow halfway through its own animation.
     if (placed !== null && Math.abs(el.scrollTop - placed) <= 1) return;
+    const resized = el.clientWidth !== lastBox.current.width || el.clientHeight !== lastBox.current.height;
+    lastBox.current = { width: el.clientWidth, height: el.clientHeight };
+    if (landed.current && el.scrollTop < lastTop.current) {
+      // The pane took another size and WebKit cut the offset while the rows
+      // were being laid out again: the newest message is still what is read.
+      if (pinned.current && resized) { follow(el); return; }
+      // The transcript got shorter under a reader further up: their row goes
+      // back in place, and they are not at the bottom because of it.
+      if (!pinned.current && !readerLeft(el, lastTop.current) && holdView() && el.scrollHeight - el.scrollTop - el.clientHeight > 1) return;
+    }
     heldAnchor.current = null;
     clicked.current = null;
     // Any move up stops following, unless it is the browser keeping a chat that
@@ -2664,6 +2711,12 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
   const seen = useRef<{ chat: string; keys: Set<string> }>({ chat: chatKey, keys: new Set() });
   const contiguous = useRef<WindowRange | null>(null);
   const revealed = useRef<string | null>(null);
+  // The scroll offset before the commit being drawn touched the page. React
+  // removes the rows that leave before it puts the new ones in, and a layout
+  // read in between (a leaving row's cleanup) makes WebKit cut the offset to
+  // what is left at that moment.
+  const offsetBefore = useRef<number | undefined>(undefined);
+  const readOffset = useCallback(() => { offsetBefore.current = scroller?.element()?.scrollTop; }, [scroller]);
 
   /** The mounted rows by key, and every row of a newly drawn block measured. */
   const measure = (el: HTMLElement, content: HTMLElement): Map<string, HTMLElement> => {
@@ -2719,6 +2772,8 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     const content = el?.firstElementChild;
     if (!el || !(content instanceof HTMLElement)) return false;
     content.style.minHeight = "";
+    if (offsetBefore.current !== undefined) scroller?.restore(offsetBefore.current);
+    offsetBefore.current = undefined;
     const rows = measure(el, content);
     if (!observer.current) {
       observer.current = new ResizeObserver(entries => {
@@ -2882,7 +2937,7 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
   }, [virtual, scroller, schedule, refresh]);
 
   /* oxlint-disable react/refs -- `seen` only decides a block's entrance, which its first render alone reads; `topAdjust` mirrors a height settle already drew */
-  return <>{parts.map(part => part.kind === "spacer"
+  return <><BeforeCommit read={readOffset}/>{parts.map(part => part.kind === "spacer"
     ? <div key={`spacer:${blocks[part.from]!.key}`} aria-hidden="true" data-transcript-spacer="" className="shrink-0" style={{ height: Math.max(0, part.height + (part.from === 0 && topAdjust.current.chat === chatKey ? topAdjust.current.value : 0)) }}/>
     : <TranscriptBlockRows
       key={`${presenceKey}:${blocks[part.index]!.key}`}
@@ -2892,6 +2947,16 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     />)}</>;
   /* oxlint-enable react/refs */
 });
+
+/** Calls `read` before each commit that draws the rows changes the page. */
+class BeforeCommit extends Component<{ read: () => void }> {
+  getSnapshotBeforeUpdate() {
+    this.props.read();
+    return null;
+  }
+  componentDidUpdate() {}
+  render() { return null; }
+}
 
 /** Calls `mark` after each commit that drew the rows. */
 function MarkDrawn({ mark }: { mark: () => void }) {

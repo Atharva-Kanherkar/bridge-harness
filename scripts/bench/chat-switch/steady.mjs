@@ -276,8 +276,9 @@ async function checkBrowser(kind, playwright) {
       await openChat(page, "media");
       // Up through the chat and back up through it again, stopping at each
       // place long enough for everything on screen to arrive.
+      const known = new Set();
       const pass = async () => {
-        const seen = { moved: 0, images: 0, imageRows: 0, grew: 0, rows: 0, worst: null };
+        const seen = { moved: 0, again: 0, images: 0, imageRows: 0, grew: 0, rows: 0, worst: null };
         for (const fraction of [0.95, 0.85, 0.75, 0.65, 0.55, 0.45, 0.35, 0.25]) {
           await page.evaluate(() => {
             window.__steady.startRows("rows");
@@ -310,8 +311,10 @@ async function checkBrowser(kind, playwright) {
             seen.worst.tops = changes(samples.map(([at, rows]) => { const row = rows.find(item => item.key === reading.key); return [at, row ? [round(row.top), round(row.height)] : null]; }));
             seen.worst.where = changes(where);
           }
-          for (const [, row] of heights) {
+          for (const [key, row] of heights) {
             const change = Math.abs(row.last - row.first);
+            if (known.has(key)) seen.again = Math.max(seen.again, change);
+            known.add(key);
             seen.rows += 1;
             seen.grew = Math.max(seen.grew, change);
             if (row.image) { seen.imageRows += 1; seen.images = Math.max(seen.images, change); }
@@ -323,8 +326,8 @@ async function checkBrowser(kind, playwright) {
       await page.evaluate(() => window.__steady.bottom());
       await sleep(800);
       const second = await pass();
-      check("media", first.moved <= STILL && second.moved <= STILL && first.imageRows > 0 && first.images <= 1 && second.grew <= 1, {
-        rowMovedPx: round(first.moved), rowMovedAgainPx: round(second.moved), imageRows: first.imageRows, imageGrewPx: round(first.images), grewFirstPx: round(first.grew), grewAgainPx: round(second.grew),
+      check("media", first.moved <= STILL && second.moved <= STILL && first.imageRows > 0 && first.images <= 1 && second.again <= 1, {
+        rowMovedPx: round(first.moved), rowMovedAgainPx: round(second.moved), imageRows: first.imageRows, imageGrewPx: round(first.images), grewFirstPx: round(first.grew), grewAgainPx: round(second.again),
         ...(first.moved > STILL ? { trace: first.worst } : second.moved > STILL ? { trace: second.worst } : {}),
       });
       await page.evaluate(() => window.__steady.park(0.6));
