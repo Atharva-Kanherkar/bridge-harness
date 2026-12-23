@@ -498,6 +498,9 @@ pub struct ExtractionDigest {
     /// The existing memories shown as `[m1]`..`[m8]`, by alias. An operation
     /// may target only these; the ids never leave the server.
     pub known: Vec<(String, String)>,
+    /// The taste rules shown as `[r1]`.., which a correction may repeat or
+    /// replace ([`crate::taste::corrections`]).
+    pub rules: Vec<crate::taste::corrections::KnownRule>,
 }
 
 /// The records most like what the person just said or did, for the model to
@@ -713,6 +716,8 @@ pub fn build_digest(
     let (known_text, known) = render_known(&similar);
     let mut text = project_line(&shelves);
     text.push_str(&known_text);
+    let (rules_text, rules) = crate::taste::corrections::known_rules(db, &crate::taste::corrections::scope_of(db, session_id)?)?;
+    text.push_str(&rules_text);
     text.push_str(&conversation_dates(&days));
     if !lines.is_empty() {
         text.push_str("Conversation:\n");
@@ -725,7 +730,7 @@ pub fn build_digest(
         text.push_str(render_activity(&activity).trim_end());
     }
     let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
-    Ok(Some(ExtractionDigest { text, sha256, through_entry_id, more, has_evidence, known }))
+    Ok(Some(ExtractionDigest { text, sha256, through_entry_id, more, has_evidence, known, rules }))
 }
 
 /// Names the project a claim may be about. Empty for a chat in none.
@@ -928,6 +933,7 @@ pub fn extraction_instructions() -> String {
      10 elements. Propose nothing sensitive, no credentials, and nothing about this \
      instruction. An empty array is a good answer when nothing durable was said."
         .to_string()
+        + crate::taste::corrections::INSTRUCTIONS
 }
 
 /// `{"op":"update","target":"m2",...}`: the person changed or corrected a
@@ -1072,7 +1078,7 @@ fn lexically_grounded(body: &str, source: &str) -> bool {
     !body_order.is_empty() && body_order == source_order
 }
 
-fn has_negative_polarity(text: &str) -> bool {
+pub(crate) fn has_negative_polarity(text: &str) -> bool {
     let tokens = words(text);
     let normalized = tokens.join(" ");
     let padded = format!(" {normalized} ");
@@ -2195,9 +2201,56 @@ pub fn run_extraction(
         ));
     };
     let claimed_mode = settings(db, scope_key)?.mode;
-    let output = model.propose(&extraction_instructions(), &digest.text)?;
+    let mut output = model.propose(&extraction_instructions(), &digest.text)?;
+    let mut passed = crate::taste::corrections::Passed::new();
+    if let Some(rules) = corrections_to_check(db, scope_key, session_id, &claimed_mode, &digest, &output.text)? {
+        // A check that fails passes nothing, and costs the chat nothing else.
+        if let Ok(check) = model.propose(crate::taste::corrections::CHECK_INSTRUCTIONS, &rules.ask) {
+            passed = rules.keep(&crate::taste::corrections::passed(&check.text));
+            output.observed_tokens += check.observed_tokens;
+            output.spend_microusd += check.spend_microusd;
+        }
+    }
     let report = gate_and_insert(db, scope_key, session_id, &claimed_mode, &output.text, &digest.known)?;
+    learn_corrections(db, scope_key, session_id, &claimed_mode, &digest, &output.text, &passed)?;
     Ok((report, output, Some(digest.sha256)))
+}
+
+/// The mode at the start of a run and the mode now must both be Automatic for
+/// a rule to be active at once, as for a memory.
+fn rules_apply_at_once(db: &Connection, scope_key: &str, claimed_mode: &str) -> Result<bool, BridgeError> {
+    Ok(claimed_mode == MODE_AUTO_APPLY && settings(db, scope_key)?.mode == MODE_AUTO_APPLY)
+}
+
+/// The rules in an answer to look at once more before they apply by
+/// themselves ([`crate::taste::corrections::to_check`]); none in Review first.
+pub fn corrections_to_check(
+    db: &Connection,
+    scope_key: &str,
+    session_id: &str,
+    claimed_mode: &str,
+    digest: &ExtractionDigest,
+    model_text: &str,
+) -> Result<Option<crate::taste::corrections::Check>, BridgeError> {
+    if !rules_apply_at_once(db, scope_key, claimed_mode)? {
+        return Ok(None);
+    }
+    crate::taste::corrections::to_check(db, session_id, &digest.rules, model_text)
+}
+
+/// Save the corrections a run found. `passed` are the rules the check let
+/// through.
+pub fn learn_corrections(
+    db: &Connection,
+    scope_key: &str,
+    session_id: &str,
+    claimed_mode: &str,
+    digest: &ExtractionDigest,
+    model_text: &str,
+    passed: &crate::taste::corrections::Passed,
+) -> Result<crate::taste::corrections::Report, BridgeError> {
+    let automatic = rules_apply_at_once(db, scope_key, claimed_mode)?;
+    crate::taste::corrections::learn(db, session_id, automatic, &digest.rules, model_text, passed)
 }
 
 pub fn approved_proposal(record: &MemoryRecord) -> bool {

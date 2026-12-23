@@ -51,12 +51,12 @@ fn a_chat_gets_its_repositorys_code_rules_and_every_repositorys_and_nothing_else
     let at = text.find(HEADING).expect("the code rules section");
     let rules: Vec<&str> = text[at + HEADING.len()..].lines().collect();
     assert_eq!(rules.len(), 2, "{text}");
-    assert!(rules[0].ends_with("code rule: No `unwrap()` outside tests"), "the repository's own first: {rules:?}");
-    assert!(rules[1].ends_with("code rule: Early returns over nested ifs"));
+    assert!(rules[0].ends_with("rule: No `unwrap()` outside tests"), "the repository's own first: {rules:?}");
+    assert!(rules[1].ends_with("rule: Early returns over nested ifs"));
     assert!(!text.contains("doc comment") && !text.contains("Tabs"), "no review rules, no other repository's");
 
     let audit: String = db.query_row("SELECT selected_ids FROM memory_retrieval_audits ORDER BY rowid DESC LIMIT 1", [], |row| row.get(0)).unwrap();
-    assert!(audit.contains("No `unwrap()` outside tests") && audit.contains("your code taste"), "the audit records what was sent");
+    assert!(audit.contains("No `unwrap()` outside tests") && audit.contains("your taste"), "the audit records what was sent");
 }
 
 #[test]
@@ -86,10 +86,10 @@ fn code_rules_alone_still_make_a_packet_and_the_memory_switch_turns_them_off() {
 }
 
 #[test]
-fn at_most_eight_code_rules_and_never_past_the_packet_budget() {
+fn at_most_twelve_rules_and_never_past_the_packet_budget() {
     let (_scratch, db) = open();
     chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
-    for index in 0..12 {
+    for index in 0..15 {
         rule(&db, "project:octo/repo", CODE_KIND, &format!("Rule {index}: keep functions short"));
     }
     assert_eq!(for_chat(&db, "reviewed").unwrap().len(), MAX_TASTE_RULES_IN_PACKET);
@@ -99,7 +99,7 @@ fn at_most_eight_code_rules_and_never_past_the_packet_budget() {
         rule(&db, "project:octo/repo", CODE_KIND, &format!("{index} {}", "very long rule text ".repeat(150)));
     }
     let text = packet(&db, "reviewed").unwrap();
-    let lines = text.lines().filter(|line| line.contains("code rule")).count();
+    let lines = text.lines().filter(|line| line.contains("] rule: ")).count();
     assert!(lines > 0 && lines < 8, "the budget held: {lines} lines, {} chars", text.len());
 }
 
@@ -203,7 +203,7 @@ fn team_and_org_rules_of_every_kind_reach_the_chat_before_personal_ones() {
     assert!(text.find(TEAM_HEADING).unwrap() < memories && memories < personal, "{text}");
     let own = section(&text, HEADING);
     assert_eq!(own.len(), 1, "personal rules keep their own section: {own:?}");
-    assert!(own[0].ends_with("code rule: Early returns over nested ifs"), "a team rule is never said twice: {own:?}");
+    assert!(own[0].ends_with("rule: Early returns over nested ifs"), "a team rule is never said twice: {own:?}");
 
     let audit: String = db.query_row("SELECT selected_ids FROM memory_retrieval_audits ORDER BY rowid DESC LIMIT 1", [], |row| row.get(0)).unwrap();
     let audit: serde_json::Value = serde_json::from_str(&audit).unwrap();
