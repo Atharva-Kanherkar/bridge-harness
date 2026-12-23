@@ -991,7 +991,7 @@ function StallNotice({ onStop }: { onStop?: () => void }) {
   const [keepWaiting, setKeepWaiting] = useState(false);
   if (keepWaiting) return null;
   return (
-    <div role="status" className={NOTICE}>
+    <div data-own-look="" role="status" className={NOTICE}>
       <p>This turn has gone quiet. Stop it, or keep waiting.</p>
       <div className="mt-2 flex flex-wrap gap-2">
         <Button variant="outline" size="sm" onClick={() => onStop?.()}>Stop</Button>
@@ -1492,13 +1492,13 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     {/* `data-rows` and `data-head-key` say what the transcript holds whether or
         not every row is mounted: the chat-switch bench reads them. */}
     <div data-conversation-content data-rows={rows.length} data-head-key={shownItems[0]?.key} className="mx-auto flex w-full min-w-0 max-w-conversation flex-col gap-5">
-      {olderHidden > 0 && !earlier && <div role="status" className={NOTICE}>
+      {olderHidden > 0 && !earlier && <div data-own-look="" role="status" className={NOTICE}>
         Showing the most recent {entryWindow!.returned.toLocaleString()} of {entryWindow!.total.toLocaleString()} events in this chat. {olderHidden.toLocaleString()} earlier {olderHidden === 1 ? "event is" : "events are"} kept in history but not rendered here.
       </div>}
       {pendingAdoptions.map(binding => <AdoptionCard key={binding.sessionId} binding={binding} onResolve={readOnly ? undefined : onResolveAdoption}/>)}
       {completion && <VerificationCard summary={completion} onWaive={readOnly ? undefined : onWaiveCompletion}/>}
-      {repositoryDivergence === "diverged" && <div role="alert" className={NOTICE}>This branch&apos;s context predates the current file state.</div>}
-      {continuationFidelity === "projected_mid_turn" && <div role="alert" className={NOTICE}>Continuation fidelity degraded: context was projected mid-turn and provider reasoning state was lost.</div>}
+      {repositoryDivergence === "diverged" && <div data-own-look="" role="alert" className={NOTICE}>This branch&apos;s context predates the current file state.</div>}
+      {continuationFidelity === "projected_mid_turn" && <div data-own-look="" role="alert" className={NOTICE}>Continuation fidelity degraded: context was projected mid-turn and provider reasoning state was lost.</div>}
       {/* Older history still on its way, from the daemon or from an idle
           slice: draw its placeholder where it will land. The head of the chat
           (`leading`) waits for the head to be mounted; drawn early, it read as
@@ -1506,7 +1506,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       {olderPending || windowStart > 0 || (earlier?.available && !earlier.failed && !startShown)
         ? <EarlierHistorySkeleton/>
         : earlier?.failed
-        ? <div role="alert" className={cn(NOTICE, "flex items-center gap-3")}>
+        ? <div data-own-look="" role="alert" className={cn(NOTICE, "flex items-center gap-3")}>
           <span className="min-w-0 flex-1">Couldn&apos;t load earlier messages.</span>
           <Button variant="outline" size="sm" className="shrink-0" onClick={earlier.load}>Try again</Button>
         </div>
@@ -1533,7 +1533,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       {/* Optimistic sends live outside AnimatePresence so the moment the durable
           user row arrives they hand off in one commit with no fading ghost below
           the prompt pushing the transcript upward. */}
-      {optimisticBubbles.map(bubble => <TranscriptRow key={`${presenceKey}:${bubble.key}`}>
+      {optimisticBubbles.map(bubble => <TranscriptRow isMessage key={`${presenceKey}:${bubble.key}`}>
         {bubble.delivery && <DeliveryLabel note={bubble.delivery}/>}
         <div className={BUBBLE}>
           {bubble.text ? <UserText text={bubble.text} onRevealEntry={onRevealEntry}/> : null}
@@ -1570,7 +1570,7 @@ function AdoptionCard({ binding, onResolve }: { binding: WorkerRepositoryBinding
     catch (cause) { setError(friendlyError(cause, decision === "adopt" ? "Couldn't adopt the worker's changes." : "Couldn't discard the worker's changes.")); }
     finally { setBusy(null); }
   };
-  return <div role="alert" className={PANEL}>
+  return <div data-own-look="" role="alert" className={PANEL}>
     <header className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3">
       <b className="text-ui font-semibold text-foreground">Worker changes are ready to review</b>
       {settling && <SkeletonDot label="Finishing" />}
@@ -1614,7 +1614,7 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
   const shell = failedVerdict ? PANEL_FAILED : PANEL;
   const title = summary.verdict === "verified" ? "Verified" : summary.verdict === "waived" ? "Verified with waiver" : summary.verdict === "changes_requested" ? "Changes requested" : summary.verdict === "superseded" ? "Evidence superseded" : summary.verdict === "failed" ? "Verification failed" : "Verifying";
   const statusIcon = (status: string) => status === "passed" ? <Check size={12} className="mt-0.5 shrink-0 text-success" aria-hidden="true"/> : status === "failed" ? <X size={12} className="mt-0.5 shrink-0 text-destructive" aria-hidden="true"/> : status === "skipped" || status === "blocked" || status === "stale" ? <AlertTriangle size={12} className="mt-0.5 shrink-0 text-warning" aria-hidden="true"/> : <Circle size={10} className="mt-1 shrink-0 text-muted-foreground" aria-hidden="true"/>;
-  return <section aria-label="Completion verification" className={shell}>
+  return <section data-own-look="" aria-label="Completion verification" className={shell}>
     <details className="group/verification">
       <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-ui [&::-webkit-details-marker]:hidden">
         <ChevronRight size={14} className="shrink-0 text-muted-foreground transition-transform group-open/verification:rotate-90" aria-hidden="true" />
