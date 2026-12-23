@@ -1424,6 +1424,7 @@ pub fn start_session(
     // so a changed one is refused rather than silently substituted. `adapter_id`
     // stays the agent — it is what `sessions.harness` records — and `dispatch_id`
     // is the registry key the chosen backend runs under.
+    let backing = managed_agents::backend_backing(adapter_id);
     let launch_plan = {
         let db = state.db.lock().unwrap();
         backend_binding::plan_launch(
@@ -1431,7 +1432,7 @@ pub fn start_session(
             &state.backend_resolver,
             &session_id,
             adapter_id,
-            &managed_agents::backend_backing(adapter_id),
+            &backing,
         )?
     };
     let dispatch_id = launch_plan.adapter_id.as_str();
@@ -2121,15 +2122,13 @@ fn derive_chat_launch(
     }
     // Same rule as the orchestrator launch: decide the backend before spawning,
     // dispatch through it, and record it once the row is updated.
+    let backing = managed_agents::backend_backing(adapter_id);
+    // Built before the settings are checked under the lock, and for this
+    // harness alone: a descriptor reads the runtime on disk.
+    let descriptor: Vec<_> = state.adapter_registry.launch_descriptor(adapter_id).into_iter().collect();
     let launch_plan = {
         let db = state.db.lock().unwrap();
-        backend_binding::plan_launch(
-            &db,
-            &state.backend_resolver,
-            session_id,
-            adapter_id,
-            &managed_agents::backend_backing(adapter_id),
-        )?
+        backend_binding::plan_launch(&db, &state.backend_resolver, session_id, adapter_id, &backing)?
     };
     let dispatch_id = launch_plan.adapter_id.clone();
     // A workflow run carries its own authority, compiled from the revision it
@@ -2153,7 +2152,7 @@ fn derive_chat_launch(
                 Some(crate::chat_defaults::access_write_mode(draft.access)),
             ),
             !is_workflow,
-            crate::chat_defaults::validate_scoped_launch(&state.db.lock().unwrap(), &state.adapter_registry, adapter_id, row.model.as_deref(), row.effort.as_deref(), draft.access)?,
+            crate::chat_defaults::validate_scoped_launch(&state.db.lock().unwrap(), &descriptor, adapter_id, row.model.as_deref(), row.effort.as_deref(), draft.access)?,
         ),
         None => {
             let root_write_mode = if is_workflow {
@@ -2165,7 +2164,7 @@ fn derive_chat_launch(
             };
             // Read the current row again for the launch settings after the workspace lock.
             let interactive = !is_workflow && crate::chat_defaults::is_top_level_chat(&state.db.lock().unwrap(), session_id)?;
-            let scoped_settings = crate::chat_defaults::validate_launch(&state.db.lock().unwrap(), &state.adapter_registry, session_id, adapter_id, row.model.as_deref(), row.effort.as_deref())?;
+            let scoped_settings = crate::chat_defaults::validate_launch(&state.db.lock().unwrap(), &descriptor, session_id, adapter_id, row.model.as_deref(), row.effort.as_deref())?;
             (root_write_mode, interactive, scoped_settings)
         }
     };
@@ -7444,6 +7443,7 @@ fn launch_worker_for_attempt(
 
     // A worker is a session too: it resumes through the backend it recorded, and
     // a launch under a changed one is refused here rather than substituted.
+    let backing = managed_agents::backend_backing(&harness);
     let launch_plan = {
         let db = state.db.lock().unwrap();
         backend_binding::plan_launch(
@@ -7451,7 +7451,7 @@ fn launch_worker_for_attempt(
             &state.backend_resolver,
             &reservation.session_id,
             &harness,
-            &managed_agents::backend_backing(&harness),
+            &backing,
         )
     };
     let launch_plan = match launch_plan {

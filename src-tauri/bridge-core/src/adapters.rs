@@ -962,6 +962,12 @@ impl BufRead for ChannelReader {
 pub trait HarnessAdapter: Send + Sync + Any {
     fn as_any(&self) -> &dyn Any;
     fn descriptor(&self) -> AdapterDescriptor;
+    /// [`Self::descriptor`] for a launch, which checks the models and the
+    /// sandboxes and never the sign-in: a harness that has to start a process
+    /// to learn that leaves `auth_state` unknown here.
+    fn launch_descriptor(&self) -> AdapterDescriptor {
+        self.descriptor()
+    }
     fn start(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError>;
     /// Text completion has no workspace tools. Adapters with a separate
     /// transport/tool policy can override this without changing worker modes.
@@ -1398,6 +1404,12 @@ impl AdapterRegistry {
     /// must not pay for all of them.
     pub fn descriptor(&self, id: &str) -> Option<AdapterDescriptor> {
         self.lookup(id).map(|adapter| adapter.descriptor())
+    }
+
+    /// What a launch on `id` is checked against. See
+    /// [`HarnessAdapter::launch_descriptor`].
+    pub fn launch_descriptor(&self, id: &str) -> Option<AdapterDescriptor> {
+        self.lookup(id).map(|adapter| adapter.launch_descriptor())
     }
 
     pub fn descriptors(&self) -> Vec<AdapterDescriptor> {
@@ -2526,11 +2538,8 @@ fn claude_fallback_candidates() -> Vec<CatalogCandidate> {
         CatalogCandidate::stable("opus", "Claude Opus", CapabilityTier::Strong, 1),
     ]
 }
-impl HarnessAdapter for ClaudeAdapter {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn descriptor(&self) -> AdapterDescriptor {
+impl ClaudeAdapter {
+    fn described(&self, auth_state: crate::model::AuthState) -> AdapterDescriptor {
         let availability = claude_adapter::availability();
         // Keep the model list, default, and diagnostics from the same read,
         // without recursively locking against a concurrent discovery writer.
@@ -2540,7 +2549,7 @@ impl HarnessAdapter for ClaudeAdapter {
             id: "claude".into(),
             label: "Claude Code".into(),
             available: availability.available(),
-            auth_state: claude_adapter::auth_state(),
+            auth_state,
             version: availability.version,
             capabilities: [
                 "messages",
@@ -2572,6 +2581,19 @@ impl HarnessAdapter for ClaudeAdapter {
             default_model,
             model_catalog: catalog.diagnostics,
         }
+    }
+}
+
+impl HarnessAdapter for ClaudeAdapter {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn descriptor(&self) -> AdapterDescriptor {
+        self.described(claude_adapter::auth_state())
+    }
+    /// The sign-in is a Keychain read, which starts `security` on macOS.
+    fn launch_descriptor(&self) -> AdapterDescriptor {
+        self.described(crate::model::AuthState::Unknown)
     }
     fn refresh_availability(&self) {
         // "Check again" lands here: read `node --version` afresh, since a

@@ -74,6 +74,7 @@ Find the dispatch and adapter reader threads. Look for time waiting on the datab
 
 - Keep work in the send and per-frame paths bounded independently of session and history counts. Build app-wide state on the state-read path. The composer uses `sessions/create_configured_chat_session` and `sessions/start_chat_session`; legacy `sessions/create_configured_chat` and `sessions/start_chat` still return full state for older clients.
 - Keep process creation, network calls, and filesystem scans outside the database guard. The streaming repository-stamp tests cover the warm path. The remaining stamp fallback and general assertion are tracked in [#1042](https://github.com/Atharva-Kanherkar/bridge-harness/issues/1042) and [#1043](https://github.com/Atharva-Kanherkar/bridge-harness/issues/1043).
+- Build an adapter's descriptor before taking the database, and only the one the caller needs. Building all of them reads every installed runtime and, on macOS, the Keychain.
 - Release cache locks before filling them. Refresh once per key and serve the most recent known value while refreshing.
 - Prefer read connections for reads independent of the writer’s uncommitted state. Keep forest persistence and publication in order.
 - Measure the same workload before and after a performance change. Include the synthetic comparison and use the live ledger to explain which hop changed.
