@@ -280,8 +280,8 @@ function pickTarget(env) {
   }
 }
 
-test('workflow triggers: a push to main touching cloud/ or the relay, or a manual run', () => {
-  assert.match(workflow, /\n {2}push:\n {4}branches: \[main\]\n {4}paths: \['cloud\/\*\*', 'shared\/interactive\/\*\*'\]\n/);
+test('workflow triggers: a push to main touching cloud/, the relay or the theme checker, or a manual run', () => {
+  assert.match(workflow, /\n {2}push:\n {4}branches: \[main\]\n {4}paths: \['cloud\/\*\*', 'shared\/interactive\/\*\*', 'src\/themes\/\*\.ts'\]\n/);
   assert.match(workflow, /workflow_dispatch:[\s\S]*type: choice\n\s+options: \[staging, production\]\n\s+default: staging/);
   assert.doesNotMatch(workflow, /pull_request/, 'never deploys from a pull request');
   assert.match(workflow, /\npermissions:\n {2}contents: read\n/);
