@@ -47,7 +47,7 @@ Agents are also beside New Chat. Archived chats and scheduled tasks open from th
 
 ## Changing settings from a chat
 
-Any top-level chat can change some settings when you ask: "make the theme light", "hide thinking in chats", "make Sonnet my default model". The chat uses two tools on Bridge's own `bridge` tool server, `settings_read` and `settings_change`, on Claude and Codex. OpenCode 2.x does not load the `bridge` server yet (it ignores `OPENCODE_CONFIG_CONTENT`), so OpenCode chats have none of Bridge's tools until that is fixed.
+Any top-level chat can change some settings when you ask: "make the theme light", "hide thinking in chats", "make Sonnet my default model". The chat uses two tools on Bridge's own `bridge` tool server, `settings_read` and `settings_change`, on Claude and Codex. OpenCode 2.x reaches Bridge's tools through its own `execute` tool, so its calls do not show as Bridge's cards.
 
 | Key | Values | Applies to |
 | --- | --- | --- |
@@ -71,6 +71,8 @@ VS Code themes come from [Open VSX](https://open-vsx.org) through Settings > App
 A chat proposes a theme with two tools, `themes_read` and `themes_draft` (`bridge_core::themes::draft`). A draft is kept beside the themes and is only shown: neither tool saves or chooses anything, and `settings_change` has no key for it. A chat that has the tools is also told, in one sentence of its opening context (`SESSION_GUIDANCE`), that it runs inside Bridge and that "this app" is Bridge when it has no project. The card (`src/components/ThemeDraftCall.tsx`) reads the draft with `config/get_theme_draft`, works out its colors with the theme editor's functions, and Try it (`src/themes/trying.ts`) shows it on all of Bridge until the person stops. The test contract is [feat-themes-chat](../testing/feat-themes-chat.md).
 
 A theme is shared through a page. **Share** (`config/share_theme`, `bridge_core::themes::share`) puts the theme on a page of Notes as one `bridge-theme` block, publishes that page and answers its artifact; the normal Share dialog then decides who can open it, and the first time that is nobody. The name, the colors and the credit leave the Mac, nothing else does, and only on Share. A reader's Bridge checks the block (`src/themes/shared.ts`), shows it, and **Add and use** saves a copy with an id of its own, which nothing done to the page reaches. The test contract is [feat-themes-share](../testing/feat-themes-share.md).
+
+A theme is published for others to find through a **list** in Bridge Cloud ([Lists of themes](artifacts.md#lists-of-themes)): the public one, or a team's or organization's. **Publish to a list** in a saved theme's menu sends the fields that Share sends, without the pack it is filed under here. **Find themes** opens a list. The public list is read without the account, so the cloud is not told who looks. Every theme a list sends passes `bridge_core::themes::check` before it is drawn, and `config/take_listed_theme` hands one on only when its text has the SHA-256 that was listed (`bridge_core::themes::lists`). The app then saves a copy as it does for a shared page (`src/themes/addShared.ts`). Nothing is asked of a list before a person opens one of these two dialogs. The test contract is [feat-themes-list](../testing/feat-themes-list.md).
 
 ## Marketplace
 

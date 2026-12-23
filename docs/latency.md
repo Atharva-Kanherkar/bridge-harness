@@ -44,7 +44,7 @@ The latency rows in the `events` table carry durations, counters, and bounded na
 | `latency.rpc_window` | Per-minute counts, mean and maximum latency, and largest payload for state reads and slow requests. A window mean describes a batch of calls. |
 | `latency.create_chat` | Configured chat creation's state-build and wire-conversion steps, with the snapshot session count. |
 | `latency.launch` | Chat start's resolve, prompt, context, spawn, and persistence timings. |
-| `latency.submit` | Input submission's gates, resume when needed, routing, preparation, and delivery. |
+| `latency.submit` | Input submission's gates, resume when needed, routing, preparation, and the parts of delivery: `repo_stamp`, `team_rules`, `provider_write` (the harness has the message here), and `persist`. |
 | `latency.harness` | Claude sidecar milestones from input on stdin through init, requesting, first byte, and first token. |
 | `latency.turn` | One row per turn of every harness: from the input handed to the provider to the first frame, first output, first text, and end. `firstOutputBridgeMs` is the time Bridge itself held the first output, from reading it to publishing it. |
 | `latency.db_lock` | Per-minute hold time of the database writer lock: the top call sites (`file:line`) by total hold, with calls, p99 and maximum. Holds of 50 ms or more are also logged to stderr. |

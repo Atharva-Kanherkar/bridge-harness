@@ -199,6 +199,181 @@ pub struct ShareThemeParams {
     pub theme_id: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeListSort {
+    #[default]
+    New,
+    Added,
+}
+
+/// One page of a list of themes in Bridge Cloud. Without `listId` it is the
+/// public list, which is read without an account.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowseThemeListParams {
+    /// The owner id of a team or an organization.
+    #[serde(default)]
+    pub list_id: Option<String>,
+    #[serde(default)]
+    pub sort: ThemeListSort,
+    /// Only themes with colors for this mode.
+    #[serde(default)]
+    pub mode: Option<ThemeAppearance>,
+    #[serde(default)]
+    pub query: Option<String>,
+    /// `next` of the page before.
+    #[serde(default)]
+    pub after: Option<String>,
+}
+
+/// A theme on a list. `theme` has its colors and credit, checked here, and
+/// neither an id of its own nor its code colors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedTheme {
+    pub listing_id: String,
+    /// The SHA-256 of the version that is listed.
+    pub hash: String,
+    /// How many people added it.
+    pub added: u64,
+    pub theme: ThemeFile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeListPage {
+    pub themes: Vec<ListedTheme>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    /// The person is an admin of this list.
+    pub can_decide: bool,
+}
+
+/// Fetches the listed version named by `hash` to add it. The core refuses any
+/// other text, whatever the list says.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TakeListedThemeParams {
+    #[serde(default)]
+    pub list_id: Option<String>,
+    pub listing_id: String,
+    pub hash: String,
+}
+
+/// Puts a saved theme on a list: up at once on the public one, and after an
+/// admin approved it on a team's or organization's.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PublishThemeParams {
+    pub theme_id: String,
+    #[serde(default)]
+    pub list_id: Option<String>,
+    /// The person said that they made this theme.
+    pub mine: bool,
+    /// Their listing that this is the new version of.
+    #[serde(default)]
+    pub listing_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeListingState {
+    Listed,
+    Waiting,
+    Rejected,
+    Withdrawn,
+    Removed,
+    /// Their organization does not allow public links now.
+    HiddenByOrganization,
+}
+
+/// One of the person's own themes on a list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeListing {
+    pub listing_id: String,
+    /// Absent for the public list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_id: Option<String>,
+    pub name: String,
+    pub state: ThemeListingState,
+    /// A newer version waits for an admin.
+    pub waiting: bool,
+    /// Why it was refused or removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub added: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeListings {
+    pub listings: Vec<ThemeListing>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListWaitingThemesParams {
+    pub list_id: String,
+}
+
+/// A version an admin decides about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingTheme {
+    pub listing_id: String,
+    pub hash: String,
+    pub theme: ThemeFile,
+    /// An older version is on the list.
+    pub is_update: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingThemes {
+    pub themes: Vec<WaitingTheme>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ListedThemeAction {
+    /// An admin: this version goes on the list. Takes `hash`.
+    Approve,
+    /// An admin: this version does not. Takes `hash` and `reason`.
+    Reject,
+    /// An admin: off the list. Takes `reason`.
+    Remove,
+    /// Its author: off the list for good.
+    Withdraw,
+    /// Anyone, about a public theme. Takes `report` and maybe `reason`.
+    Report,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeReportReason {
+    Stolen,
+    Offensive,
+    Misleading,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActOnListedThemeParams {
+    pub listing_id: String,
+    pub action: ListedThemeAction,
+    #[serde(default)]
+    pub hash: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub report: Option<ThemeReportReason>,
+}
+
 /// One change to a draft. Each color is hex, or `darker` or `lighter` than it was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

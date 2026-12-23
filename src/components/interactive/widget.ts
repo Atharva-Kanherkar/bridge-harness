@@ -11,7 +11,9 @@ export type FrameTheme = { theme: "light" | "dark"; variables: Record<string, st
 
 /** What the block's script can call. Values are strings; a block stores JSON as text.
  *  The height it reports is its content's, not the frame's: `scrollHeight` never
- *  drops below the frame, so a block could grow but never shrink. */
+ *  drops below the frame, so a block could grow but never shrink.
+ *  Its first uncaught error or library that did not load is reported once;
+ *  the ones after it usually follow from it. */
 export const CLIENT_SCRIPT = `(()=>{"use strict";
 const pending=new Map();let next=1;
 const call=(method,params)=>new Promise((resolve,reject)=>{const id=next++;pending.set(id,{resolve,reject});parent.postMessage({bridge:1,id,method,params},"*");});
@@ -27,8 +29,14 @@ get:(scope,key)=>call("storage.get",{scope,key}),
 set:(scope,key,value,options)=>call("storage.set",{scope,key,value,ifRev:opts(options).ifRev}),
 delete:(scope,key,options)=>call("storage.delete",{scope,key,ifRev:opts(options).ifRev}),
 list:(scope,options)=>{const o=opts(options);return call("storage.list",{scope,prefix:o.prefix,cursor:o.cursor,limit:o.limit});}});
+let told=false;const tell=text=>{if(told)return;told=true;parent.postMessage({bridge:1,id:0,method:"host.error",params:{message:text}},"*");};
+const words=value=>{try{return String(value&&value.message||value).slice(0,500);}catch(error){return "unknown";}};
+addEventListener("error",event=>{const from=event.target;
+if(from&&from!==window&&from.tagName){if(/^(script|link)$/i.test(from.tagName))tell("Could not load "+words(from.src||from.href||"a file"));return;}
+if(!/^ResizeObserver loop/.test(event.message))tell(words(event.message||event.error));},true);
+addEventListener("unhandledrejection",event=>{if(!event.reason||event.reason.code!=="declined")tell("Unhandled rejection: "+words(event.reason));});
 let sent=0;const size=()=>{const height=Math.ceil(document.documentElement.getBoundingClientRect().height);if(height!==sent){sent=height;parent.postMessage({bridge:1,id:0,method:"host.resize",params:{height}},"*");}};
-Object.defineProperty(window,"bridge",{value:Object.freeze({storage,download:(filename,mime,dataBase64)=>call("host.requestDownload",{filename,mime,dataBase64}),resize:size})});
+Object.defineProperty(window,"bridge",{value:Object.freeze({storage,download:(filename,mime,dataBase64)=>call("host.requestDownload",{filename,mime,dataBase64}),copy:text=>call("host.copy",{text}),resize:size})});
 addEventListener("load",size);new ResizeObserver(size).observe(document.documentElement);
 })();`;
 

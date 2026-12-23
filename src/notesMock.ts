@@ -7,7 +7,7 @@
 import humanArchitecture from "../testing/fixtures/excalidraw/human-architecture.excalidraw?raw";
 import agentLogin from "../testing/fixtures/excalidraw/agent-login.excalidraw?raw";
 import { rebaseDraft, noteDisplayTitle } from "./notesDraft";
-import type { CreateDatabaseParams, CreatePageParams, DatabaseGroup, DatabaseQueryResult, DatabaseRow, DeleteViewParams, EditPageParams, ListNotesParams, NoteBacklink, NoteDatabase, NoteDatabaseView, NoteJobQueued, NoteOption, NoteProperty, NoteSort, NoteViewInput, QueryDatabaseParams, SaveNotesSettingsParams, SaveViewParams, SplitItemParams, StructureNoteParams, UpdateNoteParams, UpdateSchemaParams } from "./protocol/generated/protocol";
+import type { CreateDatabaseParams, CreatePageParams, DatabaseGroup, DatabaseQueryResult, DatabaseRow, DeleteViewParams, EditPageParams, ListNotesParams, NoteBacklink, NoteDatabase, NoteDatabaseView, NoteJobQueued, NoteOption, NoteProperty, NoteSharedCopy, NoteSort, NoteViewInput, QueryDatabaseParams, SaveNotesSettingsParams, SaveViewParams, SplitItemParams, StructureNoteParams, UpdateNoteParams, UpdateSchemaParams } from "./protocol/generated/protocol";
 import { SEEDED_VIEWS } from "./notesSystemViews";
 import type { Note, NoteAsset, NoteAssetData, NoteAssetPart, NoteEditResult, NoteHistory, NoteJob, NotePage, NotePageExport, NotePageChangedPayload, NotePassProgressPayload, NotesList, NotesSettings, NoteVersionPage, StructuredView } from "./types";
 
@@ -215,9 +215,9 @@ function searchHaystack(needle: string, text: string): boolean {
 
 /** Pages in the mock's `shared` space (A5b): copies of pages shared with me,
  *  which stay out of the Notes list as they do in core. */
-const sharedSpace = new Set<string>();
-export function mockMarkShared(id: string): void {
-  sharedSpace.add(id);
+const sharedSpace = new Map<string, () => NoteSharedCopy>();
+export function mockMarkShared(id: string, copy: () => NoteSharedCopy = () => ({ pinned: false, revoked: false })): void {
+  sharedSpace.set(id, copy);
 }
 
 export function mockListNotes(params: ListNotesParams = {}): NotesList {
@@ -262,6 +262,8 @@ export function mockReadPage(id: string): NotePage {
   const tasks = pages.filter(candidate => !candidate.deleted && candidate.note.parentId === id && candidate.note.kind === "task").map(candidate => clone(candidate.note)).reverse();
   // No file importer here, so never a notice.
   const read: NotePage = { note: clone(page.note), markdown, seq: page.note.seq, structured, tasks, backlinks: backlinksOf(id), notices: [] };
+  const copy = sharedSpace.get(id);
+  if (copy) read.sharedCopy = copy();
   if (page.database) read.database = databaseOf(page);
   const parent = rowDatabase(page);
   if (parent) {

@@ -258,6 +258,7 @@ fn a_block_is_previewed_with_the_style_and_limits_its_frame_in_a_note_has() {
     }
     assert_eq!(names.matches("[\"--color-").count(), BLOCK_ALIASES.len());
     let document = block_document("<!doctype html><p>hi</p>", Appearance::Dark);
+    assert!(document.contains("copy:async()=>"), "{document}");
     assert!(document.starts_with("<!doctype html><meta charset=\"utf-8\">"), "{document}");
     assert!(document.contains("--chart-1:#5688cf;") && document.contains("--color-text-primary:var(--foreground);"));
     assert!(!document.contains(PAGE_BASE_CSS.trim()), "chat's gutter is not in a note");

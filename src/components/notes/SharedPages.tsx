@@ -8,7 +8,7 @@ import { ChevronRight, CloudOff, Copy, ExternalLink, FileText, Lock, RotateCw, T
 import { Pin, Pinned } from "../pinIcons";
 import { clsx } from "clsx";
 import { bridgeApi } from "../../api";
-import { splitBundlePieces, themeCode, type BundlePiece } from "../../artifactBundle";
+import { onlyHtmlBlock, pieceKeys, splitBundlePieces, themeCode, type BundlePiece } from "../../artifactBundle";
 import { isAppArtifactLink, pagesOrigin } from "../../artifactLinks";
 import { errorMessage, friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
@@ -24,6 +24,7 @@ import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton
 import { Markdown } from "../Markdown";
 import { useDarkTheme } from "../../appearance";
 import { InteractiveBlock } from "../interactive/InteractiveBlock";
+import { PageMode } from "../interactive/PageMode";
 import { ReaderAppBlock } from "../interactive/ReaderAppBlock";
 import { bridgeStorage } from "../interactive/bridgeStorage";
 import { sharedConsent } from "../interactive/stores";
@@ -373,7 +374,7 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
           }
         } : undefined}
       >
-        <ReadingBody pieces={parts} reading={reading} blocks={blocks} onChanged={() => void load(true)} />
+        <ReadingBody pieces={parts} reading={reading} blocks={blocks} onChanged={() => void load(true)} page={onlyHtmlBlock(parts) !== null} />
       </div>
     </article>
   </div>;
@@ -437,6 +438,17 @@ export function copyOutside(copy: { shared: Pick<SharedPage, "role">; orgId?: st
   return fromOutside({ orgId: copy.orgId, viewerRole: copy.shared.role }, orgs);
 }
 
+/** The copy a page says it is, from this Mac's own record: its role and
+ *  whether it is in step are only known once Bridge Cloud has been asked. */
+export function sharedCopyOf({ note, sharedCopy }: NotePage): { shared: SharedPage; title: string; orgId: string | null; unchecked: boolean } | null {
+  if (!sharedCopy) return null;
+  const { artifactId, orgId = null, pinned, revoked, lastSyncedAt } = sharedCopy;
+  return {
+    shared: { artifactId: artifactId ?? "", pageId: note.id, role: revoked ? "viewer" : "editor", mirrored: true, orgOwned: orgId !== null, pinned, state: revoked ? "revoked" : "live", lastSyncedAt },
+    title: note.title ?? "", orgId, unchecked: true,
+  };
+}
+
 /** Flags each HTML block of a page as content from outside the organization. */
 export function flagOutsideBlocks(markdown: string) {
   const visit = (pieces: BundlePiece[]) => {
@@ -463,12 +475,11 @@ export function fromOutside(artifact: Pick<Artifact, "orgId" | "viewerRole">, or
 
 /** An HTML block of a shared page, its state in the page's room. Readers who
  *  may not write `shared` get the room's refusal, not a prompt. */
-function ReadingHtml({ html, blockId, blocks }: { html: string; blockId: string; blocks: NonNullable<ReadingBlocks> }) {
+function ReadingHtml({ html, blockId, blocks, page }: { html: string; blockId: string; blocks: NonNullable<ReadingBlocks>; page: boolean }) {
   const dark = useDarkTheme();
   if (blocks.outside === null) return <BlockWaiting />;
-  return <div className="font-sans">
-    <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} outside={blocks.outside} />
-  </div>;
+  const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} fill={page} outside={blocks.outside} />;
+  return <div className="font-sans"><PageMode on={page}>{block}</PageMode></div>;
 }
 
 /** Someone else's app block: the published copy, run only through this reader's own approved connection. */
@@ -480,10 +491,11 @@ function ReadingApp({ blockId, reading, blocks }: { blockId: string; reading: Ar
   </div>;
 }
 
-function ReadingBody({ pieces, reading, blocks, onChanged }: { pieces: BundlePiece[]; reading: ArtifactReading; blocks: ReadingBlocks; onChanged: () => void }) {
+function ReadingBody({ pieces, reading, blocks, onChanged, page = false }: { pieces: BundlePiece[]; reading: ArtifactReading; blocks: ReadingBlocks; onChanged: () => void; /** The pieces are one HTML block, which fills the reading area. */ page?: boolean }) {
+  const keys = pieceKeys(pieces);
   return <>
     {pieces.map((piece, index) => {
-      const key = `${piece.kind}-${index}`;
+      const key = keys[index];
       switch (piece.kind) {
         case "markdown":
           return <Markdown key={key} text={piece.text} />;
@@ -516,7 +528,7 @@ function ReadingBody({ pieces, reading, blocks, onChanged }: { pieces: BundlePie
         case "notice":
           return null;
         case "html":
-          return blocks ? <ReadingHtml key={key} html={piece.html} blockId={piece.blockId} blocks={blocks} /> : null;
+          return blocks ? <ReadingHtml key={key} html={piece.html} blockId={piece.blockId} blocks={blocks} page={page} /> : null;
         case "app":
           return blocks ? <ReadingApp key={key} blockId={piece.blockId} reading={reading} blocks={blocks} /> : null;
       }

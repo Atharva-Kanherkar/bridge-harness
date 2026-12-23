@@ -3702,7 +3702,7 @@ pub fn update_chat_selection(
     // Exclusive for the whole plan -> teardown -> commit window: a concurrent
     // start would otherwise slip in after teardown and be orphaned by the
     // commit clearing its process and turn state.
-    let _lifecycle = core.claim_session_lifecycle(session_id, "model switch")?;
+    let _lifecycle = core.claim_session_lifecycle_after_warmup(session_id, "model switch")?;
     crate::chat_defaults::validate_model_switch(&core.db.lock().unwrap(), &core.adapter_registry, session_id, &store::harness_name(harness))?;
     let account = account.map_or(crate::sessions::AccountRequest::Keep, crate::sessions::AccountRequest::Choose);
     let change = core.plan_chat_selection_change(session_id, harness, model, account)?;
@@ -8048,7 +8048,7 @@ fn put_chat_away(
         ids
     };
     let _claims = family.iter()
-        .map(|id| core.claim_session_lifecycle(id, "archive chat"))
+        .map(|id| core.claim_session_lifecycle_after_warmup(id, "archive chat"))
         .collect::<Result<Vec<_>, _>>()?;
     {
         let db = core.db.lock().unwrap();
@@ -12719,6 +12719,24 @@ pub fn get_theme_draft(core: &Arc<BridgeCore>, params: &wire::GetThemeDraftParam
 pub fn share_theme(core: &Arc<BridgeCore>, params: &wire::ShareThemeParams) -> crate::artifacts::Result<wire::Artifact> {
     crate::themes::share::share(core, params)
 }
+pub fn browse_theme_list(core: &Arc<BridgeCore>, params: &wire::BrowseThemeListParams) -> crate::artifacts::Result<wire::ThemeListPage> {
+    crate::themes::lists::browse(core, params)
+}
+pub fn take_listed_theme(core: &Arc<BridgeCore>, params: &wire::TakeListedThemeParams) -> crate::artifacts::Result<wire::ThemeFile> {
+    crate::themes::lists::take(core, params)
+}
+pub fn publish_theme(core: &Arc<BridgeCore>, params: &wire::PublishThemeParams) -> crate::artifacts::Result<wire::ThemeListing> {
+    crate::themes::lists::publish(core, params)
+}
+pub fn list_my_listed_themes(core: &Arc<BridgeCore>) -> crate::artifacts::Result<wire::ThemeListings> {
+    crate::themes::lists::mine(core)
+}
+pub fn list_waiting_themes(core: &Arc<BridgeCore>, params: &wire::ListWaitingThemesParams) -> crate::artifacts::Result<wire::WaitingThemes> {
+    crate::themes::lists::waiting(core, params)
+}
+pub fn act_on_listed_theme(core: &Arc<BridgeCore>, params: &wire::ActOnListedThemeParams) -> crate::artifacts::Result<()> {
+    crate::themes::lists::act(core, params)
+}
 fn write_themes(core: &Arc<BridgeCore>, write: impl FnOnce(&Connection) -> Result<wire::ThemeWriteResult, BridgeError>) -> Result<wire::ThemeWriteResult, BridgeError> {
     let result = write(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
     if result.outcome == wire::ThemeWriteOutcome::Applied {
@@ -12777,6 +12795,11 @@ pub fn cancel_chat_prewarm(
     params: &wire::CancelChatPrewarmParams,
 ) -> Result<wire::CancelChatPrewarmResult, BridgeError> {
     Ok(wire::CancelChatPrewarmResult { cancelled: core.chat_prewarm.cancel(core, &params.reserved_id) })
+}
+/// The person is typing in this chat: get its agent and what a send reads
+/// ready. Answers at once; the work runs behind it.
+pub fn warm_chat(core: &Arc<BridgeCore>, params: &wire::WarmChatParams) -> Result<(), BridgeError> {
+    crate::chat_warmup::warm(core, &params.session_id)
 }
 pub fn get_chat_settings(core: &Arc<BridgeCore>, session_id: &str) -> Result<wire::ChatSessionSettings, BridgeError> {
     crate::chat_defaults::session_settings(&core.db.lock().unwrap(),session_id)

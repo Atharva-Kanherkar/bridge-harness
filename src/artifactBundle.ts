@@ -94,6 +94,12 @@ export function splitBundlePieces(markdown: string, options: { notices?: boolean
   return splitLines(markdown.replaceAll("\r\n", "\n").split("\n"), options.notices ?? true, blocks);
 }
 
+/** The one HTML block a page is made of, or null when it holds anything else. */
+export function onlyHtmlBlock(pieces: readonly BundlePiece[]): Extract<BundlePiece, { kind: "html" }> | null {
+  const [piece] = pieces;
+  return pieces.length === 1 && piece?.kind === "html" ? piece : null;
+}
+
 interface HtmlCount {
   interactive: boolean;
   /** HTML fences seen so far. */
@@ -220,6 +226,29 @@ function splitLines(lines: string[], notices: boolean, blocks: HtmlCount): Bundl
   }
   flush();
   return pieces;
+}
+
+/** The key of a piece that runs a block, or holds one: the block's own id. */
+function blockKey(piece: BundlePiece): string | null {
+  if (piece.kind === "html" || piece.kind === "app") return `${piece.kind}-${piece.blockId}`;
+  if (piece.kind !== "toggle") return null;
+  const held = piece.pieces.map(blockKey).find(key => key !== null);
+  return held ? `toggle-${held}` : null;
+}
+
+/** React keys for a page's pieces. An iframe reloads when it is remounted or
+ *  moved, so a block keeps its key and the rest is keyed after the block above
+ *  it: words added on either side of a block leave it where it is. */
+export function pieceKeys(pieces: BundlePiece[]): string[] {
+  let above = "start";
+  let nth = 0;
+  return pieces.map(piece => {
+    const block = blockKey(piece);
+    if (block === null) return `${above}/${piece.kind}-${nth++}`;
+    above = block;
+    nth = 0;
+    return block;
+  });
 }
 
 /** A theme block nobody can draw, as the code block it is. */

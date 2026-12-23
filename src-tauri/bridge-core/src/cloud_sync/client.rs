@@ -307,6 +307,17 @@ impl Client {
         }
     }
 
+    /// A GET that names nobody: no token and no device id go with it.
+    pub fn public_json(&self, path: &str) -> Result<Result<serde_json::Value, Refusal>, CallError> {
+        let response = self.http.get(format!("{}{path}", self.base)).send().map_err(no_answer)?;
+        let status = response.status().as_u16();
+        if matches!(status, 200..=299) {
+            return response.json().map(Ok).map_err(|_| CallError::Malformed);
+        }
+        let retry_after = retry_after(&response);
+        Ok(Err(Refusal::from_body(status, retry_after, response.json().ok())))
+    }
+
     /// A JSON call that keeps the body of a refusal too: its status and
     /// whatever JSON came back. A 401 still ends the call so a session
     /// refreshes its token, as [`Self::json_call`] does.

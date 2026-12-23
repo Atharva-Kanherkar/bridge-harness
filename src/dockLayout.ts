@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 // persistence round-trip — so the split, the divider, and restart restore can
 // be asserted without mounting anything.
 
-export type DockPaneId = "changes" | "code" | "terminal" | "browser" | "transcript" | "tasks" | "github" | "inbox" | "context" | "work" | "device";
+export type DockPaneId = "changes" | "code" | "terminal" | "browser" | "transcript" | "tasks" | "github" | "inbox" | "context" | "work" | "device" | "page";
 
 export type DockState = {
   open: boolean;
@@ -27,9 +27,9 @@ export type DockAction =
   | { type: "toggle-expanded" };
 
 // The order is the ⌥⌘N chord order: new panes append, so no existing chord moves.
-// "work" and "device" are past the nine digit chords: the composer shelf and
-// the + menu are their ways in.
-export const DOCK_PANES: readonly DockPaneId[] = ["changes", "code", "terminal", "browser", "transcript", "tasks", "github", "inbox", "context", "work", "device"];
+// "work", "device" and "page" are past the nine digit chords: the composer
+// shelf, the + menu and the note a chat writes are their ways in.
+export const DOCK_PANES: readonly DockPaneId[] = ["changes", "code", "terminal", "browser", "transcript", "tasks", "github", "inbox", "context", "work", "device", "page"];
 
 /** The ⌥⌘ digit that opens a pane, or null past the ninth. */
 export function dockPaneChord(pane: DockPaneId): string | null {

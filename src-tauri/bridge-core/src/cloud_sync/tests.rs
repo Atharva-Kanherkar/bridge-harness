@@ -197,6 +197,7 @@ mod share_latest;
 mod shared;
 mod shared_skills;
 mod shared_themes;
+mod theme_lists;
 
 use crate::runtime::BridgeCore;
 use engine::{Auth, Idle, Outcome, PassError};

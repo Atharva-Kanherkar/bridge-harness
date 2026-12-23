@@ -74,6 +74,90 @@ describe("a shown page", () => {
     expect(box.style.height).toBe("413px");
   });
 
+  it("seen again, keeps its height while the page draws itself again", () => {
+    vi.useFakeTimers();
+    try {
+      const row = shown();
+      const height = () => container.querySelector<HTMLElement>("[data-html-render-state=shown]")!.style.height;
+      const report = (value: number) => fromPage(frameOf(), { jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: value } });
+      render(row);
+      report(420);
+      act(() => root.render(null));
+      render(row);
+      expect(height()).toBe("420px");
+      report(60);
+      expect(height()).toBe("420px");
+      report(420);
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(height()).toBe("420px");
+      // A page that really is shorter now gets its new height.
+      act(() => root.render(null));
+      render(row);
+      report(200);
+      expect(height()).toBe("420px");
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(height()).toBe("200px");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Off screen the browser may have paused the page before it was done.
+  it("seen again off screen, keeps its height until it was on screen long enough, with no timer before that", () => {
+    const observers = new Map<Element, { near?: IntersectionObserverCallback; screen?: IntersectionObserverCallback }>();
+    vi.stubGlobal("IntersectionObserver", class {
+      private readonly seen: "near" | "screen";
+      constructor(private readonly callback: IntersectionObserverCallback, options?: IntersectionObserverInit) { this.seen = options?.rootMargin ? "near" : "screen"; }
+      observe(node: Element) { observers.set(node, { ...observers.get(node), [this.seen]: this.callback }); }
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.useFakeTimers();
+    try {
+      const row = shown();
+      const box = () => container.querySelector<HTMLElement>("[data-html-render-state=shown]")!;
+      const see = (what: "near" | "screen", isIntersecting: boolean) => act(() => {
+        observers.get(box())![what]!([{ isIntersecting } as IntersectionObserverEntry], undefined as unknown as IntersectionObserver);
+      });
+      const report = (value: number) => fromPage(frameOf(), { jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: value } });
+      const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+      render(row);
+      see("near", true);
+      report(420);
+
+      act(() => root.render(null));
+      render(row);
+      see("near", true);
+      see("screen", false);
+      const idle = vi.getTimerCount();
+      report(60);
+      expect(vi.getTimerCount()).toBe(idle);
+      wait(60_000);
+      expect(box().style.height).toBe("420px");
+
+      // On screen at last, and still loading.
+      see("screen", true);
+      report(90);
+      expect(box().style.height).toBe("420px");
+      // Gone again before it was done: the count starts over.
+      wait(1000);
+      see("screen", false);
+      wait(60_000);
+      expect(box().style.height).toBe("420px");
+      see("screen", true);
+      wait(1000);
+      expect(box().style.height).toBe("420px");
+      wait(1000);
+      expect(box().style.height).toBe("90px");
+      // Drawn: from here on its height is what it says.
+      report(85);
+      expect(box().style.height).toBe("85px");
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("opens web links outside Bridge only while the reader is in the frame", () => {
     render(shown());
     const frame = frameOf();

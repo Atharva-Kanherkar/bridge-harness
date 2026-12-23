@@ -282,6 +282,262 @@ describe("AgentConversation scroll placement", () => {
   // anchor in that slot would never resize — late-growing rows (an image
   // decoding, a code block highlighting) would stop re-pinning the reader at
   // the bottom. The transcript content must stay the observed child.
+  // Anything within 80px of the bottom used to count as still following, so a
+  // short scroll up was undone by the next line of the reply.
+  describe("following the newest message", () => {
+    const longer = async (session: Session, id: string, rows: number) => {
+      const entries = history(id, rows);
+      return show({ session, forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, rows);
+    };
+
+    it("stops on a small scroll up and starts again at the bottom", async () => {
+      const session = chat("nudge");
+      const el = await longer(session, "nudge", 20);
+      const reading = bottom() - 20;
+      await scrollTo(el, reading);
+      expect(jumpButton()).not.toBeNull();
+      await longer(session, "nudge", 24);
+      expect(el.scrollTop).toBe(reading);
+
+      // Lining up what they read, still short of the bottom.
+      await scrollTo(el, reading + 5);
+      await longer(session, "nudge", 26);
+      expect(el.scrollTop).toBe(reading + 5);
+
+      // A line away: close enough while a reply grows under them.
+      await scrollTo(el, bottom() - 20);
+      await longer(session, "nudge", 30);
+      expect(el.scrollTop).toBe(bottom());
+    });
+
+    it("goes on when the browser moves a chat that got shorter", async () => {
+      const session = chat("shorter");
+      const el = await longer(session, "shorter", 20);
+      contentHeight -= 240;
+      await scrollTo(el, bottom());
+      await longer(session, "shorter", 24);
+      expect(el.scrollTop).toBe(bottom());
+    });
+
+    it("does not start when the chat gets shorter under a reader further up", async () => {
+      const session = chat("shorter-above");
+      const el = await longer(session, "shorter-above", 20);
+      await scrollTo(el, bottom() - 100);
+      contentHeight -= 240;
+      const end = bottom();
+      await scrollTo(el, end);
+      expect(jumpButton()).not.toBeNull();
+      await longer(session, "shorter-above", 24);
+      expect(el.scrollTop).toBe(end);
+    });
+
+    it("starts again when the chat got short enough to be on screen whole", async () => {
+      const session = chat("shorter-whole");
+      const el = await longer(session, "shorter-whole", 20);
+      await scrollTo(el, bottom() - 100);
+      contentHeight = VIEWPORT;
+      await scrollTo(el, 0);
+      await longer(session, "shorter-whole", 24);
+      expect(el.scrollTop).toBe(bottom());
+    });
+
+    // A visual above can shrink and grow back between two frames.
+    it("goes on when the offset was cut and the chat has grown since", async () => {
+      const session = chat("cut");
+      const el = await longer(session, "cut", 20);
+      const cut = el.scrollTop - 178;
+      contentHeight += 640;
+      await scrollTo(el, cut);
+      expect(el.scrollTop).toBe(bottom());
+      expect(jumpButton()).toBeNull();
+    });
+
+    const wheel = async (target: Element, deltaY: number) => {
+      await act(async () => { target.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true })); });
+    };
+
+    it("stops at the wheel, before the scroll reaches the page", async () => {
+      const session = chat("wheel");
+      const el = await longer(session, "wheel", 20);
+      const reading = el.scrollTop;
+      await wheel(el.querySelector("[data-row-key]")!, -12);
+      await longer(session, "wheel", 24);
+      expect(el.scrollTop).toBe(reading);
+    });
+
+    it("goes on when the wheel turns down, or scrolls something inside a row", async () => {
+      const session = chat("wheel-inside");
+      const el = await longer(session, "wheel-inside", 20);
+      const row = el.querySelector("[data-row-key]")!;
+      await wheel(row, 12);
+      const output = document.createElement("pre");
+      output.style.overflowY = "auto";
+      row.append(output);
+      output.scrollTop = 40;
+      await wheel(output, -12);
+      output.remove();
+      await longer(session, "wheel-inside", 24);
+      expect(el.scrollTop).toBe(bottom());
+    });
+
+    it.each([["contain", true], ["auto", false]])("with a wheel up at the top of a block whose overscroll is %s, goes on: %s", async (overscrollBehaviorY, goesOn) => {
+      const id = `wheel-top-${overscrollBehaviorY}`;
+      const session = chat(id);
+      const el = await longer(session, id, 20);
+      const at = el.scrollTop;
+      const thought = document.createElement("div");
+      el.querySelector("[data-row-key]")!.append(thought);
+      const computed = window.getComputedStyle.bind(window);
+      const styles = vi.spyOn(window, "getComputedStyle").mockImplementation((node, pseudo) =>
+        node === thought ? { overflowY: "auto", overscrollBehaviorY } as CSSStyleDeclaration : computed(node, pseudo));
+      await wheel(thought, -12);
+      styles.mockRestore();
+      thought.remove();
+      await longer(session, id, 24);
+      expect(el.scrollTop).toBe(goesOn ? bottom() : at);
+    });
+
+    it("goes on after a wheel something in the row has handled", async () => {
+      const session = chat("wheel-handled");
+      const el = await longer(session, "wheel-handled", 20);
+      const map = document.createElement("div");
+      map.addEventListener("wheel", event => event.preventDefault());
+      el.querySelector("[data-row-key]")!.append(map);
+      await act(async () => { map.dispatchEvent(new WheelEvent("wheel", { deltaY: -12, bubbles: true, cancelable: true })); });
+      map.remove();
+      await longer(session, "wheel-handled", 24);
+      expect(el.scrollTop).toBe(bottom());
+    });
+
+    it("follows a message the reader sends from further up", async () => {
+      const session = chat("send");
+      const el = await longer(session, "send", 40);
+      await scrollTo(el, 300);
+      const entries = history("send", 40);
+      await show({ session, forestEntries: entries, activeLeafId: entries[entries.length - 1].id, pendingMessages: [{ text: "One more thing", attachments: [] }] }, 41);
+      expect(el.scrollTop).toBe(bottom());
+      // The button fades out before it leaves the page.
+      await act(async () => { await vi.waitFor(() => expect(jumpButton()).toBeNull(), { timeout: 5000 }); });
+    });
+
+    describe("when the layout changes on its own", () => {
+      let changed: () => Promise<void>;
+      let clock: ReturnType<typeof vi.spyOn> | undefined;
+
+      beforeEach(() => {
+        let callback: ResizeObserverCallback | undefined;
+        vi.stubGlobal("ResizeObserver", class {
+          constructor(next: ResizeObserverCallback) { callback = next; }
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        });
+        changed = async () => { await act(async () => { callback?.([], undefined as unknown as ResizeObserver); }); };
+      });
+      afterEach(() => {
+        clock?.mockRestore();
+        vi.unstubAllGlobals();
+      });
+
+      it("keeps the newest message on screen long after the chat opened, with no turn running", async () => {
+        const el = await longer(chat("late-growth"), "late-growth", 20);
+        const later = Date.now() + 60_000;
+        clock = vi.spyOn(Date, "now").mockReturnValue(later);
+        contentHeight += 90;
+        await changed();
+        expect(el.scrollTop).toBe(bottom());
+        expect(jumpButton()).toBeNull();
+      });
+
+      it("leaves the viewport and the row read last alone until the opened chat has its rows", async () => {
+        const el = await longer(chat("left"), "left", 40);
+        await scrollTo(el, 700);
+        chatViewState.set("opened", READING_FROM, "opened-e6");
+        const left = history("left", 40);
+        await show({ session: chat("opened"), forestEntries: left, activeLeafId: left[left.length - 1].id }, 40);
+        await changed();
+        expect(el.scrollTop).toBe(700);
+        expect(chatViewState.get("opened", READING_FROM)).toBe("opened-e6");
+      });
+
+      it("does not take back a scroll whose event is still on its way", async () => {
+        const el = await longer(chat("early"), "early", 20);
+        const reading = bottom() - 200;
+        el.scrollTop = reading;
+        await changed();
+        expect(el.scrollTop).toBe(reading);
+        await scrollTo(el, reading);
+        expect(jumpButton()).not.toBeNull();
+      });
+
+      const tall = (row: Element, height: number) => {
+        row.getBoundingClientRect = () => ({ top: 0, bottom: height, height, left: 0, right: 800, width: 800, x: 0, y: 0, toJSON: () => ({}) });
+      };
+      const click = async (target: Element) => { await act(async () => { target.dispatchEvent(new MouseEvent("click", { bubbles: true })); }); };
+
+      it("leaves what the reader opened where they clicked it", async () => {
+        const session = chat("open-row");
+        const el = await longer(session, "open-row", 20);
+        const at = el.scrollTop;
+        const row = [...el.querySelectorAll("[data-row-key]")].at(-1)!;
+        tall(row, 100);
+        await click(row);
+        tall(row, 340);
+        contentHeight += 240;
+        await changed();
+        expect(el.scrollTop).toBe(at);
+        expect(jumpButton()).not.toBeNull();
+        await longer(session, "open-row", 24);
+        expect(el.scrollTop).toBe(at);
+      });
+
+      it("goes on after a click that opened nothing", async () => {
+        const session = chat("click-row");
+        const el = await longer(session, "click-row", 20);
+        const row = [...el.querySelectorAll("[data-row-key]")].at(-1)!;
+        tall(row, 100);
+        await click(row);
+        contentHeight += 120;
+        await changed();
+        expect(el.scrollTop).toBe(bottom());
+      });
+
+      it.each(["<button aria-expanded=\"false\">Expand</button>", "<button data-show-all-steps>Show all 3 steps</button>", "<details><summary>More</summary></details>"])("leaves what the reader opened with %s in place while a turn runs", async control => {
+        const id = `open-live-${control.length}`;
+        const session = { ...chat(id), status: "working", activeTurnId: "turn" } as Session;
+        const entries = history(id, 20);
+        const el = await show({ session, working: true, forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 20);
+        const at = el.scrollTop;
+        const row = [...el.querySelectorAll("[data-row-key]")].at(-1)!;
+        const holder = document.createElement("div");
+        holder.innerHTML = control;
+        row.append(holder);
+        tall(row, 100);
+        await click(holder.querySelector("button, summary")!);
+        tall(row, 340);
+        contentHeight += 240;
+        await changed();
+        holder.remove();
+        expect(el.scrollTop).toBe(at);
+        expect(jumpButton()).not.toBeNull();
+      });
+
+      it("goes on while a running reply grows under a click that opens nothing", async () => {
+        const session = { ...chat("click-live"), status: "working", activeTurnId: "turn" } as Session;
+        const entries = history("click-live", 20);
+        const props = { session, working: true, forestEntries: entries, activeLeafId: entries[entries.length - 1].id };
+        const el = await show(props, 20);
+        const row = [...el.querySelectorAll("[data-row-key]")].at(-1)!;
+        tall(row, 100);
+        await click(row);
+        tall(row, 160);
+        contentHeight += 60;
+        await changed();
+        expect(el.scrollTop).toBe(bottom());
+      });
+    });
+  });
+
   it("keeps observing the transcript content, not the selection bar's anchor", async () => {
     const observed: Element[] = [];
     let lastCallback: ResizeObserverCallback | undefined;

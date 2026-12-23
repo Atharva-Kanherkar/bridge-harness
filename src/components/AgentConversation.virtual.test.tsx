@@ -19,9 +19,13 @@ let host: HTMLDivElement;
 const scroller = () => host?.firstElementChild as HTMLElement | null;
 const content = () => scroller()?.firstElementChild as HTMLElement | null;
 
+/** Entries whose rows are a single short line. */
+const shortEntries = new Set<string>();
+const SHORT = 30;
+
 function heightOf(el: Element): number {
   const element = el as HTMLElement;
-  if (element.dataset?.rowKey) return ROW;
+  if (element.dataset?.rowKey) return shortEntries.has(element.dataset.entryId ?? "") ? SHORT : ROW;
   if (element.hasAttribute?.("data-transcript-spacer")) return Number.parseFloat(element.style.height) || 0;
   return 0;
 }
@@ -226,6 +230,91 @@ describe("AgentConversation with layout: only the blocks near the reader mount",
     await scrollTo(el, 0);
     expect(row.isConnected).toBe(true);
     expect(document.getSelection()!.toString()).toContain("Message 398");
+  });
+
+  // An earlier page can complete the group of tool calls the chat began with.
+  // The group then goes by its new first call, and the row read is gone by name.
+  it("reopens at the same place when the row read was joined to an earlier one", async () => {
+    const calls = (from: number, count: number): SessionEntry[] => history("joined", 400).slice(from, from + count).map((entry, index) => ({
+      ...entry,
+      kind: "command.completed",
+      payload: { itemId: `call-${from + index}`, title: "ls", status: "completed", text: "", data: { type: "tool_use", id: `call-${from + index}`, name: "Bash", input: { command: "ls" } } },
+    }));
+    const rest = history("joined", 400).slice(100);
+    const tail = [...calls(96, 4), ...rest];
+    const { el, rerender } = await open("joined", { forestEntries: tail, activeLeafId: tail.at(-1)!.id });
+    await scrollTo(el, 0);
+    await scrollTo(el, 30);
+    const under = () => entryRow("joined-e100")!.getBoundingClientRect().top;
+    const before = under();
+
+    const other = history("elsewhere", 40);
+    await rerender({ session: chat("elsewhere"), forestEntries: other, activeLeafId: other.at(-1)!.id });
+    const whole = [...history("joined", 400).slice(0, 92), ...calls(92, 8), ...rest];
+    await rerender({ forestEntries: whole, activeLeafId: whole.at(-1)!.id });
+    expect(entryRow("joined-e100")).not.toBeNull();
+    expect(under()).toBe(before);
+  });
+
+  // React takes the rows that leave out before it puts the new ones in. WebKit
+  // cuts the scroll offset to what is left whenever something reads the layout
+  // in between, and reports it as a scroll.
+  describe("when the browser cuts the offset while rows are swapped", () => {
+    const cutOnRemoval = (el: HTMLElement) => {
+      const column = content()!;
+      const remove = column.removeChild.bind(column);
+      column.removeChild = <T extends Node>(child: T): T => {
+        const removed = remove(child);
+        el.scrollTop = Math.min(el.scrollTop, Math.max(0, columnHeight(column) - VIEWPORT));
+        return removed;
+      };
+    };
+    const scrolled = async (el: HTMLElement) => {
+      await act(async () => { el.dispatchEvent(new Event("scroll")); });
+      await flushFrames();
+    };
+    const grown = (id: string, count: number) => {
+      const entries = history(id, count);
+      return { forestEntries: entries, activeLeafId: entries.at(-1)!.id };
+    };
+    afterEach(() => {
+      shortEntries.clear();
+      vi.restoreAllMocks();
+    });
+
+    it("keeps the newest message on screen", async () => {
+      const { el, rerender } = await open("cut-bottom");
+      cutOnRemoval(el);
+      for (const count of [ROWS + 40, ROWS + 80]) {
+        await rerender(grown("cut-bottom", count));
+        await scrolled(el);
+        expect(entryRow(`cut-bottom-e${count - 1}`)).not.toBeNull();
+        expect(el.scrollTop).toBe(el.scrollHeight - VIEWPORT);
+      }
+    });
+
+    // Short rows bring down the height the rows never seen stand in at, so the
+    // transcript above the reader gets shorter than their offset.
+    it("keeps the row a reader near the end is on, and does not follow again", async () => {
+      const { el, rerender } = await open("cut-reading");
+      cutOnRemoval(el);
+      await scrollTo(el, el.scrollTop - 90);
+      const top = () => entryRow("cut-reading-e396")!.getBoundingClientRect().top;
+      const before = top();
+      for (let index = ROWS; index < ROWS + 80; index += 1) shortEntries.add(`cut-reading-e${index}`);
+      const height = el.scrollHeight;
+      let now = performance.now();
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      for (const count of [ROWS + 20, ROWS + 40]) {
+        // The reader has been at rest a while: nothing here is part of a scroll.
+        now += 10_000;
+        await rerender(grown("cut-reading", count));
+        await scrolled(el);
+        expect(top()).toBeCloseTo(before, 0);
+      }
+      expect(el.scrollHeight).toBeLessThan(height);
+      expect(host.querySelector('button[aria-label="Jump to latest message"]')).not.toBeNull();
+    });
   });
 
   it("mounts an entry a jump goes to and centres it at once", async () => {

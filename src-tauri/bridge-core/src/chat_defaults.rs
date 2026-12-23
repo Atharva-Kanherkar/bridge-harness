@@ -1005,7 +1005,7 @@ pub fn update_options(
     };
     let _claims = family
         .iter()
-        .map(|id| core.claim_session_lifecycle(id, "chat options change"))
+        .map(|id| core.claim_session_lifecycle_after_warmup(id, "chat options change"))
         .collect::<Result<Vec<_>, _>>()?;
     let access_changed = current.settings.access != params.access || current.revision == 0;
     if access_changed {

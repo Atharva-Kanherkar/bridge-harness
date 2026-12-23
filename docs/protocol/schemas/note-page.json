@@ -373,6 +373,42 @@
       ],
       "type": "object"
     },
+    "NoteSharedCopy": {
+      "description": "What this Mac keeps about its copy of a shared page. Its presence says the page is not the person's own.",
+      "properties": {
+        "artifactId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSyncedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "orgId": {
+          "description": "The organization the page belongs to; none for a person's page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "revoked": {
+          "description": "Access ended: the copy is read only until it is saved or removed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pinned",
+        "revoked"
+      ],
+      "type": "object"
+    },
     "NoteSort": {
       "additionalProperties": false,
       "properties": {
@@ -541,6 +577,17 @@
     "seq": {
       "format": "int64",
       "type": "integer"
+    },
+    "sharedCopy": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/NoteSharedCopy"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "On this Mac's copy of a page someone shared with the person."
     },
     "structured": {
       "anyOf": [
