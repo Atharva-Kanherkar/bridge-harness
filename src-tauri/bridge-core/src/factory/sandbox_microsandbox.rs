@@ -336,6 +336,33 @@ pub struct MicrosandboxProvider {
 }
 
 impl MicrosandboxProvider {
+    /// The `msb create` flags for how big a task's VM is and how long it lives.
+    fn size_args(&self, task: &TaskSpec) -> [String; 8] {
+        let resources = task.resources.as_ref();
+        let cpus = resources.map_or(self.config.cpus, |res| res.cpus);
+        let memory = resources.map_or_else(|| self.config.memory.clone(), |res| format!("{}M", res.memory_mib));
+        // Without `--root-disk` msb gives the guest a 4 GB writable layer,
+        // which a dependency install plus a build overflows.
+        let disk_gib = resources.map_or(super::sandbox::DEFAULT_AUTO_DISK_GIB, |res| res.disk_gib);
+        // Reserve headroom beyond the host wall-clock budget for VM seeding and
+        // post-run inventory, branch export, and evidence collection so the VM
+        // is never hard-killed before the host deadline fires.
+        let max_duration = resources.map_or_else(
+            || self.config.max_duration.clone(),
+            |res| format!("{}s", res.max_wall_clock_secs.saturating_add(MSB_DURATION_MARGIN_SECS)),
+        );
+        [
+            "--cpus".into(),
+            cpus.to_string(),
+            "--memory".into(),
+            memory,
+            "--root-disk".into(),
+            format!("{disk_gib}G"),
+            "--max-duration".into(),
+            max_duration,
+        ]
+    }
+
     pub fn new(cli: Result<Arc<dyn MsbCli>, String>, host: Result<(), String>, config: MicrosandboxConfig) -> Self {
         Self { cli: Mutex::new(cli), detect: None, host, config, live: Mutex::default() }
     }
@@ -714,18 +741,6 @@ impl SandboxProvider for MicrosandboxProvider {
             branch: task.branch.clone(),
             staging,
         };
-        let cpus = task.resources.as_ref().map_or(self.config.cpus, |res| res.cpus);
-        let memory = task.resources.as_ref().map_or_else(|| self.config.memory.clone(), |res| format!("{}M", res.memory_mib));
-        // Without `--root-disk` msb gives the guest a 4 GB writable layer,
-        // which a dependency install plus a build overflows.
-        let disk_gib = task.resources.as_ref().map_or(super::sandbox::DEFAULT_AUTO_DISK_GIB, |res| res.disk_gib);
-        // Reserve headroom beyond the host wall-clock budget for VM seeding and
-        // post-run inventory, branch export, and evidence collection so the VM
-        // is never hard-killed before the host deadline fires.
-        let max_duration = task.resources.as_ref().map_or_else(
-            || self.config.max_duration.clone(),
-            |res| format!("{}s", res.max_wall_clock_secs.saturating_add(MSB_DURATION_MARGIN_SECS)),
-        );
         let mut args = vec![
             "create".to_string(),
             "--name".into(),
@@ -733,17 +748,9 @@ impl SandboxProvider for MicrosandboxProvider {
             "--pull".into(),
             "if-missing".into(),
             "--quiet".into(),
-            "--cpus".into(),
-            cpus.to_string(),
-            "--memory".into(),
-            memory,
-            "--root-disk".into(),
-            format!("{disk_gib}G"),
-            "--max-duration".into(),
-            max_duration,
-            "--label".into(),
-            MSB_LABEL.into(),
         ];
+        args.extend(self.size_args(task));
+        args.extend(["--label".into(), MSB_LABEL.into()]);
         args.extend(msb_network_args(egress));
         let secret_conf_path = secrets
             .injected

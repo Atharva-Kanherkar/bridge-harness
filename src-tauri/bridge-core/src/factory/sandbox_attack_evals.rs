@@ -62,8 +62,8 @@ fn listen(lan: &str) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let _ = stream.read(&mut [0; 256]);
-                let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\nHOSTHIT");
+                stream.read(&mut [0; 256]).ok();
+                stream.write_all(b"HTTP/1.0 200 OK\r\n\r\nHOSTHIT").ok();
             }
         });
     }
