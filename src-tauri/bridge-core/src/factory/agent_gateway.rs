@@ -19,6 +19,8 @@
 //! This module holds the rules and does no I/O; `egress_proxy` serves them.
 //! Every input comes from the sandbox and is treated as hostile.
 
+use std::sync::Arc;
+
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
@@ -62,20 +64,36 @@ impl DoorRefusal {
     }
 }
 
+/// A login that is renewed while a run goes on, so it is read for each call.
+pub trait LoginSource: Send + Sync {
+    /// The login to sign with now. `refused` is one the provider just turned
+    /// away. An error is shown to the person and never holds a login.
+    fn current(&self, refused: Option<&str>) -> Result<Zeroizing<String>, String>;
+}
+
 /// What the host signs model calls with. It never enters the sandbox.
 #[derive(Clone)]
 pub enum ModelCredential {
-    /// A `claude setup-token` or login token.
+    /// A `claude setup-token`, which does not change.
     Bearer(Zeroizing<String>),
     ApiKey(Zeroizing<String>),
+    Login(Arc<dyn LoginSource>),
 }
 
 impl ModelCredential {
-    /// The header the credential travels in.
-    pub fn header(&self) -> (&'static str, Zeroizing<String>) {
+    /// The secret to sign with. `refused` is the one that was turned away.
+    pub fn secret(&self, refused: Option<&str>) -> Result<Zeroizing<String>, String> {
         match self {
-            Self::Bearer(token) => ("Authorization", Zeroizing::new(format!("Bearer {}", token.as_str()))),
-            Self::ApiKey(key) => ("x-api-key", key.clone()),
+            Self::Bearer(secret) | Self::ApiKey(secret) => Ok(secret.clone()),
+            Self::Login(source) => source.current(refused),
+        }
+    }
+
+    /// The header `secret` travels in.
+    pub fn header(&self, secret: &str) -> (&'static str, Zeroizing<String>) {
+        match self {
+            Self::Bearer(_) | Self::Login(_) => ("Authorization", Zeroizing::new(format!("Bearer {secret}"))),
+            Self::ApiKey(_) => ("x-api-key", Zeroizing::new(secret.to_string())),
         }
     }
 }

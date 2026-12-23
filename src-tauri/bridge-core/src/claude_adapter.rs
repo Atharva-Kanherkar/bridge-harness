@@ -855,8 +855,13 @@ fn prepare_isolated_claude_config(
     Ok(isolated_root)
 }
 
-#[cfg(target_os = "macos")]
 fn claude_oauth_token() -> Result<Option<String>, BridgeError> {
+    Ok(keychain_login()?.and_then(|login| login.pointer("/claudeAiOauth/accessToken").and_then(Value::as_str).map(str::to_owned)))
+}
+
+/// Claude Code's own login record from the Keychain, `None` without one.
+#[cfg(target_os = "macos")]
+pub(crate) fn keychain_login() -> Result<Option<Value>, BridgeError> {
     let output = Command::new("/usr/bin/security")
         .args([
             "find-generic-password",
@@ -868,19 +873,15 @@ fn claude_oauth_token() -> Result<Option<String>, BridgeError> {
     if !output.status.success() {
         return Ok(None);
     }
-    let credentials: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
+    serde_json::from_slice(&output.stdout).map(Some).map_err(|error| {
         BridgeError::Invalid(format!(
             "Claude Keychain credentials are invalid JSON: {error}"
         ))
-    })?;
-    Ok(credentials
-        .pointer("/claudeAiOauth/accessToken")
-        .and_then(Value::as_str)
-        .map(str::to_owned))
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
-fn claude_oauth_token() -> Result<Option<String>, BridgeError> {
+pub(crate) fn keychain_login() -> Result<Option<Value>, BridgeError> {
     Ok(None)
 }
 

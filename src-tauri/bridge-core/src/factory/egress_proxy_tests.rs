@@ -524,6 +524,81 @@ fn closed_sandbox(proxy: &EgressProxy, upstream: &str) -> String {
     authority
 }
 
+/// A host whose Claude Code renewed its login: the first one is refused.
+struct RenewedLogin(AtomicUsize);
+
+impl agent_gateway::LoginSource for RenewedLogin {
+    fn current(&self, refused: Option<&str>) -> Result<Zeroizing<String>, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        match refused {
+            None => Ok(Zeroizing::new("ended".into())),
+            Some("ended") => Ok(Zeroizing::new("renewed".into())),
+            Some(other) => Err(format!("asked about {} characters", other.len())),
+        }
+    }
+}
+
+#[test]
+fn a_login_renewed_during_the_run_is_picked_up_and_the_agent_never_notices() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let upstream = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for mut request in server.incoming_requests() {
+            let auth = request.headers().iter().find(|header| header.field.equiv("Authorization")).unwrap().value.to_string();
+            let mut body = String::new();
+            request.as_reader().read_to_string(&mut body).unwrap();
+            let status = if auth == "Bearer renewed" { 200 } else { 401 };
+            log.lock().unwrap().push((auth, body));
+            request.respond(tiny_http::Response::from_string("answer").with_status_code(status)).unwrap();
+        }
+    });
+    let h = harness();
+    let logins = Arc::new(RenewedLogin(AtomicUsize::new(0)));
+    let credential = agent_gateway::ModelCredential::Login(logins.clone());
+    h.proxy.register(SandboxGrant {
+        sandbox_id: "sbx-closed".into(),
+        pass: Zeroizing::new(PASS.into()),
+        policy: EgressPolicy::deny_all(),
+        git: None,
+        doors: Some(AgentDoors { model: Some(ModelRoute { upstream, credential }), packages: None }),
+    });
+    let reply = post_model(h.proxy.addr(), "/model/v1/messages", &format!("Authorization: Bearer sbx-closed.{PASS}"), r#"{"model":"m","messages":[]}"#);
+    assert_eq!(reply.status, 200);
+    assert_eq!(read_all(reply), b"answer");
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.iter().map(|call| call.0.as_str()).collect::<Vec<_>>(), ["Bearer ended", "Bearer renewed"]);
+    assert_eq!(calls[0].1, calls[1].1, "the same request went out twice");
+    assert_eq!(logins.0.load(Ordering::SeqCst), 2);
+}
+
+/// A signed-out host.
+struct SignedOut;
+
+impl agent_gateway::LoginSource for SignedOut {
+    fn current(&self, _refused: Option<&str>) -> Result<Zeroizing<String>, String> {
+        Err("Sign in to Claude Code.".into())
+    }
+}
+
+#[test]
+fn a_signed_out_host_tells_the_agent_so_and_nothing_leaves() {
+    let h = harness();
+    let (upstream, seen) = door_upstream();
+    h.proxy.register(SandboxGrant {
+        sandbox_id: "sbx-closed".into(),
+        pass: Zeroizing::new(PASS.into()),
+        policy: EgressPolicy::deny_all(),
+        git: None,
+        doors: Some(AgentDoors { model: Some(ModelRoute { upstream, credential: agent_gateway::ModelCredential::Login(Arc::new(SignedOut)) }), packages: None }),
+    });
+    let reply = post_model(h.proxy.addr(), "/model/v1/messages", &format!("Authorization: Bearer sbx-closed.{PASS}"), r#"{"model":"m","messages":[]}"#);
+    assert_eq!(reply.status, 401);
+    assert!(String::from_utf8(read_all(reply)).unwrap().contains("Sign in to Claude Code."));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
 /// A package manager's HTTPS client in the sandbox, trusting only `authority`.
 fn package_client(addr: SocketAddr, id: &str, pass: &str, authority: &str) -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()

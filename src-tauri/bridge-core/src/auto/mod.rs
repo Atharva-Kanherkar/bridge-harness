@@ -6,6 +6,7 @@
 //! parses evidence contents to decide pass/fail, or gates run completion on
 //! evidence content.
 
+pub mod claude_login;
 pub mod closed;
 pub mod delivery;
 pub mod evidence;
