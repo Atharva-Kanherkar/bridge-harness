@@ -61,7 +61,7 @@ pub fn normalize(body: &str) -> String {
 /// with wrapping quotes and brackets and trailing sentence punctuation
 /// trimmed, so "C++", "C#", ".NET" and "don't" survive as words. Stop words
 /// and words without a letter or digit are out.
-fn content_words(body: &str) -> Vec<String> {
+pub(crate) fn content_words(body: &str) -> Vec<String> {
     body.to_lowercase()
         .replace('\u{2019}', "'")
         .split_whitespace()

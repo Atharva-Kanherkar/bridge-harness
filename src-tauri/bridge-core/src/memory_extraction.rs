@@ -1622,18 +1622,29 @@ fn deleted_claims(db: &Connection, scope_key: &str) -> Result<Vec<String>, Bridg
     Ok(deleted.collect::<Result<_, _>>()?)
 }
 
-/// Whether `body` is a claim the person removed, said in the same words or
-/// nearly: narrower than [`matches_deleted_claim`], which also holds back what
-/// is only related, since this one drops the claim.
+/// Whether `body` is a claim the person removed, said in the same words in the
+/// same order: narrower than [`matches_deleted_claim`], which also holds back
+/// what is only related, since this one drops the claim. "Spaces over tabs" is
+/// not "tabs over spaces", and one name swapped for another is another claim.
 fn says_a_deleted_claim(db: &Connection, shelves: &[String], body: &str) -> Result<bool, BridgeError> {
-    let fingerprint = claim_fingerprint(body);
     for shelf in shelves {
-        let removed = |known: &String| fingerprint == claim_fingerprint(known) || crate::memory_similarity::near_duplicate(body, known);
-        if !fingerprint.is_empty() && deleted_claims(db, shelf)?.iter().any(removed) {
+        if deleted_claims(db, shelf)?.iter().any(|known| same_claim_in_order(body, known)) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn same_claim_in_order(a: &str, b: &str) -> bool {
+    let said = |text: &str| crate::memory_similarity::content_words(text).into_iter().map(lexical_term).collect::<Vec<_>>();
+    let (a_words, b_words) = (said(a), said(b));
+    if a_words == b_words {
+        return !a_words.is_empty();
+    }
+    let kept = |words: &[String], other: &[String]| words.iter().filter(|word| other.contains(word)).cloned().collect::<Vec<_>>();
+    let (from_a, from_b) = (kept(&a_words, &b_words), kept(&b_words, &a_words));
+    let swapped = from_a.len() < a_words.len() && from_b.len() < b_words.len();
+    !swapped && from_a == from_b && crate::memory_similarity::near_duplicate(a, b)
 }
 
 const RELATIONAL_MARKERS: &[&str] = &[
