@@ -145,7 +145,9 @@ import { AppTitleBar } from "./components/AppTitleBar";
 import { ThemeEditorHost } from "./components/themes/ThemeEditorHost";
 import { ThemeBackdrop } from "./components/ThemeBackdrop";
 import { ThemesHint } from "./components/themes/ThemesHint";
+import { LinkedThemeToast } from "./components/themes/LinkedThemeToast";
 import { TrialBar } from "./components/themes/TrialBar";
+import { addFromLink, type LinkedTheme } from "./themes/fromLink";
 import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
 // The connector Inbox pane is unmounted until it works end to end. The code
 // stays; flip this to bring the tab and its toasts back.
@@ -1522,6 +1524,7 @@ function AppContent() {
   // Trails view shows one trail when `trailId` is set.
   const [trailSummaries, setTrailSummaries] = useState<TrailSummary[]>([]);
   const [trailId, setTrailId] = useState<string | null>(null);
+  const [linkedTheme, setLinkedTheme] = useState<LinkedTheme | null>(null);
   const [trailToasts, setTrailToasts] = useState<TrailToast[]>([]);
   // A chat (its menu) or a note (its page's menu) on its way onto a trail.
   const [addToTrail, setAddToTrail] = useState<{ member: TrailMemberRef; title: string; workspaceId: string | null } | null>(null);
@@ -4567,6 +4570,9 @@ function AppContent() {
       if (waiting) openSession(waiting);
       else { setView("mission-control"); setParadigm("single"); }
     } else if (launch.kind === "mission-control") { setView("mission-control"); setParadigm("single"); }
+    else if (launch.kind === "theme") {
+      addFromLink(launch.link).then(setLinkedTheme, error => setError(friendlyError(error, "Couldn't add this theme.")));
+    }
     else if (launch.kind === "new-chat" && launch.prompt) void startChatOrShortcut(launch.prompt);
     else commandRef.current("new-chat");
   };
@@ -5786,6 +5792,16 @@ function AppContent() {
       }}
       onDismiss={key => setTrailToasts(current => current.filter(item => item.key !== key))}
     />
+    {linkedTheme && <LinkedThemeToast
+      key={linkedTheme.theme.id}
+      added={linkedTheme}
+      onOpen={() => { setLinkedTheme(null); openThemes(); }}
+      onUndo={() => {
+        setLinkedTheme(null);
+        linkedTheme.undo().catch(error => setError(friendlyError(error, "Couldn't put your theme back.")));
+      }}
+      onDismiss={() => setLinkedTheme(null)}
+    />}
     {importToast && <ImportToast
       job={importToast}
       onOpen={() => { setImportToast(null); setSettingsSection("import"); setView("settings"); }}

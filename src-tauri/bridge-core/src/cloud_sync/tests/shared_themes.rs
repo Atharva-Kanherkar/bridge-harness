@@ -4,11 +4,13 @@
 
 use bridge_protocol::messages as wire;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::fake::FakeCloud;
 use super::{cloud_with, Install};
 use crate::cloud_sync::shared::{self, Reach};
 use crate::notes::service::{CreatePage, PERSON};
+use crate::themes::link::take_with;
 use crate::themes::share::{share_with, FENCE};
 use crate::themes::tests::Random;
 use crate::themes::{self, check};
@@ -287,4 +289,76 @@ fn nobody_else_can_change_the_themes_on_this_mac() {
         });
         assert_eq!(library(&ben), start, "step {step}");
     }
+}
+
+/// Presses Add to Bridge on a page with this link.
+fn take(mac: &Install, cloud: &FakeCloud, link: &str) -> crate::artifacts::Result<wire::ThemeFile> {
+    let at = Reach { core: &mac.core, config: &cloud.config, auth: &mac.auth, pages: Some(cloud.config.base_url.clone()) };
+    take_with(&at, &wire::TakeLinkedThemeParams { link: link.into() })
+}
+
+/// Puts a page with `markdown` and a picture behind a public link, and answers the link's token.
+fn publish_page(cloud: &FakeCloud, markdown: &str, picture: &[u8]) -> String {
+    let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let image = sha(picture);
+    let bundle = json!({ "schema": 1, "title": "Night", "markdown": markdown, "images": [{ "shortHash": "0123456789abcdef", "sha256": image, "mime": "image/jpeg" }] });
+    let bytes = serde_json::to_vec(&bundle).unwrap();
+    let (id, version, token) = ("art_0123456789abcdefABCDEFgh", sha(&bytes), format!("pub_{}", "Ab9_".repeat(10) + "xyz"));
+    cloud.with(|state| {
+        state.artifacts.insert(id.into(), super::fake::artifact_json(id, "01938a3c-0000-7000-8000-0000000000aa", "viewer", Some(&version)));
+        state.bundles.insert(version, bytes);
+        state.images.insert(image, ("image/jpeg".into(), picture.to_vec()));
+        state.public_tokens.insert(token.clone(), id.into());
+    });
+    token
+}
+
+#[test]
+fn one_press_on_a_public_page_needs_no_account_and_brings_the_picture() {
+    let cloud = cloud_with(&[]);
+    let mac = Install::new(None, "none");
+    let theme = |name: &str| json!({ "version": 1, "name": name, "appearance": "dark", "colors": { "canvas": "#101010" }, "picture": { "id": "assets/0123456789abcdef.jpg", "dim": 0, "blur": 0, "solid": 86, "x": 50, "y": 50 } });
+    let page = format!("Two themes.\n\n```{FENCE}\n{}\n```\n\n```{FENCE}\n{}\n```\n", theme("Night"), theme("Dusk"));
+    let picture = b"\xff\xd8\xff\xe0 a picture";
+    let link = format!("bridge://theme/p/{}", publish_page(&cloud, &page, picture));
+
+    let night = take(&mac, &cloud, &link).unwrap();
+    assert_eq!((night.name.as_str(), night.source), ("Night", None), "the link of a public page is not kept");
+    let stored = mac.core.notes.own_asset(&night.picture.unwrap().id).unwrap();
+    assert_eq!(stored.as_deref(), Some(&picture[..]));
+    assert_eq!(take(&mac, &cloud, &format!("{link}/2")).unwrap().name, "Dusk");
+    assert!(take(&mac, &cloud, &format!("{link}/3")).unwrap_err().to_string().contains("no theme on this page"));
+    assert_eq!(cloud.requests_matching("/v1/"), 0, "the account and its API are left out of it");
+    assert!(library(&mac).themes.is_empty(), "saving is the app's part");
+
+    cloud.with(|state| state.images.values_mut().for_each(|(_, bytes)| *bytes = b"another".to_vec()));
+    assert!(take(&mac, &cloud, &link).unwrap_err().to_string().contains("did not arrive intact"));
+    cloud.with(|state| state.public_tokens.clear());
+    assert!(take(&mac, &cloud, &link).is_err(), "the public link was turned off");
+}
+
+#[test]
+fn a_page_with_something_else_in_its_block_adds_nothing() {
+    let cloud = cloud_with(&[]);
+    let mac = Install::new(None, "none");
+    for body in ["{}", "not json", r##"{"version":1,"name":"Bad","appearance":"dark","colors":{"canvas":"url(https://evil.example)"}}"##] {
+        let token = publish_page(&cloud, &format!("```{FENCE}\n{body}\n```\n"), b"\xff\xd8\xff\xe0");
+        let error = take(&mac, &cloud, &format!("bridge://theme/p/{token}")).unwrap_err();
+        assert!(error.to_string().contains("not a theme Bridge accepts"), "{body}: {error}");
+    }
+}
+
+#[test]
+fn one_press_on_a_private_page_asks_for_the_account_it_was_shared_with() {
+    let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
+    let (ana, ben) = (Install::new(Some("ana"), "tok_ana"), Install::new(Some("ben"), "tok_ben"));
+    save(&ana, &json!({ "version": 1, "id": "night", "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" } }));
+    let artifact = share(&ana, &cloud, "night").unwrap();
+    let link = format!("bridge://theme/a/{}", artifact.id);
+    assert!(take(&ben, &cloud, &link).is_err(), "it is not shared with Ben yet");
+    grant(&cloud, "ben", &artifact.id);
+    let added = take(&ben, &cloud, &link).unwrap();
+    assert_eq!((added.name.as_str(), added.source.and_then(|source| source.url)), ("Night", Some(artifact.links.web_url)));
+    ben.sign_out();
+    assert!(take(&ben, &cloud, &link).unwrap_err().to_string().contains("Sign in to Bridge"));
 }

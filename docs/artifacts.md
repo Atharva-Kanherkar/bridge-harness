@@ -774,6 +774,21 @@ them; Notes shows the rail beside a synced page and nothing on others.
 - Comment words, names and the page are fenced as untrusted input in every
   prompt, and comment bodies are shown as text, never as Markdown or HTML.
 
+## Add to Bridge
+
+The web page of a theme opens the desktop app with `bridge://theme/a/<art_id>`,
+or `bridge://theme/p/<token>` on a public link, and `/<n>` for the nth theme of
+a page with several. The app registers `bridge://` with macOS and Linux, and
+takes nothing but theme links from outside: any website can send one. The link
+names no server, so a page is only ever read from the pages host of this build.
+
+`config/take_linked_theme` (protocol 1.138) reads the page and answers the
+checked theme, with its picture stored on this Mac. A public link is read
+without the account, through `/p/<token>/pointer`, `bundle` and `assets`. A
+private page needs the account it was shared with. The app then saves and wears
+the theme and offers Undo. In a browser tab inside Bridge, where no browser
+asks first, the link counts only when the tab shows a page of the pages host.
+
 ## Lists of themes
 
 One public list, and one for each team and organization. They are not made of

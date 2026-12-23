@@ -110,7 +110,7 @@ pub(crate) fn page(theme: &ThemeFile) -> std::result::Result<String, BridgeError
         [true, false] => "light mode",
         [false, _] => "dark mode",
     };
-    Ok(format!("A color theme for Bridge, for {modes}. Open this page in Bridge to add it.\n\n```{FENCE}\n{}\n```\n", block(theme)?))
+    Ok(format!("A color theme for Bridge, for {modes}.\n\n```{FENCE}\n{}\n```\n", block(theme)?))
 }
 
 /// Forget the page of a theme that is gone, so that another one saved later

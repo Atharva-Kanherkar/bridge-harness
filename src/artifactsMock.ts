@@ -54,7 +54,7 @@ export function mockPublishArtifact(params: PublishArtifactParams, words: string
 const themePages = new Map<string, string>();
 /** A theme on its page, as src-tauri/bridge-core/src/themes/share.rs writes it. */
 export function mockShareTheme({ id, ...theme }: ThemeFile, update = false): SharedThemePage {
-  const content = `A color theme for Bridge. Open this page in Bridge to add it.\n\n\`\`\`bridge-theme\n${JSON.stringify(theme)}\n\`\`\`\n`;
+  const content = `A color theme for Bridge.\n\n\`\`\`bridge-theme\n${JSON.stringify(theme)}\n\`\`\`\n`;
   const known = themePages.get(id);
   const shared = known && byPage.get(known);
   if (shared && !update) return { artifact: shared.artifact, current: shared.words.get(shared.artifact.currentVersion ?? "") === content };

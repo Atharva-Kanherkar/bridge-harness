@@ -189,6 +189,7 @@ methods![
     (ShareTheme, "config", "share_theme"),
     (BrowseThemeList, "config", "browse_theme_list"),
     (TakeListedTheme, "config", "take_listed_theme"),
+    (TakeLinkedTheme, "config", "take_linked_theme"),
     (ReadListedPicture, "config", "read_listed_picture"),
     (PublishTheme, "config", "publish_theme"),
     (ListMyListedThemes, "config", "list_my_listed_themes"),
