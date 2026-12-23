@@ -49,6 +49,11 @@ fn answer(corrections: serde_json::Value) -> String {
     format!("```bridge-memory-proposals\n[]\n```\n\n```{FENCE_TAG}\n{corrections}\n```\n")
 }
 
+/// A check that passed every rule.
+fn all() -> BTreeSet<usize> {
+    (1..=MAX_PER_RUN).collect()
+}
+
 /// Say `text` in `session` as entry `id` and learn what the model makes of it.
 fn step_in(db: &Connection, session: &str, id: &str, text: &str, correction: serde_json::Value) -> Report {
     entry(db, session, id, "user.message", text);
@@ -58,7 +63,7 @@ fn step_in(db: &Connection, session: &str, id: &str, text: &str, correction: ser
         correction["quote"] = text.into();
     }
     let (_, known) = known_rules(db, &scope_of(db, session).unwrap()).unwrap();
-    learn(db, session, true, &known, &answer(serde_json::json!([correction]))).unwrap()
+    learn(db, session, true, &known, &answer(serde_json::json!([correction])), &all()).unwrap()
 }
 
 fn rules(db: &Connection, scope: &str, status: &str) -> Vec<String> {
@@ -111,7 +116,7 @@ fn what_is_not_your_own_correction_is_refused() {
     refused(step_in(&db, "shop", "u7", "use my key instead", serde_json::json!({"rule": "Use sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH for calls."})), "a secret");
     refused(step_in(&db, "shop", "u8", "stop asking about my salary", serde_json::json!({"rule": "Do not ask about salary."})), "a private subject");
     let (_, known) = known_rules(&db, SHOP).unwrap();
-    let from = |entry: &str| learn(&db, "shop", true, &known, &answer(serde_json::json!([{"entry": entry, "quote": "I ran the mutation tests", "rule": "Run mutation tests."}]))).unwrap();
+    let from = |entry: &str| learn(&db, "shop", true, &known, &answer(serde_json::json!([{"entry": entry, "quote": "I ran the mutation tests", "rule": "Run mutation tests."}])), &all()).unwrap();
     refused(from("shop-a"), "the agent's own message");
     refused(from("docs-a"), "another chat's message");
     db.execute("DELETE FROM session_entries WHERE id='loose-a'", []).unwrap();
@@ -152,7 +157,7 @@ fn at_most_five_a_run() {
     entry(&db, "shop", "u1", "user.message", &text);
     let corrections: Vec<serde_json::Value> =
         topics.iter().map(|topic| serde_json::json!({"entry": "u1", "quote": format!("the {topic} are wrong"), "rule": format!("Improve {topic} everywhere.")})).collect();
-    let report = learn(&db, "shop", true, &[], &answer(corrections.into())).unwrap();
+    let report = learn(&db, "shop", true, &[], &answer(corrections.into()), &all()).unwrap();
     assert_eq!((report.saved.len(), report.refused), (5, 1));
 }
 
@@ -167,7 +172,7 @@ fn said_again_makes_the_rule_stronger_and_a_second_reading_changes_nothing() {
     let unnamed = step_in(&db, "shop", "u3", "still too long man", serde_json::json!({"rule": "Keep the PR descriptions short."}));
     assert_eq!((unnamed.saved.len(), unnamed.confirmed), (0, 1));
     let (_, known) = known_rules(&db, SHOP).unwrap();
-    let reread = learn(&db, "shop", true, &known, &answer(serde_json::json!([{"entry": "u2", "quote": "again, too much text", "rule": "Write brief PR texts.", "same": "r1"}]))).unwrap();
+    let reread = learn(&db, "shop", true, &known, &answer(serde_json::json!([{"entry": "u2", "quote": "again, too much text", "rule": "Write brief PR texts.", "same": "r1"}])), &all()).unwrap();
     assert_eq!((reread.confirmed, reread.known), (0, 1));
     assert_eq!(record(&db, &first).evidence_count, 3);
 }
@@ -177,7 +182,7 @@ fn reread(db: &Connection, session: &str, id: &str, correction: serde_json::Valu
     let mut correction = correction;
     correction["entry"] = id.into();
     let (_, known) = known_rules(db, &scope_of(db, session).unwrap()).unwrap();
-    learn(db, session, true, &known, &answer(serde_json::json!([correction]))).unwrap()
+    learn(db, session, true, &known, &answer(serde_json::json!([correction])), &all()).unwrap()
 }
 
 #[test]
@@ -382,9 +387,9 @@ fn review_first_leaves_the_rule_waiting() {
     let model_text = answer(serde_json::json!([{"entry": "u1", "quote": "no em dashes please", "rule": "Never use em dashes."}]));
     let digest = memory_extraction::build_digest(&db, ACCOUNT_MEMORY_SCOPE, "shop").unwrap().unwrap();
     // The run was claimed as Automatic, and the setting has changed since.
-    memory_extraction::learn_corrections(&db, ACCOUNT_MEMORY_SCOPE, "shop", MODE_AUTO_APPLY, &digest, &model_text).unwrap();
+    memory_extraction::learn_corrections(&db, ACCOUNT_MEMORY_SCOPE, "shop", MODE_AUTO_APPLY, &digest, &model_text, &all()).unwrap();
     assert_eq!((rules(&db, SHOP, "proposed").len(), rules(&db, SHOP, "active").len()), (1, 0));
-    memory_extraction::learn_corrections(&db, ACCOUNT_MEMORY_SCOPE, "shop", MODE_PROPOSE, &digest, &model_text).unwrap();
+    memory_extraction::learn_corrections(&db, ACCOUNT_MEMORY_SCOPE, "shop", MODE_PROPOSE, &digest, &model_text, &all()).unwrap();
     assert_eq!(rules(&db, SHOP, "proposed").len(), 1);
 }
 
@@ -396,7 +401,7 @@ fn a_rule_from_an_old_chat_gets_its_full_time_in_review() {
     let said = (now - chrono::Duration::days(8)).to_rfc3339();
     db.execute("UPDATE session_entries SET created_at=?1 WHERE id='u1'", params![said]).unwrap();
     let model_text = answer(serde_json::json!([{"entry": "u1", "quote": "no em dashes please", "rule": "Never use em dashes."}]));
-    let id = learn(&db, "shop", false, &[], &model_text).unwrap().saved.remove(0);
+    let id = learn(&db, "shop", false, &[], &model_text, &all()).unwrap().saved.remove(0);
     let wait = chrono::Duration::days(7);
     assert!(memory_ledger::sweep_proposals_older_than(&db, now, wait).unwrap().is_empty());
     assert_eq!(rules(&db, SHOP, "proposed"), ["Never use em dashes."]);
@@ -417,11 +422,103 @@ fn an_older_message_read_late_does_not_overrule_a_newer_one() {
     assert_eq!(rules(&db, SHOP, "proposed"), ["Indent with tabs."]);
 }
 
+/// A model that gives one answer to the reading and one to the check, and
+/// keeps what it was asked to check.
+struct TwoTurns {
+    reading: String,
+    check: Result<String, String>,
+    asked: Vec<String>,
+}
+
+impl memory_extraction::ExtractionModel for TwoTurns {
+    fn propose(&mut self, instructions: &str, digest: &str) -> Result<memory_extraction::ExtractionOutput, BridgeError> {
+        let text = if instructions == CHECK_INSTRUCTIONS {
+            self.asked.push(digest.to_string());
+            self.check.clone().map_err(BridgeError::Invalid)?
+        } else {
+            self.reading.clone()
+        };
+        Ok(memory_extraction::ExtractionOutput { text, observed_tokens: 100, spend_microusd: 10 })
+    }
+}
+
+/// Read `session`'s chat in Automatic with canned answers.
+fn read_chat(db: &Connection, session: &str, corrections: serde_json::Value, check: Result<&str, &str>) -> (Vec<String>, i64) {
+    memory_extraction::update_settings(db, ACCOUNT_MEMORY_SCOPE, MODE_AUTO_APPLY).unwrap();
+    let mut model = TwoTurns { reading: answer(corrections), check: check.map(str::to_string).map_err(str::to_string), asked: Vec::new() };
+    let (_, output, _) = memory_extraction::run_extraction(db, &mut model, ACCOUNT_MEMORY_SCOPE, session).unwrap();
+    (model.asked, output.spend_microusd)
+}
+
+const NONE_PASS: Result<&str, &str> = Ok("```bridge-taste-check\n[]\n```");
+
+#[test]
+fn a_rule_your_words_do_not_ask_for_waits_and_ends_nothing() {
+    for check in [NONE_PASS, Ok("they all look fine to me"), Ok("```bridge-taste-check\n[2, \"1\", -1]\n```"), Err("provider ended")] {
+        let (_dir, db) = open();
+        let old = memory_ledger::insert_taste_proposal(&db, SHOP, KIND_CODE_PREFER, "Indent with spaces.", None, None, &[], "2026-11-01T10:00:00Z").unwrap();
+        memory_ledger::approve(&db, &old).unwrap();
+        entry(&db, "shop", "u1", "user.message", "Please keep replies short");
+        let replaces = alias(&db, SHOP, &old);
+        let made_up = serde_json::json!([{"entry": "u1", "quote": "Please keep replies short", "rule": "Always use tabs for indentation.", "replaces": replaces}]);
+        let (asked, _) = read_chat(&db, "shop", made_up, check);
+        assert!(asked[0].contains("User replied: Please keep replies short\nRule: Always use tabs for indentation.\nEnds the saved rule: Indent with spaces."), "{}", asked[0]);
+        assert!(asked[0].contains("Assistant had said: Done. I ran the mutation tests"), "{}", asked[0]);
+        assert_eq!(rules(&db, SHOP, "active"), ["Indent with spaces."], "{check:?}");
+        assert_eq!(rules(&db, SHOP, "proposed"), ["Always use tabs for indentation."], "{check:?}");
+        let given: Vec<String> = crate::taste::chat_rules::for_chat(&db, "shop").unwrap().into_iter().map(|rule| rule.body).collect();
+        assert_eq!(given, ["Indent with spaces."], "no chat is given it");
+    }
+}
+
+#[test]
+fn the_check_decides_rule_by_rule() {
+    let (_dir, db) = open();
+    entry(&db, "shop", "u1", "user.message", "> never push on Fridays\nPlease keep replies short. and no tables");
+    let two = serde_json::json!([
+        {"entry": "u1", "quote": "Please keep replies short", "rule": "Write long replies."},
+        {"entry": "u1", "quote": "not said at all", "rule": "Never push."},
+        {"entry": "u1", "quote": "and no tables", "rule": "Do not use tables in replies."},
+    ]);
+    let (asked, spend) = read_chat(&db, "shop", two, Ok("```bridge-taste-check\n[2, 3]\n```"));
+    assert!(asked[0].contains("[1]\n") && !asked[0].contains("[2]\n") && asked[0].contains("[3]\n"), "{}", asked[0]);
+    assert!(!asked[0].contains("Fridays"), "words quoted from someone else are not yours: {}", asked[0]);
+    assert_eq!(rules(&db, SHOP, "active"), ["Do not use tables in replies."]);
+    assert_eq!(rules(&db, SHOP, "proposed"), ["Write long replies."]);
+    assert_eq!(spend, 20, "the run pays for both turns");
+}
+
+#[test]
+fn a_second_repository_does_not_spread_a_rule_your_words_do_not_ask_for() {
+    let (_dir, db) = open();
+    let shop = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Indent code with tabs."})).saved.remove(0);
+    entry(&db, "docs", "u2", "user.message", "Please keep replies short");
+    let same = alias(&db, DOCS, &shop);
+    let (asked, _) = read_chat(&db, "docs", serde_json::json!([{"entry": "u2", "quote": "keep replies short", "rule": "Keep replies short.", "same": same}]), NONE_PASS);
+    assert!(asked[0].contains("Rule: Indent code with tabs."), "the check sees the rule that would spread: {}", asked[0]);
+    assert_eq!((rules(&db, SHOP, "active").len(), rules(&db, ACCOUNT_MEMORY_SCOPE, "active").len()), (1, 0));
+}
+
+#[test]
+fn only_a_rule_that_would_apply_by_itself_costs_a_second_turn() {
+    let (_dir, db) = open();
+    let short = step_in(&db, "shop", "u1", "Please keep replies short", serde_json::json!({"rule": "Keep replies short."})).saved.remove(0);
+    entry(&db, "shop", "u2", "user.message", "again, shorter replies please");
+    let again = serde_json::json!([{"entry": "u2", "quote": "shorter replies please", "rule": "Keep replies short.", "same": alias(&db, SHOP, &short)}]);
+    assert!(read_chat(&db, "shop", again, NONE_PASS).0.is_empty(), "a rule that already holds");
+    assert!(read_chat(&db, "shop", serde_json::json!([]), NONE_PASS).0.is_empty(), "no correction");
+    entry(&db, "shop", "u3", "user.message", "and no tables please");
+    let digest = memory_extraction::build_digest(&db, ACCOUNT_MEMORY_SCOPE, "shop").unwrap().unwrap();
+    let text = answer(serde_json::json!([{"entry": "u3", "quote": "and no tables please", "rule": "Do not use tables."}]));
+    let asks = |mode: &str| memory_extraction::corrections_to_check(&db, ACCOUNT_MEMORY_SCOPE, "shop", mode, &digest, &text).unwrap().is_some();
+    assert_eq!((asks(MODE_AUTO_APPLY), asks(MODE_PROPOSE)), (true, false), "Review first asks the person instead");
+}
+
 #[test]
 fn an_answer_without_a_readable_second_block_teaches_nothing() {
     let (_dir, db) = open();
     for text in ["```bridge-memory-proposals\n[]\n```".to_string(), format!("```{FENCE_TAG}\nnot json\n```"), format!("```{FENCE_TAG}\n[]")] {
-        assert_eq!(learn(&db, "shop", true, &[], &text).unwrap(), Report::default());
+        assert_eq!(learn(&db, "shop", true, &[], &text, &all()).unwrap(), Report::default());
     }
     let mixed = format!("```{FENCE_TAG}\n[{{\"entry\":\"u1\"}}, 7, {{\"entry\":\"u1\",\"quote\":\"a b\",\"rule\":\"c\"}}]\n```");
     assert_eq!(parse(&mixed).unwrap().len(), 1, "an unreadable element does not cost the others");

@@ -4,9 +4,10 @@
 //! Same shape as the live briefing run, smaller in every dimension: the
 //! session is `kind = 'extraction'` so no surface lists it; the briefing
 //! policy is compiled with an empty scope so every tool call is denied; there
-//! is exactly one turn and no repair; and every exit is a settled run row with
-//! observed tokens and spend. The digest is built and the gate runs under
-//! short database locks — the model call itself holds none. The learning
+//! is one turn and no repair, plus a second small one when a correction would
+//! apply by itself ([`corrections::to_check`]); and every exit is a settled run
+//! row with observed tokens and spend. The digest is built and the gate runs
+//! under short database locks — the model call itself holds none. The learning
 //! router is never consulted here.
 
 use std::io::BufRead;
@@ -26,6 +27,7 @@ use crate::memory_extraction::{
     self, ClaimedExtraction, ExtractionOutput, EXTRACTION_SESSION_KIND,
 };
 use crate::runtime::BridgeCore;
+use crate::taste::corrections;
 
 const MAX_WALL_SECONDS: i64 = 240;
 const POLL_SECONDS: u64 = 60;
@@ -88,7 +90,8 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
         }
     };
 
-    let output = match one_bounded_turn(core, &harness, model.as_deref(), &digest.text) {
+    let instructions = memory_extraction::extraction_instructions();
+    let mut output = match one_bounded_turn(core, &harness, model.as_deref(), &instructions, &digest.text) {
         Ok(output) => output,
         Err(detail) => {
             settle(
@@ -106,12 +109,30 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
         }
     };
 
+    let to_check = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        memory_extraction::corrections_to_check(&db, &scope_key, &session_id, &mode, &digest, &output.text)
+    };
+    // A check that fails passes nothing: its rules wait for the person.
+    let mut passed = std::collections::BTreeSet::new();
+    match to_check.map_err(|error| error.to_string()).and_then(|rules| {
+        rules.map(|rules| one_bounded_turn(core, &harness, model.as_deref(), corrections::CHECK_INSTRUCTIONS, &rules)).transpose()
+    }) {
+        Ok(Some(check)) => {
+            passed = corrections::passed(&check.text);
+            output.observed_tokens += check.observed_tokens;
+            output.spend_microusd += check.spend_microusd;
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!("[taste] corrections of {session_id} were not checked: {error}"),
+    }
+
     let report = {
         let db = core.db.lock().unwrap();
         memory_extraction::gate_and_insert(&db, &scope_key, &session_id, &mode, &output.text, &digest.known).map(|report| {
             // Taste is a second job on the same answer: a fault in it never
             // costs the chat its memories.
-            let taste = memory_extraction::learn_corrections(&db, &scope_key, &session_id, &mode, &digest, &output.text)
+            let taste = memory_extraction::learn_corrections(&db, &scope_key, &session_id, &mode, &digest, &output.text, &passed)
                 .unwrap_or_else(|error| {
                     eprintln!("[taste] corrections of {session_id} were not saved: {error}");
                     Default::default()
@@ -220,6 +241,7 @@ fn one_bounded_turn(
     core: &Arc<BridgeCore>,
     harness: &str,
     model: Option<&str>,
+    instructions: &str,
     digest: &str,
 ) -> Result<ExtractionOutput, String> {
     let limits = wire::WorkBriefLimits {
@@ -246,7 +268,6 @@ fn one_bounded_turn(
         .map_err(|error| error.to_string())?;
     }
 
-    let instructions = memory_extraction::extraction_instructions();
     let started = core.adapter_registry.start(
         harness,
         StartRequest {
@@ -255,7 +276,7 @@ fn one_bounded_turn(
             model,
             effort: None,
             speed: None,
-            instructions: Some(&instructions),
+            instructions: Some(instructions),
             write_mode: None,
             read_only_sandbox: None,
             briefing: Some(&policy),

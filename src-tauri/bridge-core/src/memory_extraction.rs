@@ -2201,14 +2201,45 @@ pub fn run_extraction(
         ));
     };
     let claimed_mode = settings(db, scope_key)?.mode;
-    let output = model.propose(&extraction_instructions(), &digest.text)?;
+    let mut output = model.propose(&extraction_instructions(), &digest.text)?;
+    let mut passed = std::collections::BTreeSet::new();
+    if let Some(rules) = corrections_to_check(db, scope_key, session_id, &claimed_mode, &digest, &output.text)? {
+        // A check that fails passes nothing, and costs the chat nothing else.
+        if let Ok(check) = model.propose(crate::taste::corrections::CHECK_INSTRUCTIONS, &rules) {
+            passed = crate::taste::corrections::passed(&check.text);
+            output.observed_tokens += check.observed_tokens;
+            output.spend_microusd += check.spend_microusd;
+        }
+    }
     let report = gate_and_insert(db, scope_key, session_id, &claimed_mode, &output.text, &digest.known)?;
-    learn_corrections(db, scope_key, session_id, &claimed_mode, &digest, &output.text)?;
+    learn_corrections(db, scope_key, session_id, &claimed_mode, &digest, &output.text, &passed)?;
     Ok((report, output, Some(digest.sha256)))
 }
 
-/// Save the corrections a run found. The mode at the start and the mode now
-/// must both be Automatic for a rule to be active at once, as for a memory.
+/// The mode at the start of a run and the mode now must both be Automatic for
+/// a rule to be active at once, as for a memory.
+fn rules_apply_at_once(db: &Connection, scope_key: &str, claimed_mode: &str) -> Result<bool, BridgeError> {
+    Ok(claimed_mode == MODE_AUTO_APPLY && settings(db, scope_key)?.mode == MODE_AUTO_APPLY)
+}
+
+/// The rules in an answer to look at once more before they apply by
+/// themselves ([`crate::taste::corrections::to_check`]); none in Review first.
+pub fn corrections_to_check(
+    db: &Connection,
+    scope_key: &str,
+    session_id: &str,
+    claimed_mode: &str,
+    digest: &ExtractionDigest,
+    model_text: &str,
+) -> Result<Option<String>, BridgeError> {
+    if !rules_apply_at_once(db, scope_key, claimed_mode)? {
+        return Ok(None);
+    }
+    crate::taste::corrections::to_check(db, session_id, &digest.rules, model_text)
+}
+
+/// Save the corrections a run found. `passed` are the numbers the check let
+/// through.
 pub fn learn_corrections(
     db: &Connection,
     scope_key: &str,
@@ -2216,9 +2247,10 @@ pub fn learn_corrections(
     claimed_mode: &str,
     digest: &ExtractionDigest,
     model_text: &str,
+    passed: &std::collections::BTreeSet<usize>,
 ) -> Result<crate::taste::corrections::Report, BridgeError> {
-    let automatic = claimed_mode == MODE_AUTO_APPLY && settings(db, scope_key)?.mode == MODE_AUTO_APPLY;
-    crate::taste::corrections::learn(db, session_id, automatic, &digest.rules, model_text)
+    let automatic = rules_apply_at_once(db, scope_key, claimed_mode)?;
+    crate::taste::corrections::learn(db, session_id, automatic, &digest.rules, model_text, passed)
 }
 
 pub fn approved_proposal(record: &MemoryRecord) -> bool {
