@@ -2996,6 +2996,12 @@ landed in the notes.
     case needs HTML, and a machine that cannot preview fails there.
   - The one allowed miss is for all twelve. A run of some cases needs every one:
     0/1 fails, 1/1 passes, 10/12 fails, 11/12 passes.
+  - The report is taken with the picture, not at load: a page that turns white
+    180 ms after it loads fails in dark, for its text and for its box.
+  - The dark mode repair is also judged by the pixels of the page and of each
+    large box that paints an image, a gradient or a canvas. A white
+    `linear-gradient` on the page, on a box or behind one, and a white canvas,
+    each fail in dark; a gradient of theme colors passes in both.
 
 ### A15 slice 2 review fixes
 
