@@ -16,7 +16,7 @@ import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
 import { type ClipboardEvent, type ComponentProps, lazy, startTransition, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { appendFileMention, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
+import { appendFileMention, appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
 import { useChatChangedFiles } from "./chatChangedFiles";
 import { COMPOSER_MENTION_TRIGGERS, FileMentionMenu } from "./components/FileMentionMenu";
 import { findReferences, insertMention, referenceAlias, removeReferenceToken, type ReferenceChipModel } from "./referenceChip";
@@ -31,7 +31,8 @@ import { WarmStartDialog } from "./components/WarmStartDialog";
 import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, isMissingMethod, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
-import { pickPath } from "./pathPicker";
+import { canPickFiles, pickPath } from "./pathPicker";
+import { pickAttachments } from "./pickAttachments";
 import { isTransportError } from "./webDaemon";
 import { useVoiceDictation } from "./useVoiceDictation";
 import { voiceProviderLabel } from "./voiceDictation";
@@ -3780,6 +3781,15 @@ function AppContent() {
     composerRef.current?.focus();
   };
 
+  const pickComposerFiles = async () => {
+    try {
+      const { images, paths } = await pickAttachments();
+      setAttachments(current => [...current, ...images]);
+      setComposer(current => appendFileMentions(current, paths));
+    } catch (error) { setError(errorMessage(error)); }
+    composerRef.current?.focus();
+  };
+
   /// The newest user turn with `text` this chat already has, from what the app
   /// holds for it: the live stream always, and the forest when it is the open
   /// chat's. The pending bubble for a new send waits for a turn newer than
@@ -5459,6 +5469,7 @@ function AppContent() {
                     onKeyDown={onComposerKeyDown}
                     onPaste={handleComposerPaste}
                     onAttachFiles={attachComposerFiles}
+                    onPickFiles={canPickFiles() ? () => void pickComposerFiles() : undefined}
                     attachments={attachments}
                     browserSelections={browserSelections.filter(context => context.sessionId === session.id)}
                     onRemoveBrowserSelection={id => setBrowserSelections(current => current.filter(context => context.id !== id))}
@@ -6148,6 +6159,18 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       .then(pasted => setAttachments(current => [...current, ...pasted]))
       .catch(error => setComposerError(friendlyError(error, "Couldn't attach the image.")));
   };
+  const pickDraftFiles = async () => {
+    setComposerError(undefined);
+    try {
+      const { images, paths } = await pickAttachments();
+      setAttachments(current => [...current, ...images]);
+      if (paths.length > 0) {
+        setDraft(current => appendFileMentions(current, paths));
+        onDraftChange();
+      }
+    } catch (error) { setComposerError(friendlyError(error, "Couldn't attach the file.")); }
+    inputRef.current?.focus();
+  };
   const failure = composerError ?? harnessShortcutFailure;
   const modeToggle = !!workspace && !agent;
   return <div data-workspace-area="conversation" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
@@ -6211,6 +6234,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       }}
       onPaste={handlePaste}
       onAttachFiles={attachFiles}
+      onPickFiles={canPickFiles() ? () => void pickDraftFiles() : undefined}
       attachments={attachments}
       onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
       voiceAvailable={voice.available}

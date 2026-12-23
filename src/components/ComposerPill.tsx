@@ -63,6 +63,9 @@ export type ComposerPillProps = {
   browserSelections?: readonly BrowserSelectionContext[];
   onRemoveBrowserSelection?: (id: string) => void;
   onAttachFiles?: (files: File[]) => void;
+  /// Opens the owner's dialog for any file. Without it, as in a browser tab
+  /// that cannot see the agent's disk, the paperclip takes images only.
+  onPickFiles?: () => void;
   onRemoveAttachment?: (id: string) => void;
   /// The earlier agent reply the next message answers, drawn as a banner
   /// above the input. ✕ calls `onCancelReply`; the preview calls `onRevealReply`.
@@ -174,6 +177,7 @@ export function ComposerPill(props: ComposerPillProps) {
   browserSelections = [],
   onRemoveBrowserSelection,
   onAttachFiles,
+  onPickFiles,
   onRemoveAttachment,
   replyTo,
   onCancelReply,
@@ -541,7 +545,7 @@ export function ComposerPill(props: ComposerPillProps) {
                 event.currentTarget.value = "";
                 if (files.length && !voiceBusy) onAttachFiles(files);
               }} />
-              <Button variant="ghost" size="icon" disabled={locked || voiceBusy} aria-label="Attach images" tooltip="Attach images" onClick={() => attachmentInput.current?.click()}><Paperclip aria-hidden="true" /></Button>
+              <Button variant="ghost" size="icon" disabled={locked || voiceBusy} aria-label={onPickFiles ? "Attach files" : "Attach images"} tooltip={onPickFiles ? "Attach files" : "Attach images"} onClick={onPickFiles ?? (() => attachmentInput.current?.click())}><Paperclip aria-hidden="true" /></Button>
             </>}
             {leading}
             {onVoiceStart && onVoiceStop && <VoiceControls state={voiceState} available={voiceAvailable} disabled={locked}

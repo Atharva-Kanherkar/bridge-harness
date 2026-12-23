@@ -281,6 +281,7 @@ typed_methods![
     (ListWorkspaceTree, ListWorkspaceTreeParams, ListWorkspaceTreeResult),
     (ReadWorkspaceFile, ReadWorkspaceFileParams, ReadWorkspaceFileResult),
     (WriteWorkspaceFile, WriteWorkspaceFileParams, WriteWorkspaceFileResult),
+    (ReadImageFile, ReadImageFileParams, ReadImageFileResult),
     (RefreshWorkspace, RefreshWorkspaceParams, BridgeState),
     (RefreshWorkspaceStats, RefreshWorkspaceStatsParams, RefreshWorkspaceStatsResult),
     (ListWorkspaceBranches, ListWorkspaceBranchesParams, ListWorkspaceBranchesResult),

@@ -60,6 +60,7 @@ export function ComposerRowPreview() {
             onSubmit={noop}
             placeholder="Your message opens a new chat that resumes it"
             onAttachFiles={noop}
+            onPickFiles={noop}
             leading={<ContextRing percent={38} model="Claude Opus" onOpen={noop} />}
             modelControl={item.modelControl}
             accessControl={item.accessControl}

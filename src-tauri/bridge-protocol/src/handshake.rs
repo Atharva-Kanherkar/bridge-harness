@@ -647,10 +647,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// that is there only when asked. **A 1.137 daemon refuses older clients**:
 /// they would save a theme without the CSS it has. A 1.136 daemon refuses a
 /// 1.137 client, as it would refuse a theme with CSS.
+///
+/// **1.138 adds attaching any file from the composer**:
+/// `workspaces/read_image_file`. Additive: a 1.137 client still pairs and
+/// never calls it; a 1.137 daemon refuses a 1.138 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: THEME_CSS_MINOR,
+    minor: ATTACH_FILES_MINOR,
 };
+
+/// The minor that added attaching any file from the composer.
+pub const ATTACH_FILES_MINOR: u32 = 138;
 
 /// The minor that added CSS to color themes, and pictures to lists of them.
 pub const THEME_CSS_MINOR: u32 = 137;
