@@ -614,10 +614,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.130 adds color themes a chat proposes**: `config/get_theme_draft`, the
 /// card behind the `themes_draft` tool. Additive: a 1.129 client still pairs
 /// and never calls it; a 1.129 daemon refuses a 1.130 client.
+///
+/// **1.131 adds sharing a color theme**: `config/share_theme`, which puts a
+/// theme on a page and publishes it. Additive: a 1.130 client still pairs and
+/// never calls it; a 1.130 daemon refuses a 1.131 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: THEME_DRAFTS_MINOR,
+    minor: SHARED_THEMES_MINOR,
 };
+
+/// The minor that added sharing a color theme.
+pub const SHARED_THEMES_MINOR: u32 = 131;
 
 /// The minor that added color themes a chat proposes.
 pub const THEME_DRAFTS_MINOR: u32 = 130;
@@ -2317,6 +2324,17 @@ mod tests {
         assert!(drafts.accepts(before), "a 1.129 client never reads a draft");
         assert!(!before.accepts(drafts), "a 1.130 client calls config/get_theme_draft");
         assert!(MethodName::parse("config/get_theme_draft").is_some());
+    }
+
+    #[test]
+    fn shared_themes_are_additive_over_1_130() {
+        let before = ProtocolVersion { major: 1, minor: THEME_DRAFTS_MINOR };
+        let shared = ProtocolVersion { major: 1, minor: SHARED_THEMES_MINOR };
+        assert_eq!(SHARED_THEMES_MINOR, THEME_DRAFTS_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(shared));
+        assert!(shared.accepts(before), "a 1.130 client never shares a theme");
+        assert!(!before.accepts(shared), "a 1.131 client calls config/share_theme");
+        assert!(MethodName::parse("config/share_theme").is_some());
     }
 
     #[test]

@@ -116,6 +116,9 @@ built in `bridge-core` (`notes/publish.rs`) so a headless agent in `bridged`
 can publish with no window open. A13 mirrors the builder in TypeScript and a
 parity test compares both on golden fixtures.
 
+- A color theme is a `bridge-theme` fence with one line of JSON
+  (`themes/share.rs`). It stays inline too: Bridge and the web viewer draw a
+  sample of it, and a viewer from before it shows the code.
 - Drawings (`excalidraw`), `diagram` and Mermaid fences stay inline in
   `markdown`. `features[]` lists the block kinds present so the viewer
   lazy-loads only the renderers it needs.

@@ -145,6 +145,8 @@ fn themes_are_checked_announced_and_kept_over_the_wire() {
     assert_eq!(refused["error"]["message"], "This theme was not accepted. css: custom CSS is not supported");
     let draft = window.call("config/get_theme_draft", json!({"draftId": "draft-0", "contentHash": "sha256:0"}));
     assert!(draft["error"]["message"].as_str().unwrap().contains("no longer kept"), "{draft}");
+    let unsaved = window.call("config/share_theme", json!({"themeId": "gone"}));
+    assert!(unsaved["error"]["message"].as_str().unwrap().contains("not saved"), "{unsaved}");
     let unknown = window.call("config/select_themes", json!({"expectedRevision": 2, "both": "night"}));
     assert_eq!(unknown["error"]["code"], -32602);
 

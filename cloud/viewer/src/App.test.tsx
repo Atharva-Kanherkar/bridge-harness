@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { checkThemeText } from "@/themes/check";
 import { App, REVALIDATE_MS } from "./App";
 import type { Boot } from "./boot";
 import shellHtml from "../index.html?raw";
@@ -117,6 +118,35 @@ describe("reading a page", () => {
     expect(host.querySelector("[data-interactive-block=calc]")).not.toBeNull();
     expect(host.textContent).not.toContain("This HTML block shows in Bridge only.");
     expect(host.querySelector("b")).toBeNull();
+  });
+
+  it("shows a color theme from its checked colors only, with its credit and the file to download", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const theme = { version: 1, name: "Night sky", appearance: "dark", colors: { canvas: "#101418", text: "#f0f0f0" }, source: { publisher: "Ana", license: "MIT", url: "https://a.b/night" } };
+    const fence = (value: unknown) => `\`\`\`bridge-theme\n${JSON.stringify(value)}\n\`\`\``;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(bundle(`${fence(theme)}\n\n${fence({ ...theme, colors: { canvas: "url(https://evil.example)" } })}`)));
+    await render({ mode: "public", title: "Night sky", currentVersion: HASH, sandboxOrigin: null });
+    for (let tries = 0; tries < 50 && !host.querySelector("[data-theme-half]"); tries += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    const halves = [...host.querySelectorAll<HTMLElement>("[data-theme-half]")];
+    expect(halves.map((half) => [half.dataset.themeHalf, half.style.getPropertyValue("--background")])).toEqual([["dark", "#101418"]]);
+    expect(host.querySelector("[data-theme-credit]")?.textContent).toContain("By Ana, MIT license");
+    expect(host.querySelector("[data-theme-credit] a")?.getAttribute("rel")).toContain("noopener");
+    expect(host.querySelector("pre")?.textContent).toContain("evil.example");
+    expect([...host.querySelectorAll("[style]")].filter((node) => node.getAttribute("style")!.includes("evil"))).toEqual([]);
+
+    const files: { name: string; blob: Blob }[] = [];
+    let blob = new Blob();
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: (made: Blob) => ((blob = made), "blob:theme"), revokeObjectURL: () => {} }));
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { files.push({ name: this.download, blob }); });
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Download theme file")!.click());
+    vi.unstubAllGlobals();
+    expect(files.map((file) => file.name)).toEqual(["night-sky.json"]);
+    const text = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(files[0]!.blob);
+    });
+    expect(checkThemeText(text)).toEqual({ ...theme, id: "night-sky" });
   });
 
   it("moves to a newer version once when an image misses after a republish", async () => {

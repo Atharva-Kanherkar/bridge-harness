@@ -4,6 +4,7 @@ import { checkTheme } from "./check";
 import { asSaved, COLOR_GROUPS, copyName, copyOf, halvesOf, isFromTwoColors, movedColors, namesake, plainTheme, withColor, withOtherHalf, withoutHalf } from "./draft";
 import { themeText } from "./file";
 import { themeFromTwoColors } from "./generate";
+import { dice, randomThemes } from "./measure";
 import { openThemeFile } from "./open";
 import palettes from "./palettes.json";
 import { THEME_COLOR_ROLES } from "./roles";
@@ -11,40 +12,8 @@ import { completeColors, halfOf, paletteOf } from "./tokens";
 
 const HALVES = ["light", "dark"] as const;
 const two = (mode: ThemeAppearance, canvas: string, accent: string): ThemeFile => ({ version: 1, id: "t", name: "T", appearance: mode, colors: themeFromTwoColors(mode, canvas, accent) });
-/** Seeded, so a failure comes back. */
-function dice(seed: number) {
-  let state = seed;
-  const below = (limit: number) => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
-    return ((mixed ^ (mixed >>> 14)) >>> 0) % limit;
-  };
-  const hex = (length: number) => Array.from({ length }, () => below(16).toString(16)).join("");
-  return { below, hex, color: () => `#${hex(below(6) ? 6 : 8)}`, some: <T,>(values: readonly T[], share: number) => values.filter(() => below(100) < share) };
-}
-
 describe("a theme file", () => {
-  const { below, hex, color, some } = dice(1686);
-  const NAMES = ["Ocean 2", "夜の海", "Ünïcode – dash", "\"quoted\" \\ back", "🌊", "a".repeat(48)];
-  const TOKENS = ["comment", "keyword", "string.regex", "variable.parameter", "diff.plus", "constructor", "a_b-c.9"];
-  const colors = (): Record<string, string> => {
-    const roles = some(THEME_COLOR_ROLES, [5, 50, 100][below(3)]);
-    return Object.fromEntries((roles.length ? roles : ["text"]).sort(() => below(3) - 1).map(role => [role, color()]));
-  };
-  const style = () => ({ ...(below(3) ? { color: color() } : {}), ...(below(3) ? {} : { font_style: ["italic", "normal"][below(2)] }), ...(below(3) ? {} : { font_weight: [400, 700][below(2)] }) });
-  const random = (): ThemeFile => {
-    const appearance = HALVES[below(2)];
-    const styles = () => Object.fromEntries(some(TOKENS, 50).map(token => [token, style()]));
-    return checkTheme({
-      version: 1, id: `t${hex(6)}`, name: NAMES[below(NAMES.length)], appearance, colors: colors(),
-      ...(below(2) ? { canvas: color() } : {}), ...(below(2) ? { accent: color() } : {}),
-      ...(below(3) ? { variants: below(5) ? { [appearance === "light" ? "dark" : "light"]: colors() } : {} } : {}),
-      ...(below(3) ? {} : { collection: { id: "open-vsx:a.b", label: NAMES[below(5)] } }),
-      ...(below(2) ? { syntax: Object.fromEntries(some(HALVES, 70).map(half => [half, styles()])) } : {}),
-      ...(below(2) ? { source: Object.fromEntries(some([["publisher", "Ana"], ["license", "MIT"], ["copyright", "Copyright (c)\nAna"], ["url", "https://a.b/c"]] as const, 60)) } : {}),
-    });
-  };
+  const random = randomThemes(1686);
 
   it("loses nothing: 10,000 random themes come back the same, byte for byte", () => {
     for (let run = 0; run < 10_000; run += 1) {

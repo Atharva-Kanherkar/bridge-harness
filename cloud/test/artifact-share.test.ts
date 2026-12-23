@@ -868,3 +868,48 @@ describe("edge purges (A4)", () => {
     }
   });
 });
+
+describe("a shared color theme", () => {
+  it("F3: opens for exactly the readers its audience names, in all 20 pairs", async () => {
+    const org = await fixture.organization();
+    const readers = { owner: org.teamAdmin, granted: await fixture.person("granted"), other: org.member, outsider: await fixture.person("outsider") };
+    await join(org, readers.granted, org.ownerId);
+    await join(org, readers.granted, org.teamB);
+    await setPolicy(org, { artifact_audiences: ["people", "team", "organization", "public_link"] });
+    const theme = "A color theme for Bridge.\n\n```bridge-theme\n{\"version\":1,\"name\":\"Night\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\"}}\n```\n";
+    const wants = {
+      person: { owner: true, granted: true, other: false, outsider: false, signedOut: false },
+      team: { owner: true, granted: true, other: false, outsider: false, signedOut: false },
+      organization: { owner: true, granted: true, other: true, outsider: false, signedOut: false },
+      public_link: { owner: true, granted: true, other: true, outsider: true, signedOut: true },
+    };
+    for (const [audience, want] of Object.entries(wants)) {
+      const pageId = newPageId();
+      expect((await pushPage(org.teamAdmin, pageId, org.teamA, [await wireUpdate(new Page().type(theme))])).status).toBe(200);
+      const { id } = (await send(org.teamAdmin, `/v1/pages/${pageId}/artifact`, "POST")).body.artifact;
+      await env.DB.prepare("UPDATE artifacts SET current_version = ?2 WHERE id = ?1").bind(id, "c".repeat(64)).run();
+      const shared = {
+        person: () => grant(org.teamAdmin, id, "person", readers.granted.sub, "viewer"),
+        team: () => grant(org.teamAdmin, id, "team", org.teamB, "viewer"),
+        organization: () => grant(org.teamAdmin, id, "organization", org.id, "viewer"),
+        public_link: () => send(org.teamAdmin, `/v1/artifacts/${id}`, "PATCH", { public_link_role: "viewer" }),
+      }[audience as keyof typeof wants];
+      const answer = await shared();
+      expect(answer.status, `${audience}: ${JSON.stringify(answer.body)}`).toBe(200);
+      const token = answer.body.artifact.links.public_url?.split("/p/")[1];
+      expect(Boolean(token)).toBe(audience === "public_link");
+      // In the app: the page's own link, or the public one.
+      const opens = async (who: SignedIn) => (await view(who, id)).status === 200 || (!!token && (await send(who, "/v1/artifacts:resolve", "POST", { public_token: token })).status === 200);
+      const got: Record<string, boolean> = {};
+      for (const [name, who] of Object.entries(readers)) got[name] = await opens(who);
+      // Signed out, only the public web page is left, and it opens by the token alone (cloud/pages/test).
+      expect((await call(`/v1/artifacts/${id}`)).status).toBe(401);
+      got.signedOut = token !== undefined;
+      expect(got, audience).toEqual(want);
+    }
+    // The organization turns public links off: none can be made.
+    await setPolicy(org, { artifact_audiences: ["people", "team", "organization"] });
+    const artifact = await artifactFor(org.teamAdmin, org.teamA);
+    expect((await send(org.teamAdmin, `/v1/artifacts/${artifact.id}`, "PATCH", { public_link_role: "viewer" })).body.error).toBe("policy_audience_public_link");
+  });
+});

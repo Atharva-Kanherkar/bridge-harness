@@ -207,6 +207,17 @@ pub(super) fn session<'a>(core: &'a BridgeCore, config: &Config, auth: &'a dyn s
     }
 }
 
+/// `work` with the account signed in on this Mac.
+pub(crate) fn with_account<T>(core: &Arc<BridgeCore>, work: impl FnOnce(&Config, &dyn super::engine::Auth) -> Result<T>) -> Result<T> {
+    let (config, auth) = open(core)?;
+    work(&config, &auth)
+}
+
+/// Refuse what needs an account while nobody is signed in.
+pub(crate) fn signed_in(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth) -> Result<()> {
+    session(core, config, auth).map(drop)
+}
+
 fn changed(core: &BridgeCore, artifact: &wire::Artifact, reason: wire::ArtifactChangeReason) {
     core.events.publish(crate::events::CoreEvent::ArtifactsChanged(wire::ArtifactsChanged { artifact_id: artifact.id.clone(), page_id: artifact.page_id.clone(), reason }));
 }
@@ -318,10 +329,20 @@ pub fn publish(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> 
 /// [`publish`] for an agent, naming it to Cloud.
 pub fn publish_as(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams, agent: Option<&crate::artifacts_agent::AgentCall>) -> Result<wire::PublishArtifactResult> {
     let (config, auth) = open(core)?;
+    publish_with(core, &config, &auth, params, agent)
+}
+
+pub(crate) fn publish_with(
+    core: &Arc<BridgeCore>,
+    config: &Config,
+    auth: &dyn super::engine::Auth,
+    params: &wire::PublishArtifactParams,
+    agent: Option<&crate::artifacts_agent::AgentCall>,
+) -> Result<wire::PublishArtifactResult> {
     let notes = core.notes.clone();
     // One writer to the page's room at a time: a pass may be pushing it too.
     let _exclusive = core.sync.exclusive();
-    let mut cloud = session(core, &config, &auth)?;
+    let mut cloud = session(core, config, auth)?;
     cloud.agent = agent_headers(agent);
     let page_id = segment(&params.page_id)?.to_owned();
     let target = page_target(&notes, &mut cloud, &page_id)?;

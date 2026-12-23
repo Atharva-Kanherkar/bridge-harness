@@ -65,9 +65,11 @@ interface ShareDialogProps {
   artifact: Artifact;
   onClose: () => void;
   onChanged: (artifact: Artifact) => void;
+  /** Asked once before the public link goes on, when there is something to be sure of. */
+  publicQuestion?: string;
 }
 
-export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDialogProps) {
+export function ShareDialog({ artifact: initial, onClose, onChanged, publicQuestion }: ShareDialogProps) {
   const [artifact, setArtifact] = useState(initial);
   const [owners, setOwners] = useState<CloudOwner[]>([]);
   const [email, setEmail] = useState("");
@@ -81,6 +83,7 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
   const [inviteLinks, setInviteLinks] = useState<Record<string, string>>({});
   // The role each access request would get; Approve grants it.
   const [approveRoles, setApproveRoles] = useState<Record<string, ArtifactGrantRole>>({});
+  const [asking, setAsking] = useState(false);
   const aliveRef = useRef(true);
 
   useEffect(() => {
@@ -168,6 +171,10 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
     ...(artifact.publicLinkRole ? { publicLink: "off" as const } : {}),
   }, "Couldn't stop sharing.", "Only you can open it now.");
   // A new invite link for the same address; the old one stops working.
+  const setPublic = (on: boolean) => {
+    setAsking(false);
+    void share("link", { publicLink: on ? "viewer" : "off" }, "Couldn't change the public link.");
+  };
   const newInviteLink = (email: string, role: ArtifactGrantRole) =>
     void share(`relink:${email}`, { invites: [{ email, role }] }, "Couldn't make a new invite link.", "New invite link made. The old one no longer works.");
 
@@ -267,9 +274,14 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
               aria-label="Anyone with the link can view"
               checked={!!artifact.publicLinkRole}
               disabled={!!busy || (!artifact.publicLinkRole && (blocked || !!refused("public_link")))}
-              onCheckedChange={on => void share("link", { publicLink: on ? "viewer" : "off" }, "Couldn't change the public link.")}
+              onCheckedChange={on => { if (on && publicQuestion) setAsking(true); else setPublic(on); }}
             />
           </label>
+          {asking && !artifact.publicLinkRole && <div role="alertdialog" aria-label={publicQuestion} className="flex flex-wrap items-center gap-2 rounded-app bg-foreground/6 px-3 py-2">
+            <p className="m-0 min-w-0 flex-1 text-meta text-foreground">{publicQuestion}</p>
+            <Button variant="ghost" onClick={() => setAsking(false)}>Cancel</Button>
+            <Button autoFocus onClick={() => setPublic(true)}>Yes, turn it on</Button>
+          </div>}
           <div className="flex items-center gap-2 rounded-app bg-foreground/6 px-2 py-1.5">
             <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{link.url}</span>
             <Button variant="ghost" onClick={() => copy(link.url, "link")}>Copy link</Button>

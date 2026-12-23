@@ -6,11 +6,13 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { pagesOrigin } from "../../artifactLinks";
-import type { BundlePiece } from "../../artifactBundle";
+import { themeCode, type BundlePiece } from "../../artifactBundle";
 import { ExportTooLarge, HTML_EXPORT_LIMIT, staticHtml } from "../../artifactExport";
 import { exportImages } from "../../pageExport";
 import type { NotePageExport } from "../../types";
+import { openSharedTheme } from "../../themes/shared";
 import { Markdown } from "../Markdown";
+import { ThemeCredit, ThemeSample } from "../themes/ThemeSample";
 import { readingParts, SharedDrawing } from "./SharedPages";
 
 /** How long a drawing may take to draw before the export gives up. */
@@ -33,6 +35,10 @@ export function ExportBody({ pieces, images }: { pieces: BundlePiece[]; images: 
         }
         case "drawing":
           return <SharedDrawing key={key} body={piece.body} />;
+        case "theme": {
+          const theme = openSharedTheme(piece.body);
+          return theme ? <div key={key} className="space-y-3"><ThemeSample theme={theme} /><ThemeCredit theme={theme} /></div> : <Markdown key={key} text={themeCode(piece.body)} />;
+        }
         case "page":
           return <p key={key}><a href={origin ? `${origin}/a/${piece.artifactId}` : `bridge://a/${piece.artifactId}`}>{piece.title || "Untitled"}</a></p>;
         case "toggle":

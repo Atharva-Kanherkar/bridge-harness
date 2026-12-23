@@ -2171,6 +2171,11 @@ async fn get_theme_draft(draft_id: String, content_hash: String, state: State<'_
     blocking("Theme draft", move || api::get_theme_draft(&core, &bridge_protocol::messages::GetThemeDraftParams { draft_id, content_hash })).await
 }
 #[tauri::command]
+async fn share_theme(theme_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::share_theme(&core, &bridge_protocol::messages::ShareThemeParams { theme_id })).await
+}
+#[tauri::command]
 async fn download_open_vsx_pack(extension_id: String) -> Result<bridge_protocol::messages::OpenVsxPack, BridgeError> {
     blocking("Theme download", move || api::download_open_vsx_pack(&bridge_protocol::messages::DownloadOpenVsxPackParams { extension_id })).await
 }
@@ -5940,6 +5945,7 @@ pub fn run() -> i32 {
             select_themes,
             save_theme_pack,
             get_theme_draft,
+            share_theme,
             search_open_vsx,
             download_open_vsx_pack,
             resolve_chat_settings,

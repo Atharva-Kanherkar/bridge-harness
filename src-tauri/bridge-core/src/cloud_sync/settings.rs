@@ -79,6 +79,7 @@ pub(crate) const STAYS_LOCAL: &[(&str, &str, &str)] = &[
     ("configuration_entries/theme_v1", "*", "a theme stays on this Mac until the person shares it"),
     ("configuration_entries/theme_state_v1", "*", "names themes saved on this Mac"),
     ("configuration_entries/theme_draft_v1", "*", "a theme a chat proposed on this Mac, not saved yet"),
+    ("configuration_entries/theme_page_v1", "*", "which page a theme of this Mac was shared on"),
     ("configuration_entries/theme_damaged_v1", "*", "copies of records this Mac could not read"),
 ];
 

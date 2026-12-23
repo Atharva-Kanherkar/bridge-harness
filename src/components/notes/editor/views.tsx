@@ -1,6 +1,6 @@
 // How images, child pages, embedded databases and wiki links draw inside the editor.
 
-import { createContext, useContext, useEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
@@ -19,10 +19,12 @@ import { InteractiveBlock, type SharedConsent } from "../../interactive/Interact
 import { bridgeStorage } from "../../interactive/bridgeStorage";
 import { editorBlockId } from "../../interactive/editorBlocks";
 import { PageAppBlock } from "../../interactive/PageAppBlock";
-import { appFenceBody, blockKindOf } from "../../../artifactBundle";
+import { appFenceBody, blockKindOf, THEME_FENCE } from "../../../artifactBundle";
 import { DrawingBlock, isDrawingFence, readsAsDrawing } from "./drawing";
 import { Callout, CALLOUT_KINDS, DatabaseEmbed, PageLink, WikiLink, type CalloutKind } from "./blocks";
 import { useResetOnChange } from "../../../useResetOnChange";
+
+const SharedTheme = lazy(() => import("../../themes/SharedTheme").then(module => ({ default: module.SharedThemeBlock })));
 
 /** What the views need from the page around the editor. */
 export interface EditorPages {
@@ -358,7 +360,8 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   const only = useOnlyBlock(editor, getPos);
   const drawing = isDrawingFence(lang) && readsAsDrawing(body) && !inside;
   const app = blocks && blockKindOf(lang) === "app" ? appFenceBody(body) : null;
-  const figure = drawing || ((!!richFenceKind(lang) || app !== null) && body.trim() !== "" && !inside);
+  const theme = lang.trim().toLowerCase() === THEME_FENCE && !inside;
+  const figure = drawing || theme || ((!!richFenceKind(lang) || app !== null) && body.trim() !== "" && !inside);
   const edit = (event: React.MouseEvent) => {
     // The figure's own buttons (copy, expand) keep their clicks.
     if ((event.target as Element).closest("button, a, iframe")) return;
@@ -379,7 +382,10 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   };
   return <NodeViewWrapper data-language={lang || undefined}>
     {drawing && <DrawingBlock body={body} onSave={save} />}
-    {figure && !drawing && <div contentEditable={false} data-rich-fence="" onMouseDown={edit} className="cursor-text font-sans">
+    {theme && <div contentEditable={false} data-theme-block="" className="font-sans">
+      <Suspense fallback={<SkeletonRegion label="Opening the theme"><Skeleton className="h-56 w-full" /></SkeletonRegion>}><SharedTheme body={body} /></Suspense>
+    </div>}
+    {figure && !drawing && !theme && <div contentEditable={false} data-rich-fence="" onMouseDown={edit} className="cursor-text font-sans">
       {blocks && app ? <AppFence app={app} blockId={blockIdAt(editor.state.doc, getPos(), "app")} blocks={blocks} onSnapshot={snapshot => save(JSON.stringify(snapshot ? { app: app.appId, snapshot: true } : { app: app.appId }))} />
         : blocks && richFenceKind(lang) === "html" ? <InteractiveFence html={body} blockId={blockIdAt(editor.state.doc, getPos(), "html")} blocks={blocks} page={only} /> : <RichFence lang={lang} body={body} />}
     </div>}

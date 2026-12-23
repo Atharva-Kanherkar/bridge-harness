@@ -633,7 +633,9 @@ export function friendlyError(value: unknown, fallback: string = GENERIC_FAILURE
   // A sentence the backend already wrote for people ("OpenCode Go rejected the
   // saved sign-in. Run opencode auth login…") says more than a canned one; a
   // status code or an error name does not.
-  if (plain && !CODED.test(raw)) return plain;
+  // Bridge Cloud's sentence stands even with a status code: no model provider
+  // is involved.
+  if (plain && (!CODED.test(raw) || /\bBridge Cloud\b/.test(raw))) return plain;
   if (kind === "network") return "Couldn't connect. Check your network connection and try again.";
   return describeError(raw).message;
 }

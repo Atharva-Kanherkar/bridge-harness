@@ -11,6 +11,7 @@
 pub mod check;
 pub mod draft;
 pub mod open_vsx;
+pub mod share;
 
 use bridge_protocol::messages::{ThemeAppearance, ThemeFile, ThemeLibrary, ThemeState, ThemeWriteOutcome, ThemeWriteResult};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -25,7 +26,7 @@ const STATE_ID: &str = "application";
 /// Copies of records that could not be read, made before writing over them.
 const DAMAGED: &str = "theme_damaged_v1";
 /// Every kind of theme record, for `agent_config::reset_all` to leave alone.
-pub(crate) const KINDS: [&str; 4] = [THEME, STATE, DAMAGED, draft::DRAFT];
+pub(crate) const KINDS: [&str; 5] = [THEME, STATE, DAMAGED, draft::DRAFT, share::PAGE];
 pub const MAX_THEMES: usize = 100;
 /// The largest whole number every client can hold.
 const MAX_REVISION: u64 = (1 << 53) - 1;
@@ -235,6 +236,7 @@ pub fn save_pack(db: &Connection, expected: u64, collection: &str, files: &[Valu
         }
         for id in before.iter().filter(|id| !themes.iter().any(|theme| theme.id == **id)) {
             transaction.execute("DELETE FROM configuration_entries WHERE kind=?1 AND id=?2", params![THEME, id])?;
+            share::forget(transaction, id)?;
         }
         for theme in &themes {
             if !before.contains(&theme.id) && payload(transaction, THEME, &theme.id)?.is_some() {
@@ -259,6 +261,7 @@ pub fn remove(db: &Connection, expected: u64, id: &str) -> Result<ThemeWriteResu
         if transaction.execute("DELETE FROM configuration_entries WHERE kind=?1 AND id=?2", params![THEME, id])? == 0 {
             return Err(BridgeError::Invalid("That theme is not saved.".into()));
         }
+        share::forget(transaction, id)?;
         for choice in [&mut stored.light, &mut stored.dark] {
             if choice.as_deref() == Some(id) {
                 *choice = None;
@@ -285,4 +288,4 @@ pub fn select(db: &Connection, expected: u64, light: Option<&str>, dark: Option<
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
