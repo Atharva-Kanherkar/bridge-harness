@@ -370,18 +370,19 @@ describe("new-chat draft prewarm", () => {
     expect(prewarm.mock.calls[1][0], "the cancelled reservation is not reused").not.toHaveProperty("reservedId");
   });
 
-  it("F9: another harness warms nothing; switching back to Claude warms", async () => {
+  it("F9: a Codex draft warms Codex; switching to Claude warms that instead", async () => {
     claudeByDefault();
     await mount("demo-1");
     const { prewarm } = warmingHost();
     await act(async () => byLabel("New Chat")!.click());
     await pickModel("GPT Terra");
     await settle(700);
-    expect(prewarm).not.toHaveBeenCalled();
+    expect(prewarm).toHaveBeenCalledTimes(1);
+    expect(prewarm.mock.calls[0][0].overrides.model).toMatchObject({ harness: "codex" });
     await pickModel("Claude Sonnet");
     await settle(700);
-    expect(prewarm).toHaveBeenCalledTimes(1);
-    expect(prewarm.mock.calls[0][0].overrides.model).toMatchObject({ harness: "claude", model: "sonnet" });
+    expect(prewarm).toHaveBeenCalledTimes(2);
+    expect(prewarm.mock.calls[1][0]).toMatchObject({ reservedId: "reserved-1", overrides: { model: { harness: "claude", model: "sonnet" } } });
   });
 
   it("F9: a worktree draft warms nothing", async () => {

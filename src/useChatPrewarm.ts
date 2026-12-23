@@ -32,7 +32,7 @@ const RESOLVING = "resolving";
 const INELIGIBLE = "ineligible";
 
 /**
- * One new-chat draft's prewarm: when to ask the host for a warm Claude
+ * One new-chat draft's prewarm: when to ask the host for a warm
  * harness, under which reservation, and when to let it go. Plain state, no
  * React, so the timing rules read in one place.
  */
@@ -155,7 +155,7 @@ class DraftPrewarm implements ChatPrewarm {
 }
 
 /**
- * Start the Claude harness for a new chat while the person is still typing
+ * Start the harness for a new chat while the person is still typing
  * its first message (testing/perf-prewarm-claude-launch.md).
  *
  * `open` is whether the new-chat surface is showing. `request` is the draft's
