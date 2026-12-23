@@ -108,17 +108,26 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
 
     let report = {
         let db = core.db.lock().unwrap();
-        memory_extraction::gate_and_insert(&db, &scope_key, &session_id, &mode, &output.text, &digest.known)
+        memory_extraction::gate_and_insert(&db, &scope_key, &session_id, &mode, &output.text, &digest.known).map(|report| {
+            // Taste is a second job on the same answer: a fault in it never
+            // costs the chat its memories.
+            let taste = memory_extraction::learn_corrections(&db, &scope_key, &session_id, &mode, &digest, &output.text)
+                .unwrap_or_else(|error| {
+                    eprintln!("[taste] corrections of {session_id} were not saved: {error}");
+                    Default::default()
+                });
+            (report, taste)
+        })
     };
     match report {
-        Ok(report) => {
-            if report.written > 0 {
+        Ok((report, taste)) => {
+            if report.written > 0 || taste.changed() {
                 core.events.publish(CoreEvent::MemoryChanged {
                     scope_key: scope_key.clone(),
                 });
             }
             let detail = format!(
-                "written {} activated {} review {} updates {} known {} invalid {} duplicates {} refused {} project {}",
+                "written {} activated {} review {} updates {} known {} invalid {} duplicates {} refused {} project {} rules {} confirmed {}",
                 report.written,
                 report.activated,
                 report.queued_for_review,
@@ -127,7 +136,9 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
                 report.invalid,
                 report.duplicates,
                 report.refused,
-                report.project
+                report.project,
+                taste.saved.len(),
+                taste.confirmed
             );
             {
                 // The watermark lands with the completion, under one lock, so

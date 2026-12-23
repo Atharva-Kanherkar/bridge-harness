@@ -1,7 +1,8 @@
 //! The taste layer's decision log: one append-only record of what a person
 //! did with what agents produced. A review finding kept, edited or dropped; a
 //! posted finding the author later fixed; a comment thread resolved or left
-//! to go stale; a tool request allowed or declined.
+//! to go stale; a tool request allowed or declined; an agent corrected in a
+//! chat.
 //!
 //! Suppression, the rule learner, rule scores and the replay eval all read
 //! this one log rather than re-deriving outcomes from review rows, thread
@@ -28,6 +29,7 @@ pub const SOURCE_REVIEW_DECISION: &str = "review_decision";
 pub const SOURCE_REVIEW_FIXED: &str = "review_fixed";
 pub const SOURCE_REVIEW_THREAD: &str = "review_thread";
 pub const SOURCE_PERMISSION: &str = "permission";
+pub const SOURCE_CORRECTION: &str = "chat_correction";
 
 /// How long a signal is kept. A year of reviews is enough to learn from, and
 /// old taste is stale taste.
@@ -72,6 +74,49 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
+/// Schema 149: the log also takes corrections made in chats. SQLite cannot
+/// change a CHECK, so the table is rebuilt around its rows.
+pub(crate) fn install_corrections(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE taste_signals_next(
+            id TEXT PRIMARY KEY,
+            at TEXT NOT NULL,
+            scope_key TEXT NOT NULL,
+            source TEXT NOT NULL CHECK(source IN
+                ('review_decision','review_fixed','review_thread','permission','chat_correction')),
+            verdict TEXT NOT NULL CHECK(verdict IN
+                ('kept','edited','dropped','fixed','resolved','ignored','allowed','declined','corrected')),
+            subject_id TEXT NOT NULL,
+            harness TEXT,
+            path TEXT,
+            language TEXT,
+            severity TEXT,
+            category TEXT,
+            title TEXT,
+            body TEXT,
+            edited_body TEXT,
+            fingerprint TEXT,
+            job_id TEXT,
+            pr_number INTEGER,
+            session_id TEXT,
+            detail_json TEXT,
+            superseded_by TEXT
+        );
+        INSERT INTO taste_signals_next(id, at, scope_key, source, verdict, subject_id, harness, path, language, severity,
+                category, title, body, edited_body, fingerprint, job_id, pr_number, session_id, detail_json, superseded_by)
+            SELECT id, at, scope_key, source, verdict, subject_id, harness, path, language, severity,
+                category, title, body, edited_body, fingerprint, job_id, pr_number, session_id, detail_json, superseded_by
+            FROM taste_signals ORDER BY rowid;
+        DROP TABLE taste_signals;
+        ALTER TABLE taste_signals_next RENAME TO taste_signals;
+        CREATE UNIQUE INDEX idx_taste_signals_live
+            ON taste_signals(source, subject_id) WHERE superseded_by IS NULL;
+        CREATE INDEX idx_taste_signals_scope ON taste_signals(scope_key, at);
+        CREATE INDEX idx_taste_signals_fingerprint ON taste_signals(fingerprint);",
+    )?;
+    Ok(())
+}
+
 /// One signal as stored.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signal {
@@ -96,6 +141,14 @@ pub struct Signal {
     pub session_id: Option<String>,
     pub detail: Option<Value>,
     pub superseded_by: Option<String>,
+}
+
+impl Signal {
+    /// Whether this came from a code review: the only signals the review
+    /// learner, the suppressor and the replay read.
+    pub fn is_review(&self) -> bool {
+        matches!(self.source.as_str(), SOURCE_REVIEW_DECISION | SOURCE_REVIEW_FIXED | SOURCE_REVIEW_THREAD)
+    }
 }
 
 const SIGNAL_COLUMNS: &str = "id, at, scope_key, source, verdict, subject_id, harness, path, language, severity, \
@@ -414,6 +467,34 @@ pub fn thread_outcome(resolved: bool, outdated: bool, replies: usize, fixed: boo
     }
 }
 
+/// A person corrected an agent in a chat: their own words, as a rule's
+/// evidence. `None` when this correction is recorded already.
+pub(crate) fn record_correction(
+    db: &Connection,
+    scope_key: &str,
+    session_id: &str,
+    subject_id: &str,
+    quote: &str,
+    at: &str,
+) -> Result<Option<String>, BridgeError> {
+    let harness: Option<String> =
+        db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get(0)).optional()?;
+    append(
+        db,
+        NewSignal {
+            at: at.to_string(),
+            scope_key: scope_key.to_string(),
+            source: SOURCE_CORRECTION,
+            verdict: "corrected",
+            subject_id: subject_id.to_string(),
+            harness,
+            title: Some(quote.to_string()),
+            session_id: Some(session_id.to_string()),
+            ..NewSignal::default()
+        },
+    )
+}
+
 /// A person answered a tool request in a chat. `accept` and
 /// `acceptForSession` are allowed, `decline` declined; a cancel (stopping the
 /// turn) says nothing about the request and writes nothing.
@@ -509,7 +590,7 @@ pub(crate) fn backfill(db: &Connection) -> Result<usize, BridgeError> {
 /// so a rule keeps the count of what made it.
 pub fn sweep(db: &Connection, now: DateTime<Utc>) -> Result<usize, BridgeError> {
     let cutoff = crate::reviews::store::stamp(now - Duration::days(RETENTION_DAYS));
-    Ok(db.execute("DELETE FROM taste_signals WHERE at < ?1", params![cutoff])?)
+    Ok(db.execute("DELETE FROM taste_signals WHERE at < ?1 AND source<>?2", params![cutoff, SOURCE_CORRECTION])?)
 }
 
 /// The language a path is written in, from its extension.

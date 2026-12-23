@@ -1,7 +1,7 @@
 //! Coding agents get the person's code taste (#1204), and their team's rules.
 //!
-//! A chat's memory packet carries the `code_prefer` rules the person approved
-//! for its repository, and those for every repository: at most
+//! A chat's memory packet carries the `code_prefer` rules the person taught or
+//! wrote for its repository, and those for every repository: at most
 //! [`MAX_TASTE_RULES_IN_PACKET`], the repository's first, then the most
 //! trusted. Claude, Codex and OpenCode read the same packet, so they all write
 //! code the way the person's reviews ask for. Paths are shown, not filtered:
@@ -18,7 +18,7 @@ use rusqlite::Connection;
 use crate::BridgeError;
 
 /// Code rules one packet carries.
-pub const MAX_TASTE_RULES_IN_PACKET: usize = 8;
+pub const MAX_TASTE_RULES_IN_PACKET: usize = 12;
 /// The kind of rule a coding agent follows.
 pub const CODE_KIND: &str = "code_prefer";
 
@@ -178,14 +178,14 @@ pub fn commit_rules(rules: &[MemoryRecord]) -> Vec<serde_json::Value> {
 }
 
 /// The packet's heading over the code rules.
-pub const HEADING: &str = "Code rules the person set from their own code reviews, cited by id. Follow them when you \
-write or change code in this repository:\n";
+pub const HEADING: &str = "Rules the person set by correcting agents and editing reviews, cited by id. Follow them in \
+this repository, in how you work and in what you write:\n";
 
 /// One rule's line, without its trailing newline.
 pub fn line(rule: &MemoryRecord) -> String {
     let short_id: String = rule.id.chars().take(8).collect();
     let paths = rule.path_globs.as_ref().filter(|globs| !globs.is_empty()).map(|globs| format!(" (paths: {})", globs.join(", "))).unwrap_or_default();
-    format!("[{short_id}] code rule{paths}: {}", crate::memory_packet::render_body(&rule.body))
+    format!("[{short_id}] rule{paths}: {}", crate::memory_packet::render_body(&rule.body))
 }
 
 #[cfg(test)]
