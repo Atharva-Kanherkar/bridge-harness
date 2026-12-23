@@ -58,7 +58,7 @@ import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDa
 import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, SessionHistoryPage, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryProjectsResult, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryCleanUpResult, MemoryCleanupSuggestion, MemoryCleanupSuggestions, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
-import type { AutoPlanProposal, AutoRunActionResult } from "./types";
+import type { AutoPlanProposal, AutoRunActionResult, AutoSandboxOffer, AutoSandboxSetup } from "./types";
 import type { AgentArtifactChange, OrgChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
 import { mockCopySharedPage, mockDecideAgentArtifactChange, mockDecideOrgChange, mockGetAgentArtifactChange, mockGetOrgChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockPutArtifactOgImage, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockShareTheme, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
@@ -1910,6 +1910,34 @@ function appendAgent(sessionId: string, kind: string, fields: Partial<AgentEvent
   // Cloned per listener so no subscriber can mutate the stored row or another
   // subscriber's copy — the same isolation a wire round-trip gives.
   agentListeners.forEach(listener => listener(structuredClone(event)));
+}
+
+/** Mock sandbox runs, by chat, so a cancel can end one. */
+const mockSandboxRuns = new Map<string, ReturnType<typeof setTimeout>>();
+
+function mockSandboxRun(session: BridgeState["sessions"][number], planId: string) {
+  const runId = `mock-sandbox-${nextEventId}`;
+  const stages = ["waitingForMemory", "creating", "installing", "closing", "working", "saving"];
+  const step = (index: number) => {
+    if (index < stages.length) {
+      appendAgent(session.id, "auto.run_stage", { itemId: `auto-run:${runId}`, role: "system", status: "running", data: { runId, planId, stage: stages[index] } });
+      mockSandboxRuns.set(session.id, setTimeout(() => step(index + 1), 700));
+      return;
+    }
+    mockSandboxRuns.delete(session.id);
+    session.autoRunState = "completed";
+    appendAgent(session.id, "message.completed", { itemId: `auto-run-message:${runId}`, role: "assistant", status: "completed", text: "The work is committed and the tests pass." });
+    appendAgent(session.id, "auto.run_completed", {
+      itemId: `auto-run:${runId}`,
+      role: "system",
+      title: "Auto run completed",
+      status: "completed",
+      text: "The run finished.",
+      data: { runId, planId, status: "completed", branch: "bridge/auto-1a2b3c4d5e6f", commitsAhead: 2, prNumber: 128, prUrl: "https://github.com/example/demo/pull/128", closedNetwork: { failedInstalls: [], blocked: [{ host: "fonts.googleapis.com", code: "not_allowed", times: 2 }], refused: 2 } },
+    });
+    emitState();
+  };
+  step(0);
 }
 
 /** Mock `!` runs: one at a time per chat, settled after a short beat. */
@@ -5640,23 +5668,46 @@ export const bridgeApi = {
     await bridgeApi.sendTurn(sessionId, text);
     return { disposition: "startedNewTurn", interceptions: [] };
   },
-  approveAutoPlan: async (sessionId: string, planId: string): Promise<AutoRunActionResult> => {
-    if (hasBackend()) return call("sessions/approve_auto_plan", { sessionId, planId });
+  /** What running this plan in a closed sandbox would use, or why it cannot. */
+  getAutoSandbox: async (sessionId: string, planId: string): Promise<AutoSandboxOffer> => {
+    if (hasBackend()) return call("sessions/get_auto_sandbox", { sessionId, planId });
+    const unavailable = mockState.sessions.find(item => item.id === sessionId)?.harness === "claude"
+      ? undefined
+      : "Only Claude Code can work in a closed sandbox for now. Choose This Mac.";
+    return {
+      unavailable,
+      setup: { sites: ["registry.npmjs.org"], install: ["npm install -g bun@1", "bun install --frozen-lockfile"] },
+      remembered: false,
+      uncommittedFiles: 2,
+    };
+  },
+  approveAutoPlan: async (sessionId: string, planId: string, sandbox?: AutoSandboxSetup): Promise<AutoRunActionResult> => {
+    if (hasBackend()) return call("sessions/approve_auto_plan", sandbox ? { sessionId, planId, sandbox } : { sessionId, planId });
     const session = mockState.sessions.find(item => item.id === sessionId);
     if (!session || !session.autoMode) throw new Error("Session is not an Auto mode chat");
     const proposal = mockAutoPlans.get(sessionId);
     if (!proposal || proposal.planId !== planId) throw new Error("Plan proposal is stale or missing");
     session.autoRunState = "running";
-    session.autoNonInteractive = true;
+    session.autoNonInteractive = !sandbox;
     appendAgent(sessionId, "auto.plan_approved", {
       itemId: `auto-plan:${proposal.planId}`,
       role: "assistant",
       title: `Plan v${proposal.revision} approved`,
       status: "approved",
       text: "Approved by human. Running end-to-end with no further prompts.",
-      data: { planId: proposal.planId, revision: proposal.revision, executionMode: proposal.executionMode, nonInteractive: true },
+      data: {
+        planId: proposal.planId,
+        revision: proposal.revision,
+        executionMode: proposal.executionMode,
+        nonInteractive: true,
+        ...(sandbox ? { runsIn: "closedSandbox", sandbox: { ...sandbox, uncommittedFiles: 2 } } : {}),
+      },
     });
     emitState();
+    if (sandbox) {
+      mockSandboxRun(session, proposal.planId);
+      return { session: structuredClone(session), proposal: structuredClone(proposal) };
+    }
     // As the core does: the approved plan is the first turn of the run.
     await bridgeApi.sendTurn(sessionId, `Carry out this approved plan end to end.\n\nGoal:\n${proposal.summary}\n\nPlan:\n${proposal.steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}`);
     return { session: structuredClone(session), proposal: structuredClone(proposal) };
@@ -5718,6 +5769,8 @@ export const bridgeApi = {
     if (!session || !session.autoMode) throw new Error("Session is not an Auto mode chat");
     const proposal = mockAutoPlans.get(sessionId) ?? null;
     session.autoRunState = "cancelled";
+    clearTimeout(mockSandboxRuns.get(sessionId));
+    mockSandboxRuns.delete(sessionId);
     appendAgent(sessionId, "auto.run_cancelled", {
       itemId: proposal ? `auto-plan:${proposal.planId}` : `auto-run:${sessionId}`,
       role: "system",

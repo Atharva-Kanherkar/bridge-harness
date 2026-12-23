@@ -71,6 +71,7 @@
         "src/components/AsideChat.tsx",
         "src/components/AttentionToasts.tsx",
         "src/components/AutoPlanCard.tsx",
+        "src/components/AutoSandboxChoice.tsx",
         "src/components/BridgeSidebar.tsx",
         "src/components/ChangesPanel.tsx",
         "src/components/ChatModelControl.tsx",

@@ -47,7 +47,7 @@ import { parseInsightLink } from "./insightLinks";
 import { appendAgentEventBatch } from "./agentEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
-import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
+import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoSandboxSetup, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
@@ -2071,9 +2071,12 @@ function AppContent() {
   useEffect(() => {
     setAutoRevisionTarget(current => (current && current.sessionId === currentSessionId ? current : null));
   }, [currentSessionId]);
-  const handleApproveAutoPlan = useCallback(async (planId: string) => {
+  const handleLoadAutoSandbox = useCallback((planId: string) => currentSessionId
+    ? bridgeApi.getAutoSandbox(currentSessionId, planId)
+    : Promise.reject(new Error("No chat is open")), [currentSessionId]);
+  const handleApproveAutoPlan = useCallback(async (planId: string, sandbox?: AutoSandboxSetup) => {
     if (!currentSessionId) return;
-    const result = await bridgeApi.approveAutoPlan(currentSessionId, planId);
+    const result = await bridgeApi.approveAutoPlan(currentSessionId, planId, sandbox);
     setState(current => upsertSession(current, result.session));
     setAutoRevisionTarget(current => (current?.sessionId === currentSessionId ? null : current));
   }, [currentSessionId]);
@@ -5314,6 +5317,7 @@ function AppContent() {
                    onResolve={resolveApproval}
                    onAnswerQuestion={resolveQuestion}
                    onApproveAutoPlan={session.autoMode ? handleApproveAutoPlan : undefined}
+                   onLoadAutoSandbox={session.autoMode ? handleLoadAutoSandbox : undefined}
                    onRequestAutoPlanChanges={session.autoMode ? handleRequestAutoPlanChanges : undefined}
                    onRetryAutoPlan={session.autoMode ? handleRetryAutoPlan : undefined}
                    onCancelAutoRun={session.autoMode ? handleCancelAutoRun : undefined}

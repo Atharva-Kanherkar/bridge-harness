@@ -7,8 +7,9 @@ import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { friendlyError } from "../errors";
 import type { ConversationItem } from "../transcript/item";
-import type { AutoRunOutcomeStatus } from "../transcript/events";
-import type { AutoEvidenceRequest, AutoGoalSpec, WorkspaceSessionKind } from "../types";
+import type { AutoRunBlocked, AutoRunOutcomeStatus, AutoRunStage } from "../transcript/events";
+import type { AutoEvidenceRequest, AutoGoalSpec, AutoSandboxSetup, WorkspaceSessionKind } from "../types";
+import { AutoRunReport, AutoSandboxChoice, STAGE_LABEL, useSandboxChoice, type LoadSandbox } from "./AutoSandboxChoice";
 
 export type AutoRunOutcome = {
   status: AutoRunOutcomeStatus;
@@ -20,6 +21,8 @@ export type AutoRunOutcome = {
   commitsAhead?: number;
   commandsPassed?: number;
   commandsFailed?: number;
+  deliveryError?: string;
+  blocked?: AutoRunBlocked;
 };
 
 export type AutoPlanCardData = {
@@ -38,6 +41,9 @@ export type AutoPlanCardData = {
   status: "planning" | "failed" | "pending" | "approved" | "superseded" | "cancelled";
   /** How the approved run ended, once it has. */
   outcome?: AutoRunOutcome;
+  /** The plan runs in a closed sandbox. */
+  inSandbox: boolean;
+  stage?: AutoRunStage;
 };
 
 const OUTCOME_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "timed_out", "cancelled"]);
@@ -75,6 +81,8 @@ function readOutcome(value: unknown): AutoRunOutcome | undefined {
     commitsAhead: optionalCount(candidate.commitsAhead),
     commandsPassed: optionalCount(candidate.commandsPassed),
     commandsFailed: optionalCount(candidate.commandsFailed),
+    deliveryError: optionalText(candidate.deliveryError),
+    blocked: candidate.blocked as AutoRunBlocked | undefined,
   };
 }
 
@@ -144,6 +152,8 @@ export function readAutoPlanCardData(item: ConversationItem): AutoPlanCardData {
     nonInteractive,
     status,
     outcome: readOutcome(item.data.outcome),
+    inSandbox: item.data.sandbox !== undefined,
+    stage: typeof item.data.stage === "string" && item.data.stage in STAGE_LABEL ? item.data.stage as AutoRunStage : undefined,
   };
 }
 
@@ -173,13 +183,15 @@ export function AutoPlanCard({
   item,
   readOnly = false,
   onApprove,
+  onLoadSandbox,
   onRequestChanges,
   onRetry,
   onCancel,
 }: {
   item: ConversationItem;
   readOnly?: boolean;
-  onApprove?: (planId: string) => Promise<void> | void;
+  onApprove?: (planId: string, sandbox?: AutoSandboxSetup) => Promise<void> | void;
+  onLoadSandbox?: LoadSandbox;
   onRequestChanges?: (planId: string, revision: number) => void;
   onRetry?: (prompt: string) => Promise<void> | void;
   onCancel?: () => Promise<void> | void;
@@ -188,6 +200,7 @@ export function AutoPlanCard({
   const [busy, setBusy] = useState<"approve" | "retry" | "cancel" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pending = plan.status === "pending";
+  const choice = useSandboxChoice(plan.planId, pending && !readOnly, onLoadSandbox);
   const planning = plan.status === "planning";
   const failed = plan.status === "failed";
   const retryPrompt = plan.feedback ?? plan.goal;
@@ -200,14 +213,15 @@ export function AutoPlanCard({
 
   const showSummary = Boolean(plan.summary) && !(outcome && plan.revision === 0) && !failed;
   const failureText = failed ? (plan.error ?? (plan.summary || "Planning did not produce a valid plan.")) : undefined;
-  const hasBody = showSummary || Boolean(failureText) || Boolean(plan.feedback) || plan.steps.length > 0 || plan.evidence.length > 0 || Boolean(error);
+  const hasBody = showSummary || Boolean(failureText) || Boolean(plan.feedback) || plan.steps.length > 0 || plan.evidence.length > 0 || Boolean(error) || Boolean(choice) || Boolean(outcome?.deliveryError || outcome?.blocked);
 
   const handleApprove = async () => {
     if (!onApprove || !plan.planId || busy) return;
     setBusy("approve");
     setError(null);
     try {
-      await onApprove(plan.planId);
+      if (choice?.setup) await onApprove(plan.planId, choice.setup);
+      else await onApprove(plan.planId);
     } catch (cause) {
       setError(friendlyError(cause, "Couldn't approve the plan."));
     } finally {
@@ -299,7 +313,7 @@ export function AutoPlanCard({
         >
           {planning && <SkeletonDot />}
           {plan.status === "approved" && <Check className="size-3" strokeWidth={2} aria-hidden="true" />}
-          {STATUS_LABEL[plan.status]}
+          {plan.status === "approved" && plan.inSandbox ? "Approved · closed sandbox" : STATUS_LABEL[plan.status]}
         </span>}
       </header>
 
@@ -370,6 +384,10 @@ export function AutoPlanCard({
             </div>
           )}
 
+          {choice && <AutoSandboxChoice choice={choice} disabled={busy !== null} />}
+
+          <AutoRunReport deliveryError={outcome?.deliveryError} blocked={outcome?.blocked} />
+
           {error && (
             <p role="alert" className="text-caption text-destructive">
               {error}
@@ -383,7 +401,7 @@ export function AutoPlanCard({
           <Button
             size="xs"
             onClick={() => void handleApprove()}
-            disabled={!onApprove || !plan.planId || busy !== null}
+            disabled={!onApprove || !plan.planId || busy !== null || choice?.loading}
             aria-busy={busy === "approve" || undefined}
           >
             <Play className="size-3" strokeWidth={1.75} aria-hidden="true" />
@@ -512,7 +530,20 @@ export function AutoPlanCard({
         </footer>
       )}
 
-      {!outcome && plan.status === "approved" && (
+      {!outcome && plan.inSandbox && plan.status === "approved" && (
+        <footer className="flex flex-wrap items-center gap-2 border-t border-border bg-muted/20 px-3.5 py-2 text-caption text-muted-foreground sm:px-4">
+          <SkeletonDot />
+          <span role="status">{plan.stage ? STAGE_LABEL[plan.stage] : "Starting the sandbox"}</span>
+          {!readOnly && onCancel && (
+            <Button variant="quiet" size="xs" className="ml-auto" onClick={() => void handleCancel()} disabled={busy !== null} aria-busy={busy === "cancel" || undefined}>
+              <X className="size-3" strokeWidth={1.75} aria-hidden="true" />
+              Cancel
+            </Button>
+          )}
+        </footer>
+      )}
+
+      {!outcome && !plan.inSandbox && plan.status === "approved" && (
         <footer className="flex items-center gap-2 border-t border-border bg-muted/20 px-3.5 py-2 text-caption text-muted-foreground sm:px-4">
           <Check className="size-3 shrink-0 text-success" strokeWidth={2} aria-hidden="true" />
           <span>
