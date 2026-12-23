@@ -110,7 +110,7 @@ it("stays silent while the turn waits for the reader's answer", () => {
 });
 
 it("stays silent while the context compacts", () => {
-  show(SETTLED, { working: true, compaction: { since: START + 10 * MINUTE * 1_000, harness: "claude" } as never });
+  show([...SETTLED, event(3, 10 * MINUTE, "context.compacting", { status: "running", data: { harness: "claude" } })], { working: true });
   pass(2 * MINUTE);
   expect(host.textContent).toContain("Compacting context");
   expect(quiet()).toBe(false);
