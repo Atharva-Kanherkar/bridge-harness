@@ -4655,6 +4655,14 @@ export interface NoteRelation {
 
 export type NoteSchemaChange = { op: "add"; property: NotePropertyInput } | { name: string; op: "rename"; propertyId: string } | { op: "retype"; propertyId: string; type: string } | { op: "delete"; propertyId: string } | { base?: string[] | null; op: "setOptions"; options: NoteOptionInput[]; propertyId: string } | { op: "reorder"; propertyIds: string[] };
 
+export interface NoteSharedCopy {
+  artifactId?: string | null;
+  lastSyncedAt?: string | null;
+  orgId?: string | null;
+  pinned: boolean;
+  revoked: boolean;
+}
+
 export interface NoteSort {
   direction: string;
   property: string;
@@ -9081,6 +9089,7 @@ export interface NotePage {
   note: Note;
   notices?: NoteNotice[];
   seq: number;
+  sharedCopy?: NoteSharedCopy | null;
   structured?: StructuredView | null;
   tasks: Note[];
   values?: Record<string, unknown> | null;

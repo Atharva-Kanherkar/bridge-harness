@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bridge_protocol::messages::{Note, NoteAppend, NoteEditResult, NoteHistory, NotePage, NotePageChanged, NotePassProgress, NoteTextEdit, NoteVersion, NoteVersionPage, NotesSettings, StructuredView};
+use bridge_protocol::messages::{Note, NoteAppend, NoteEditResult, NoteHistory, NotePage, NotePageChanged, NotePassProgress, NoteSharedCopy, NoteTextEdit, NoteVersion, NoteVersionPage, NotesSettings, StructuredView};
 use chrono::{TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::Value;
@@ -1664,7 +1664,7 @@ impl NotesService {
             };
             // Only a row can hold notices, so no other page pays for the read.
             let notices = if database_id.is_some() { notices::read(db, &note.space_id, id)? } else { Vec::new() };
-            Ok(NotePage { seq: note.seq, note, markdown: body, structured, tasks, backlinks, database, database_id, values, notices })
+            Ok(NotePage { seq: note.seq, note, markdown: body, structured, tasks, backlinks, database, database_id, values, notices, shared_copy: read_shared_copy(db, id)? })
         })
     }
 
@@ -2178,6 +2178,19 @@ fn validate_parent(db: &Connection, space: &str, id: &str, parent: &str) -> Resu
         next = ancestor;
     }
     if next.is_none() { Ok(()) } else { Err(invalid("parent ancestry exceeds 64 pages")) }
+}
+
+/// The sync record of a page in the `shared` space; none for any other page.
+fn read_shared_copy(db: &Connection, id: &str) -> Result<Option<NoteSharedCopy>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT ps.artifact_id, ps.org_id, coalesce(ps.pinned_offline, 0), ps.access_revoked_at IS NOT NULL, ps.last_synced_at
+             FROM pages p JOIN spaces s ON s.id=p.space_id LEFT JOIN page_sync ps ON ps.page_id=p.id
+             WHERE p.id=?1 AND s.kind='shared'",
+            params![id],
+            |row| Ok(NoteSharedCopy { artifact_id: row.get(0)?, org_id: row.get(1)?, pinned: row.get(2)?, revoked: row.get(3)?, last_synced_at: row.get(4)? }),
+        )
+        .optional()?)
 }
 
 fn read_structured(db: &Connection, page_id: &str, current_hash: &str) -> Result<Option<StructuredView>, BridgeError> {

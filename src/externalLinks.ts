@@ -44,9 +44,9 @@ function reserveTab(): Window | null {
   return tab;
 }
 
-async function routeSafely(router: InternalLinkRouter, url: string): Promise<boolean> {
+async function routeSafely(router: InternalLinkRouter, url: string, click?: LinkClick): Promise<boolean> {
   try {
-    return await router(url);
+    return await (click ? router(url, click) : router(url));
   } catch {
     // A router that fails is a router that did not take the link; the
     // browser still gets it, so a bad route never strands a click.
@@ -64,7 +64,14 @@ export function isExternalUrl(url: string): boolean {
  * involved; false leaves it to the OS. It may answer asynchronously, because
  * deciding can mean asking the backend which repository a workspace is on.
  */
-export type InternalLinkRouter = (url: string) => boolean | Promise<boolean>;
+export type InternalLinkRouter = (url: string, click?: LinkClick) => boolean | Promise<boolean>;
+
+/** The click behind a `bridge://` link: where it was, and whether Command
+ *  (Control elsewhere) was down. */
+export interface LinkClick {
+  anchor: Element;
+  command: boolean;
+}
 
 let internalRouter: InternalLinkRouter | undefined;
 
@@ -125,7 +132,7 @@ export function installExternalLinkHandler(): void {
     if (parseNoteLink(href) || isAppArtifactLink(href)) {
       event.preventDefault();
       const router = internalRouter;
-      if (router) void routeSafely(router, href);
+      if (router) void routeSafely(router, href, { anchor, command: event.metaKey || event.ctrlKey });
       return;
     }
     if (!isExternalUrl(href)) return;

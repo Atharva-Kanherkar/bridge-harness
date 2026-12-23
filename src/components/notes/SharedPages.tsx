@@ -437,6 +437,17 @@ export function copyOutside(copy: { shared: Pick<SharedPage, "role">; orgId?: st
   return fromOutside({ orgId: copy.orgId, viewerRole: copy.shared.role }, orgs);
 }
 
+/** The copy a page says it is, from this Mac's own record: its role and
+ *  whether it is in step are only known once Bridge Cloud has been asked. */
+export function sharedCopyOf({ note, sharedCopy }: NotePage): { shared: SharedPage; title: string; orgId: string | null; unchecked: boolean } | null {
+  if (!sharedCopy) return null;
+  const { artifactId, orgId = null, pinned, revoked, lastSyncedAt } = sharedCopy;
+  return {
+    shared: { artifactId: artifactId ?? "", pageId: note.id, role: revoked ? "viewer" : "editor", mirrored: true, orgOwned: orgId !== null, pinned, state: revoked ? "revoked" : "live", lastSyncedAt },
+    title: note.title ?? "", orgId, unchecked: true,
+  };
+}
+
 /** Flags each HTML block of a page as content from outside the organization. */
 export function flagOutsideBlocks(markdown: string) {
   const visit = (pieces: BundlePiece[]) => {

@@ -92,7 +92,7 @@ describe("the internal link router", () => {
     const router = vi.fn().mockReturnValue(true);
     setInternalLinkRouter(router);
     expect(clickAnchor(url)).toBe(true);
-    expect(router).toHaveBeenCalledWith(url);
+    expect(router).toHaveBeenCalledWith(url, { anchor: expect.any(HTMLAnchorElement), command: false });
 
     // With nothing to take it, the click still goes nowhere.
     setInternalLinkRouter(undefined);
@@ -109,11 +109,22 @@ describe("the internal link router", () => {
     const router = vi.fn().mockReturnValue(true);
     setInternalLinkRouter(router);
     expect(clickAnchor(url)).toBe(true);
-    expect(router).toHaveBeenCalledWith(url);
+    expect(router).toHaveBeenCalledWith(url, { anchor: expect.any(HTMLAnchorElement), command: false });
     setInternalLinkRouter(undefined);
     expect(clickAnchor(url)).toBe(true);
     await Promise.resolve();
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("tells the router when a note link was clicked with Command", () => {
+    installExternalLinkHandler();
+    const router = vi.fn().mockReturnValue(true);
+    setInternalLinkRouter(router);
+    const anchor = document.createElement("a");
+    anchor.href = "bridge://p/page-1";
+    document.body.appendChild(anchor);
+    anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, metaKey: true }));
+    expect(router).toHaveBeenCalledWith("bridge://p/page-1", { anchor, command: true });
   });
 
   it("keeps a URL it takes inside the app", async () => {
