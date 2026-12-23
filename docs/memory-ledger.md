@@ -89,16 +89,19 @@ automatic run with `asked=1`: same prompt, gate and spend record. What differs:
   the agent speaks is passed over without a model turn. A rest that was read
   already, by the automatic run or an earlier click, is answered from that run.
 - It runs in Manual only, where what it finds waits for the person. It keeps the
-  strictest setting it met from the click to the answer.
+  strictest setting it met from the click to the answer, also one that was
+  changed back.
 - A memory the person removed is dropped, not suggested again. Its opposite is
   not: that comparison keeps the order of the words.
 
 A click joins a reading under way, and takes over one that a crash cut off, so
-one chat is never read twice at once. The code is `memory_learn.rs`.
+one chat is never read twice at once. A result shows each record as it is now:
+a removed one is gone, and a paused rule says so and can still be removed. The
+code is `memory_learn.rs`.
 
 ## One claim, one record
 
-`memory_similarity` is the single definition of "the same claim": equal normal forms, or, when both sides have at least three content terms, a Jaccard overlap of 80% or more. Extraction and agent proposals refuse a candidate that repeats an active, proposed or rejected record (a rejected claim does not come back with a word changed) or another candidate in the same batch. It is lexical on purpose, so every writer and the packet agree and a test can pin it; paraphrases need a model and are not claimed.
+`memory_similarity` is the single definition of "the same claim": equal normal forms, or, when both sides have at least three content terms, a Jaccard overlap of 80% or more with the shared terms in the same order ("tabs over spaces" is not "spaces over tabs"). Extraction and agent proposals refuse a candidate that repeats an active, proposed or rejected record (a rejected claim does not come back with a word changed) or another candidate in the same batch. It is lexical on purpose, so every writer and the packet agree and a test can pin it; paraphrases need a model and are not claimed.
 
 ## Validity is an interval, not a flag
 
