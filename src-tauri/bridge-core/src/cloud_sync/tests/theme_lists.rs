@@ -213,6 +213,14 @@ fn a_team_gets_the_picture_and_the_css_and_a_member_keeps_both() {
     let carl = Install::new(Some("ben"), "tok_ben");
     assert!(look(&picture).unwrap_err().to_string().contains("did not arrive intact"));
     assert!(take(&carl, &cloud, Some(TEAM), "thl_7", &listed).unwrap_err().to_string().contains("did not arrive intact"));
+    // What its name fits is still not shown when it is no picture, or too large.
+    let mut huge = bytes.clone();
+    huge.resize(10 * 1024 * 1024 + 1, 0);
+    for (wrong, says) in [(b"<svg onload=alert(1)>".to_vec(), "did not arrive intact"), (huge, "")] {
+        let wrong_hash = theme_hash_of(&wrong);
+        cloud.with(|state| state.theme_pictures.insert((TEAM.into(), wrong_hash.clone()), wrong));
+        assert!(look(&format!("assets/{}.png", &wrong_hash[..16])).unwrap_err().to_string().contains(says));
+    }
     cloud.with(|state| state.theme_pictures.clear());
     assert!(take(&carl, &cloud, Some(TEAM), "thl_7", &listed).unwrap_err().to_string().contains("not on its list any more"));
     for bad in ["scene:ridge", "assets/../me", "https://example.org/a.png"] {
