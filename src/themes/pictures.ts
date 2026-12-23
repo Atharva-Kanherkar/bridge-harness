@@ -12,8 +12,27 @@ import ridge from "./scenes/ridge.webp";
 import ridgeSmall from "./scenes/ridge-small.webp";
 import silk from "./scenes/silk.webp";
 import silkSmall from "./scenes/silk-small.webp";
+import monochrome from "./scenes/monochrome.webp";
+import monochromeSmall from "./scenes/monochrome-small.webp";
+import blue from "./scenes/blue.webp";
+import blueSmall from "./scenes/blue-small.webp";
+import purple from "./scenes/purple.webp";
+import purpleSmall from "./scenes/purple-small.webp";
+import pink from "./scenes/pink.webp";
+import pinkSmall from "./scenes/pink-small.webp";
+import red from "./scenes/red.webp";
+import redSmall from "./scenes/red-small.webp";
+import orange from "./scenes/orange.webp";
+import orangeSmall from "./scenes/orange-small.webp";
 
 const SCENES: Readonly<Record<string, { full: string; small: string }>> = {
+  "scene:monochrome": { full: monochrome, small: monochromeSmall },
+  "scene:blue": { full: blue, small: blueSmall },
+  "scene:purple": { full: purple, small: purpleSmall },
+  "scene:pink": { full: pink, small: pinkSmall },
+  "scene:red": { full: red, small: redSmall },
+  "scene:orange": { full: orange, small: orangeSmall },
+  // No theme of Bridge's has these any more. Copies people saved or shared still do.
   "scene:ridge": { full: ridge, small: ridgeSmall },
   "scene:first-light": { full: firstLight, small: firstLightSmall },
   "scene:dune": { full: dune, small: duneSmall },

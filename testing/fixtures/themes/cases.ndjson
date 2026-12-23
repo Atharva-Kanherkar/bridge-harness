@@ -302,6 +302,12 @@
 {"id":"bad-id-is-scene-first-light","text":"{\"version\":1,\"id\":\"scene-first-light\",\"name\":\"Night Sky\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\",\"text\":\"#e6e9ee\"}}","ok":false,"field":"id"}
 {"id":"bad-id-is-scene-dune","text":"{\"version\":1,\"id\":\"scene-dune\",\"name\":\"Night Sky\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\",\"text\":\"#e6e9ee\"}}","ok":false,"field":"id"}
 {"id":"bad-id-is-scene-silk","text":"{\"version\":1,\"id\":\"scene-silk\",\"name\":\"Night Sky\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\",\"text\":\"#e6e9ee\"}}","ok":false,"field":"id"}
+{"id":"bad-id-is-scene-monochrome","text":"{\"version\":1,\"id\":\"scene-monochrome\",\"name\":\"Night Sky\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\",\"text\":\"#e6e9ee\"}}","ok":false,"field":"id"}
+{"id":"bad-id-is-scene-blue","text":"{\"version\":1,\"id\":\"scene-blue\",\"name\":\"Night Sky\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\",\"text\":\"#e6e9ee\"}}","ok":false,"field":"id"}
+{"id":"bad-id-is-scene-purple","text":"{\"version\":1,\"id\":\"scene-purple\",\"name\":\"Night Sky\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\",\"text\":\"#e6e9ee\"}}","ok":false,"field":"id"}
+{"id":"bad-id-is-scene-pink","text":"{\"version\":1,\"id\":\"scene-pink\",\"name\":\"Night Sky\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\",\"text\":\"#e6e9ee\"}}","ok":false,"field":"id"}
+{"id":"bad-id-is-scene-red","text":"{\"version\":1,\"id\":\"scene-red\",\"name\":\"Night Sky\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\",\"text\":\"#e6e9ee\"}}","ok":false,"field":"id"}
+{"id":"bad-id-is-scene-orange","text":"{\"version\":1,\"id\":\"scene-orange\",\"name\":\"Night Sky\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\",\"text\":\"#e6e9ee\"}}","ok":false,"field":"id"}
 {"id":"bad-name-space","text":"{\"version\":1,\"id\":\"night-sky\",\"name\":\" \",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\",\"text\":\"#e6e9ee\"}}","ok":false,"field":"name"}
 {"id":"bad-collection-label-space","text":"{\"version\":1,\"id\":\"night-sky\",\"name\":\"Night Sky\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\",\"text\":\"#e6e9ee\"},\"collection\":{\"id\":\"pack\",\"label\":\" \"}}","ok":false,"field":"collection.label"}
 {"id":"bad-name-space-first","text":"{\"version\":1,\"id\":\"night-sky\",\"name\":\" Night\",\"appearance\":\"dark\",\"colors\":{\"canvas\":\"#101418\",\"text\":\"#e6e9ee\"}}","ok":false,"field":"name"}

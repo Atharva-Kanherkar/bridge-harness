@@ -15,7 +15,7 @@ import { useOmarchyTheme } from "../../omarchy";
 import { chordLabel } from "../../keymap";
 import { PAGES } from "./sections";
 import { radioKeys, WindowPreview, type Ground } from "./WindowPreview";
-import { allThemes, useThemesState } from "../../themes/active";
+import { useThemesState, wornTheme } from "../../themes/active";
 import { themes } from "../../themes/store";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
@@ -23,8 +23,8 @@ import { SegmentedRadio } from "@/components/ui/segmented";
 
 const MODES: { id: ThemePreference; label: string; hint: string; sidebar: Ground; canvas: Ground }[] = [
   { id: "system", label: "Match macOS", hint: "Follows your system appearance", sidebar: "paper", canvas: "graphite" },
-  { id: "light", label: "Paper", hint: "Light mode", sidebar: "paper", canvas: "paper" },
-  { id: "dark", label: "Graphite", hint: "Dark mode", sidebar: "graphite", canvas: "graphite" },
+  { id: "light", label: "Light", hint: "Light mode", sidebar: "paper", canvas: "paper" },
+  { id: "dark", label: "Dark", hint: "Dark mode", sidebar: "graphite", canvas: "graphite" },
 ];
 
 const SKINS: { value: ThemeSkin; label: string; hint: string }[] = [
@@ -89,14 +89,14 @@ export function AppearancePage() {
   const shownSkin: ThemeSkin = skin === "omarchy" && !omarchy ? "graphite" : skin;
   const onOmarchy = shownSkin === "omarchy" && omarchy;
   const { library, choice } = useThemesState(themes);
-  const theme = allThemes(library).find(each => each.id === choice[resolved]);
+  const theme = wornTheme(library, choice, resolved);
   return <SettingsPage
     title={PAGES.general.label}
   >
     <div>
       <SettingsGroup anchor="mode" label="Appearance" note={onOmarchy
         ? `Following your Omarchy theme${omarchy.themeName ? ` (${omarchy.themeName})` : ""}, which decides light or dark`
-        : `Showing ${theme?.name ?? (resolved === "dark" ? "Graphite" : "Paper")}`}>
+        : `Showing ${theme?.name ?? "Paper"}`}>
         <ModePicker value={preference} onChange={setPreference} />
       </SettingsGroup>
       <SettingsGroup className="mt-4">

@@ -24,6 +24,8 @@ const OURS = /^--(light|dark)-/;
 export const BUILT_IN_THEMES = palettes.builtIn as unknown as readonly ThemeFile[];
 /** Bridge's own dark themes with a picture. */
 export const SCENE_THEMES = palettes.scenes as unknown as readonly ThemeFile[];
+/** What a half wears until a theme is chosen for it. Light has none: it is Paper, the colors in src/index.css. */
+const DEFAULT_THEMES: Partial<Record<ThemeAppearance, ThemeFile>> = { dark: SCENE_THEMES[0] };
 
 /** A color laid over the picture, and how much of a spot it has to cover, in percent, from a black spot to a white one. */
 export interface Cover {
@@ -126,11 +128,13 @@ export function paletteFrom(theme: ThemeFile, half: ThemeAppearance): Palette | 
   return made.get(theme)?.[half] ?? null;
 }
 
-/** What `choice` looks like. A theme that is gone, or has no such half, leaves Bridge's own look. */
-export function paintedFor(library: ThemeLibrary | null, choice: ThemeChoice): Painted | null {
-  const themes = allThemes(library);
-  return paintingOf(half => themes.find(each => each.id === choice[half]));
+/** The theme `half` wears. For a theme that is gone, or has no such half, it is the default. */
+export function wornTheme(library: ThemeLibrary | null, choice: ThemeChoice, half: ThemeAppearance): ThemeFile | undefined {
+  return allThemes(library).find(theme => theme.id === choice[half] && halvesOf(theme).includes(half)) ?? DEFAULT_THEMES[half];
 }
+
+/** What `choice` looks like. */
+export const paintedFor = (library: ThemeLibrary | null, choice: ThemeChoice): Painted | null => paintingOf(half => wornTheme(library, choice, half));
 
 /** What the theme of each half looks like together. */
 function paintingOf(themeFor: (half: ThemeAppearance) => ThemeFile | undefined): Painted | null {
@@ -265,7 +269,7 @@ export function paint(painted: Painted | null, dragged = false): void {
 
 /** Another window painted: wear the same. */
 export function paintFromStorage(): void {
-  paint(readPainted());
+  paint(readPainted() ?? paintedFor(null, {}));
 }
 
 export interface ThemesApi {
@@ -322,10 +326,7 @@ export function createThemes(api: ThemesApi) {
   let waiting = 0;
 
   /** What the document wears: the preview over the choice. */
-  const wear = (dragged = false) => {
-    const themes = allThemes(library);
-    paint(paintingOf(half => (preview?.half === half ? preview.theme : themes.find(({ id }) => id === state.choice[half]))), dragged);
-  };
+  const wear = (dragged = false) => paint(paintingOf(half => (preview?.half === half ? preview.theme : wornTheme(library, state.choice, half))), dragged);
 
   const show = () => {
     state = { library, choice: { light: library?.state.light, dark: library?.state.dark, ...wanted }, picks };
@@ -421,11 +422,11 @@ export function createThemes(api: ThemesApi) {
       return () => listeners.delete(listener);
     },
     refresh,
-    /** Pick a theme for one half, or null for Bridge's own look. */
+    /** Pick a theme for one half, or null for the default. */
     pick: (half: ThemeAppearance, id: string | null) => choose({ [half]: id }),
     /** Wear `theme` in every half it has. */
     putOn: (theme: ThemeFile) => choose(Object.fromEntries(halvesOf(theme).map(half => [half, theme.id]))),
-    /** Bridge's own look in both halves. */
+    /** The default in both halves. */
     useDefault: () => choose({ light: null, dark: null }),
     /** Draw a theme that is not saved, or stop with null. `dragged`: more is coming this moment. */
     preview(next: ThemePreview | null, dragged = false): void {
@@ -439,7 +440,7 @@ export function createThemes(api: ThemesApi) {
       if (themeText(saved) !== themeText(over)) throw new ThemeMoved(saved);
       return api.saveTheme({ expectedRevision: now.state.revision, theme, replace: over !== null });
     }, ({ themes }) => ({ themes: over ? themes.map(saved => (saved.id === theme.id ? theme : saved)) : [...themes, theme] })),
-    /** Delete a saved theme. Whatever wore it goes back to Bridge's own look. */
+    /** Delete a saved theme. Whatever wore it goes back to the default. */
     remove: (themeId: string) => change(({ state: { revision } }) => api.removeTheme({ expectedRevision: revision, themeId }), ({ themes }) => ({ themes: themes.filter(({ id }) => id !== themeId) })),
     /** Make `next` all there is of one collection. With no themes the collection is deleted. */
     savePack: (collectionId: string, next: ThemeFile[]) => change(({ state: { revision } }) => api.saveThemePack({ expectedRevision: revision, collectionId, themes: next }), ({ themes }) => {
@@ -448,6 +449,8 @@ export function createThemes(api: ThemesApi) {
     }),
     start(): () => void {
       running = true;
+      // The first start, or the first with a default that has colors: there is no copy, and nothing was chosen.
+      if (!readPainted()) paintFromStorage();
       void api.onThemesChanged(pull).then(stop => {
         if (running) stopListening = stop;
         else stop();

@@ -8,6 +8,7 @@ import { applyTheme } from "../../theme";
 import { themeEditor } from "../../themes/editor";
 import * as ownPicture from "../../themes/ownPicture";
 import { colorsOnPage } from "../../themes/measure";
+import { paintedFor } from "../../themes/active";
 import { themes } from "../../themes/store";
 import { ThemeEditorHost } from "./ThemeEditorHost";
 import { ThemesPage } from "./ThemesPage";
@@ -151,7 +152,7 @@ describe("making a theme", () => {
     await click("Close the theme editor", panel()!);
     await click("Discard", panel()!);
     expect(panel()).toBeNull();
-    expect(document.documentElement.dataset.palette).toBeUndefined();
+    expect(document.documentElement.dataset.palette).toBe(paintedFor(null, {})!.key);
   });
 
   it("moves by its header, stays in reach, and gets out of the way", async () => {
@@ -289,7 +290,7 @@ describe("your themes", () => {
     await more("Delete");
     await click("Delete", document.querySelector('[role="alertdialog"]')!);
     expect(themes.state().library!.themes).toHaveLength(0);
-    expect(document.documentElement.dataset.palette).toBeUndefined();
+    expect(document.documentElement.dataset.palette).toBe(paintedFor(null, {})!.key);
   });
 
   it("says when a theme could not be deleted", async () => {
