@@ -43,6 +43,30 @@ A project shelf follows the account's memory mode and cleanup setting. It does n
 
 `memory_evals::live_about` scores the sorting against `testing/evals/memory-extraction/about.json`. A personal claim on a project shelf fails it.
 
+## Taste: what you correct
+
+The run that reads a quiet chat for memory answers a second question: did the
+person correct how the agent works or what it makes? Each correction becomes a
+taste rule for the chat's repository, with the person's own words as its
+evidence. In Automatic it is active at once; in Review first it waits in the
+Taste tab.
+
+- **The gate is code.** The quote has to be in a message the person sent, word
+  for word, after an agent spoke, outside quoted lines and code blocks, and in a
+  message of at most 1,000 characters. Longer ones are mostly pasted.
+- **Said again,** a correction strengthens its rule. Said in a second
+  repository, the rule applies to every one. A changed mind replaces the rule,
+  unless the person wrote or pinned it; then the new one waits.
+- **Removed rules stay removed.** The model sees them so it does not suggest
+  them again, and the gate checks.
+- **Approval is not taste.** Keeping a review finding or resolving a thread
+  teaches nothing. Editing, dropping and later fixing one does.
+- **A rule with a correction behind it does not expire,** because one that works
+  is never said again.
+
+At most 12 rules reach a chat, the most trusted first. The code is
+`taste/corrections.rs`, and `memory_evals::live_corrections` measures it.
+
 ## One claim, one record
 
 `memory_similarity` is the single definition of "the same claim": equal normal forms, or, when both sides have at least three content terms, a Jaccard overlap of 80% or more. Extraction and agent proposals refuse a candidate that repeats an active, proposed or rejected record (a rejected claim does not come back with a word changed) or another candidate in the same batch. It is lexical on purpose, so every writer and the packet agree and a test can pin it; paraphrases need a model and are not claimed.

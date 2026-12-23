@@ -19,7 +19,7 @@ person's own words as its evidence.
    - the quote has fewer than two words, or is not in the message word for word
      (whitespace aside), or only appears in a quoted line or a code block;
    - the rule is empty, longer than 240 characters, or holds a secret;
-   - the rule or the message touches a private subject (health, money, family);
+   - the rule or the quote touches a private subject (health, money, family);
    - it is the sixth or later of its run.
 4. **New.** A rule is saved for the chat's repository, or for every repository
    when the chat has none. In Automatic it is active at once; in Review first it
