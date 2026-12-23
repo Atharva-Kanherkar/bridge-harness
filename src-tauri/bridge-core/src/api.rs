@@ -4539,8 +4539,9 @@ pub fn move_memory_record(
 }
 
 /// Read one chat for memory and taste now. Answers as the reading starts.
-pub fn learn_from_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<wire::ChatLearning, BridgeError> {
-    crate::memory_learn::start(core, session_id.trim())
+/// `rest_of` names a finished reading to go on from.
+pub fn learn_from_chat(core: &Arc<BridgeCore>, session_id: &str, rest_of: Option<&str>) -> Result<wire::ChatLearning, BridgeError> {
+    crate::memory_learn::start(core, session_id.trim(), rest_of.map(str::trim))
 }
 
 pub fn get_chat_learning(core: &Arc<BridgeCore>, run_id: &str) -> Result<wire::ChatLearning, BridgeError> {

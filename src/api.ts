@@ -5174,9 +5174,10 @@ export const bridgeApi = {
         .sort((a, b) => (b.active + b.waiting) - (a.active + a.waiting) || a.name.localeCompare(b.name)),
     };
   },
-  /** Reads one chat for rules and memories now. Answers as the reading starts. */
-  learnFromChat: async (sessionId: string): Promise<ChatLearning> => {
-    if (hasBackend()) return call("memory/learn_from_chat", { sessionId });
+  /** Reads one chat for rules and memories now. Answers as the reading starts.
+   *  `restOf` is the finished reading to go on from. */
+  learnFromChat: async (sessionId: string, restOf?: string): Promise<ChatLearning> => {
+    if (hasBackend()) return call("memory/learn_from_chat", { sessionId, restOf });
     const learning: ChatLearning = { runId: crypto.randomUUID(), sessionId, status: "reading", rules: [], memories: [], alreadyKnown: 0, more: false };
     mockChatLearnings.set(learning.runId, learning);
     return structuredClone(learning);

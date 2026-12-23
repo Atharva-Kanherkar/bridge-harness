@@ -40,13 +40,18 @@ fn model(db: &Connection) -> wire::MemoryModelSettings {
 }
 
 fn ask(db: &Connection) -> Result<String, BridgeError> {
-    memory_extraction::ask(db, "chat", &model(db), Utc::now())
+    memory_extraction::ask(db, "chat", None, &model(db), Utc::now())
 }
 
 /// Ask, then finish the reading as the live run does, with the model's answer
 /// given. Returns the digest it read and the result.
 fn read(db: &Connection, rules: serde_json::Value) -> (String, wire::ChatLearning) {
-    let run_id = ask(db).unwrap();
+    read_on(db, None, rules)
+}
+
+/// As [`read`], going on from the reading `rest_of`.
+fn read_on(db: &Connection, rest_of: Option<&str>, rules: serde_json::Value) -> (String, wire::ChatLearning) {
+    let run_id = memory_extraction::ask(db, "chat", rest_of, &model(db), Utc::now()).unwrap();
     let run = memory_extraction::claim(db, Utc::now(), &model(db), Some(&run_id)).unwrap().expect("claimed");
     assert_eq!(learning(db, &run_id).unwrap().status, wire::ChatLearningStatus::Reading);
     finish(db, &run, rules)
@@ -162,7 +167,7 @@ fn a_click_after_a_crash_starts_the_lost_reading_again_and_no_second_one() {
         let (_dir, db) = open(MODE_AUTO_APPLY);
         let before = Utc::now() - chrono::Duration::hours(1);
         if asked_before {
-            memory_extraction::ask(&db, "chat", &model(&db), before).unwrap();
+            memory_extraction::ask(&db, "chat", None, &model(&db), before).unwrap();
         } else {
             memory_extraction::enqueue_after_turn(&db, "chat", &model(&db), before - chrono::Duration::hours(1)).unwrap();
         }
@@ -202,7 +207,7 @@ fn a_lost_reading_waits_for_the_one_that_holds_its_lease() {
 fn naming_a_run_claims_no_other() {
     let (_dir, db) = open(MODE_AUTO_APPLY);
     session(&db, "other", "direct", false);
-    let other = memory_extraction::ask(&db, "other", &model(&db), Utc::now() - chrono::Duration::hours(1)).unwrap();
+    let other = memory_extraction::ask(&db, "other", None, &model(&db), Utc::now() - chrono::Duration::hours(1)).unwrap();
     let asked = ask(&db).unwrap();
     assert_eq!(memory_extraction::claim(&db, Utc::now(), &model(&db), Some(&asked)).unwrap().unwrap().run_id, asked);
     assert_eq!(memory_extraction::claim_due(&db, Utc::now(), &model(&db)).unwrap().unwrap().run_id, other);
@@ -241,6 +246,67 @@ fn a_long_stretch_without_you_is_passed_over_in_every_mode() {
     }
 }
 
+/// `count` events from the Outgoing app, which memory may keep.
+fn app_events(db: &Connection, count: usize) {
+    for index in 0..count {
+        db.execute(
+            "INSERT INTO session_entries(id,session_id,parent_entry_id,sequence,kind,payload,created_at)
+             VALUES(?1,'chat',NULL,(SELECT coalesce(max(sequence),0)+1 FROM session_entries WHERE session_id='chat'),?2,
+                    json_object('appId','outgoing','type','sent','summary',?3),'2026-12-01T10:00:00+00:00')",
+            params![format!("app{index}"), crate::apps::events::APP_EVENT_KIND, format!("Sent draft {index}.")],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn reading_the_rest_always_gets_further() {
+    for (mode, events) in [(MODE_REMEMBER, 21), (MODE_REMEMBER, 90), (MODE_AUTO_APPLY, 90)] {
+        let (_dir, db) = open(mode);
+        read(&db, serde_json::json!([]));
+        app_events(&db, events);
+        entry(&db, "last", "user.message", "always sign off with my first name");
+        let (first, mut result) = read(&db, serde_json::json!([]));
+        assert!(result.more && !first.contains("always sign off"), "{mode} {events}");
+        let mut seen = vec![first];
+        while result.more {
+            let (digest, next) = read_on(&db, Some(&result.run_id), serde_json::json!([]));
+            assert!(!seen.contains(&digest), "{mode} {events}: the same part again");
+            seen.push(digest);
+            assert!(seen.len() < 10);
+            result = next;
+        }
+        assert!(seen.last().unwrap().contains("always sign off"), "{mode} {events}");
+        let read_to = |index: usize| seen.iter().filter(|digest| digest.contains(&format!("Sent draft {index}.\n")) || digest.ends_with(&format!("Sent draft {index}."))).count();
+        assert!((0..events).all(|index| read_to(index) == 1), "{mode} {events}: every part once");
+    }
+}
+
+#[test]
+fn asking_again_without_going_on_reads_the_latest_part() {
+    let (_dir, db) = open(MODE_REMEMBER);
+    app_events(&db, 30);
+    entry(&db, "last", "user.message", "always sign off with my first name");
+    let mut result = read(&db, serde_json::json!([])).1;
+    while result.more {
+        result = read_on(&db, Some(&result.run_id), serde_json::json!([])).1;
+    }
+    let (digest, again) = read(&db, serde_json::json!([]));
+    assert!(digest.contains("always sign off") && !again.more, "read before, and read again");
+}
+
+#[test]
+fn only_a_finished_reading_of_the_same_chat_can_be_continued() {
+    let (_dir, db) = open(MODE_AUTO_APPLY);
+    session(&db, "other", "direct", false);
+    let (_, done) = read(&db, serde_json::json!([]));
+    let on = |chat: &str, run: &str| memory_extraction::ask(&db, chat, Some(run), &model(&db), Utc::now());
+    for (chat, run) in [("other", done.run_id.as_str()), ("chat", "no such run")] {
+        assert!(on(chat, run).unwrap_err().to_string().contains("cannot be continued"), "{chat} {run}");
+    }
+    assert_eq!(runs(&db, "queued"), 0);
+}
+
 #[test]
 fn unread_messages_further_back_come_first() {
     let (_dir, db) = open(MODE_AUTO_APPLY);
@@ -260,11 +326,11 @@ fn chats_bridge_may_not_read_are_refused() {
     session(&db, "private", "direct", true);
     session(&db, "worker", "worker", false);
     for (chat, reason) in [("private", "private chat"), ("worker", "agent's"), ("missing", "no longer exists")] {
-        let error = memory_extraction::ask(&db, chat, &model(&db), Utc::now()).unwrap_err().to_string();
+        let error = memory_extraction::ask(&db, chat, None, &model(&db), Utc::now()).unwrap_err().to_string();
         assert!(error.contains(reason), "{chat}: {error}");
     }
     let none = wire::MemoryModelSettings { resolved: None, ..model(&db) };
-    assert!(memory_extraction::ask(&db, "chat", &none, Utc::now()).unwrap_err().to_string().contains("No memory model"));
+    assert!(memory_extraction::ask(&db, "chat", None, &none, Utc::now()).unwrap_err().to_string().contains("No memory model"));
     assert_eq!(runs(&db, "queued"), 0);
 }
 
@@ -278,7 +344,7 @@ fn a_failed_reading_says_why_and_an_empty_chat_is_done() {
     assert_eq!((failed.status, failed.failure.as_deref()), (wire::ChatLearningStatus::Failed, Some("deadline exceeded")));
 
     session(&db, "empty", "direct", false);
-    let run_id = memory_extraction::ask(&db, "empty", &model(&db), Utc::now()).unwrap();
+    let run_id = memory_extraction::ask(&db, "empty", None, &model(&db), Utc::now()).unwrap();
     let run = memory_extraction::claim(&db, Utc::now(), &model(&db), Some(&run_id)).unwrap().unwrap();
     assert!(memory_extraction::digest_for_run(&db, &run.scope_key, "empty", &run_id, &run.lease_owner).unwrap().is_none());
     let empty = learning(&db, &run_id).unwrap();

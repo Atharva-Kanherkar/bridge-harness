@@ -679,6 +679,10 @@ pub struct MoveMemoryRecordParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LearnFromChatParams {
     pub session_id: String,
+    /// A finished reading of this chat to go on from, by its `runId`. Without
+    /// it the latest part of the chat is read, again if it was read before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_of: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

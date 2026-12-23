@@ -801,7 +801,7 @@ pub fn dispatch(
         }
         MethodName::LearnFromChat => {
             let p: wire::LearnFromChatParams = decode(method, params)?;
-            reply(api::learn_from_chat(core, &p.session_id))
+            reply(api::learn_from_chat(core, &p.session_id, p.rest_of.as_deref()))
         }
         MethodName::GetChatLearning => {
             let p: wire::GetChatLearningParams = decode(method, params)?;

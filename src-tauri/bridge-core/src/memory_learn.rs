@@ -51,13 +51,13 @@ pub(crate) fn record(
 }
 
 /// Read `session_id` now, on a thread of its own. The answer is the reading as
-/// it starts; [`learning`] tells the rest.
-pub fn start(core: &Arc<BridgeCore>, session_id: &str) -> Result<wire::ChatLearning, BridgeError> {
+/// it starts; [`learning`] tells the rest. `rest_of` goes on from an earlier one.
+pub fn start(core: &Arc<BridgeCore>, session_id: &str, rest_of: Option<&str>) -> Result<wire::ChatLearning, BridgeError> {
     let memory = core.with_read(|db| crate::memory_model::resolve(db, &core.adapter_registry))?;
     let (claimed, learning) = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Utc::now();
-        let run_id = memory_extraction::ask(&db, session_id, &memory, now)?;
+        let run_id = memory_extraction::ask(&db, session_id, rest_of, &memory, now)?;
         let claimed = memory_extraction::claim(&db, now, &memory, Some(&run_id))?;
         (claimed, learning(&db, &run_id)?)
     };

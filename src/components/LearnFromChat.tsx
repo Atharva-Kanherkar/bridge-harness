@@ -48,7 +48,7 @@ function Learned({ record, said, busy, onApprove, onRemove }: { record: MemoryRe
 function Reading({ chat }: { chat: LearnChat }) {
   const [learning, setLearning] = useState<ChatLearning>();
   const [failure, setFailure] = useState<string>();
-  const [attempt, setAttempt] = useState(0);
+  const [asked, setAsked] = useState<{ restOf?: string }>({});
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -60,11 +60,11 @@ function Reading({ chat }: { chat: LearnChat }) {
       if (next.status === "reading") timer = setTimeout(() => { bridgeApi.getChatLearning(next.runId).then(show, fail); }, POLL_MS);
     };
     const fail = (cause: unknown) => { if (live) setFailure(friendlyError(cause, "Couldn't read this chat.")); };
-    bridgeApi.learnFromChat(chat.id).then(show, fail);
+    bridgeApi.learnFromChat(chat.id, asked.restOf).then(show, fail);
     return () => { live = false; clearTimeout(timer); };
-  }, [chat.id, attempt]);
+  }, [chat.id, asked]);
 
-  const again = () => { setLearning(undefined); setFailure(undefined); setAttempt(current => current + 1); };
+  const ask = (restOf?: string) => { setLearning(undefined); setFailure(undefined); setAsked({ restOf }); };
   const decide = async (record: MemoryRecord, keep: boolean) => {
     setBusy(true);
     setFailure(undefined);
@@ -89,7 +89,7 @@ function Reading({ chat }: { chat: LearnChat }) {
 
   if (learning?.status === "failed" || (failure && !learning)) return <div className="space-y-3">
     <p role="alert" className="text-ui text-destructive">{failure ?? friendlyError(learning?.failure, "Couldn't read this chat.")}</p>
-    <Button variant="outline" onClick={again}>Try again</Button>
+    <Button variant="outline" onClick={() => ask(asked.restOf)}>Try again</Button>
   </div>;
   if (!learning || learning.status === "reading") return <div role="status" className="space-y-3">
     <p className="text-ui text-muted-foreground">Reading the chat. You can close this window; what it learns is saved in Memory.</p>
@@ -111,7 +111,7 @@ function Reading({ chat }: { chat: LearnChat }) {
     {learning.alreadyKnown > 0 && <p className="text-meta text-muted-foreground">{count(learning.alreadyKnown, "thing it found was", "things it found were")} already known.</p>}
     {learning.more && <div className="flex items-center gap-3">
       <p className="flex-1 text-meta text-muted-foreground">This was the first part of a long chat.</p>
-      <Button variant="outline" size="compact" onClick={again}>Read the rest</Button>
+      <Button variant="outline" size="compact" onClick={() => ask(learning.runId)}>Read the rest</Button>
     </div>}
     {failure && <p role="alert" className="text-meta text-destructive">{failure}</p>}
   </div>;

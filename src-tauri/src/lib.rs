@@ -4747,10 +4747,11 @@ async fn move_memory_record(
 #[tauri::command]
 async fn learn_from_chat(
     session_id: String,
+    rest_of: Option<String>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::ChatLearning, BridgeError> {
     let core = state.inner().clone();
-    blocking("Learn from chat", move || api::learn_from_chat(&core, &session_id)).await
+    blocking("Learn from chat", move || api::learn_from_chat(&core, &session_id, rest_of.as_deref())).await
 }
 
 #[tauri::command]

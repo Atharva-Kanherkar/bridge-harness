@@ -138,11 +138,13 @@ pub(crate) fn install_idle_schedule(transaction: &Transaction<'_>) -> Result<(),
     Ok(())
 }
 
-/// Migration 150: whether a person asked for the run, and what it learned, for
-/// the window that shows it.
+/// Migration 150: whether a person asked for the run, the entry it goes on
+/// from when they asked for the rest of an earlier one, and what it learned,
+/// for the window that shows it.
 pub(crate) fn install_asked_runs(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     crate::store::add_column_if_missing(transaction, "memory_extraction_runs", "asked", "INTEGER NOT NULL DEFAULT 0")?;
     crate::store::add_column_if_missing(transaction, "memory_extraction_runs", "learned", "TEXT")?;
+    crate::store::add_column_if_missing(transaction, "memory_extraction_runs", "after_entry_id", "TEXT")?;
     Ok(())
 }
 
@@ -302,7 +304,16 @@ pub fn due_now(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<
 /// there is one, or one that lost its lease in a crash, for the claim to start
 /// again; else the queued run brought forward, else a new one. Asking is
 /// allowed in every mode; with extraction off, what it finds waits for review.
-pub fn ask(db: &Connection, session_id: &str, memory: &MemoryModelSettings, now: DateTime<Utc>) -> Result<String, BridgeError> {
+///
+/// `rest_of` names a finished reading of this chat to go on from. Without it
+/// the latest part is read again.
+pub fn ask(
+    db: &Connection,
+    session_id: &str,
+    rest_of: Option<&str>,
+    memory: &MemoryModelSettings,
+    now: DateTime<Utc>,
+) -> Result<String, BridgeError> {
     let refuse = |reason: &str| Err(BridgeError::Invalid(reason.into()));
     let chat: Option<(Option<String>, bool)> = db
         .query_row("SELECT kind, incognito FROM sessions WHERE id=?1", params![session_id], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -321,6 +332,20 @@ pub fn ask(db: &Connection, session_id: &str, memory: &MemoryModelSettings, now:
         return refuse("The review queue is full. Approve or reject some memories first.");
     }
     let at = now.to_rfc3339();
+    let after: Option<String> = match rest_of {
+        None => None,
+        Some(run_id) => {
+            let read_to: Option<Option<String>> = db
+                .query_row(
+                    "SELECT through_entry_id FROM memory_extraction_runs WHERE id=?1 AND session_id=?2 AND status='completed'",
+                    params![run_id, session_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(Some(entry)) = read_to else { return refuse("That reading cannot be continued. Read the chat again.") };
+            Some(entry)
+        }
+    };
     let current = settings(db, ACCOUNT_MEMORY_SCOPE)?.mode;
     let open: Option<(String, String)> = db
         .query_row(
@@ -338,9 +363,10 @@ pub fn ask(db: &Connection, session_id: &str, memory: &MemoryModelSettings, now:
             db.execute(
                 "UPDATE memory_extraction_runs
                  SET updated_at=?2, asked=1, due_at = CASE WHEN ?3='queued' THEN ?2 ELSE due_at END,
-                     mode = CASE WHEN mode=?4 AND ?5=?4 THEN ?4 ELSE ?6 END
+                     mode = CASE WHEN mode=?4 AND ?5=?4 THEN ?4 ELSE ?6 END,
+                     after_entry_id = CASE WHEN status='running' AND lease_expires_at >= ?2 THEN after_entry_id ELSE ?7 END
                  WHERE id=?1",
-                params![id, at, status, MODE_AUTO_APPLY, current, MODE_PROPOSE],
+                params![id, at, status, MODE_AUTO_APPLY, current, MODE_PROPOSE, after],
             )?;
             Ok(id)
         }
@@ -349,9 +375,9 @@ pub fn ask(db: &Connection, session_id: &str, memory: &MemoryModelSettings, now:
             let id = Uuid::new_v4().to_string();
             db.execute(
                 "INSERT INTO memory_extraction_runs(
-                    id, scope_key, session_id, mode, status, due_at, created_at, updated_at, asked
-                 ) VALUES(?1,?2,?3,?4,'queued',?5,?5,?5,1)",
-                params![id, ACCOUNT_MEMORY_SCOPE, session_id, mode, at],
+                    id, scope_key, session_id, mode, status, due_at, created_at, updated_at, asked, after_entry_id
+                 ) VALUES(?1,?2,?3,?4,'queued',?5,?5,?5,1,?6)",
+                params![id, ACCOUNT_MEMORY_SCOPE, session_id, mode, at, after],
             )?;
             Ok(id)
         }
@@ -725,12 +751,26 @@ pub fn build_digest(
     digest_after(db, scope_key, session_id, read_after_sequence(db, session_id)?)
 }
 
-/// Where a reading a person asked for starts: at the oldest of the latest
+/// Where a reading a person asked for starts: right after the entry it goes on
+/// from when it reads the rest of another. Else at the oldest of the latest
 /// entries that fit in one digest, read before or not, or further back when
 /// unread entries are.
-fn asked_after_sequence(db: &Connection, session_id: &str) -> Result<i64, BridgeError> {
+fn asked_after_sequence(db: &Connection, session_id: &str, run_id: &str) -> Result<i64, BridgeError> {
+    let goes_on: Option<i64> = db
+        .query_row(
+            "SELECT entry.sequence FROM memory_extraction_runs AS run JOIN session_entries AS entry ON entry.id = run.after_entry_id
+             WHERE run.id=?1",
+            params![run_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(sequence) = goes_on {
+        return Ok(sequence);
+    }
+    let off = crate::apps::registry::disabled_ids(db)?;
     let mut statement = db.prepare(
-        "SELECT sequence, kind, coalesce(json_extract(payload,'$.text'), json_extract(payload,'$.summary'), '')
+        "SELECT sequence, kind, coalesce(json_extract(payload,'$.text'), json_extract(payload,'$.summary'), ''),
+                coalesce(json_extract(payload,'$.appId'), '')
          FROM session_entries
          WHERE session_id=?1 AND (
              (kind IN ('user.message','assistant.message') AND context_visibility IN ('eligible','visible'))
@@ -738,11 +778,26 @@ fn asked_after_sequence(db: &Connection, session_id: &str) -> Result<i64, Bridge
          ORDER BY sequence DESC LIMIT ?3",
     )?;
     let rows = statement.query_map(params![session_id, crate::apps::events::APP_EVENT_KIND, MAX_DIGEST_ENTRIES as i64], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
     })?;
-    let (mut used, mut oldest) = (0usize, None);
+    let (mut used, mut events, mut oldest) = (0usize, 0usize, None);
     for row in rows {
-        let (sequence, kind, text) = row?;
+        let (sequence, kind, text, app_id) = row?;
+        if kind == crate::apps::events::APP_EVENT_KIND {
+            // Counted as the digest counts them, or it would stop before the
+            // latest entries and never be able to say it had read them.
+            let counts = !off.contains(&app_id)
+                && !text.trim().is_empty()
+                && crate::apps::builtin(&app_id).is_some_and(|app| !app.manifest.memory.is_empty());
+            if !counts {
+                oldest = Some(sequence);
+                continue;
+            }
+            events += 1;
+            if events > MAX_APP_ACTIVITY {
+                break;
+            }
+        }
         let cap = if kind == "assistant.message" { MAX_ASSISTANT_CHARS } else { MAX_USER_CHARS };
         used += clip(text.trim(), cap).len() + DIGEST_LINE_OVERHEAD;
         if used > MAX_DIGEST_CHARS && oldest.is_some() {
@@ -943,7 +998,7 @@ pub fn digest_for_run(
     lease_owner: &str,
 ) -> Result<Option<ExtractionDigest>, BridgeError> {
     let asked = asked_for(db, run_id)?;
-    let mut after = if asked { asked_after_sequence(db, session_id)? } else { read_after_sequence(db, session_id)? };
+    let mut after = if asked { asked_after_sequence(db, session_id, run_id)? } else { read_after_sequence(db, session_id)? };
     let mut digest = digest_after(db, scope_key, session_id, after)?;
     // The person is waiting for this answer, and no run may follow it: pass
     // over what holds no evidence until there is some, or the chat ends.

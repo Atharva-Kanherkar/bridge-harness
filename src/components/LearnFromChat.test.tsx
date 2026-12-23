@@ -48,7 +48,7 @@ describe("LearnFromChatDialog", () => {
       alreadyKnown: 1,
     }));
     await mount(<LearnFromChatDialog chat={CHAT} onClose={() => {}} />);
-    expect(ask).toHaveBeenCalledWith("chat-1");
+    expect(ask).toHaveBeenCalledWith("chat-1", undefined);
     expect(document.querySelector('[role="status"]')!.textContent).toContain("Reading the chat");
     await tick(1_000);
     expect(get).toHaveBeenCalledWith("run-1");
@@ -87,8 +87,14 @@ describe("LearnFromChatDialog", () => {
     const ask = vi.spyOn(bridgeApi, "learnFromChat").mockResolvedValue(learning({ more: true }));
     await mount(<LearnFromChatDialog chat={CHAT} onClose={() => {}} />);
     expect(document.body.textContent).toContain("Nothing new to learn here.");
+    expect(ask).toHaveBeenLastCalledWith("chat-1", undefined);
+    ask.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(learning({ runId: "run-2", more: true }));
     await click("Read the rest");
-    expect(ask).toHaveBeenCalledTimes(2);
+    expect(ask).toHaveBeenLastCalledWith("chat-1", "run-1");
+    await click("Try again");
+    expect(ask).toHaveBeenLastCalledWith("chat-1", "run-1");
+    await click("Read the rest");
+    expect(ask).toHaveBeenLastCalledWith("chat-1", "run-2");
   });
 
   it("shows why a chat could not be read, and tries again", async () => {
@@ -119,7 +125,7 @@ describe("LearnFromChatDialog", () => {
     await mount(<LearnFromChatDialog chats={[CHAT, { id: "chat-2", title: "Docs" }]} onClose={() => {}} />);
     expect(ask).not.toHaveBeenCalled();
     await click("Learn from Docs");
-    expect(ask).toHaveBeenCalledWith("chat-2");
+    expect(ask).toHaveBeenCalledWith("chat-2", undefined);
     await click("Pick another chat");
     expect(button("Learn from Checkout page")).toBeDefined();
   });
