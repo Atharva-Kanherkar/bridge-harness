@@ -213,11 +213,16 @@ impl Plan {
     }
 }
 
-/// The numbers a check passed. None when its answer cannot be read, so nothing
+/// What a check answered: the numbers that pass, which may be none. `None`
+/// when it gave no list of numbers, which is not an answer.
+pub fn verdict(answer: &str) -> Option<BTreeSet<usize>> {
+    block(answer, CHECK_TAG)?.iter().map(|number| usize::try_from(number.as_u64()?).ok()).collect()
+}
+
+/// The numbers a check passed: none when its answer cannot be read, so nothing
 /// applies by itself.
 pub fn passed(answer: &str) -> BTreeSet<usize> {
-    let numbers = block(answer, CHECK_TAG).unwrap_or_default();
-    numbers.iter().filter_map(|number| usize::try_from(number.as_u64()?).ok()).collect()
+    verdict(answer).unwrap_or_default()
 }
 
 /// What one run learned.
