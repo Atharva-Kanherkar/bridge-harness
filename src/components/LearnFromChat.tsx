@@ -17,6 +17,7 @@ import { byRecency, chatName } from "./sidebarChats";
 export type LearnChat = { id: string; title: string };
 
 const POLL_MS = 1_000;
+const RETRY_MS = 3_000;
 const LISTED_CHATS = 30;
 
 /** Bridge learns from the person's own chats: never a private one, never an agent's. */
@@ -48,6 +49,7 @@ function Learned({ record, said, busy, onApprove, onRemove }: { record: MemoryRe
 function Reading({ chat }: { chat: LearnChat }) {
   const [learning, setLearning] = useState<ChatLearning>();
   const [failure, setFailure] = useState<string>();
+  const [unheard, setUnheard] = useState(false);
   const [asked, setAsked] = useState<{ restOf?: string }>({});
   const [busy, setBusy] = useState(false);
 
@@ -57,14 +59,26 @@ function Reading({ chat }: { chat: LearnChat }) {
     const show = (next: ChatLearning) => {
       if (!live) return;
       setLearning(next);
-      if (next.status === "reading") timer = setTimeout(() => { bridgeApi.getChatLearning(next.runId).then(show, fail); }, POLL_MS);
+      setUnheard(false);
+      if (next.status === "reading") check(next.runId, POLL_MS);
+    };
+    // One lost answer says nothing about the reading: keep asking about that
+    // run, since starting another would pay for the chat again.
+    const check = (runId: string, wait: number) => {
+      timer = setTimeout(() => {
+        bridgeApi.getChatLearning(runId).then(show, () => {
+          if (!live) return;
+          setUnheard(true);
+          check(runId, RETRY_MS);
+        });
+      }, wait);
     };
     const fail = (cause: unknown) => { if (live) setFailure(friendlyError(cause, "Couldn't read this chat.")); };
     bridgeApi.learnFromChat(chat.id, asked.restOf).then(show, fail);
     return () => { live = false; clearTimeout(timer); };
   }, [chat.id, asked]);
 
-  const ask = (restOf?: string) => { setLearning(undefined); setFailure(undefined); setAsked({ restOf }); };
+  const ask = (restOf?: string) => { setLearning(undefined); setFailure(undefined); setUnheard(false); setAsked({ restOf }); };
   const decide = async (record: MemoryRecord, keep: boolean) => {
     setBusy(true);
     setFailure(undefined);
@@ -93,6 +107,7 @@ function Reading({ chat }: { chat: LearnChat }) {
   </div>;
   if (!learning || learning.status === "reading") return <div role="status" className="space-y-3">
     <p className="text-ui text-muted-foreground">Reading the chat. You can close this window; what it learns is saved in Memory.</p>
+    {unheard && <p role="alert" className="text-meta text-destructive">Couldn't check on this reading. It may still be running; trying again.</p>}
     <SkeletonRows label="Reading the chat" rows={2} framed={false} />
   </div>;
 

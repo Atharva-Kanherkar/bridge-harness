@@ -111,6 +111,26 @@ describe("LearnFromChatDialog", () => {
     expect(ask).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps asking about the same reading when an answer is lost", async () => {
+    const ask = vi.spyOn(bridgeApi, "learnFromChat").mockResolvedValue(learning({ status: "reading" }));
+    const get = vi.spyOn(bridgeApi, "getChatLearning")
+      .mockRejectedValueOnce(new Error("socket closed"))
+      .mockRejectedValueOnce(new Error("socket closed"))
+      .mockResolvedValueOnce(learning({ status: "reading" }))
+      .mockResolvedValue(learning({ rules: [{ record: record("rule") }] }));
+    await mount(<LearnFromChatDialog chat={CHAT} onClose={() => {}} />);
+    await tick(1_000);
+    expect(document.querySelector('[role="alert"]')!.textContent).toContain("Couldn't check on this reading");
+    await tick(3_000);
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    await tick(3_000);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    await tick(1_000);
+    expect(document.querySelector('[data-learned="rule"]')).not.toBeNull();
+    expect(get.mock.calls).toEqual([["run-1"], ["run-1"], ["run-1"], ["run-1"]]);
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
   it("stops asking once it is closed", async () => {
     vi.spyOn(bridgeApi, "learnFromChat").mockResolvedValue(learning({ status: "reading" }));
     const get = vi.spyOn(bridgeApi, "getChatLearning").mockResolvedValue(learning({ status: "reading" }));
