@@ -105,14 +105,17 @@ describe("a preview", () => {
       editor.setColor("canvas", color, true);
       expect([colorsOnPage()!["--dark-background"], page.dataset.still]).toEqual([color, ""]);
       vi.advanceTimersByTime(100);
-      expect(page.dataset.palette).toBe(key);
+      expect([page.dataset.palette, page.dataset.unnamed]).toEqual([key, ""]);
     }
     vi.advanceTimersByTime(60);
     expect(page.dataset.palette).not.toBe(key);
     expect(page.dataset.still).toBeUndefined();
+    expect(page.dataset.unnamed).toBeUndefined();
     // Closing in the middle of a drag leaves nothing behind that paints later.
     editor.setColor("canvas", "#501018", true);
+    expect(page.dataset.unnamed).toBe("");
     editor.discard();
+    expect(page.dataset.unnamed).toBeUndefined();
     const after = onScreen();
     vi.advanceTimersByTime(1000);
     expect(onScreen()).toEqual(after);

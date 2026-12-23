@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
 import { FileLinkContext, Markdown, MentionText, renderMathToHtml, RichFence, richFenceKind, splitBlocks, type FileLinks, loadMath } from "./Markdown";
 import * as highlight from "./highlight";
+import { currentAppearance } from "../appearance";
 import { drawnDiagrams } from "../drawnDiagrams";
 import { withNotesContext } from "../notesBrief";
 
@@ -268,6 +269,43 @@ describe("Mermaid rendering", () => {
     expect(firstFrame).toContain("mermaid-svg");
     expect(container.querySelector('[data-testid="mermaid-svg"]')).toBeTruthy();
     expect(mermaidMock.render).toHaveBeenCalledTimes(1);
+  });
+
+  describe("remembering a diagram", () => {
+    const page = document.documentElement;
+    const chart = <Markdown text={"```mermaid\ngraph TD; Kept-->Colors;\n```"} />;
+    const code = "graph TD; Kept-->Colors;";
+    afterEach(() => { for (const name of ["still", "unnamed", "palette"]) delete page.dataset[name]; });
+
+    it("keeps one drawn right after a theme switch, under the new theme", async () => {
+      page.dataset.palette = "dusk";
+      page.dataset.still = "";
+      await act(async () => { root.render(chart); });
+      expect(drawnDiagrams.get(code, currentAppearance())).toContain("mermaid-svg");
+    });
+
+    it("does not keep one drawn while a color is dragged, also when the drag ends first", async () => {
+      page.dataset.palette = "dusk";
+      page.dataset.unnamed = "";
+      let drawn: (result: { svg: string }) => void = () => undefined;
+      mermaidMock.render.mockReturnValueOnce(new Promise(resolve => { drawn = resolve; }));
+      await act(async () => { root.render(chart); });
+      expect(mermaidMock.render).toHaveBeenCalledTimes(1);
+      delete page.dataset.unnamed;
+      await act(async () => { drawn({ svg: "<svg></svg>" }); });
+      expect(drawnDiagrams.size).toBe(0);
+    });
+
+    it("does not keep one whose colors changed while it was drawn", async () => {
+      page.dataset.palette = "dusk";
+      let drawn: (result: { svg: string }) => void = () => undefined;
+      mermaidMock.render.mockReturnValueOnce(new Promise(resolve => { drawn = resolve; }));
+      await act(async () => { root.render(chart); });
+      await act(async () => { page.dataset.palette = "ocean"; });
+      await act(async () => { drawn({ svg: "<svg></svg>" }); });
+      expect(drawnDiagrams.get(code, "light  dusk")).toBeUndefined();
+      await vi.waitFor(() => expect(drawnDiagrams.get(code, currentAppearance())).toContain("mermaid-svg"));
+    });
   });
 
   it("re-renders when the active theme changes", async () => {

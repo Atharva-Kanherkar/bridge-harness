@@ -15,7 +15,7 @@ import { ExpandButton, VisualFullscreen } from "./VisualFullscreen";
 import { StoragePlanCard } from "./StoragePlanCard";
 import { useInViewport } from "./useInViewport";
 import { drawnDiagrams } from "../drawnDiagrams";
-import { currentAppearance, useAppearance, useDarkTheme } from "../appearance";
+import { currentAppearance, namedAppearance, useAppearance, useDarkTheme } from "../appearance";
 import { SNAPSHOT_FENCE, splitSnapshot } from "../diskSpace";
 import { NOTES_CONTEXT_FENCE, splitNotesContext } from "../notesBrief";
 import { placeholderReference, SECRET_PLACEHOLDER } from "../apiKeys";
@@ -646,12 +646,12 @@ function MermaidBlock({ code }: { code: string }) {
         if (cancelled) return;
         // Read as late as possible, and with nothing awaited before the
         // drawing starts: every diagram on the page shares this one setting.
-        const drawnIn = currentAppearance();
-        const [mode, , palette] = drawnIn.split(" ");
+        const drawnIn = namedAppearance();
+        const [mode, , palette] = currentAppearance().split(" ");
         mermaid.initialize({ startOnLoad: false, ...mermaidColors(mode === "dark", !!palette), securityLevel: "strict" });
         const result = await mermaid.render(id, code);
-        // While a theme's color is dragged the page is ahead of its name.
-        if (document.documentElement.dataset.still === undefined) drawnDiagrams.set(code, drawnIn, result.svg);
+        // Another diagram may have set other colors while this one was drawn.
+        if (drawnIn !== null && namedAppearance() === drawnIn) drawnDiagrams.set(code, drawnIn, result.svg);
         if (!cancelled) setRendered({ code, svg: result.svg });
       } catch {
         if (!cancelled) setFailed({ code, colors });
