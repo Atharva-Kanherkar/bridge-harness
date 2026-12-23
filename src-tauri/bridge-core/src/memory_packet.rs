@@ -339,7 +339,7 @@ struct ProjectSection {
     text: String,
     selected: Vec<SelectedMemory>,
     /// Full bodies, so an account memory that says the same is not repeated.
-    said: Vec<String>,
+    said: Vec<crate::memory_similarity::Claim>,
 }
 
 /// What the person's chats settled about the repository this chat works in:
@@ -378,7 +378,8 @@ fn project_section(
             exclusions.push((id, EXCLUDE_UNSAFE));
             continue;
         }
-        if section.said.iter().any(|known| crate::memory_similarity::near_duplicate(known, &body)) {
+        let claim = crate::memory_similarity::Claim::new(&body);
+        if section.said.iter().any(|known| known.near_duplicate(&claim)) {
             exclusions.push((id, EXCLUDE_NEAR_DUPLICATE));
             continue;
         }
@@ -397,7 +398,7 @@ fn project_section(
             section.text.push_str(&heading);
         }
         section.text.push_str(&line);
-        section.said.push(body);
+        section.said.push(claim);
         section.selected.push(SelectedMemory {
             record_id: id,
             body: shown,
