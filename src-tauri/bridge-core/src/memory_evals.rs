@@ -653,7 +653,10 @@ impl CorrectionScore {
 fn score_corrections(case: &CorrectionCase, answer: &str, check: &mut dyn FnMut(&str) -> BTreeSet<usize>) -> CorrectionScore {
     let (_dir, db) = correction_db(case);
     let digest = crate::memory_extraction::build_digest(&db, ACCOUNT_MEMORY_SCOPE, "eval").unwrap().unwrap();
-    let passed = crate::taste::corrections::to_check(&db, "eval", &digest.rules, answer).unwrap().map(|rules| check(&rules)).unwrap_or_default();
+    let passed = crate::taste::corrections::to_check(&db, "eval", &digest.rules, answer).unwrap().map(|rules| {
+        let numbers = check(&rules.ask);
+        rules.keep(&numbers)
+    }).unwrap_or_default();
     let report = crate::taste::corrections::learn(&db, "eval", true, &digest.rules, answer, &passed).unwrap();
     let all = crate::taste::corrections::parse(answer).unwrap_or_default();
     let needed: Vec<&ExpectedCorrection> = case.find.iter().filter(|find| !find.optional).collect();
@@ -759,7 +762,7 @@ fn support_question(case: &SupportCase) -> String {
         correction["replaces"] = "r1".into();
     }
     let answer = format!("```{}\n[{correction}]\n```", crate::taste::corrections::FENCE_TAG);
-    crate::taste::corrections::to_check(&db, "eval", &digest.rules, &answer).unwrap().unwrap_or_else(|| panic!("{} asks nothing", case.name))
+    crate::taste::corrections::to_check(&db, "eval", &digest.rules, &answer).unwrap().unwrap_or_else(|| panic!("{} asks nothing", case.name)).ask
 }
 
 /// Offline: every case passes the gate and reaches the check whole.

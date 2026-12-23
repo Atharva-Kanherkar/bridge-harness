@@ -14,7 +14,7 @@
 //! nobody asked for is a second, separate turn that sees only the message and
 //! the rule ([`to_check`]); a rule it does not pass waits in the Taste tab.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bridge_protocol::messages::{MemoryRecord, ACCOUNT_MEMORY_SCOPE};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -173,6 +173,44 @@ fn block(answer: &str, tag: &str) -> Option<Vec<serde_json::Value>> {
 /// block is missing or is not a JSON array.
 pub fn parse(answer: &str) -> Option<Vec<Correction>> {
     Some(block(answer, FENCE_TAG)?.into_iter().filter_map(|element| serde_json::from_value(element).ok()).collect())
+}
+
+/// What a check is asked, and what it was asked about.
+#[derive(Debug, Clone)]
+pub struct Check {
+    pub ask: String,
+    plans: Passed,
+}
+
+impl Check {
+    /// The rules behind the numbers a check passed.
+    pub fn keep(mut self, numbers: &BTreeSet<usize>) -> Passed {
+        self.plans.retain(|number, _| numbers.contains(number));
+        self.plans
+    }
+}
+
+/// The rules a check passed, by their number in the answer.
+pub type Passed = BTreeMap<usize, Plan>;
+
+/// A rule as the check saw it. Its pass is worth nothing for another wording,
+/// a wider scope or the end of another rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    scope: String,
+    body: String,
+    ends: Option<String>,
+}
+
+impl Plan {
+    fn new(scope: &str, body: &str, replaces: Option<&MemoryRecord>) -> Self {
+        Plan { scope: scope.to_string(), body: body.to_string(), ends: replaces.map(|old| old.id.clone()) }
+    }
+
+    /// Whether a pass for `self` covers `now`, which may end nothing any more.
+    fn covers(&self, now: &Plan) -> bool {
+        self.scope == now.scope && self.body == now.body && (now.ends.is_none() || now.ends == self.ends)
+    }
 }
 
 /// The numbers a check passed. None when its answer cannot be read, so nothing
@@ -353,22 +391,38 @@ fn worded_alike(db: &Connection, scope: &str, rule: &str, reversed: Option<&str>
     found.map_or(Ok(None), |(id, ..)| memory_ledger::load_record(db, &id))
 }
 
-/// Whether this message already taught or strengthened one of `rules`, or a
-/// rule worded like `rule`, whichever part of it was quoted then.
-fn already_said(db: &Connection, entry: &str, rule: &str, rules: &[Option<&MemoryRecord>]) -> Result<bool, BridgeError> {
+/// The rules this message already taught or strengthened, whichever part of it
+/// was quoted then: `(id, body)`.
+fn taught_by(db: &Connection, entry: &str) -> Result<Vec<(String, String)>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT DISTINCT r.id, r.body FROM taste_signals s
          JOIN memory_evidence e ON e.signal_id=s.id JOIN memory_records r ON r.id=e.record_id
          WHERE s.source='chat_correction' AND substr(s.subject_id, 1, length(?1)+1)=?1||':'",
     )?;
-    let taught = statement.query_map(params![entry], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
-    for row in taught {
-        let (id, body) = row?;
-        if rules.iter().flatten().any(|known| known.id == id) || wording(&body, rule) == Wording::Same {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let rows = statement.query_map(params![entry], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn live(rule: &MemoryRecord) -> bool {
+    matches!(rule.status.as_str(), "active" | "proposed" | "paused")
+}
+
+/// The live rule that took the place of `rule`, when another one did.
+fn successor(db: &Connection, rule: &MemoryRecord) -> Result<Option<MemoryRecord>, BridgeError> {
+    let id: Option<String> = db
+        .query_row(
+            "WITH RECURSIVE later(id) AS (
+                 SELECT superseded_by FROM memory_records WHERE id=?1
+                 UNION
+                 SELECT record.superseded_by FROM memory_records AS record JOIN later ON record.id=later.id
+             )
+             SELECT record.id FROM memory_records AS record JOIN later ON later.id=record.id
+             WHERE record.status IN ('active','proposed','paused') LIMIT 1",
+            params![rule.id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    id.map_or(Ok(None), |id| memory_ledger::load_record(db, &id))
 }
 
 /// How close `rule` comes to one the person removed. Not at all when they
@@ -403,17 +457,28 @@ enum Outcome {
     /// Evidence for a rule that already holds here.
     Again(MemoryRecord),
     /// A rule to save. `waits` when it comes too close to a removed one, goes
-    /// against one the person wrote, pinned or taught later, or would end more
-    /// than the rule it replaces.
+    /// against one the person wrote, pinned or taught later, would end more
+    /// than the rule it replaces, or names one that is no longer there.
     Rule { scope: String, body: String, replaces: Option<MemoryRecord>, waits: bool },
 }
 
 fn outcome(db: &Connection, scope: &str, known: &[KnownRule], correction: &Correction, accepted: &Accepted) -> Result<Outcome, BridgeError> {
-    let live = |rule: &MemoryRecord| matches!(rule.status.as_str(), "active" | "proposed" | "paused");
-    let reversed = named(db, known, correction.replaces.as_deref())?.filter(live);
+    let taught = taught_by(db, &accepted.entry)?;
+    // The rules it names may have changed since the model read them.
+    let mut moved = false;
+    let reversed = match named(db, known, correction.replaces.as_deref())? {
+        Some(old) if live(&old) => Some(old),
+        // The message goes against what stands there now, unless it put it
+        // there itself.
+        Some(old) => successor(db, &old)?.filter(|next| !taught.iter().any(|(id, _)| *id == next.id)).inspect(|_| moved = true),
+        None => None,
+    };
     let repeat = match named(db, known, correction.same.as_deref())? {
-        Some(rule) => Some(rule),
-        None => worded_alike(db, scope, &accepted.rule, reversed.as_ref().map(|old| old.id.as_str()))?,
+        Some(rule) if live(&rule) || matches!(rule.status.as_str(), "deleted" | "rejected") => Some(rule),
+        gone => {
+            moved |= gone.is_some();
+            worded_alike(db, scope, &accepted.rule, reversed.as_ref().map(|old| old.id.as_str()))?
+        }
     };
     // A chat speaks for its own scope: another repository keeps its rule,
     // and a rule for every repository still holds in the others. It holds here
@@ -432,7 +497,8 @@ fn outcome(db: &Connection, scope: &str, known: &[KnownRule], correction: &Corre
     }
     // One message is one piece of evidence for a rule, and it does not go
     // against what it taught itself.
-    if already_said(db, &accepted.entry, &accepted.rule, &[repeat.as_ref(), replaced.as_ref()])? {
+    let names = |id: &str| [&repeat, &replaced].into_iter().flatten().any(|rule| rule.id == id);
+    if taught.iter().any(|(id, body)| names(id) || wording(body, &accepted.rule) == Wording::Same) {
         return Ok(Outcome::Known);
     }
     let (scope, body, replaces) = match repeat {
@@ -441,7 +507,7 @@ fn outcome(db: &Connection, scope: &str, known: &[KnownRule], correction: &Corre
         Some(rule) => (ACCOUNT_MEMORY_SCOPE, rule.body.clone(), Some(rule)),
         None => (scope, accepted.rule.clone(), replaced),
     };
-    let mut waits = taken_out == Wording::Close || overrides;
+    let mut waits = taken_out == Wording::Close || overrides || moved;
     if let Some(old) = &replaces {
         // Ending a waiting rule also ends the one it would have replaced. The
         // correction did not name that one, so the person decides.
@@ -454,12 +520,13 @@ fn outcome(db: &Connection, scope: &str, known: &[KnownRule], correction: &Corre
 /// each with its number, the person's own words in the message, what they
 /// answered and the rule it ends.
 /// `None` when there are none, so most chats cost one turn.
-pub fn to_check(db: &Connection, session_id: &str, known: &[KnownRule], answer: &str) -> Result<Option<String>, BridgeError> {
-    let scope = scope_of(db, session_id)?;
-    let mut items = Vec::new();
+pub fn to_check(db: &Connection, session_id: &str, known: &[KnownRule], answer: &str) -> Result<Option<Check>, BridgeError> {
+    let here = scope_of(db, session_id)?;
+    let (mut items, mut plans) = (Vec::new(), Passed::new());
     for (index, correction) in parse(answer).unwrap_or_default().iter().take(MAX_PER_RUN).enumerate() {
         let Some(accepted) = accept(db, session_id, correction)? else { continue };
-        let Outcome::Rule { body, replaces, waits: false, .. } = outcome(db, &scope, known, correction, &accepted)? else { continue };
+        let Outcome::Rule { scope, body, replaces, waits: false } = outcome(db, &here, known, correction, &accepted)? else { continue };
+        plans.insert(index + 1, Plan::new(&scope, &body, replaces.as_ref()));
         let (before, message): (String, String) = db.query_row(
             "SELECT coalesce(json_extract(a.payload,'$.text'), ''), coalesce(json_extract(u.payload,'$.text'), '')
              FROM session_entries u JOIN session_entries a ON a.session_id=u.session_id AND a.kind='assistant.message' AND a.sequence < u.sequence
@@ -476,19 +543,19 @@ pub fn to_check(db: &Connection, session_id: &str, known: &[KnownRule], answer: 
         }
         items.push(item);
     }
-    Ok((!items.is_empty()).then(|| items.join("\n")))
+    Ok((!items.is_empty()).then(|| Check { ask: items.join("\n"), plans }))
 }
 
 /// Save the corrections in `answer`, made in `session_id`. `automatic` makes a
-/// new rule active at once when the check passed it, by its number in the
-/// answer; any other waits in the Taste tab and ends nothing.
+/// new rule active at once when the check passed it as it is now; any other
+/// waits in the Taste tab and ends nothing.
 pub fn learn(
     db: &Connection,
     session_id: &str,
     automatic: bool,
     known: &[KnownRule],
     answer: &str,
-    passed: &BTreeSet<usize>,
+    passed: &Passed,
 ) -> Result<Report, BridgeError> {
     let mut report = Report::default();
     let Some(corrections) = parse(answer) else { return Ok(report) };
@@ -516,7 +583,8 @@ pub fn learn(
                     report.confirmed += 1;
                 }
                 Outcome::Rule { scope, body, replaces, waits } => {
-                    let at_once = automatic && !waits && passed.contains(&(index + 1));
+                    let now = Plan::new(&scope, &body, replaces.as_ref());
+                    let at_once = automatic && !waits && passed.get(&(index + 1)).is_some_and(|plan| plan.covers(&now));
                     let id = save(db, &scope, &body, &signal, &accepted.at, replaces.as_ref(), at_once)?;
                     if let Some(old) = replaces.filter(|old| old.scope_key != scope) {
                         db.execute(

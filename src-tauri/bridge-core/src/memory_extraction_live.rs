@@ -114,12 +114,13 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
         memory_extraction::corrections_to_check(&db, &scope_key, &session_id, &mode, &digest, &output.text)
     };
     // A check that fails passes nothing: its rules wait for the person.
-    let mut passed = std::collections::BTreeSet::new();
+    let mut passed = corrections::Passed::new();
     match to_check.map_err(|error| error.to_string()).and_then(|rules| {
-        rules.map(|rules| one_bounded_turn(core, &harness, model.as_deref(), corrections::CHECK_INSTRUCTIONS, &rules)).transpose()
+        let Some(rules) = rules else { return Ok(None) };
+        one_bounded_turn(core, &harness, model.as_deref(), corrections::CHECK_INSTRUCTIONS, &rules.ask).map(|check| Some((rules, check)))
     }) {
-        Ok(Some(check)) => {
-            passed = corrections::passed(&check.text);
+        Ok(Some((rules, check))) => {
+            passed = rules.keep(&corrections::passed(&check.text));
             output.observed_tokens += check.observed_tokens;
             output.spend_microusd += check.spend_microusd;
         }

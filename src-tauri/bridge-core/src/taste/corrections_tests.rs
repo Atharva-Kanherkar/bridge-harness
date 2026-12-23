@@ -49,9 +49,15 @@ fn answer(corrections: serde_json::Value) -> String {
     format!("```bridge-memory-proposals\n[]\n```\n\n```{FENCE_TAG}\n{corrections}\n```\n")
 }
 
-/// A check that passed every rule.
-fn all() -> BTreeSet<usize> {
-    (1..=MAX_PER_RUN).collect()
+/// Everything a check would be asked about `answer` now, passed.
+fn all(db: &Connection, session: &str, known: &[KnownRule], answer: &str) -> Passed {
+    let every = (1..=MAX_PER_RUN).collect();
+    to_check(db, session, known, answer).unwrap().map(|check| check.keep(&every)).unwrap_or_default()
+}
+
+/// Learn from `answer` in Automatic, with a check that passes every rule.
+fn apply(db: &Connection, session: &str, known: &[KnownRule], answer: &str) -> Report {
+    learn(db, session, true, known, answer, &all(db, session, known, answer)).unwrap()
 }
 
 /// Say `text` in `session` as entry `id` and learn what the model makes of it.
@@ -63,7 +69,7 @@ fn step_in(db: &Connection, session: &str, id: &str, text: &str, correction: ser
         correction["quote"] = text.into();
     }
     let (_, known) = known_rules(db, &scope_of(db, session).unwrap()).unwrap();
-    learn(db, session, true, &known, &answer(serde_json::json!([correction])), &all()).unwrap()
+    apply(db, session, &known, &answer(serde_json::json!([correction])))
 }
 
 fn rules(db: &Connection, scope: &str, status: &str) -> Vec<String> {
@@ -116,7 +122,7 @@ fn what_is_not_your_own_correction_is_refused() {
     refused(step_in(&db, "shop", "u7", "use my key instead", serde_json::json!({"rule": "Use sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH for calls."})), "a secret");
     refused(step_in(&db, "shop", "u8", "stop asking about my salary", serde_json::json!({"rule": "Do not ask about salary."})), "a private subject");
     let (_, known) = known_rules(&db, SHOP).unwrap();
-    let from = |entry: &str| learn(&db, "shop", true, &known, &answer(serde_json::json!([{"entry": entry, "quote": "I ran the mutation tests", "rule": "Run mutation tests."}])), &all()).unwrap();
+    let from = |entry: &str| apply(&db, "shop", &known, &answer(serde_json::json!([{"entry": entry, "quote": "I ran the mutation tests", "rule": "Run mutation tests."}])));
     refused(from("shop-a"), "the agent's own message");
     refused(from("docs-a"), "another chat's message");
     db.execute("DELETE FROM session_entries WHERE id='loose-a'", []).unwrap();
@@ -164,7 +170,7 @@ fn at_most_five_a_run() {
     entry(&db, "shop", "u1", "user.message", &text);
     let corrections: Vec<serde_json::Value> =
         topics.iter().map(|topic| serde_json::json!({"entry": "u1", "quote": format!("the {topic} are wrong"), "rule": format!("Improve {topic} everywhere.")})).collect();
-    let report = learn(&db, "shop", true, &[], &answer(corrections.into()), &all()).unwrap();
+    let report = apply(&db, "shop", &[], &answer(corrections.into()));
     assert_eq!((report.saved.len(), report.refused), (5, 1));
 }
 
@@ -179,7 +185,7 @@ fn said_again_makes_the_rule_stronger_and_a_second_reading_changes_nothing() {
     let unnamed = step_in(&db, "shop", "u3", "still too long man", serde_json::json!({"rule": "Keep the PR descriptions short."}));
     assert_eq!((unnamed.saved.len(), unnamed.confirmed), (0, 1));
     let (_, known) = known_rules(&db, SHOP).unwrap();
-    let reread = learn(&db, "shop", true, &known, &answer(serde_json::json!([{"entry": "u2", "quote": "again, too much text", "rule": "Write brief PR texts.", "same": "r1"}])), &all()).unwrap();
+    let reread = apply(&db, "shop", &known, &answer(serde_json::json!([{"entry": "u2", "quote": "again, too much text", "rule": "Write brief PR texts.", "same": "r1"}])));
     assert_eq!((reread.confirmed, reread.known), (0, 1));
     assert_eq!(record(&db, &first).evidence_count, 3);
 }
@@ -189,7 +195,7 @@ fn reread(db: &Connection, session: &str, id: &str, correction: serde_json::Valu
     let mut correction = correction;
     correction["entry"] = id.into();
     let (_, known) = known_rules(db, &scope_of(db, session).unwrap()).unwrap();
-    learn(db, session, true, &known, &answer(serde_json::json!([correction])), &all()).unwrap()
+    apply(db, session, &known, &answer(serde_json::json!([correction])))
 }
 
 #[test]
@@ -395,10 +401,12 @@ fn review_first_leaves_the_rule_waiting() {
     entry(&db, "shop", "u1", "user.message", "no em dashes please");
     let model_text = answer(serde_json::json!([{"entry": "u1", "quote": "no em dashes please", "rule": "Never use em dashes."}]));
     let digest = memory_extraction::build_digest(&db, ACCOUNT_MEMORY_SCOPE, "shop").unwrap().unwrap();
+    let passed = all(&db, "shop", &[], &model_text);
+    assert_eq!(passed.len(), 1);
     // The run was claimed as Automatic, and the setting has changed since.
-    memory_extraction::learn_corrections(&db, ACCOUNT_MEMORY_SCOPE, "shop", MODE_AUTO_APPLY, &digest, &model_text, &all()).unwrap();
+    memory_extraction::learn_corrections(&db, ACCOUNT_MEMORY_SCOPE, "shop", MODE_AUTO_APPLY, &digest, &model_text, &passed).unwrap();
     assert_eq!((rules(&db, SHOP, "proposed").len(), rules(&db, SHOP, "active").len()), (1, 0));
-    memory_extraction::learn_corrections(&db, ACCOUNT_MEMORY_SCOPE, "shop", MODE_PROPOSE, &digest, &model_text, &all()).unwrap();
+    memory_extraction::learn_corrections(&db, ACCOUNT_MEMORY_SCOPE, "shop", MODE_PROPOSE, &digest, &model_text, &passed).unwrap();
     assert_eq!(rules(&db, SHOP, "proposed").len(), 1);
 }
 
@@ -410,7 +418,7 @@ fn a_rule_from_an_old_chat_gets_its_full_time_in_review() {
     let said = (now - chrono::Duration::days(8)).to_rfc3339();
     db.execute("UPDATE session_entries SET created_at=?1 WHERE id='u1'", params![said]).unwrap();
     let model_text = answer(serde_json::json!([{"entry": "u1", "quote": "no em dashes please", "rule": "Never use em dashes."}]));
-    let id = learn(&db, "shop", false, &[], &model_text, &all()).unwrap().saved.remove(0);
+    let id = learn(&db, "shop", false, &[], &model_text, &Passed::new()).unwrap().saved.remove(0);
     let wait = chrono::Duration::days(7);
     assert!(memory_ledger::sweep_proposals_older_than(&db, now, wait).unwrap().is_empty());
     assert_eq!(rules(&db, SHOP, "proposed"), ["Never use em dashes."]);
@@ -527,7 +535,7 @@ fn only_a_rule_that_would_apply_by_itself_costs_a_second_turn() {
 fn an_answer_without_a_readable_second_block_teaches_nothing() {
     let (_dir, db) = open();
     for text in ["```bridge-memory-proposals\n[]\n```".to_string(), format!("```{FENCE_TAG}\nnot json\n```"), format!("```{FENCE_TAG}\n[]")] {
-        assert_eq!(learn(&db, "shop", true, &[], &text, &all()).unwrap(), Report::default());
+        assert_eq!(apply(&db, "shop", &[], &text), Report::default());
     }
     let mixed = format!("```{FENCE_TAG}\n[{{\"entry\":\"u1\"}}, 7, {{\"entry\":\"u1\",\"quote\":\"a b\",\"rule\":\"c\"}}]\n```");
     assert_eq!(parse(&mixed).unwrap().len(), 1, "an unreadable element does not cost the others");
@@ -625,7 +633,7 @@ fn a_hidden_message_is_neither_shown_nor_answered() {
     db.execute("UPDATE session_entries SET context_visibility='hidden' WHERE id='shop-a'", []).unwrap();
     entry(&db, "shop", "u2", "user.message", "no tables please");
     let tables = answer(serde_json::json!([{"entry": "u2", "quote": "no tables please", "rule": "Do not use tables."}]));
-    assert_eq!(learn(&db, "shop", true, &[], &tables, &all()).unwrap().refused, 1, "nothing the person saw was said before it");
+    assert_eq!(apply(&db, "shop", &[], &tables).refused, 1, "nothing the person saw was said before it");
 }
 
 #[test]
@@ -666,4 +674,73 @@ fn a_chat_does_not_override_a_rule_you_wrote_for_every_repository() {
     let mine = memory_ledger::save_taste_rule(&db, ACCOUNT_MEMORY_SCOPE, KIND_CODE_PREFER, "Indent with spaces.", None).unwrap();
     step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Indent with tabs.", "replaces": alias(&db, SHOP, &mine.id)}));
     assert_eq!((rules(&db, SHOP, "active").len(), rules(&db, SHOP, "proposed").len()), (0, 1));
+}
+
+/// Learn from `corrections` as a check that passed all of them comes back,
+/// after `meanwhile` changed the rules it was asked about.
+fn checked_then(db: &Connection, session: &str, corrections: serde_json::Value, meanwhile: impl FnOnce()) -> Report {
+    let (_, known) = known_rules(db, &scope_of(db, session).unwrap()).unwrap();
+    let answer = answer(corrections);
+    let passed = all(db, session, &known, &answer);
+    assert!(!passed.is_empty());
+    meanwhile();
+    learn(db, session, true, &known, &answer, &passed).unwrap()
+}
+
+#[test]
+fn a_rule_that_ended_during_the_check_does_not_spread() {
+    let (_dir, db) = open();
+    let tabs = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Indent with tabs."})).saved.remove(0);
+    entry(&db, "docs", "u2", "user.message", "tabs here too please");
+    let same = serde_json::json!([{"entry": "u2", "quote": "tabs here too please", "rule": "Indent the docs with tabs.", "same": alias(&db, DOCS, &tabs)}]);
+    let report = checked_then(&db, "docs", same, || {
+        step_in(&db, "shop", "u3", "no, spaces now", serde_json::json!({"rule": "Indent with spaces.", "replaces": alias(&db, SHOP, &tabs)}));
+    });
+    assert_eq!(report.saved.len(), 1, "the words are not lost");
+    assert!(rules(&db, ACCOUNT_MEMORY_SCOPE, "active").is_empty() && rules(&db, ACCOUNT_MEMORY_SCOPE, "proposed").is_empty());
+    assert_eq!((rules(&db, DOCS, "active").len(), rules(&db, DOCS, "proposed")), (0, vec!["Indent the docs with tabs.".to_string()]));
+    assert_eq!(rules(&db, SHOP, "active"), ["Indent with spaces."]);
+}
+
+#[test]
+fn a_rule_edited_during_the_check_is_not_ended_unseen() {
+    let (_dir, db) = open();
+    let tabs = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Indent with tabs."})).saved.remove(0);
+    entry(&db, "shop", "u2", "user.message", "no, spaces now");
+    let spaces = serde_json::json!([{"entry": "u2", "quote": "no, spaces now", "rule": "Indent with spaces.", "replaces": alias(&db, SHOP, &tabs)}]);
+    let new = checked_then(&db, "shop", spaces, || {
+        memory_ledger::supersede(&db, &tabs, "Indent with tabs, four columns wide.", None).unwrap();
+    })
+    .saved
+    .remove(0);
+    assert_eq!(rules(&db, SHOP, "active"), ["Indent with tabs, four columns wide."]);
+    memory_ledger::approve(&db, &new).unwrap();
+    assert_eq!(rules(&db, SHOP, "active"), ["Indent with spaces."], "approving it replaces the edited rule");
+}
+
+#[test]
+fn a_pass_does_not_stretch_to_another_scope() {
+    let (_dir, db) = open();
+    let shop = step_in(&db, "shop", "u1", "keep replies short", serde_json::json!({"rule": "Keep replies short."})).saved.remove(0);
+    entry(&db, "docs", "u2", "user.message", "keep replies short");
+    let (_, known) = known_rules(&db, DOCS).unwrap();
+    let correction = |same: Option<String>| answer(serde_json::json!([{"entry": "u2", "quote": "keep replies short", "rule": "Keep replies short.", "same": same}]));
+    let passed = all(&db, "docs", &known, &correction(None));
+    assert_eq!(passed.len(), 1);
+    learn(&db, "docs", true, &known, &correction(Some(alias(&db, DOCS, &shop))), &passed).unwrap();
+    assert_eq!((rules(&db, ACCOUNT_MEMORY_SCOPE, "active").len(), rules(&db, SHOP, "active").len()), (0, 1));
+}
+
+#[test]
+fn two_rules_from_one_message_may_end_the_same_one() {
+    let (_dir, db) = open();
+    let old = step_in(&db, "shop", "u1", "long answers with tables", serde_json::json!({"rule": "Write long replies with tables."})).saved.remove(0);
+    entry(&db, "shop", "u2", "user.message", "keep replies short. never use tables");
+    let old = alias(&db, SHOP, &old);
+    let both = serde_json::json!([
+        {"entry": "u2", "quote": "keep replies short", "rule": "Keep replies short.", "replaces": old},
+        {"entry": "u2", "quote": "never use tables", "rule": "Never use tables.", "replaces": old},
+    ]);
+    checked_then(&db, "shop", both, || {});
+    assert_eq!(rules(&db, SHOP, "active"), ["Keep replies short.", "Never use tables."]);
 }

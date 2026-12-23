@@ -2202,11 +2202,11 @@ pub fn run_extraction(
     };
     let claimed_mode = settings(db, scope_key)?.mode;
     let mut output = model.propose(&extraction_instructions(), &digest.text)?;
-    let mut passed = std::collections::BTreeSet::new();
+    let mut passed = crate::taste::corrections::Passed::new();
     if let Some(rules) = corrections_to_check(db, scope_key, session_id, &claimed_mode, &digest, &output.text)? {
         // A check that fails passes nothing, and costs the chat nothing else.
-        if let Ok(check) = model.propose(crate::taste::corrections::CHECK_INSTRUCTIONS, &rules) {
-            passed = crate::taste::corrections::passed(&check.text);
+        if let Ok(check) = model.propose(crate::taste::corrections::CHECK_INSTRUCTIONS, &rules.ask) {
+            passed = rules.keep(&crate::taste::corrections::passed(&check.text));
             output.observed_tokens += check.observed_tokens;
             output.spend_microusd += check.spend_microusd;
         }
@@ -2231,14 +2231,14 @@ pub fn corrections_to_check(
     claimed_mode: &str,
     digest: &ExtractionDigest,
     model_text: &str,
-) -> Result<Option<String>, BridgeError> {
+) -> Result<Option<crate::taste::corrections::Check>, BridgeError> {
     if !rules_apply_at_once(db, scope_key, claimed_mode)? {
         return Ok(None);
     }
     crate::taste::corrections::to_check(db, session_id, &digest.rules, model_text)
 }
 
-/// Save the corrections a run found. `passed` are the numbers the check let
+/// Save the corrections a run found. `passed` are the rules the check let
 /// through.
 pub fn learn_corrections(
     db: &Connection,
@@ -2247,7 +2247,7 @@ pub fn learn_corrections(
     claimed_mode: &str,
     digest: &ExtractionDigest,
     model_text: &str,
-    passed: &std::collections::BTreeSet<usize>,
+    passed: &crate::taste::corrections::Passed,
 ) -> Result<crate::taste::corrections::Report, BridgeError> {
     let automatic = rules_apply_at_once(db, scope_key, claimed_mode)?;
     crate::taste::corrections::learn(db, session_id, automatic, &digest.rules, model_text, passed)
