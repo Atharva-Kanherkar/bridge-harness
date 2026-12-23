@@ -14,7 +14,7 @@ person's own words as its evidence.
    other repositories, plus the ones the person removed. Each has an id (`r1`).
 3. **Gate.** A correction is refused when:
    - its entry is not a user message of this chat, or no agent message came
-     before it;
+     before it. Hidden messages count for neither, and never reach the check;
    - the message is longer than 1,000 characters;
    - the quote has fewer than two words (four characters in a language written
      without spaces), or is not in the message word for word
@@ -35,19 +35,32 @@ person's own words as its evidence.
       message asks for. Any other rule waits: one about something else, the
       opposite, an added or wider wish, or any rule when the turn fails or its
       answer cannot be read. A waiting rule reaches no chat and ends no rule.
+   b. **What passed is what applies.** The check passes one wording, for one
+      scope, ending one rule. When any of these changed before the rule is
+      written, it waits.
 5. **Again.** `same` lends the known rule the evidence. A message lends one rule
    its evidence once, whichever part of it is quoted; two corrections in one
-   message still teach two rules. A chat read twice teaches once.
+   message still teach two rules, also when both cite the same sentence. A chat
+   read twice teaches once: another rule from a sentence an earlier reading
+   already used waits, and none comes from one whose rule was removed.
 6. **Second repository.** `same` on a rule another repository taught makes one
    rule for every repository, which replaces the first and keeps its evidence.
+   A rule that ended in the meantime is never brought back this way: the
+   correction waits, in its own words, for its own repository.
 7. **Changed mind.** `replaces` ends the old rule and starts the new one in its
    place, only for a rule of the same scope: a chat never ends another
    repository's rule, nor one for every repository. The new rule waits when the
    person wrote or pinned the old one, or when the message is older than what
-   taught the old one.
+   taught the old one. The same holds against a rule for every repository: it
+   stays, and the new one waits instead of overriding it here.
    a. A rule still waiting can be replaced too. The moment the new one starts,
       the waiting one is closed, and so is the active rule it would have ended.
-      A second suggestion against the old rule is then one against the new rule.
+      Only the person can start such a rule: whenever approval would end more
+      than the one rule the correction names, it waits.
+   b. A suggestion always goes against what holds now. When the old rule is
+      replaced or edited, it goes against the new one; when the waiting rule it
+      would replace is rejected or expires, against the rule behind that one. A
+      repository's suggestion never ends a rule for every repository.
 8. **Removed.** Checked first, whatever ids the correction names and before
    anything is recorded or ended. The words of a removed or rejected rule save
    nothing. Nearly the same words, one swapped, wait for review.
