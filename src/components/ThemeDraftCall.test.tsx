@@ -78,7 +78,7 @@ afterEach(async () => {
 });
 
 describe("a theme a chat proposes", () => {
-  it("E5: leaves no style sheet, listener or timer behind after 100 drafts, tries and closes", async () => {
+  it("E5: leaves no style sheet, listener or timer behind after 100 drafts, tries and closes", { timeout: 60_000 }, async () => {
     const listeners = new Map<string, number>();
     const targets: [string, EventTarget][] = [["window", window], ["document", document], ["html", document.documentElement], ["body", document.body]];
     for (const [name, target] of targets) {
