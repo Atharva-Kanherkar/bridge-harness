@@ -237,14 +237,15 @@ fn own_words(message: &str) -> String {
 }
 
 /// A user message of `session_id` that answers something an agent said, with
-/// when it was sent.
+/// when it was sent. A hidden message is neither.
 fn answering_message(db: &Connection, session_id: &str, entry: &str) -> Result<Option<(String, String)>, BridgeError> {
     Ok(db
         .query_row(
             "SELECT coalesce(json_extract(u.payload,'$.text'), ''), u.created_at FROM session_entries u
              WHERE u.id=?1 AND u.session_id=?2 AND u.kind='user.message' AND u.context_visibility IN ('eligible','visible')
                AND EXISTS(SELECT 1 FROM session_entries a
-                          WHERE a.session_id=u.session_id AND a.kind='assistant.message' AND a.sequence < u.sequence)",
+                          WHERE a.session_id=u.session_id AND a.kind='assistant.message' AND a.sequence < u.sequence
+                            AND a.context_visibility IN ('eligible','visible'))",
             params![entry, session_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -434,7 +435,7 @@ pub fn to_check(db: &Connection, session_id: &str, known: &[KnownRule], answer: 
         let (before, message): (String, String) = db.query_row(
             "SELECT coalesce(json_extract(a.payload,'$.text'), ''), coalesce(json_extract(u.payload,'$.text'), '')
              FROM session_entries u JOIN session_entries a ON a.session_id=u.session_id AND a.kind='assistant.message' AND a.sequence < u.sequence
-             WHERE u.id=?1 ORDER BY a.sequence DESC LIMIT 1",
+             WHERE u.id=?1 AND a.context_visibility IN ('eligible','visible') ORDER BY a.sequence DESC LIMIT 1",
             params![accepted.entry],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;

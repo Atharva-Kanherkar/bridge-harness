@@ -610,3 +610,18 @@ fn spread(db: &Connection, id: &str) {
     db.execute("UPDATE memory_records SET supersedes=?2 WHERE id=?1", params![everywhere, id]).unwrap();
     memory_ledger::approve(db, &everywhere).unwrap();
 }
+
+#[test]
+fn a_hidden_message_is_neither_shown_nor_answered() {
+    let (_dir, db) = open();
+    entry(&db, "shop", "a2", "assistant.message", "private working notes");
+    entry(&db, "shop", "u1", "user.message", "keep replies short");
+    db.execute("UPDATE session_entries SET context_visibility='hidden' WHERE id='a2'", []).unwrap();
+    let short = serde_json::json!([{"entry": "u1", "quote": "keep replies short", "rule": "Keep replies short."}]);
+    let (asked, _) = read_chat(&db, "shop", short.clone(), NONE_PASS);
+    assert!(asked[0].contains("Assistant had said: Done. I ran the mutation tests") && !asked[0].contains("private"), "{}", asked[0]);
+    db.execute("UPDATE session_entries SET context_visibility='hidden' WHERE id='shop-a'", []).unwrap();
+    entry(&db, "shop", "u2", "user.message", "no tables please");
+    let tables = answer(serde_json::json!([{"entry": "u2", "quote": "no tables please", "rule": "Do not use tables."}]));
+    assert_eq!(learn(&db, "shop", true, &[], &tables, &all()).unwrap().refused, 1, "nothing the person saw was said before it");
+}
