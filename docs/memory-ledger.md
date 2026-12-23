@@ -54,18 +54,24 @@ Taste tab.
 - **The gate is code.** The quote has to be in a message the person sent, word
   for word, after an agent spoke, outside quoted lines and code blocks, and in a
   message of at most 1,000 characters. Longer ones are mostly pasted.
-- **Said again,** a correction strengthens its rule. Said in a second
-  repository, the rule applies to every one. A changed mind replaces the rule,
-  unless the person wrote or pinned it; then the new one waits.
+- **A quote is not enough.** It proves the words were said, not that they ask
+  for the rule. Before a rule applies by itself, a second small turn sees only
+  the message, what it answered and the rule, and says whether the message asks
+  for it. Any other rule waits in the Taste tab, also when that turn fails.
+- **Said again,** a correction strengthens its rule, once per message. Said in
+  a second repository, the rule applies to every one. A changed mind replaces
+  the rule in its own repository only, and waits when the person wrote or
+  pinned the old one, or when a newer message taught it.
 - **Removed rules stay removed.** The model sees them so it does not suggest
-  them again, and the gate checks.
+  them again, and the gate compares the words before anything else.
 - **Approval is not taste.** Keeping a review finding or resolving a thread
   teaches nothing. Editing, dropping and later fixing one does.
 - **A rule with a correction behind it does not expire,** because one that works
   is never said again.
 
 At most 12 rules reach a chat, the most trusted first. The code is
-`taste/corrections.rs`, and `memory_evals::live_corrections` measures it.
+`taste/corrections.rs`; `memory_evals::live_corrections` and
+`live_correction_support` measure it.
 
 ## One claim, one record
 
