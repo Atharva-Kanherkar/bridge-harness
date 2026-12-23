@@ -31,6 +31,7 @@ import { MemoryInsights } from "./MemoryInsights";
 import { DreamRun } from "./MemoryDreams";
 import { bodyLength, Choice, firstLine, KIND_LABEL, KIND_PLURAL, KINDS, MAX_MEMORY_BODY_CHARS, MemoryDetail, readMemoryPages, ShowMore, type Kind, type ListPosition, type MemoryList, type MemoryStatus } from "./MemoryParts";
 import { ProjectMemories } from "./ProjectMemories";
+import type { LearnChat } from "./LearnFromChat";
 import { TasteRules } from "./TasteRules";
 import { MemorySessions } from "./MemorySessions";
 import type {
@@ -65,7 +66,7 @@ function memoryModelLabel(adapters: AdapterDescriptor[], harness: string, model?
 
 /** What each extraction mode does once a chat goes quiet, said once beside its choice. */
 const MODES = [
-  { id: "remember", label: "Manual only", description: "No extraction runs; existing active memory stays active, and new memory is saved only when you ask." },
+  { id: "remember", label: "Manual only", description: "No extraction runs; existing active memory stays active, and new memory is saved only when you ask: from a chat's menu, or with Learn from a chat under Taste." },
   { id: "propose", label: "Review first", description: "Each validated extraction that fits the memory budget waits below for your decision." },
   { id: "auto_apply", label: "Automatic", description: "Bridge saves memories for you. Each night it reviews what waits here and saves what cites your own message, isn't temporary, and doesn't clash with a memory you have or one you forgot. What is about a project goes under Projects. You can undo each one. The rest stay here for you." },
 ] as const;
@@ -86,6 +87,7 @@ export function MemoryDialog({
   open,
   initialBody,
   adapters = [],
+  chats,
   onClose,
   onError,
 }: {
@@ -93,6 +95,8 @@ export function MemoryDialog({
   /** A draft from "Remember this" on a reply, to cut down; never auto-saved. */
   initialBody?: string | null;
   adapters?: AdapterDescriptor[];
+  /** Chats that can be read on request, newest first. */
+  chats?: readonly LearnChat[];
   onClose: () => void;
   onError: (message: string) => void;
 }) {
@@ -834,7 +838,7 @@ export function MemoryDialog({
       </div>}
       {tab === "insights" && <MemoryInsights onError={onError} />}
       {tab === "sessions" && <MemorySessions onError={onError} />}
-      {tab === "taste" && <TasteRules onError={onError} onCount={setTasteWaiting} />}
+      {tab === "taste" && <TasteRules chats={chats} onError={onError} onCount={setTasteWaiting} />}
   </AppScreen>;
 }
 

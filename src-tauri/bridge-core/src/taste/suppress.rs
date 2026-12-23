@@ -83,7 +83,7 @@ impl Judge for Suppressor {
         }
         let alike: Vec<&Signal> = past
             .iter()
-            .filter(|signal| signal.source != signals::SOURCE_PERMISSION && alike(candidate, signal))
+            .filter(|signal| signal.is_review() && alike(candidate, signal))
             .collect();
         let against: Vec<&&Signal> = alike.iter().filter(|signal| matches!(signal.verdict.as_str(), "dropped" | "ignored")).collect();
         let weight_against: f64 = against.iter().map(|signal| if signal.verdict == "ignored" { 0.5 } else { 1.0 }).sum();

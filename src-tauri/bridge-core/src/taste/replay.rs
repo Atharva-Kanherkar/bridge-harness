@@ -110,7 +110,7 @@ impl Judge for RepeatedDrops {
         let title = crate::reviews::contract::normalized(&candidate.title);
         let alike: Vec<&Signal> = past
             .iter()
-            .filter(|signal| signal.source != signals::SOURCE_PERMISSION)
+            .filter(|signal| signal.is_review())
             .filter(|signal| signal.title.as_deref().map(crate::reviews::contract::normalized).as_deref() == Some(title.as_str()))
             .collect();
         let drops: Vec<&&Signal> = alike.iter().filter(|signal| signal.verdict == "dropped").collect();

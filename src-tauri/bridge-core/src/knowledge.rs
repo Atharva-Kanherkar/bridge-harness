@@ -56,7 +56,7 @@ const PRIVATE_PHRASES: &[&str] = &[
     "performance review", "my own company", "my startup",
 ];
 
-fn mentions_private_subject(text: &str) -> bool {
+pub(crate) fn mentions_private_subject(text: &str) -> bool {
     let words: Vec<String> = text
         .split(|character: char| !character.is_alphanumeric())
         .filter(|word| !word.is_empty())

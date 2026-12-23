@@ -37,7 +37,7 @@ import { mockExecuteSharedSkillChange, mockListSharedSkills, mockPreviewSharedSk
 import type { SharedSkill, SharedSkillList, SharedSkillPublishPreview } from "./protocol/generated/protocol";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, mockTelemetryStatus, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
-import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
+import type { AddTasteRuleParams, ChatLearning, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
 import type { LimitRecoverySettings, LimitRecoveryStatus } from "./protocol/generated/protocol";
 import type { AlwaysAllowToolResult, RunWorkflowResult, ShareWorkflowResult, WorkflowDraftResult, WorkflowImportResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
 import type { DeliverQueuedInputResult, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, ReportPresenceResult, UnreadSummary } from "./protocol/generated/protocol";
@@ -1028,6 +1028,8 @@ const mockKeptMemories = new Set<string>();
 const mockCleanupSuggestions = (): MemoryCleanupSuggestion[] => mockMemoryRecords
   .filter(record => record.status === "active" && !mockKeptMemories.has(record.id) && MOCK_AGENT_REPLIES.includes(record.body))
   .map(record => ({ record: structuredClone(record), reason: "agent_reply" }));
+const mockTasteRules: MemoryRecord[] = [];
+const mockChatLearnings = new Map<string, ChatLearning>();
 const mockMemoryRecords: MemoryRecord[] = [
   memRecord("mem_a1c4", "Styles exclusively with Tailwind v4 utilities — no CSS-in-JS, no inline style a utility can express.", "preference", "active", "user_explicit", { confidenceBps: 9600 }),
   memRecord("mem_a2f7", "Ships every commit as Conventional Commits; never cites issue or PR numbers in the message.", "decision", "active", "user_explicit", { confidenceBps: 8800 }),
@@ -5172,6 +5174,32 @@ export const bridgeApi = {
         .sort((a, b) => (b.active + b.waiting) - (a.active + a.waiting) || a.name.localeCompare(b.name)),
     };
   },
+  /** Reads one chat for rules and memories now. Answers as the reading starts.
+   *  `restOf` is the finished reading to go on from. */
+  learnFromChat: async (sessionId: string, restOf?: string): Promise<ChatLearning> => {
+    if (hasBackend()) return call("memory/learn_from_chat", { sessionId, restOf });
+    const learning: ChatLearning = { runId: crypto.randomUUID(), sessionId, status: "reading", rules: [], memories: [], alreadyKnown: 0, more: false };
+    mockChatLearnings.set(learning.runId, learning);
+    return structuredClone(learning);
+  },
+  /** How a reading is going, and what it learned. */
+  getChatLearning: async (runId: string): Promise<ChatLearning> => {
+    if (hasBackend()) return call("memory/get_chat_learning", { runId });
+    const learning = mockChatLearnings.get(runId);
+    if (!learning) throw new Error("That reading no longer exists.");
+    if (learning.status === "reading") {
+      const now = new Date().toISOString();
+      const taught = (id: string, body: string, over: Partial<MemoryRecord>): MemoryRecord =>
+        ({ id, scopeKey: "project:acme/storefront", kind: "code_prefer", body, provenance: "model_proposal", status: "active", validFrom: now, createdAt: now, updatedAt: now, ...over });
+      const rule = taught(crypto.randomUUID(), "Run only the tests for the files you changed, not the whole suite.", { layer: "taste", evidenceCount: 1, outcomeScore: 1 });
+      const memory = taught(crypto.randomUUID(), "The storefront's checkout ships behind a flag until February 2027.", { kind: "decision" });
+      mockTasteRules.unshift(rule);
+      mockMemoryRecords.unshift(memory);
+      Object.assign(learning, { status: "done", rules: [{ record: rule, said: "stop running the whole suite, just the changed ones" }], memories: [memory], alreadyKnown: 2 });
+      emitMemoryChanged(rule.scopeKey);
+    }
+    return structuredClone(learning);
+  },
   /** Moves a saved or waiting memory between Memories and a project. The answer has a new id. */
   moveMemoryRecord: async (recordId: string, scopeKey: string): Promise<MemoryRecord> => {
     if (hasBackend()) return call("memory/move_memory_record", { recordId, scopeKey });
@@ -5288,7 +5316,7 @@ export const bridgeApi = {
   },
   deleteMemoryRecord: async (recordId: string): Promise<MemoryRecord> => {
     if (hasBackend()) return call("memory/delete_memory_record", { recordId });
-    const record = mockMemoryRecords.find(item => item.id === recordId && item.status === "active");
+    const record = [...mockMemoryRecords, ...mockTasteRules].find(item => item.id === recordId && item.status === "active");
     if (!record) throw new Error("That memory pin is not active (unknown id or already forgotten).");
     const closedAt = new Date().toISOString();
     record.status = "deleted";
@@ -5313,10 +5341,10 @@ export const bridgeApi = {
   },
   // Without `refresh` this reads the stored report; running the model is always
   // an explicit action, because it sends memory text to the harness.
-  /** Taste rules in one status across every repository. The preview has
-   *  no reviews to learn from, so it has none. */
+  /** Taste rules in one status across every repository. The preview starts
+   *  with none; learning from a chat adds one. */
   listTasteRules: (status?: "active" | "proposed" | "paused" | "rejected" | "expired"): Promise<ListTasteRulesResult> =>
-    hasBackend() ? call("taste/list_taste_rules", { status: status ?? null }) : Promise.resolve({ rules: [] }),
+    hasBackend() ? call("taste/list_taste_rules", { status: status ?? null }) : Promise.resolve({ rules: structuredClone(mockTasteRules.filter(rule => rule.status === (status ?? "active"))) }),
   /** The review decisions behind one taste rule, oldest first. */
   getTasteEvidence: (recordId: string): Promise<TasteEvidence> =>
     hasBackend() ? call("taste/get_taste_evidence", { recordId }) : Promise.resolve({ signals: [], swept: 0 }),
