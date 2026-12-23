@@ -100,10 +100,12 @@ const readOpen = () => { try { return localStorage.getItem(OPEN_KEY) !== "0"; } 
  * focus at most every 30 seconds, on every `artifacts/changed`, and on
  * Refresh. `onMine` hears which of my pages are published, for their badge.
  */
-export function SharedSection({ activeArtifactId, onOpen, onMine, onRefreshed, refreshMs = SHARED_REFRESH_MS, focusMinMs = SHARED_FOCUS_MIN_MS }: {
+export function SharedSection({ activeArtifactId, onOpen, onMine, onArtifacts, onRefreshed, refreshMs = SHARED_REFRESH_MS, focusMinMs = SHARED_FOCUS_MIN_MS }: {
   activeArtifactId: string | null;
   onOpen: (artifact: Artifact) => void;
   onMine: (pageIds: ReadonlySet<string>) => void;
+  /** Hears both lists by page, unpublished pages of mine included. */
+  onArtifacts?: (byPage: ReadonlyMap<string, Artifact>) => void;
   /** Called after a periodic, focus or manual list refresh lands. */
   onRefreshed?: () => void;
   refreshMs?: number;
@@ -117,6 +119,7 @@ export function SharedSection({ activeArtifactId, onOpen, onMine, onRefreshed, r
   const lastRead = useRef(0);
   const ticket = useRef(0);
   const onMineRef = useLatest(onMine);
+  const onArtifactsRef = useLatest(onArtifacts);
   const onRefreshedRef = useLatest(onRefreshed);
 
   const refresh = useCallback(async (notify = false) => {
@@ -131,13 +134,14 @@ export function SharedSection({ activeArtifactId, onOpen, onMine, onRefreshed, r
       setLists({ shared_with_me: shared, mine: livePublished });
       setFailure(null);
       onMineRef.current(new Set(livePublished.map(artifact => artifact.pageId)));
+      onArtifactsRef.current?.(new Map([...shared, ...published].map(artifact => [artifact.pageId, artifact])));
       if (notify) onRefreshedRef.current?.();
     } catch (error) {
       if (mine === ticket.current) setFailure(errorMessage(error));
     } finally {
       if (mine === ticket.current) setLoading(false);
     }
-  }, [onMineRef, onRefreshedRef]);
+  }, [onMineRef, onArtifactsRef, onRefreshedRef]);
 
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- refresh sets the lists only from Bridge Cloud's answer
@@ -553,6 +557,11 @@ function ReaderNotice({ title, detail, onRetry, onOpenInBrowser, onBack }: { tit
     <Button variant="outline" onClick={onBack}>Back to Notes</Button>
     {onOpenInBrowser && <Button variant="ghost" onClick={onOpenInBrowser}><ExternalLink aria-hidden="true" />Open in browser</Button>}
   </>}>{detail}</PaneState>;
+}
+
+/** Above a page from someone else's space whose artifact is not known here. */
+export function SharedPageNotice() {
+  return <p className="m-0 px-4 pt-3 text-meta text-muted-foreground">A shared page. What you change here reaches everyone who can open it.</p>;
 }
 
 /**

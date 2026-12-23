@@ -518,6 +518,26 @@ describe("shared page copies", () => {
     expect(button("More")).toBeUndefined();
   });
 
+  it("opens a copy named only by its page id as that copy, never as a page of mine", async () => {
+    const { pageId } = await bridgeApi.syncSharedPage(ROADMAP);
+    await render({ openRequest: { id: pageId, nonce: 1 } });
+    await settle(30);
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Q4 roadmap");
+    expect(bar()?.textContent).toContain("A team's page");
+    expect(button("Share")).toBeUndefined();
+    expect(button("More")).toBeUndefined();
+  });
+
+  it("shows a page from another space as shared while no list names it", async () => {
+    const { pageId } = await bridgeApi.syncSharedPage(ROADMAP);
+    vi.spyOn(bridgeApi, "listArtifacts").mockRejectedValue(new Error("Bridge Cloud can't be reached."));
+    await render({ openRequest: { id: pageId, nonce: 1 } });
+    await settle(30);
+    expect(bar()).toBeNull();
+    expect(host.querySelector("main")?.textContent).toContain("A shared page.");
+    expect(button("Share")).toBeUndefined();
+  });
+
   it("pins the copy offline, and refuses a 26th pin in the bar", async () => {
     await openRoadmap();
     await click(button("Pin offline", bar()!));

@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { Editor } from "@tiptap/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
-import { mockCreatePage, mockDeleteNote, mockNotesAgentWrite, resetMockNotes } from "../../notesMock";
+import { mockCreatePage, mockDeleteNote, mockListNotes, mockNotesAgentWrite, mockReadPage, resetMockNotes } from "../../notesMock";
 import { PagePane, type PagePaneProps } from "./PagePane";
 
 let host: HTMLDivElement;
@@ -14,6 +14,8 @@ beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); }, removeItem: (key: string) => { store.delete(key); } } });
+  Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect(0, 0, 0, 0);
   resetMockNotes();
   host = document.createElement("div");
   document.body.append(host);
@@ -117,4 +119,44 @@ it("runs an own page's block and pauses a shared copy's until Run", async () => 
   await until(() => host.querySelector("[data-paused]") !== null);
   expect(host.querySelector("[data-paused]")?.getAttribute("data-paused")).toBe("outside");
   expect(host.textContent).toContain("A shared page.");
+});
+
+const typeAndEnter = async (text: string) => {
+  const editor = (host.querySelector(".note-editor") as HTMLElement & { editor: Editor }).editor;
+  await act(async () => { editor.chain().focus("end").insertContent({ type: "paragraph" }).run(); });
+  await act(async () => { editor.commands.insertContent(text); });
+  await settle();
+  await act(async () => { editor.view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+};
+const titled = (title: string) => mockListNotes().notes.filter(note => note.title === title);
+
+it("makes and links a page from / and from a [[ title", async () => {
+  const note = mockNotesAgentWrite(null, "First part.\n");
+  await show({ pageId: note.id });
+  await until(() => words().includes("First part."));
+  await typeAndEnter("/page");
+  await until(() => words().includes("<page url="));
+  const child = mockListNotes().notes.find(page => page.parentId === note.id);
+  expect(child).toBeDefined();
+  expect(words()).toContain(`<page url="bridge://p/${child!.id}">`);
+
+  await typeAndEnter("[[Cache keys");
+  await until(() => titled("Cache keys").length > 0);
+  expect(words()).toContain("[[Cache keys]]");
+  expect(titled("Cache keys")).toHaveLength(1);
+  expect(mockReadPage(titled("Cache keys")[0].id).note.parentId).toBeNull();
+});
+
+it("stops being the active page while hidden, and keeps what was typed", async () => {
+  const active = vi.spyOn(bridgeApi, "setActivePage");
+  const note = mockNotesAgentWrite(null, "First part.\n");
+  await show({ pageId: note.id });
+  await until(() => words().includes("First part."));
+  expect(active).toHaveBeenLastCalledWith({ pageId: note.id });
+  await act(async () => { (host.querySelector(".note-editor") as HTMLElement & { editor: Editor }).editor.chain().insertContentAt(1, "Typed. ").run(); });
+  await show({ pageId: note.id, visible: false });
+  expect(active).toHaveBeenLastCalledWith({ pageId: null });
+  await show({ pageId: note.id });
+  expect(active).toHaveBeenLastCalledWith({ pageId: note.id });
+  expect(words()).toContain("Typed. First part.");
 });

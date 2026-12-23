@@ -218,6 +218,7 @@ function searchHaystack(needle: string, text: string): boolean {
 const sharedSpace = new Set<string>();
 export function mockMarkShared(id: string): void {
   sharedSpace.add(id);
+  live(id).note.spaceId = "shared";
 }
 
 export function mockListNotes(params: ListNotesParams = {}): NotesList {

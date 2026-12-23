@@ -8,16 +8,20 @@ import { bridgeApi } from "../../api";
 import { APP_GLYPHS } from "../../apps/registry";
 import type { NoteBlockFix } from "../../blockFix";
 import { errorMessage, friendlyError } from "../../errors";
-import { noteDisplayTitle, pageTitled } from "../../notesDraft";
+import { noteDisplayTitle } from "../../notesDraft";
 import type { AdapterDescriptor, Note, NotePage, Session, Workspace } from "../../types";
 import { useLatest } from "../../useLatest";
 import { Button } from "@/components/ui/button";
 import { PaneState } from "@/components/ui/pane";
 import { NotePageView } from "./NotePageView";
 import { NotePageSkeleton } from "./NotesSkeleton";
+import { SharedPageNotice } from "./SharedPages";
+import { useCreatePage } from "./useCreatePage";
 
 /** An agent writes in bursts; one read takes them all. */
 export const FOLLOW_MS = 60;
+
+const NO_NOTES: Note[] = [];
 
 const isGone = (detail: string) => /\bnot found\b/i.test(detail);
 
@@ -93,6 +97,9 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
     };
   }, [load, latest]);
 
+  const everyNote = notes ?? NO_NOTES;
+  const { createPage, openByTitle } = useCreatePage({ notes: everyNote, refresh: load, onOpen: onShowPage, onError });
+
   const gone = failure !== null && isGone(failure);
   if (failure !== null) return <PaneState icon={FileQuestion} role="alert" title={gone ? "This page is gone" : "This page didn't open"} action={gone ? undefined : <Button onClick={() => void load()}><RotateCw aria-hidden="true" />Try again</Button>}>
     {gone ? "It was deleted, in Bridge or by an agent." : friendlyError(failure, "Bridge couldn't read it.")}
@@ -101,11 +108,6 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
   // The list holds the person's own space, so a page from another space is a
   // copy of someone else's: its blocks wait for Run.
   const own = !!page && !!notes?.some(note => note.spaceId === page.note.spaceId);
-  const everyNote = notes ?? [];
-  const openByTitle = (title: string) => {
-    const found = pageTitled(everyNote, title);
-    if (found) onShowPage(found.id);
-  };
 
   return <div data-page-pane="" className="@container/main flex h-full min-h-0 flex-col">
     <div className="flex shrink-0 items-center justify-end gap-1 border-b border-border px-2 py-1">
@@ -115,6 +117,7 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
     <div className="min-h-0 flex-1 overflow-y-auto">
       {page && notes ? <NotePageView
         beside
+        visible={visible}
         toolbar={toolbar}
         page={page}
         jobs={[]}
@@ -128,6 +131,7 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
         pageTitle={id => { const child = everyNote.find(note => note.id === id); return child ? noteDisplayTitle(child) : undefined; }}
         notes={everyNote}
         onOpenByTitle={openByTitle}
+        onCreatePage={createPage}
         onOpenPage={onShowPage}
         onChanged={() => void load()}
         onSaved={setPage}
@@ -135,7 +139,7 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
         onOpenChat={onOpenChat}
         onDeleted={() => void load()}
         onError={onError}
-        sharedCopy={own ? undefined : <p className="m-0 px-4 pt-3 text-meta text-muted-foreground">A shared page. What you change here reaches everyone who can open it.</p>}
+        sharedCopy={own ? undefined : <SharedPageNotice />}
         blocksOutside={!own}
         blockFix={blockFix}
       /> : <NotePageSkeleton />}
