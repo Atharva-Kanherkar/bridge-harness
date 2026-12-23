@@ -218,6 +218,23 @@ pub(crate) fn account_json(core: &BridgeCore, config: &Config, auth: &dyn super:
     session(core, config, auth)?.json(method, path, body)
 }
 
+/// One upload of raw bytes with that account.
+pub(crate) fn account_put(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, path: &str, bytes: &[u8]) -> Result<std::result::Result<Value, Refusal>> {
+    let mut cloud = session(core, config, auth)?;
+    // Registers a Mac that never synced, as `Cloud::json` does.
+    cloud.session.me().map_err(|error| invalid(error.message()))?;
+    cloud.session.call(|client, token, device| client.bytes_call(Method::PUT, path, token, device, &[], bytes.to_vec())).map_err(call_error)
+}
+
+/// The bytes at `path` with that account, or `None` when there are none for this person.
+pub(crate) fn account_bytes(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, path: &str) -> Result<Option<Vec<u8>>> {
+    match session(core, config, auth)?.session.call(|client, token, device| client.get_bytes(path, token, device)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(CallError::NotFound) => Ok(None),
+        Err(error) => Err(call_error(error)),
+    }
+}
+
 /// The error for an answer that is not the contract.
 pub(crate) fn malformed() -> ArtifactError {
     call_error(CallError::Malformed)

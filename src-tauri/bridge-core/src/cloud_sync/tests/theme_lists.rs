@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use super::fake::{theme_hash, FakeCloud};
 use super::{cloud_with, Install};
-use crate::themes::lists::{act_with, browse_with, mine_with, publish_with, take_with, waiting_with};
+use crate::themes::lists::{act_with, browse_with, mine_with, picture_with, publish_with, take_with, waiting_with};
 use crate::themes::tests::Random;
 use crate::themes::{self, check};
 
@@ -18,6 +18,11 @@ fn list(cloud: &FakeCloud, id: &str, of: &str, theme: &Value) -> String {
     let body = file.to_string();
     cloud.with(|state| state.listed_themes.insert(id.into(), (of.into(), body.clone())));
     theme_hash(&body)
+}
+
+fn theme_hash_of(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn save(mac: &Install, theme: &Value) {
@@ -114,7 +119,7 @@ fn a_theme_can_be_added_without_an_account_or_a_count() {
     cloud.with(|state| state.theme_refusal = Some((500, "internal".into())));
     assert!(take(&ana, &cloud, None, "thl_1", &hash).is_ok());
     // The right hash of a text that is not a theme.
-    let hash = list(&cloud, "thl_1", "public", &json!({ "version": 1, "css": "body {}" }));
+    let hash = list(&cloud, "thl_1", "public", &json!({ "version": 1, "css": "a{background:url(x)}" }));
     assert!(take(&ana, &cloud, None, "thl_1", &hash).unwrap_err().to_string().contains("not a theme"));
     assert!(take(&ana, &cloud, None, "thl_9", &hash).unwrap_err().to_string().contains("not there any more"));
 }
@@ -147,18 +152,76 @@ fn publishing_sends_the_theme_and_nothing_else_of_this_mac() {
     assert!(publish(&mac, &cloud, "gone", None, None).unwrap_err().to_string().contains("not saved"));
     assert_eq!(cloud.with(|state| state.theme_calls.len()), 3);
 
-    // A picture of the person's own never goes to a list, not even by its name. A scene of Bridge's does.
+    // A picture or CSS of the person's own never goes to the public list, not even by its name. A scene of Bridge's does.
     theme.as_object_mut().unwrap().remove("syntax");
+    theme["css"] = ".chat-markdown { color: red }".into();
+    save(&mac, &theme);
+    for known in [None, Some("thl_1")] {
+        assert!(publish(&mac, &cloud, "marker-id", None, known).unwrap_err().to_string().contains("with your team instead"));
+    }
+    theme.as_object_mut().unwrap().remove("css");
     let mut picture = json!({ "id": "assets/0123456789abcdef.jpg", "dim": 0, "blur": 0, "solid": 86, "x": 50, "y": 50 });
     theme["picture"] = picture.clone();
     save(&mac, &theme);
-    assert!(publish(&mac, &cloud, "marker-id", None, None).unwrap_err().to_string().contains("with a link instead"));
+    assert!(publish(&mac, &cloud, "marker-id", None, None).unwrap_err().to_string().contains("with your team instead"));
     assert_eq!(cloud.with(|state| state.theme_calls.len()), 3);
     picture["id"] = "scene:ridge".into();
     theme["picture"] = picture.clone();
     save(&mac, &theme);
     publish(&mac, &cloud, "marker-id", None, None).unwrap();
     assert_eq!(cloud.with(|state| state.theme_calls[3].2["theme"]["picture"].clone()), picture);
+}
+
+#[test]
+fn a_team_gets_the_picture_and_the_css_and_a_member_keeps_both() {
+    let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
+    let ana = Install::new(Some("ana"), "tok_ana");
+    let bytes = b"\x89PNG\r\n\x1a\n a picture".to_vec();
+    let id = ana.core.notes.store_asset("image/png", &bytes).unwrap();
+    let mut theme = night();
+    theme["css"] = ".chat-markdown { color: red }".into();
+    theme["picture"] = json!({ "id": id, "dim": 0, "blur": 0, "solid": 86, "x": 50, "y": 50 });
+    save(&ana, &theme);
+    publish(&ana, &cloud, "night", Some(TEAM), None).unwrap();
+    let hash = theme_hash_of(&bytes);
+    let calls = cloud.with(|state| state.theme_calls.clone());
+    // The picture is there before the theme that needs it.
+    assert_eq!(calls.iter().map(|(_, call, _)| call.clone()).collect::<Vec<_>>(), [format!("PUT /v1/owners/{TEAM}/themes/pictures/{hash}"), "POST /v1/themes".into()]);
+    assert_eq!(calls[1].2["theme"]["css"], theme["css"]);
+    assert_eq!(calls[1].2["theme"]["picture"]["id"], format!("assets/{}.png", &hash[..16]));
+    assert_eq!(cloud.with(|state| state.theme_pictures.get(&(TEAM.into(), hash.clone())).cloned()), Some(bytes.clone()));
+
+    // Ben looks, which keeps nothing, and then adds it.
+    let ben = Install::new(Some("ben"), "tok_ben");
+    let listed = list(&cloud, "thl_7", TEAM, &calls[1].2["theme"]);
+    let picture = format!("assets/{}.png", &hash[..16]);
+    let look = |picture: &str| picture_with(&ben.core, &cloud.config, &ben.auth, &wire::ReadListedPictureParams { list_id: TEAM.into(), picture: picture.into() });
+    let (seen, _) = look(&picture).unwrap();
+    assert_eq!((seen.mime.as_str(), seen.sha256.as_str()), ("image/png", hash.as_str()));
+    assert!(ben.core.notes.asset_bytes(&picture).unwrap().is_none());
+    let taken = take(&ben, &cloud, Some(TEAM), "thl_7", &listed).unwrap();
+    assert_eq!(taken.css.as_deref(), theme["css"].as_str());
+    assert_eq!(ben.core.notes.asset_bytes(&taken.picture.unwrap().id).unwrap().unwrap().1, bytes);
+
+    // Another picture under that name is neither shown nor added.
+    cloud.with(|state| state.theme_pictures.insert((TEAM.into(), hash.clone()), b"another".to_vec()));
+    let carl = Install::new(Some("ben"), "tok_ben");
+    assert!(look(&picture).unwrap_err().to_string().contains("did not arrive intact"));
+    assert!(take(&carl, &cloud, Some(TEAM), "thl_7", &listed).unwrap_err().to_string().contains("did not arrive intact"));
+    cloud.with(|state| state.theme_pictures.clear());
+    assert!(take(&carl, &cloud, Some(TEAM), "thl_7", &listed).unwrap_err().to_string().contains("not on its list any more"));
+    for bad in ["scene:ridge", "assets/../me", "https://example.org/a.png"] {
+        let before = cloud.request_count();
+        assert!(look(bad).is_err(), "{bad}");
+        assert_eq!(cloud.request_count(), before, "{bad}");
+    }
+
+    // A theme whose picture this Mac lost is not sent without it.
+    theme["picture"]["id"] = "assets/0123456789abcdef.png".into();
+    save(&ana, &theme);
+    let before = cloud.with(|state| state.theme_calls.len());
+    assert!(publish(&ana, &cloud, "night", Some(TEAM), None).unwrap_err().to_string().contains("not on this Mac any more"));
+    assert_eq!(cloud.with(|state| state.theme_calls.len()), before);
 }
 
 #[test]
@@ -206,7 +269,10 @@ fn a_refusal_says_what_to_do() {
         (409, "theme_listed_already", "exactly these colors"),
         (429, "theme_day_limit", "five themes a day"),
         (400, "theme_license", "license does not allow"),
-        (400, "theme_picture", "with a link instead"),
+        (400, "theme_picture", "with your team instead"),
+        (400, "theme_css", "with your team instead"),
+        (409, "theme_picture_missing", "Publish it again"),
+        (409, "quota_exceeded", "no room left"),
         (403, "disabled_by_policy", "Your organization"),
         (403, "role_required", "Only an admin"),
         (410, "list_moved", "Open it again"),

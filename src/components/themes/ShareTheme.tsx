@@ -46,7 +46,7 @@ export function whyNot(way: Way, theme: ThemeFile, { artifact: { sharingPolicy, 
   if (way === "team" && sharingPolicy?.artifacts === "off") return ASK_ADMIN;
   if (way === "team" && !teams.length) return "You are not in a team yet.";
   if (way === "everyone" && !link) return ASK_ADMIN;
-  if (isOwnPicture(theme.picture)) return "Themes with a picture of your own go out by link only, for now.";
+  if (way === "everyone" && (isOwnPicture(theme.picture) || theme.css)) return "A picture or CSS of your own can go out by link or to your team, not to everyone for now.";
   return theme.source && !theme.source.license ? NO_LICENSE : null;
 }
 

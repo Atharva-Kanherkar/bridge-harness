@@ -512,7 +512,7 @@ function ReadingBody({ pieces, reading, blocks, onChanged, page = false }: { pie
           return <SharedDrawing key={key} body={piece.body} />;
         case "theme":
           return <Suspense key={key} fallback={<SkeletonRegion label="Opening the theme"><Skeleton className="h-56 w-full" /></SkeletonRegion>}>
-            <SharedTheme body={piece.body} artifactId={reading.artifact.id} onChanged={onChanged} />
+            <SharedTheme body={piece.body} artifactId={reading.artifact.id} images={reading.images} onChanged={onChanged} />
           </Suspense>;
         case "page":
           return <div key={key} className="font-sans">

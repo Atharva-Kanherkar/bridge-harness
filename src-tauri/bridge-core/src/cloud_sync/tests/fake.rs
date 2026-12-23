@@ -137,6 +137,8 @@ pub struct State {
     pub theme_calls: Vec<(String, String, Value)>,
     /// The refusal every one of those gets, when set: `(status, code)`.
     pub theme_refusal: Option<(u16, String)>,
+    /// Pictures on lists of themes, by list and SHA-256.
+    pub theme_pictures: BTreeMap<(String, String), Vec<u8>>,
     /// Who published the listed themes.
     pub theme_author: Value,
     /// Shared skills (#1483), as the cloud stores them, oldest first.
@@ -184,8 +186,8 @@ impl FakeCloud {
         let shared = state.clone();
         std::thread::spawn(move || {
             for mut request in serving.incoming_requests() {
-                let mut body = String::new();
-                request.as_reader().read_to_string(&mut body).ok();
+                let mut body = Vec::new();
+                request.as_reader().read_to_end(&mut body).ok();
                 let header = |name: &str| {
                     request
                         .headers()
@@ -200,7 +202,8 @@ impl FakeCloud {
                     device: header("x-bridge-device"),
                     agent: header("x-bridge-agent"),
                     approved: header("x-bridge-agent-approved"),
-                    body: serde_json::from_str(&body).unwrap_or(Value::Null),
+                    body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+                    bytes: body,
                 };
                 let (delay, held) = {
                     let mut state = shared.lock().unwrap();
@@ -369,6 +372,7 @@ struct Call {
     agent: Option<String>,
     approved: Option<String>,
     body: Value,
+    bytes: Vec<u8>,
 }
 
 /// The routes the weekly organization digest calls: the decision settings'
@@ -761,6 +765,14 @@ fn theme_route(state: &mut State, call: &Call, person: &str, path: &str) -> Opti
         return Some((*status, json!({ "error": code })));
     }
     let mine = |state: &str| json!({ "id": "thl_1", "list": "public", "name": "Night", "state": state, "hash": null, "waiting_hash": null, "reason": "", "added": 0 });
+    if let Some((list, picture)) = of_owner.and_then(|(list, rest)| Some((list, rest.strip_prefix("/pictures/")?))) {
+        if call.method == "PUT" {
+            state.theme_pictures.insert((list.into(), picture.into()), call.bytes.clone());
+            return Some((201, json!({ "name": &picture[..16] })));
+        }
+        let found = state.theme_pictures.iter().find(|((of, hash), _)| of == list && hash.starts_with(picture));
+        return Some(found.map_or((404, json!({ "error": "not_found" })), |(_, bytes)| raw("image/png", bytes)));
+    }
     Some(match (of_owner, path) {
         (Some((list, "/waiting")), _) => {
             let waiting = json!({ "id": "thl_2", "hash": "ab".repeat(32), "card": { "version": 1, "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" } }, "replaces": null, "author_name": "Ben", "submitted_at": "" });

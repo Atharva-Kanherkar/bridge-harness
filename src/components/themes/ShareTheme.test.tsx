@@ -122,13 +122,15 @@ describe("sharing a theme", () => {
     expect([off("Make the link"), document.querySelectorAll('[role="radio"][aria-disabled="true"]').length]).toEqual([true, 3]);
   });
 
-  it("offers a link only for a theme with a picture of one's own, and lists for one with a scene", async () => {
+  it("keeps a picture or CSS of one's own off the public list only", async () => {
     const picture = { id: "assets/0123456789abcdef.jpg", dim: 20, blur: 0, solid: 86, x: 50, y: 50 };
-    await open({ ...tide, picture });
-    expect(document.querySelectorAll('[role="radio"][aria-disabled="true"]')).toHaveLength(2);
-    expect(page()).toContain("Themes with a picture of your own go out by link only, for now.");
-    await act(async () => root.unmount());
-    await themes.remove("tide");
+    for (const own of [{ picture }, { css: ".chat-markdown { color: red }" }]) {
+      await open({ ...tide, ...own });
+      expect([...document.querySelectorAll('[role="radio"][aria-disabled="true"]')].map(each => each.getAttribute("aria-label"))).toEqual(["Everyone in Bridge"]);
+      expect(page()).toContain("can go out by link or to your team, not to everyone for now.");
+      await act(async () => root.unmount());
+      await themes.remove("tide");
+    }
     await open({ ...tide, picture: { ...picture, id: "scene:ridge" } });
     expect(document.querySelectorAll('[role="radio"][aria-disabled="true"]')).toHaveLength(0);
   });

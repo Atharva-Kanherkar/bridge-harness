@@ -200,6 +200,22 @@ describe("Your team", () => {
     await until(() => page().includes("Sign in to see them."));
   });
 
+  it("shows an admin the picture and the CSS of what waits, and lets them try both on", async () => {
+    const css = ".chat-markdown { color: red }";
+    const picture = { id: "assets/0123456789abcdef.png", dim: 10, blur: 0, solid: 86, x: 50, y: 50 };
+    vi.spyOn(bridgeApi, "listWaitingThemes").mockImplementation(async list => ({ themes: list !== "own_team_eng" ? [] : [{ listingId: "thl_w", hash: "w", isUpdate: false, authorName: "Sam", theme: { ...own, colors: { ...own.colors }, name: "Film", css, picture } }] }));
+    vi.spyOn(bridgeApi, "readNoteAsset").mockRejectedValue(new Error("not here"));
+    const read = vi.spyOn(bridgeApi, "readListedPicture").mockResolvedValue({ sha256: "", mime: "image/png", data: "AA==" });
+    await open();
+    await until(() => document.querySelector('section[aria-label="Waiting for you"] img[src="data:image/png;base64,AA=="]'));
+    expect(read.mock.calls[0]).toEqual([{ listId: "own_team_eng", picture: picture.id }]);
+    expect(document.querySelector("[data-theme-css-text] pre")!.textContent).toBe(css);
+    await click("Try on Film");
+    expect([trials.state()?.theme.css, trials.state()?.keep, saved()]).toEqual([css, undefined, []]);
+    await click("Put back Film");
+    expect(trials.state()).toBeNull();
+  });
+
   it("an admin approves the version they see, refuses with a reason, and removes", async () => {
     const acted = vi.spyOn(bridgeApi, "actOnListedTheme");
     await open();
