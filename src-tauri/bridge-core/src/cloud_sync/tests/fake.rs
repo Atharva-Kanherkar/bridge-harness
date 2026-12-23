@@ -624,12 +624,7 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
             return (*status, json!({ "error": "fake_failure" }));
         }
     }
-    // The pages host on the same server: anonymous, as `bridge-pages` is.
-    if let Some(rest) = call.url.strip_prefix("/p/") { return pages_route(state, rest) }
-    // The public list of themes needs nobody signed in.
-    if call.method == "GET" && (call.url.starts_with("/v1/themes?") || call.url.starts_with("/v1/themes/")) {
-        return theme_list(state, "public", call.url.trim_start_matches("/v1/themes"));
-    }
+    if let Some(answer) = anonymous_route(state, call) { return answer }
     let Some((person, session)) = call.token.as_ref().and_then(|token| state.tokens.get(token)).cloned() else {
         return (401, json!({ "error": "unauthorized" }));
     };
@@ -721,6 +716,14 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
         }
         _ => owner_route(state, call, &person, &device, path, query),
     }
+}
+
+/// What needs nobody signed in.
+fn anonymous_route(state: &mut State, call: &Call) -> Option<(u16, Value)> {
+    // The pages host on the same server, as `bridge-pages` is.
+    if let Some(rest) = call.url.strip_prefix("/p/") { return Some(pages_route(state, rest)) }
+    let listed = call.method == "GET" && (call.url.starts_with("/v1/themes?") || call.url.starts_with("/v1/themes/"));
+    listed.then(|| theme_list(state, "public", call.url.trim_start_matches("/v1/themes")))
 }
 
 pub fn theme_hash(body: &str) -> String {
