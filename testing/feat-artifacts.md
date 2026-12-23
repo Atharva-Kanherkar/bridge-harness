@@ -272,7 +272,8 @@ Functional behaviour, beyond the list above:
   already tags. A publish enqueues nothing.
 - The viewer renders the bundle with Bridge's own note renderer, read-only,
   in light and dark. Drawing, diagram, Mermaid and math load only when
-  `features[]` names them. `html` and `app` blocks show a read-only notice.
+  `features[]` names them. `html` and `app` blocks show a read-only notice
+  on a site with no sandbox, and run where there is one (A9, A15).
 
 Unit and integration tests (Vitest on the Workers pool, with D1 migrated and
 R2 seeded):
@@ -2899,6 +2900,52 @@ From the review of the slice 1c PR:
 - `widget` test: the client answers a ping with `host.pong`.
 - `SharedPages` test: a page from another org pauses its block; a page
   from the reader's org runs it.
+
+### A15 slice 4 plan (locked before code)
+
+Plan note: bridge://p/01a29d55-ec50-74b0-bdda-696c5305f420.
+
+A9 and slice 1b already ship the sandbox Worker, the `html` piece and the
+viewer that runs it. This slice adds what #1582 still asks of shared links:
+
+- **Warning.** A public page (`/p/<token>`) that runs an HTML or app block,
+  toggles included, says "Made by a Bridge user. Not checked by Bridge." above
+  the page. Not on a private page, not in an embed or on a site without a
+  sandbox (nothing runs there), and not in an export or a print.
+- **Page mode everywhere.** A page whose only piece is one HTML block fills
+  the reading area on `/a/<id>`, on `/p/<token>` and in the shared-page reader,
+  at the height Notes gives it. A paused block keeps its own height.
+- **Hostile blocks.** `scripts/e2e-interactive-blocks.mjs` runs its hostile
+  block through the Worker's relay and through the srcdoc relay Bridge uses,
+  adds blocks that navigate themselves away (`location.href`, a meta refresh,
+  a link, a form) and a script, style, font and media from an unlisted host,
+  and first shows that the decoy sees such a navigation from an unguarded
+  frame. `--browser webkit` runs it in WebKit, `--webview` in a real
+  `WKWebView` (macOS).
+- **A public view is cheap.** `/p/<token>`, its bundle and its pointer reach no
+  Durable Object.
+
+Left out: the production sandbox domain and the check on staging's own
+`/p/<token>`, which wait for the owner.
+
+### A15 slice 4 test plan (locked before code)
+
+- `artifactBundle.test.ts`: `onlyHtmlBlock` is the block of a page with one
+  HTML fence and blank lines; null with any other text, a second block, an app
+  block, or the block inside a toggle.
+- Viewer `App.test.tsx`: the warning on a public page with an HTML block, with
+  one inside a toggle, and with an app block; none without a block, on a
+  private page, in an embed, or with no sandbox; a one-block page fills, a
+  mixed page does not.
+- `SharedPages.test.tsx`: a one-block page fills, a mixed page does not.
+- After review: a page that gains, moves or loses words above or below a block
+  keeps the same running frame, neither remounted nor moved (viewer, also in a
+  toggle, shared reader, Notes editor), and a paused lone
+  block takes its card's height until it runs.
+- `cloud/pages/test/public-cache.test.ts`: the public routes answer with
+  `PAGE_ROOM` and `PURGE_QUEUE` bindings that throw when touched.
+- The hostile script passes in Chromium, WebKit and a `WKWebView`, run on
+  GitHub Actions.
 
 ### A15 slice 2 plan (locked before code)
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import vectors from "../testing/fixtures/html-block-ids.json";
-import { appFenceBody, htmlBlockId, splitBundlePieces, type BundlePiece } from "./artifactBundle";
+import { appFenceBody, htmlBlockId, onlyHtmlBlock, splitBundlePieces, type BundlePiece } from "./artifactBundle";
 
 function appPieces(pieces: BundlePiece[]): Extract<BundlePiece, { kind: "app" }>[] {
   return pieces.flatMap(piece => (piece.kind === "app" ? [piece] : piece.kind === "toggle" ? appPieces(piece.pieces) : []));
@@ -50,5 +50,24 @@ describe("app blocks", () => {
     expect(pieces[0]).toEqual({ kind: "app", blockId: "board", appId: "triage", snapshot: true });
     expect(pieces[1]?.kind === "markdown" && pieces[1].text.trim()).toBe("```app\nnot json\n```");
     expect(splitBundlePieces('```app\n{"app":"triage"}\n```\n', { notices: true })).toEqual([{ kind: "notice", block: "app", blockId: "app-1" }]);
+  });
+});
+
+describe("a page that is one HTML block (A15)", () => {
+  const only = (markdown: string) => onlyHtmlBlock(splitBundlePieces(markdown, { notices: false, interactive: true }));
+
+  it("is that block, whatever blank lines are around it", () => {
+    expect(only("\n\n```html id=calc\n<b></b>\n\n<i></i>\n```\n\n")).toEqual({ kind: "html", blockId: "calc", html: "<b></b>\n\n<i></i>" });
+  });
+
+  it.each([
+    ["words before it", "Hello\n\n```html\n<b></b>\n```\n"],
+    ["words after it", "```html\n<b></b>\n```\n\nBye\n"],
+    ["a second block", "```html\n<b></b>\n```\n\n```html\n<i></i>\n```\n"],
+    ["an app block", "```app\n{\"app\":\"issues\"}\n```\n"],
+    ["the block in a toggle", "<details><summary>More</summary>\n\n```html\n<b></b>\n```\n\n</details>\n"],
+    ["nothing", ""],
+  ])("is not a page with %s", (_, markdown) => {
+    expect(only(markdown)).toBeNull();
   });
 });

@@ -178,6 +178,64 @@ describe("reader", () => {
     expect(host.querySelector("iframe")?.getAttribute("sandbox")).toBe("");
   });
 
+  it("fills the reading area with a page that is one HTML block, and not with a block among words (A15)", async () => {
+    vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    const spy = vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, markdown: "\n```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    expect(host.querySelector("[data-page-mode] [data-interactive-block=calc][data-fill] iframe")).not.toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    spy.mockResolvedValue({ ...base, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
+    expect(host.querySelector("[data-page-mode], [data-fill]")).toBeNull();
+  });
+
+  it("gives a paused lone block no reading height until it runs (A15)", async () => {
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, artifact: { ...base.artifact, orgId: "org_elsewhere" }, markdown: "```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    // The box is as tall as the reading area only around a filling block.
+    const box = () => host.querySelector("[data-page-mode]")!;
+    expect([...box().classList].every(name => name.startsWith("has-[[data-fill]]:"))).toBe(true);
+    expect(box().querySelector("[data-paused=outside]")).not.toBeNull();
+    expect(box().querySelector("[data-fill]")).toBeNull();
+    await click("Run");
+    expect(box().querySelector("[data-fill] iframe")).not.toBeNull();
+  });
+
+  it("keeps the running block when a refresh adds, moves or removes words around it (A15)", async () => {
+    vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    const block = "```html id=calc\n<input>\n```\n";
+    const texts = [block, `${block}\nBelow\n`, `Above\n\n${block}\nBelow\n`, `Above\n\n${block}`, `${block}\nBelow\n`, block];
+    let at = 0;
+    vi.spyOn(bridgeApi, "readArtifact").mockImplementation(async () => ({ ...base, markdown: texts[at]! }));
+    await read(ROADMAP, { revalidateToken: 0 });
+    await settle();
+    const frame = host.querySelector("[data-page-mode] iframe");
+    expect(frame).not.toBeNull();
+    // Moving an iframe reloads it as surely as making a new one.
+    const moved = vi.fn();
+    const watch = new MutationObserver(records => {
+      if (records.some(record => [...record.removedNodes, ...record.addedNodes].some(node => node.contains(frame)))) moved();
+    });
+    watch.observe(host, { childList: true, subtree: true });
+    for (at = 1; at < texts.length; at += 1) {
+      await read(ROADMAP, { revalidateToken: at });
+      await settle();
+      for (const words of ["Above", "Below"]) expect(host.textContent?.includes(words), `${at} ${words}`).toBe(texts[at]!.includes(words));
+      expect(host.querySelector("[data-page-mode]") !== null, String(at)).toBe(texts[at] === block);
+      expect(host.querySelector("iframe"), String(at)).toBe(frame);
+      expect(moved, String(at)).not.toHaveBeenCalled();
+    }
+    watch.disconnect();
+  });
+
   it("pauses an HTML block from outside the reader's organization until they run it, once per content (A15)", async () => {
     const base = await bridgeApi.readArtifact(ROADMAP);
     vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, artifact: { ...base.artifact, orgId: "org_elsewhere" }, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });

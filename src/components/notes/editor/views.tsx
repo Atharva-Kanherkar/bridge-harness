@@ -19,6 +19,7 @@ import { InteractiveBlock, type SharedConsent } from "../../interactive/Interact
 import { bridgeStorage } from "../../interactive/bridgeStorage";
 import { editorBlockId, editorHtmlBlockNumber } from "../../interactive/editorBlocks";
 import { PageAppBlock } from "../../interactive/PageAppBlock";
+import { PageMode } from "../../interactive/PageMode";
 import { appFenceBody, blockKindOf, THEME_FENCE } from "../../../artifactBundle";
 import { DrawingBlock, isDrawingFence, readsAsDrawing } from "./drawing";
 import { Callout, CALLOUT_KINDS, DatabaseEmbed, PageLink, WikiLink, type CalloutKind } from "./blocks";
@@ -352,9 +353,7 @@ function InteractiveFence({ html, blockId, blockNumber, blocks, page }: { html: 
     return chat.send(number, problem);
   } };
   const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} fill={page} outside={blocks.outside === true} fix={fix} />;
-  // A page that is only this block is a plain artifact: the block takes the
-  // reading area's height, so its own `100vh` means the reading area.
-  return page ? <div data-page-mode="" className="h-[calc(100dvh-12rem)] min-h-80">{block}</div> : block;
+  return <PageMode on={page}>{block}</PageMode>;
 }
 
 function AppFence({ app, blockId, blocks, onSnapshot }: { app: { appId: string; snapshot: boolean }; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]>; onSnapshot: (snapshot: boolean) => void }) {
