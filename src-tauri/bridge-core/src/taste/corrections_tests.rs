@@ -543,3 +543,70 @@ fn the_digest_lists_saved_and_removed_rules_apart() {
     assert!(!digest.text.contains("Only for the docs"), "a rule written for another repository stays there");
     assert_eq!(digest.rules.len(), 2);
 }
+
+#[test]
+fn a_suggestion_outlives_the_one_it_would_have_replaced() {
+    type End = fn(&Connection, &str);
+    let ends: [(&str, End); 2] = [
+        ("rejected", |db, id| {
+            memory_ledger::reject(db, id).unwrap();
+        }),
+        ("expired", |db, id| {
+            db.execute("UPDATE memory_records SET created_at='2026-01-01T00:00:00+00:00' WHERE id=?1", params![id]).unwrap();
+            let now = chrono::DateTime::parse_from_rfc3339("2026-02-01T00:00:00Z").unwrap().to_utc();
+            assert_eq!(memory_ledger::sweep_proposals_older_than(db, now, chrono::Duration::days(7)).unwrap(), [id]);
+        }),
+    ];
+    for (status, end) in ends {
+        let (_dir, db) = open();
+        let tabs = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Use tabs for indentation."})).saved.remove(0);
+        let two = waiting(&db, "Indent with two spaces.", Some(&tabs));
+        let four = waiting(&db, "Indent with four spaces.", Some(&two));
+        let eight = waiting(&db, "Indent with eight spaces.", Some(&two));
+        end(&db, &two);
+        assert_eq!(record(&db, &two).status, status);
+        memory_ledger::approve(&db, &four).unwrap();
+        assert_eq!(rules(&db, SHOP, "active"), ["Indent with four spaces."], "{status}");
+        assert_eq!(record(&db, &tabs).status, "superseded", "{status}");
+        memory_ledger::approve(&db, &eight).unwrap();
+        assert_eq!(rules(&db, SHOP, "active"), ["Indent with eight spaces."], "{status}");
+    }
+}
+
+#[test]
+fn suggestions_that_expire_together_hand_down_what_they_went_against() {
+    let (_dir, db) = open();
+    let tabs = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Use tabs for indentation."})).saved.remove(0);
+    let two = waiting(&db, "Indent with two spaces.", Some(&tabs));
+    let three = waiting(&db, "Indent with three spaces.", Some(&two));
+    let four = waiting(&db, "Indent with four spaces.", Some(&three));
+    db.execute("UPDATE memory_records SET created_at='2026-01-01T00:00:00+00:00' WHERE id IN (?1,?2)", params![two, three]).unwrap();
+    let now = chrono::DateTime::parse_from_rfc3339("2026-02-01T00:00:00Z").unwrap().to_utc();
+    assert_eq!(memory_ledger::sweep_proposals_older_than(&db, now, chrono::Duration::days(7)).unwrap().len(), 2);
+    memory_ledger::approve(&db, &four).unwrap();
+    assert_eq!(rules(&db, SHOP, "active"), ["Indent with four spaces."]);
+}
+
+#[test]
+fn a_suggestion_follows_a_rule_you_edit_but_not_out_of_its_repository() {
+    let (_dir, db) = open();
+    let tabs = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Use tabs for indentation."})).saved.remove(0);
+    let two = waiting(&db, "Indent with two spaces.", Some(&tabs));
+    memory_ledger::supersede(&db, &tabs, "Use tabs, four columns wide.", None).unwrap();
+    memory_ledger::approve(&db, &two).unwrap();
+    assert_eq!(rules(&db, SHOP, "active"), ["Indent with two spaces."]);
+
+    let four = waiting(&db, "Indent with four spaces.", Some(&two));
+    spread(&db, &two);
+    memory_ledger::approve(&db, &four).unwrap();
+    assert_eq!(rules(&db, ACCOUNT_MEMORY_SCOPE, "active"), ["Indent with two spaces."], "a rule for every repository stays");
+    assert_eq!(rules(&db, SHOP, "active"), ["Indent with four spaces."]);
+}
+
+/// Make the rule `id` one for every repository, as a second one saying it does.
+fn spread(db: &Connection, id: &str) {
+    let body = record(db, id).body;
+    let everywhere = memory_ledger::insert_taste_proposal(db, ACCOUNT_MEMORY_SCOPE, KIND_CODE_PREFER, &body, None, None, &[], "2026-12-01T10:00:00Z").unwrap();
+    db.execute("UPDATE memory_records SET supersedes=?2 WHERE id=?1", params![everywhere, id]).unwrap();
+    memory_ledger::approve(db, &everywhere).unwrap();
+}

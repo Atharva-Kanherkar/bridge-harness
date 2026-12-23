@@ -1434,12 +1434,7 @@ pub fn approve(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeE
                  WHERE id=?4 AND status=?5",
                 params![STATUS_SUPERSEDED, record_id, updated_at, target, status, STATUS_PROPOSED],
             )?;
-            // Another rule waiting to replace the same one now goes against
-            // this one: approving it later must not leave both active.
-            db.execute(
-                "UPDATE memory_records SET supersedes=?1 WHERE supersedes=?2 AND id<>?1 AND layer='taste' AND status=?3",
-                params![record_id, target, STATUS_PROPOSED],
-            )?;
+            pass_on(db, target, Some(record_id))?;
         }
         Ok(())
     })?;
@@ -1449,7 +1444,30 @@ pub fn approve(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeE
 
 /// `proposed -> rejected`. Terminal short of a fresh proposal.
 pub fn reject(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeError> {
-    transition(db, record_id, STATUS_PROPOSED, STATUS_REJECTED, "reject")
+    let record_id = record_id.trim();
+    let mut rejected = None;
+    with_savepoint(db, || {
+        let record = transition(db, record_id, STATUS_PROPOSED, STATUS_REJECTED, "reject")?;
+        pass_on(db, record_id, record.supersedes.as_deref())?;
+        rejected = Some(record);
+        Ok(())
+    })?;
+    rejected.ok_or_else(|| BridgeError::Invalid("The rejected record was not written.".into()))
+}
+
+/// Rules still waiting to replace `from`, which no longer holds or no longer
+/// waits, now go against `to`: the rule in its place, or the one it would have
+/// replaced. Approving one of them later must not leave two answers active.
+/// Only within one scope, so a repository's rule never ends one for every
+/// repository.
+fn pass_on(db: &Connection, from: &str, to: Option<&str>) -> Result<(), BridgeError> {
+    db.execute(
+        "UPDATE memory_records
+         SET supersedes=(SELECT next.id FROM memory_records AS next WHERE next.id=?2 AND next.scope_key=memory_records.scope_key)
+         WHERE supersedes=?1 AND id IS NOT ?2 AND layer='taste' AND status=?3",
+        params![from, to, STATUS_PROPOSED],
+    )?;
+    Ok(())
 }
 
 fn transition(
@@ -1576,6 +1594,7 @@ pub(crate) fn write_supersession(
                 STATUS_ACTIVE
             ],
         )?;
+        pass_on(transaction, &predecessor.id, Some(&replacement_id))?;
     }
     Ok(replacement_id)
 }
@@ -1698,11 +1717,19 @@ pub(crate) fn sweep_proposals_older_than(
     if stale.is_empty() {
         return Ok(stale);
     }
-    db.execute(
-        "UPDATE memory_records SET status=?1, updated_at=?2
-         WHERE status=?3 AND created_at <= ?4",
-        params![STATUS_EXPIRED, now.to_rfc3339(), STATUS_PROPOSED, cutoff],
-    )?;
+    with_savepoint(db, || {
+        // While all of them still wait, so a chain of stale ones hands its
+        // first target all the way down.
+        for id in &stale {
+            pass_on(db, id, load(db, id)?.and_then(|record| record.supersedes).as_deref())?;
+        }
+        db.execute(
+            "UPDATE memory_records SET status=?1, updated_at=?2
+             WHERE status=?3 AND created_at <= ?4",
+            params![STATUS_EXPIRED, now.to_rfc3339(), STATUS_PROPOSED, cutoff],
+        )?;
+        Ok(())
+    })?;
     Ok(stale)
 }
 
