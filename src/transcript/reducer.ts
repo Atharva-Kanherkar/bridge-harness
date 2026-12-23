@@ -627,12 +627,16 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
     }
 
     case "auto.run_cancelled": {
-      const running = [...fold.items.values()].filter(item => item.type === "auto-plan" && item.data.stage !== undefined && item.data.outcome === undefined).at(-1);
+      const cards = [...fold.items.values()].filter(item => item.type === "auto-plan");
+      const running = cards.filter(item => item.data.stage !== undefined && item.data.outcome === undefined).at(-1);
       if (running) {
         running.eventId = envelope.eventId;
         running.data = { ...running.data, outcome: { status: "cancelled", text: event.text, runId: running.data.runId } };
         return;
       }
+      // The same cancel arrives live and again from history.
+      const latest = cards.at(-1);
+      if (latest?.data.stage !== undefined && (latest.data.outcome as { status?: string } | undefined)?.status === "cancelled") return;
       const target = event.planId ? fold.items.get(`auto-plan:${event.planId}`) : undefined;
       if (target && (target.status === "pending" || target.status === "planning")) {
         target.eventId = envelope.eventId;

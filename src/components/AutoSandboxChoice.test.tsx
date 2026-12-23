@@ -157,6 +157,13 @@ describe("a sandbox run on the card", () => {
     expect(container.textContent).not.toContain("working offline");
   });
 
+  it("draws one card when the same cancel arrives twice", async () => {
+    const cancel = () => event("auto.run_cancelled", { itemId: "auto-plan:p1", status: "cancelled", text: "Auto run was cancelled.", data: { planId: "p1" } });
+    await show([proposed(), approved(), stage("r1", "working"), completed("r1"), stage("r2", "working"), cancel(), cancel()]);
+    expect(cards()).toHaveLength(2);
+    expect(cards()[1].getAttribute("data-auto-run-outcome")).toBe("cancelled");
+  });
+
   it("gives a reply's run its own card and keeps the first result", async () => {
     await show([
       proposed(), approved(), stage("r1", "working"), completed("r1"),
