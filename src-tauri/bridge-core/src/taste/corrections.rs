@@ -343,12 +343,27 @@ fn named(db: &Connection, known: &[KnownRule], alias: Option<&str>) -> Result<Op
     }
 }
 
-/// A rule's meaningful words in order, every negation spelled `not`.
+/// A rule's meaningful words in order, every negation spelled `not`. A sign
+/// that names something is part of the word, as in `C++` and `C#`, or is one
+/// by itself, as in `==`.
 fn rule_words(rule: &str) -> Vec<String> {
     let plain = rule.to_lowercase().replace('\u{2019}', "'").replace("can't", "not").replace("cannot", "not").replace("n't", " not");
-    crate::reviews::merge::words_in_order(&plain)
+    let mut words: Vec<String> = Vec::new();
+    for part in plain.split_whitespace() {
+        if part.chars().any(char::is_alphanumeric) {
+            let kept = part.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '+' | '#'));
+            words.extend(kept.filter(|word| word.chars().any(|c| c.is_alphanumeric() || c == '_')).map(str::to_owned));
+        } else {
+            let sign: String = part.chars().filter(|c| "=<>&|+%^!*/?:".contains(*c)).collect();
+            if sign.chars().any(|c| "=<>&|+%^".contains(c)) {
+                words.push(sign);
+            }
+        }
+    }
+    words
         .into_iter()
         .map(|word| if word == "never" { "not".to_string() } else { word })
+        .filter(|word| !crate::reviews::merge::STOPWORDS.contains(&word.as_str()))
         .filter(|word| !matches!(word.as_str(), "always" | "do" | "does" | "please" | "should"))
         .collect()
 }

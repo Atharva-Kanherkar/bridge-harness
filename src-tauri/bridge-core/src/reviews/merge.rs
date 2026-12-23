@@ -28,7 +28,7 @@ pub const MIN_TEXT_OVERLAP: f64 = 0.3;
 const CONFIDENCE_GAP: f64 = 0.2;
 
 /// Words too common in finding titles to say what a finding is about.
-const STOPWORDS: &[&str] = &[
+pub(crate) const STOPWORDS: &[&str] = &[
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "if", "in", "is", "it", "its", "of", "on", "or",
     "the", "this", "to", "when", "with",
 ];

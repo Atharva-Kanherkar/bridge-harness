@@ -381,6 +381,8 @@ fn a_reversal_is_not_the_same_rule() {
         ("Keep PR descriptions short.", "Keep the PR descriptions short"),
         ("Don't use em dashes.", "Never use em dashes"),
         ("Do not run mutation tests unless asked.", "Don\u{2019}t run mutation tests unless asked"),
+        ("Run end-to-end tests first.", "run end to end tests, first"),
+        ("Use `C++` for services.", "Use C++ for services"),
     ] {
         assert_eq!(wording(a, b), Wording::Same, "{a} / {b}");
     }
@@ -390,6 +392,9 @@ fn a_reversal_is_not_the_same_rule() {
         ("Use tabs, not spaces, in code.", "Do not use tabs, use spaces, in code."),
         ("Run all the slow end to end tests before each push.", "Run all the slow end to end tests after each push."),
         ("Keep replies short.", "Name branches after the ticket."),
+        ("Use C++ for backend services.", "Use C# for backend services."),
+        ("Use C for the drivers.", "Use C++ for the drivers."),
+        ("Compare values with `==` in the scripts.", "Compare values with `===` in the scripts."),
     ] {
         assert_ne!(wording(a, b), Wording::Same, "{a} / {b}");
     }
@@ -793,4 +798,15 @@ fn words_around_a_quoted_part_are_not_one_quote() {
     let (_dir, db) = open();
     let wrapped = step_in(&db, "shop", "u1", "Always\n  use tabs please", serde_json::json!({"quote": "Always use tabs", "rule": "Always use tabs."}));
     assert_eq!(wrapped.saved.len(), 1, "a line break alone parts nothing");
+}
+
+#[test]
+fn a_removed_rule_about_one_language_does_not_hide_another() {
+    let (_dir, db) = open();
+    let old = step_in(&db, "shop", "u1", "use C++ for backend services", serde_json::json!({"rule": "Use C++ for backend services."})).saved.remove(0);
+    memory_ledger::forget(&db, &old).unwrap();
+    let new = step_in(&db, "shop", "u2", "use C# for backend services", serde_json::json!({"rule": "Use C# for backend services."}));
+    assert_eq!((new.saved.len(), new.known), (1, 0));
+    let back = step_in(&db, "shop", "u3", "use C++ for backend services", serde_json::json!({"rule": "Use C++ for backend services."}));
+    assert_eq!((back.saved.len(), back.known), (0, 1), "the removed one stays removed");
 }
