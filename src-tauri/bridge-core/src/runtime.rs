@@ -878,14 +878,14 @@ impl BridgeCore {
         let warming = |claims: &mut HashMap<String, &'static str>| {
             claims.get(session_id) == Some(&crate::chat_warmup::OPERATION)
         };
-        let mut claims = self.lifecycle_claims.lock().unwrap();
+        let mut claims = self.lifecycle_claims.lock().unwrap_or_else(PoisonError::into_inner);
         if !warming(&mut *claims) {
             return false;
         }
         let _released = self
             .lifecycle_released
             .wait_timeout_while(claims, crate::chat_warmup::LONGEST_WAIT, warming)
-            .unwrap();
+            .unwrap_or_else(PoisonError::into_inner);
         true
     }
 

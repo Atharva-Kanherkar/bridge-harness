@@ -13422,10 +13422,7 @@ fn send_prepared_input(
     timing: &mut crate::latency::Marks,
 ) -> Result<Option<crate::repo_stamp::Prepared>, BridgeError> {
     let state = core;
-    let repository_state = delivery.persists_user_message()
-        .then(|| state.with_read(|db| store::repository_location_for_session(db, session_id)).map(crate::repo_stamp::Prepared::for_send))
-        .transpose()?;
-    timing.mark("repo_stamp");
+    let repository_state = stamp_for_delivery(state, session_id, delivery, timing)?;
     // Read the owed frame and let the ledger lock go before the adapter map is
     // taken. Both delivery seams acquire in this order — ledger, then adapters
     // — and `arm` never reaches for the adapter map, so no pair can invert.
@@ -13435,16 +13432,8 @@ fn send_prepared_input(
     let shell_context = state.shell_runs.pending_context(session_id);
     // Team rules whose files this chat's changes reached since its packet,
     // and the list a commit hook checks (`taste::rule_reminders`). Read
-    // before the adapter map too. Only a queued follow-up, delivered the
-    // moment a turn ends, waits for that turn's snapshot.
-    let snapshot_wait = if delivery == DeliveryMode::QueuedDelivery {
-        crate::taste::rule_reminders::QUEUED_WAIT
-    } else {
-        Duration::ZERO
-    };
-    let rules = state.with_read(|db| crate::taste::rule_reminders::read(db, session_id));
-    let (rule_reminder, commit_rules) = crate::taste::rule_reminders::for_rules(session_id, rules, snapshot_wait);
-    timing.mark("team_rules");
+    // before the adapter map too.
+    let (rule_reminder, commit_rules) = team_rules_for_delivery(state, session_id, delivery, timing);
     let adapters = state.adapters.lock().unwrap();
     let runtime = adapters
         .get(session_id)
@@ -13562,6 +13551,38 @@ fn send_prepared_input(
     // Recorded only now: a turn the provider refused reminds again next time.
     record_rule_reminder(state, session_id, rule_reminder.as_ref());
     Ok(repository_state)
+}
+
+/// The repository state this delivery's user message is stamped with, when it
+/// records one.
+fn stamp_for_delivery(
+    state: &BridgeCore,
+    session_id: &str,
+    delivery: DeliveryMode,
+    timing: &mut crate::latency::Marks,
+) -> Result<Option<crate::repo_stamp::Prepared>, BridgeError> {
+    let prepared = delivery
+        .persists_user_message()
+        .then(|| state.with_read(|db| store::repository_location_for_session(db, session_id)).map(crate::repo_stamp::Prepared::for_send))
+        .transpose()?;
+    timing.mark("repo_stamp");
+    Ok(prepared)
+}
+
+/// What this delivery says about team rules. Only a queued follow-up,
+/// delivered the moment a turn ends, waits for that turn's snapshot.
+fn team_rules_for_delivery(
+    state: &BridgeCore,
+    session_id: &str,
+    delivery: DeliveryMode,
+    timing: &mut crate::latency::Marks,
+) -> (Option<crate::taste::rule_reminders::Owed>, Vec<serde_json::Value>) {
+    use crate::taste::rule_reminders;
+    let wait = if delivery == DeliveryMode::QueuedDelivery { rule_reminders::QUEUED_WAIT } else { Duration::ZERO };
+    let rules = state.with_read(|db| rule_reminders::read(db, session_id));
+    let owed = rule_reminders::for_rules(session_id, rules, wait);
+    timing.mark("team_rules");
+    owed
 }
 
 /// Hand the runtime the team rules its commit check uses. Never fails a turn.
