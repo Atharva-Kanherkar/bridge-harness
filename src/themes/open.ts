@@ -7,7 +7,7 @@
 // out. Unlike T3 it keeps only the colors the file names. The rest are filled in
 // where the theme is drawn, so a saved theme stays what its author wrote.
 import type { ThemeFile, ThemeTokenStyle } from "../protocol/generated/protocol";
-import { checkTheme, isFields, isSyntaxToken, parseThemeText, ThemeFault, THEME_LIMITS } from "./check";
+import { checkSyntax, checkTheme, isFields, isSyntaxToken, parseThemeText, ThemeFault, THEME_LIMITS } from "./check";
 import { themeColorToHex } from "./color";
 
 export interface OpenedTheme {
@@ -58,6 +58,11 @@ function hexColors(value: unknown, field: string): unknown {
 /** Code colors never stop a file from opening: what cannot be read is dropped. */
 function readableSyntax(value: unknown): unknown {
   if (!isFields(value)) return undefined;
+  try {
+    return checkSyntax(value);
+  } catch {
+    // Something in it cannot be read. Keep the rest.
+  }
   const syntax: Record<string, Record<string, ThemeTokenStyle>> = {};
   for (const appearance of ["light", "dark"] as const) {
     const styles = value[appearance];

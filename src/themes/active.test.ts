@@ -27,6 +27,8 @@ function core() {
   const api = {
     listThemes: vi.fn(async () => themes.list()),
     selectThemes: vi.fn(async (params: Parameters<ThemesApi["selectThemes"]>[0]) => themes.select(params)),
+    saveTheme: vi.fn(async (params: Parameters<ThemesApi["saveTheme"]>[0]) => themes.save(params)),
+    removeTheme: vi.fn(async (params: Parameters<ThemesApi["removeTheme"]>[0]) => themes.remove(params)),
     onThemesChanged: vi.fn(async (handler: () => void) => themes.onChanged(handler)),
   } satisfies ThemesApi;
   return { themes, api };
@@ -453,6 +455,40 @@ describe("following the core", () => {
     expect(api.listThemes).toHaveBeenCalledTimes(3);
   });
 
+  it("deletes one theme and keeps the rest, and whatever wore it goes back to Bridge's own look", async () => {
+    const { api, themes } = core();
+    themes.save({ expectedRevision: 0, theme: mine });
+    themes.save({ expectedRevision: 1, theme: { ...mine, id: "other", name: "Other" } });
+    themes.select({ expectedRevision: 2, dark: "mine" });
+    const app = createThemes(api);
+    await app.refresh();
+    expect(root.dataset.palette).toBeDefined();
+    // The answer to the write is enough: the list is not read again.
+    api.listThemes.mockClear();
+    await app.remove("mine");
+    expect(api.removeTheme).toHaveBeenCalledWith({ expectedRevision: 3, themeId: "mine" });
+    expect(app.state().library!.themes.map(({ id }) => id)).toEqual(["other"]);
+    expect([app.state().choice.dark ?? null, root.dataset.palette]).toEqual([null, undefined]);
+    expect(api.listThemes).not.toHaveBeenCalled();
+  });
+
+  it("saves a new theme, and replaces only the one that was meant", async () => {
+    const { api } = core();
+    const app = createThemes(api);
+    const other = { ...mine, id: "other", name: "Other" };
+    await app.save(mine, null);
+    await app.save(other, null);
+    expect(api.saveTheme.mock.calls.map(([params]) => params.replace)).toEqual([false, false]);
+    const next = { ...mine, name: "Next" };
+    await app.save(next, mine);
+    expect(api.saveTheme).toHaveBeenLastCalledWith({ expectedRevision: 2, theme: next, replace: true });
+    expect(app.state().library!.themes).toEqual([next, other]);
+    const refused = await app.save(mine, null).catch((error: unknown) => error);
+    expect(refused).toMatchObject({ name: "ThemeMoved", now: next });
+    expect(await app.save({ ...mine, id: "gone" }, mine).catch((error: unknown) => error)).toMatchObject({ now: null });
+    expect(api.saveTheme).toHaveBeenCalledTimes(3);
+  });
+
   it("tells who listens, until they leave", async () => {
     const app = createThemes(core().api);
     expect(app.state()).toEqual({ library: null, choice: {} });
@@ -479,7 +515,7 @@ describe("following the core", () => {
     expect(themes.list().state).toMatchObject({ light: "grove", dark: "ember" });
     api.selectThemes.mockClear();
     api.selectThemes.mockResolvedValue({ outcome: "stale", state: themes.list().state });
-    await expect(app.pick("dark", "iris")).rejects.toThrow("The theme choice kept changing somewhere else. Try again.");
+    await expect(app.pick("dark", "iris")).rejects.toThrow("Your themes kept changing somewhere else. Try again.");
     expect(api.selectThemes).toHaveBeenCalledTimes(4);
   });
 

@@ -17,6 +17,7 @@ fn filter(extension: &str) -> Option<&'static str> {
     match extension {
         "md" => Some("Markdown"),
         "html" => Some("HTML"),
+        "json" => Some("Theme"),
         _ => None,
     }
 }
@@ -38,7 +39,7 @@ fn suggested(name: &str, extension: &str) -> String {
 /// or `None` when the person cancelled.
 #[tauri::command(async)]
 pub fn save_export_file(app: AppHandle, name: String, extension: String, contents: String) -> Result<Option<String>, String> {
-    let label = filter(&extension).ok_or_else(|| "Bridge can only save Markdown or HTML exports.".to_owned())?;
+    let label = filter(&extension).ok_or_else(|| "Bridge can only save Markdown, HTML or theme files.".to_owned())?;
     if contents.len() > MAX_EXPORT_BYTES {
         return Err("This export is too large to save.".into());
     }
@@ -114,6 +115,7 @@ mod tests {
     fn only_markdown_and_html_are_saved() {
         assert_eq!(filter("md"), Some("Markdown"));
         assert_eq!(filter("html"), Some("HTML"));
+        assert_eq!(filter("json"), Some("Theme"));
         assert_eq!(filter("sh"), None);
         assert_eq!(filter("app"), None);
     }

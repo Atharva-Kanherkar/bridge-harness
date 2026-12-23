@@ -22,6 +22,8 @@ const COLOR_LITERAL_ALLOWLIST = new Set([
   // A public link's preview image (A10): pixels in a PNG other sites show,
   // always the light paper card whatever theme the person uses.
   "linkCard.ts",
+  // The color picker names an example of a color to type.
+  "components/themes/ThemeEditor.tsx",
 ]);
 
 const BANNED_PALETTES = [

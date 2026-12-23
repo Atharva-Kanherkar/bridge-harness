@@ -110,7 +110,7 @@ export function checkTheme(value: unknown): ThemeFile {
   theme.colors = colors(get(value, "colors"), "colors");
   if (Object.hasOwn(value, "variants")) theme.variants = variants(value.variants, appearance);
   if (Object.hasOwn(value, "collection")) theme.collection = collection(value.collection);
-  if (Object.hasOwn(value, "syntax")) theme.syntax = syntax(value.syntax);
+  if (Object.hasOwn(value, "syntax")) theme.syntax = checkSyntax(value.syntax);
   if (Object.hasOwn(value, "source")) theme.source = source(value.source);
   return theme;
 }
@@ -162,7 +162,7 @@ function collection(value: unknown): ThemeCollection {
   return { id, label: label(get(value, "label"), "collection.label") };
 }
 
-function syntax(value: unknown): ThemeSyntax {
+export function checkSyntax(value: unknown): ThemeSyntax {
   if (!isFields(value)) throw new ThemeFault("syntax", "this must be an object");
   const result: ThemeSyntax = {};
   for (const [half, styles] of Object.entries(value)) {

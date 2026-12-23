@@ -5,6 +5,7 @@ import { HtmlRenderFrame } from "../components/HtmlRenderCall";
 import { InteractiveBlock } from "../components/interactive/InteractiveBlock";
 import type { BlockStorage } from "../components/interactive/rpc";
 import { Markdown } from "../components/Markdown";
+import { ThemeEditorHost } from "../components/themes/ThemeEditorHost";
 import { AppearancePage } from "../components/settings/AppearancePage";
 import { McpAppFrame } from "../mcp-apps/McpAppFrame";
 import { TerminalEngine } from "../terminal/engine";
@@ -63,5 +64,6 @@ export function ThemesPreview() {
       <Markdown text={"Text with `code` and a [link](https://example.com).\n\n```ts\nconst answer: number = 42; // syntax colors\n```\n\n> [!WARNING]\n> A warning keeps its meaning."} />
     </div>
     <AppearancePage />
+    <ThemeEditorHost />
   </main>;
 }

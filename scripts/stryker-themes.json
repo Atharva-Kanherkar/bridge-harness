@@ -12,6 +12,9 @@
     "src/themes/tokens.ts",
     "src/themes/readable.ts",
     "src/themes/active.ts",
+    "src/themes/file.ts",
+    "src/themes/draft.ts",
+    "src/themes/editor.ts",
     "src/appearance.ts",
     "scripts/theme-fades.mjs"
   ],
