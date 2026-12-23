@@ -942,3 +942,7 @@ mod tests;
 #[cfg(test)]
 #[path = "sandbox_msb_live_tests.rs"]
 mod live_tests;
+
+#[cfg(test)]
+#[path = "sandbox_setup_evals.rs"]
+mod setup_evals;
