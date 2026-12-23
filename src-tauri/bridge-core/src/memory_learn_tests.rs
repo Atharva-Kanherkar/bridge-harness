@@ -552,3 +552,25 @@ fn the_opposite_of_a_memory_you_rejected_reaches_you() {
         }
     }
 }
+
+#[test]
+fn the_rest_read_in_the_background_does_not_offer_what_you_removed() {
+    let body = "Prefers tabs over spaces.";
+    let (_dir, db) = open(MODE_AUTO_APPLY);
+    let old = memory_ledger::save(&db, body, Some("preference"), None).unwrap();
+    memory_ledger::forget(&db, &old.id).unwrap();
+    app_events(&db, 28);
+    entry(&db, "e3", "user.message", "I prefer tabs over spaces");
+    let (_, first) = read(&db, serde_json::json!([]));
+    follow_up(&db, &first);
+    let run = memory_extraction::claim_due(&db, Utc::now(), &model(&db)).unwrap().unwrap();
+    finish_with(&db, &run, preference(body), serde_json::json!([]));
+    let waiting = || db.query_row("SELECT count(*) FROM memory_records WHERE layer='memory' AND status='proposed'", [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(waiting(), 1, "the automatic run may still suggest it, under Review");
+
+    let run_id = memory_extraction::ask(&db, "chat", Some(&first.run_id), &model(&db), Utc::now()).unwrap();
+    assert_eq!(run_id, run.run_id, "answered without another turn");
+    let shown = learning(&db, &run_id).unwrap();
+    assert_eq!((shown.memories.len(), shown.already_known), (0, 1));
+    assert_eq!(waiting(), 1, "and the run is left as it was");
+}

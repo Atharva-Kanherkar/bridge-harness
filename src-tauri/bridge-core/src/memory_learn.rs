@@ -101,14 +101,25 @@ pub fn learning(db: &Connection, run_id: &str) -> Result<wire::ChatLearning, Bri
     for record in kept(&learned.rules)? {
         rules.push(wire::LearnedRule { said: said(db, &record.id, &session_id)?, record });
     }
+    // The run may be an automatic one the click was answered with. What it
+    // would suggest again after a removal, a person who asks is not shown.
+    let mut memories = Vec::new();
+    let mut known = learned.known;
+    for record in kept(&learned.memories)? {
+        if memory_extraction::offered_on_request(db, &session_id, &record)? {
+            memories.push(record);
+        } else {
+            known += 1;
+        }
+    }
     Ok(wire::ChatLearning {
         run_id: run_id.to_string(),
         session_id,
         failure: detail.filter(|_| status == wire::ChatLearningStatus::Failed),
         status,
         rules,
-        memories: kept(&learned.memories)?,
-        already_known: learned.known,
+        memories,
+        already_known: known,
         more: learned.more,
     })
 }
