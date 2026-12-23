@@ -105,7 +105,12 @@ The theme file format and its color roles, the reader for theme files
 `testing/fixtures/themes/t3-exports.ndjson` come from T3 Code,
 https://github.com/pingdotgg/t3code at revision
 39bff0816bc46d55cc957d49cfb7530c5088e094: `packages/shared/src/themeFile.ts`,
-`themeColors.ts` and `themePalettes.ts`.
+`themeColors.ts` and `themePalettes.ts`. So do the colors that follow from a
+background and an accent (`src/themes/generate.ts`), the reader for VS Code
+themes (`src/themes/vscode.ts`) and the search on Open VSX
+(`src-tauri/bridge-core/src/themes/open_vsx.rs`, `open_vsx/pack.rs` and
+`src/components/themes/FindThemes.tsx`), after `vscodeThemeImport.ts`,
+`openVsxThemes.ts` and `ThemeSearchSection.tsx`.
 
 MIT License
 

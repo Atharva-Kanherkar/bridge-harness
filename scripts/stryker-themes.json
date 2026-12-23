@@ -15,6 +15,9 @@
     "src/themes/file.ts",
     "src/themes/draft.ts",
     "src/themes/editor.ts",
+    "src/themes/vscode.ts",
+    "src/themes/finder.ts",
+    "src/themes/packs.ts",
     "src/appearance.ts",
     "scripts/theme-fades.mjs"
   ],

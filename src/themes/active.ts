@@ -202,6 +202,7 @@ export interface ThemesApi {
   selectThemes(params: ThemeChoice & { expectedRevision: number }): Promise<ThemeWriteResult>;
   saveTheme(params: { expectedRevision: number; theme: ThemeFile; replace?: boolean }): Promise<ThemeWriteResult>;
   removeTheme(params: { expectedRevision: number; themeId: string }): Promise<ThemeWriteResult>;
+  saveThemePack(params: { expectedRevision: number; collectionId: string; themes: ThemeFile[] }): Promise<ThemeWriteResult>;
   onThemesChanged(handler: () => void): Promise<() => void>;
 }
 
@@ -311,6 +312,8 @@ export function createThemes(api: ThemesApi) {
         return;
       }
       await refresh();
+      // A pack does not take the place of a theme that is not its own.
+      if (result.outcome === "exists") throw new Error("One of these themes is saved under your own themes. Delete it there first.");
     }
     throw new Error(HOPELESS);
   }
@@ -365,6 +368,11 @@ export function createThemes(api: ThemesApi) {
     }, ({ themes }) => ({ themes: over ? themes.map(saved => (saved.id === theme.id ? theme : saved)) : [...themes, theme] })),
     /** Delete a saved theme. Whatever wore it goes back to Bridge's own look. */
     remove: (themeId: string) => change(({ state: { revision } }) => api.removeTheme({ expectedRevision: revision, themeId }), ({ themes }) => ({ themes: themes.filter(({ id }) => id !== themeId) })),
+    /** Make `next` all there is of one collection. With no themes the collection is deleted. */
+    savePack: (collectionId: string, next: ThemeFile[]) => change(({ state: { revision } }) => api.saveThemePack({ expectedRevision: revision, collectionId, themes: next }), ({ themes }) => {
+      const kept = themes.filter(({ id }) => next.some(theme => theme.id === id));
+      return { themes: [...themes.filter(theme => theme.collection?.id !== collectionId || kept.includes(theme)).map(saved => next.find(({ id }) => id === saved.id) ?? saved), ...next.filter(({ id }) => !kept.some(saved => saved.id === id))] };
+    }),
     start(): () => void {
       running = true;
       void api.onThemesChanged(pull).then(stop => {

@@ -9,6 +9,7 @@
 //! still the current one, so two windows cannot undo each other.
 
 pub mod check;
+pub mod open_vsx;
 
 use bridge_protocol::messages::{ThemeAppearance, ThemeFile, ThemeLibrary, ThemeState, ThemeWriteOutcome, ThemeWriteResult};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -95,18 +96,23 @@ pub fn library(db: &Connection) -> Result<Option<ThemeLibrary>, BridgeError> {
     // One snapshot, so the revision is never newer than the themes beside it.
     let snapshot = db.unchecked_transaction()?;
     let Some(stored) = stored(&snapshot)? else { return Ok(None) };
-    let mut library = ThemeLibrary::default();
-    let mut statement = snapshot.prepare("SELECT CAST(id AS TEXT),payload FROM configuration_entries WHERE kind=?1 ORDER BY created_at,id")?;
+    let (themes, damaged) = saved(&snapshot)?;
+    Ok(Some(ThemeLibrary { state: visible(&snapshot, &stored)?, themes, damaged }))
+}
+
+/// The saved themes, and the ids of those that cannot be read.
+fn saved(db: &Connection) -> Result<(Vec<ThemeFile>, Vec<String>), BridgeError> {
+    let (mut themes, mut damaged) = (Vec::new(), Vec::new());
+    let mut statement = db.prepare("SELECT CAST(id AS TEXT),payload FROM configuration_entries WHERE kind=?1 ORDER BY created_at,id")?;
     let mut rows = statement.query([THEME])?;
     while let Some(row) = rows.next()? {
         let id = String::from_utf8_lossy(row.get_ref(0)?.as_bytes().unwrap_or_default()).into_owned();
         match readable(&id, row.get_ref(1)?.as_str().ok()) {
-            Some(theme) => library.themes.push(theme),
-            None => library.damaged.push(id),
+            Some(theme) => themes.push(theme),
+            None => damaged.push(id),
         }
     }
-    library.state = visible(&snapshot, &stored)?;
-    Ok(Some(library))
+    Ok((themes, damaged))
 }
 
 /// Put a damaged state record aside and start again from the default look. The
@@ -169,23 +175,76 @@ fn change(
 pub fn save(db: &Connection, expected: u64, file: &Value, replace: bool) -> Result<ThemeWriteResult, BridgeError> {
     let theme = check::check(file).map_err(|fault| BridgeError::Invalid(fault.to_string()))?;
     change(db, expected, |transaction, stored| {
-        match payload(transaction, THEME, &theme.id)? {
-            None => {
-                let saved: usize = transaction.query_row("SELECT count(*) FROM configuration_entries WHERE kind=?1", [THEME], |row| row.get(0))?;
-                if saved >= MAX_THEMES {
-                    return Err(BridgeError::Invalid(format!("Bridge keeps up to {MAX_THEMES} themes. Remove one to save another.")));
-                }
+        if let Some(payload) = payload(transaction, THEME, &theme.id)? {
+            if !replace {
+                return Ok(ThemeWriteOutcome::Exists);
             }
-            Some(_) if !replace => return Ok(ThemeWriteOutcome::Exists),
-            Some(payload) => {
-                if readable(&theme.id, payload.as_deref()).is_none() {
-                    put_aside(transaction, THEME, &theme.id)?;
-                }
+            if readable(&theme.id, payload.as_deref()).is_none() {
+                put_aside(transaction, THEME, &theme.id)?;
             }
         }
         write(transaction, THEME, &theme.id, &theme)?;
+        within_limit(transaction)?;
         for (choice, appearance) in [(&mut stored.light, ThemeAppearance::Light), (&mut stored.dark, ThemeAppearance::Dark)] {
             if choice.as_ref() == Some(&theme.id) && !has_colors_for(&theme, appearance) {
+                *choice = None;
+            }
+        }
+        Ok(ThemeWriteOutcome::Applied)
+    })
+}
+
+/// Called after writing. The error takes back everything the write did.
+fn within_limit(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    let saved: usize = transaction.query_row("SELECT count(*) FROM configuration_entries WHERE kind=?1", [THEME], |row| row.get(0))?;
+    if saved > MAX_THEMES {
+        return Err(BridgeError::Invalid(format!("Bridge keeps up to {MAX_THEMES} themes. Remove one to save another.")));
+    }
+    Ok(())
+}
+
+/// Make `files` everything there is of one collection. A choice of a theme
+/// that stays is kept, so adding a pack again does not change how Bridge looks.
+pub fn save_pack(db: &Connection, expected: u64, collection: &str, files: &[Value]) -> Result<ThemeWriteResult, BridgeError> {
+    let refused = |reason: &str| Err(BridgeError::Invalid(format!("These themes were not accepted: {reason}.")));
+    let mut themes: Vec<ThemeFile> = Vec::new();
+    for file in files {
+        let theme = check::check(file).map_err(|fault| BridgeError::Invalid(fault.to_string()))?;
+        let source = theme.source.as_ref();
+        if theme.collection.as_ref().map(|own| own.id.as_str()) != Some(collection) {
+            return refused("one belongs to another collection");
+        }
+        if source.and_then(|source| source.publisher.as_ref()).is_none() || !source.and_then(|source| source.license.as_deref()).is_some_and(|license| open_vsx::pack::LICENSES.contains(&license)) {
+            return refused("one does not say who made it and that it may be copied");
+        }
+        if themes.iter().any(|other| other.id == theme.id) {
+            return refused("two have the same id");
+        }
+        themes.push(theme);
+    }
+    change(db, expected, |transaction, stored| {
+        let mut before = Vec::new();
+        for saved in saved(transaction)?.0 {
+            let own = saved.collection.as_ref().is_some_and(|own| own.id == collection);
+            if own {
+                before.push(saved.id);
+            } else if themes.iter().any(|theme| theme.id == saved.id) {
+                return Ok(ThemeWriteOutcome::Exists);
+            }
+        }
+        for id in before.iter().filter(|id| !themes.iter().any(|theme| theme.id == **id)) {
+            transaction.execute("DELETE FROM configuration_entries WHERE kind=?1 AND id=?2", params![THEME, id])?;
+        }
+        for theme in &themes {
+            if !before.contains(&theme.id) && payload(transaction, THEME, &theme.id)?.is_some() {
+                put_aside(transaction, THEME, &theme.id)?;
+            }
+            write(transaction, THEME, &theme.id, theme)?;
+        }
+        within_limit(transaction)?;
+        for (choice, appearance) in [(&mut stored.light, ThemeAppearance::Light), (&mut stored.dark, ThemeAppearance::Dark)] {
+            let lost = |id: &String| before.contains(id) && !themes.iter().any(|theme| theme.id == *id && has_colors_for(theme, appearance));
+            if choice.as_ref().is_some_and(lost) {
                 *choice = None;
             }
         }

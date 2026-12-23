@@ -1,6 +1,6 @@
 // The theme methods without a core, for `bun run dev` and component tests.
 // Same answers as src-tauri/bridge-core/src/themes.rs; nothing is kept.
-import type { RemoveThemeParams, SaveThemeParams, SelectThemesParams, ThemeAppearance, ThemeFile, ThemeLibrary, ThemeWriteOutcome, ThemeWriteResult } from "../protocol/generated/protocol";
+import type { OpenVsxPack, OpenVsxSearchResult, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, ThemeAppearance, ThemeFile, ThemeLibrary, ThemeWriteOutcome, ThemeWriteResult } from "../protocol/generated/protocol";
 import { checkTheme } from "./check";
 
 const BUILT_IN_IDS = ["grove", "ocean", "ember", "iris"];
@@ -41,6 +41,20 @@ export function createMockThemes() {
         return { themes: [...library.themes, theme] };
       });
     },
+    savePack({ expectedRevision, collectionId, themes: files }: SaveThemePackParams): ThemeWriteResult {
+      const next = files.map(checkTheme);
+      return change(expectedRevision, () => {
+        const mine = (theme: ThemeFile) => theme.collection?.id === collectionId;
+        const saved = library.themes;
+        if (saved.some(theme => !mine(theme) && next.some(({ id }) => id === theme.id))) return "exists";
+        const themes = [
+          ...saved.flatMap(theme => (mine(theme) ? next.filter(({ id }) => id === theme.id) : [theme])),
+          ...next.filter(({ id }) => !saved.some(theme => theme.id === id)),
+        ];
+        if (themes.length > MAX_THEMES) throw new Error(`Bridge keeps up to ${MAX_THEMES} themes. Remove one to save another.`);
+        return { themes };
+      });
+    },
     remove({ expectedRevision, themeId }: RemoveThemeParams): ThemeWriteResult {
       return change(expectedRevision, () => {
         const themes = library.themes.filter(theme => theme.id !== themeId);
@@ -62,3 +76,22 @@ export function createMockThemes() {
     },
   };
 }
+
+const extension = (name: string, downloads: number, description: string) =>
+  ({ id: `bridge-samples.${name.toLowerCase()}`, name, publisher: "bridge-samples", description, downloads, version: "1.0.0", license: "MIT", url: `https://open-vsx.org/extension/bridge-samples/${name.toLowerCase()}` });
+const sample = (label: string, uiTheme: string, background: string, text: string, accent: string): OpenVsxPack["themes"][number] =>
+  ({ label, uiTheme, path: `extension/${label}.json`, colors: { "editor.background": background, "editor.foreground": text, focusBorder: accent }, tokenColors: [{ scope: "keyword", settings: { foreground: accent } }] });
+const SAMPLES: OpenVsxPack[] = [
+  { extension: extension("Harbor", 1_240_000, "Three calm blue themes."), copyright: "Copyright (c) 2026 Bridge samples", themes: [sample("Harbor Night", "vs-dark", "#0f1b2d", "#d7e3f4", "#6fb1ff"), sample("Harbor Dusk", "vs-dark", "#1f2336", "#dcd7f4", "#b69cff"), sample("Harbor Day", "vs", "#f4f8fc", "#1c2b3a", "#1668c7")] },
+  { extension: extension("Paprika", 86_000, "One warm theme for light and dark."), copyright: "Copyright (c) 2026 Bridge samples", themes: [sample("Paprika Light", "vs", "#fff8f2", "#3a2018", "#c2410c"), sample("Paprika Dark", "vs-dark", "#1e1310", "#f3ded4", "#fb923c")] },
+];
+
+/** Open VSX without a core: two packs made for this. */
+export const mockOpenVsx = {
+  search: ({ query }: SearchOpenVsxParams): OpenVsxSearchResult => ({ extensions: SAMPLES.map(pack => pack.extension).filter(({ name, description }) => `${name} ${description}`.toLowerCase().includes(query.trim().toLowerCase())) }),
+  download(extensionId: string): OpenVsxPack {
+    const pack = SAMPLES.find(each => each.extension.id === extensionId);
+    if (!pack) throw new Error("Bridge cannot reach Open VSX right now.");
+    return structuredClone(pack);
+  },
+};

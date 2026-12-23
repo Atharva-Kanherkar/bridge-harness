@@ -605,10 +605,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `config/save_theme`, `config/remove_theme`, `config/select_themes` and the
 /// `config/themes_changed` hint. Additive: a 1.127 client still pairs and never
 /// calls them; a 1.127 daemon refuses a 1.128 client.
+///
+/// **1.129 adds themes from Open VSX**: `config/search_open_vsx`,
+/// `config/download_open_vsx_pack` and `config/save_theme_pack`. Additive: a
+/// 1.128 client still pairs and never calls them; a 1.128 daemon refuses a
+/// 1.129 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: THEMES_MINOR,
+    minor: OPEN_VSX_MINOR,
 };
+
+/// The minor that added themes from Open VSX.
+pub const OPEN_VSX_MINOR: u32 = 129;
 
 /// The minor that added saved color themes.
 pub const THEMES_MINOR: u32 = 128;
@@ -2289,6 +2297,19 @@ mod tests {
         assert!(themes.accepts(before), "a 1.127 client never calls the theme methods");
         assert!(!before.accepts(themes), "a 1.128 client reads config/list_themes");
         for method in ["config/list_themes", "config/save_theme", "config/remove_theme", "config/select_themes"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn open_vsx_themes_are_additive_over_1_128() {
+        let before = ProtocolVersion { major: 1, minor: THEMES_MINOR };
+        let open_vsx = ProtocolVersion { major: 1, minor: OPEN_VSX_MINOR };
+        assert_eq!(OPEN_VSX_MINOR, THEMES_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(open_vsx));
+        assert!(open_vsx.accepts(before), "a 1.128 client never looks for themes");
+        assert!(!before.accepts(open_vsx), "a 1.129 client calls config/search_open_vsx");
+        for method in ["config/search_open_vsx", "config/download_open_vsx_pack", "config/save_theme_pack"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }

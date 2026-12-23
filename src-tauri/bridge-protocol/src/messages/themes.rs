@@ -170,3 +170,93 @@ pub struct SelectThemesParams {
     #[serde(default)]
     pub dark: Option<String>,
 }
+
+/// Makes `themes` everything there is of one collection, in one step: what it
+/// had before and is not among them goes. Without themes the collection is removed.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveThemePackParams {
+    pub expected_revision: u64,
+    pub collection_id: String,
+    /// Theme files of this collection, each with its publisher and license.
+    /// Untyped for the same reason as in [`SaveThemeParams`].
+    pub themes: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum OpenVsxSort {
+    #[default]
+    Downloads,
+    Rating,
+    Newest,
+    Relevance,
+}
+
+/// Looks for color themes on open-vsx.org.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchOpenVsxParams {
+    /// Empty finds the first of all.
+    pub query: String,
+    #[serde(default)]
+    pub sort: OpenVsxSort,
+}
+
+/// An extension with color themes, as its publisher describes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenVsxExtension {
+    /// `publisher.name`.
+    pub id: String,
+    pub name: String,
+    pub publisher: String,
+    pub description: String,
+    pub downloads: u64,
+    pub version: String,
+    /// One that allows copies, by its SPDX name.
+    pub license: String,
+    /// Its page on Open VSX.
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenVsxSearchResult {
+    pub extensions: Vec<OpenVsxExtension>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DownloadOpenVsxPackParams {
+    pub extension_id: String,
+}
+
+/// One color theme of an extension, in VS Code's terms, with what it includes
+/// already put together.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenVsxTheme {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The VS Code theme it builds on, such as `vs-dark`, as the extension says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_theme: Option<String>,
+    /// Its file in the package. Tells the themes of one extension apart.
+    pub path: String,
+    /// VS Code color names and values, as written.
+    pub colors: BTreeMap<String, String>,
+    /// TextMate rules: `{ scope?, settings: { foreground?, fontStyle? } }`.
+    pub token_colors: Vec<serde_json::Value>,
+}
+
+/// The themes of an extension. Nothing is saved by downloading them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenVsxPack {
+    pub extension: OpenVsxExtension,
+    /// The copyright lines of its license file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copyright: Option<String>,
+    pub themes: Vec<OpenVsxTheme>,
+}

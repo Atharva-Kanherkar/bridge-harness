@@ -9,7 +9,7 @@ import { ThemeMoved, type Themes } from "./active";
 import { checkTheme, ThemeFault } from "./check";
 import { themeColorToHex } from "./color";
 import { asSaved, copyName, copyOf, halvesOf, isFromTwoColors, namesake, otherHalf, plainTheme, withColor, withHalf, withOtherHalf, withoutHalf } from "./draft";
-import { openThemeFile } from "./open";
+import { openAnyThemeFile } from "./vscode";
 import type { ThemeColorRole } from "./roles";
 import { themes } from "./store";
 import { completeColors } from "./tokens";
@@ -110,7 +110,7 @@ export function createThemeEditor(themes: Themes, show: (mode: ThemeAppearance |
     },
     /** Shows the theme in a file. It is not kept until the person saves it. Throws a ThemeFault when it cannot be read. */
     openFile(text: string, half: ThemeAppearance): void {
-      const { theme, leftOutCss } = openThemeFile(text);
+      const { theme: { collection: _collection, ...theme }, leftOutCss } = openAnyThemeFile(text);
       begin(theme, half, { leftOutCss, changed: true });
       given = { name: theme.name, id: theme.id };
     },

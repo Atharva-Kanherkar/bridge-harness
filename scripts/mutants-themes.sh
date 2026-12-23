@@ -45,6 +45,7 @@ edition = "2021"
 bridge-core = { path = "$root/src-tauri/bridge-core" }
 bridge-protocol = { path = "$root/src-tauri/bridge-protocol" }
 chrono = "0.4"
+$(grep -E '^(reqwest|plist|zip|tiny_http) = ' src-tauri/bridge-core/Cargo.toml)
 rusqlite = { version = "$(sed -n 's/^rusqlite = .*version = "\([^"]*\)".*/\1/p' src-tauri/Cargo.toml | head -1)", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
