@@ -172,8 +172,18 @@ pub struct PrewarmReport {
     pub outcome: &'static str,
     pub age_ms: u128,
     pub dropped_frames: u64,
-    /// The differing component names of a mismatch. Names only, no values.
+    /// The differing component names. Names only, no values. An `adopted`
+    /// start lists the ones it may differ in ([`MAY_DIFFER`]).
     pub mismatch: Vec<String>,
+}
+
+/// The components in which a warm process and the start that adopts it may
+/// differ.
+const MAY_DIFFER: &[&str] = &[crate::claude_adapter::SYNCED_PLUGINS];
+
+/// Whether a start may adopt a warm process that differs from it in `names`.
+pub(crate) fn adoptable(names: &[String]) -> bool {
+    names.iter().all(|name| MAY_DIFFER.contains(&name.as_str()))
 }
 
 impl PrewarmReport {

@@ -1052,6 +1052,13 @@
       "resultSchema": "cancel-chat-prewarm-result.json"
     },
     {
+      "command": "warm_chat",
+      "domain": "sessions",
+      "method": "sessions/warm_chat",
+      "paramsSchema": "warm-chat-params.json",
+      "resultSchema": "unit-result.json"
+    },
+    {
       "command": "update_chat_tools",
       "domain": "sessions",
       "method": "sessions/update_chat_tools",
@@ -3980,7 +3987,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 131
+    "minor": 132
   },
   "reserved": {
     "cancel": "$/cancel",

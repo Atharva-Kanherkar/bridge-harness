@@ -3702,7 +3702,7 @@ pub fn update_chat_selection(
     // Exclusive for the whole plan -> teardown -> commit window: a concurrent
     // start would otherwise slip in after teardown and be orphaned by the
     // commit clearing its process and turn state.
-    let _lifecycle = core.claim_session_lifecycle(session_id, "model switch")?;
+    let _lifecycle = core.claim_session_lifecycle_after_warmup(session_id, "model switch")?;
     crate::chat_defaults::validate_model_switch(&core.db.lock().unwrap(), &core.adapter_registry, session_id, &store::harness_name(harness))?;
     let account = account.map_or(crate::sessions::AccountRequest::Keep, crate::sessions::AccountRequest::Choose);
     let change = core.plan_chat_selection_change(session_id, harness, model, account)?;
@@ -8048,7 +8048,7 @@ fn put_chat_away(
         ids
     };
     let _claims = family.iter()
-        .map(|id| core.claim_session_lifecycle(id, "archive chat"))
+        .map(|id| core.claim_session_lifecycle_after_warmup(id, "archive chat"))
         .collect::<Result<Vec<_>, _>>()?;
     {
         let db = core.db.lock().unwrap();
@@ -12777,6 +12777,11 @@ pub fn cancel_chat_prewarm(
     params: &wire::CancelChatPrewarmParams,
 ) -> Result<wire::CancelChatPrewarmResult, BridgeError> {
     Ok(wire::CancelChatPrewarmResult { cancelled: core.chat_prewarm.cancel(core, &params.reserved_id) })
+}
+/// The person is typing in this chat: get its agent and what a send reads
+/// ready. Answers at once; the work runs behind it.
+pub fn warm_chat(core: &Arc<BridgeCore>, params: &wire::WarmChatParams) -> Result<(), BridgeError> {
+    crate::chat_warmup::warm(core, &params.session_id)
 }
 pub fn get_chat_settings(core: &Arc<BridgeCore>, session_id: &str) -> Result<wire::ChatSessionSettings, BridgeError> {
     crate::chat_defaults::session_settings(&core.db.lock().unwrap(),session_id)

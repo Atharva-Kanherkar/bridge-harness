@@ -2198,6 +2198,12 @@ async fn prewarm_chat(workspace_id: Option<String>, overrides:bridge_protocol::m
     let core=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move ||api::prewarm_chat(&core,&bridge_protocol::messages::PrewarmChatParams {workspace_id,overrides,expected_revision,tool_selection,speed,reserved_id},None)).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
+/// Answers at once; the agent starts on its own thread.
+#[tauri::command]
+async fn warm_chat(session_id:String, state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
+    let core=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move ||api::warm_chat(&core,&bridge_protocol::messages::WarmChatParams {session_id})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+}
 /// Stops a process: off the async runtime.
 #[tauri::command]
 async fn cancel_chat_prewarm(reserved_id:String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CancelChatPrewarmResult, BridgeError> {
@@ -6171,6 +6177,7 @@ pub fn run() -> i32 {
             cancel_auto_run,
             prewarm_chat,
             cancel_chat_prewarm,
+            warm_chat,
             voice_capabilities,
             voice_start,
             voice_append,

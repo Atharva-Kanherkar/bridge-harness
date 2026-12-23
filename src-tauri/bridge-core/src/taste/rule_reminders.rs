@@ -73,8 +73,8 @@ pub fn unrecord(db: &Connection, session_id: &str, ids: &[String]) -> Result<(),
     Ok(())
 }
 
-/// What one turn needs to know about the chat's team rules, read under the
-/// database lock; the git read that follows runs without it.
+/// What one turn needs to know about the chat's team rules, read from the
+/// database; matching them to the chat's changes needs no connection.
 #[derive(Debug, Default)]
 pub struct TurnRules {
     /// Shared rules with globs this chat has not been reminded of yet.
@@ -141,17 +141,19 @@ pub fn owed(candidates: &[MemoryRecord], changed: &[String]) -> Option<Owed> {
     })
 }
 
-/// The longest a send waits for the snapshot of the turn before it.
-const END_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// The longest a queued follow-up waits for the snapshot of the turn before
+/// it, which ended a moment ago.
+pub const QUEUED_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Everything one turn sends about team rules: the reminder it owes and the
-/// commit hook's list. Never fails a turn: an error reading the rules or the
-/// chat's changes means no reminder this turn, said on stderr.
-pub fn for_turn(db: &crate::runtime::DbLock, session_id: &str) -> (Option<Owed>, Vec<serde_json::Value>) {
-    let rules = {
-        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        read(&db, session_id)
-    };
+/// Everything one turn sends about team rules, from its [`read`]: the
+/// reminder it owes and the commit hook's list. Never fails a turn: an error
+/// reading the rules or the chat's changes means no reminder this turn, said
+/// on stderr.
+///
+/// `wait` is how long to wait for a snapshot still being written. A message
+/// the person just sent waits for nothing: it is matched without a late
+/// snapshot, and the turn after gets the reminder. Hold no database lock.
+pub fn for_rules(session_id: &str, rules: Result<TurnRules, BridgeError>, wait: std::time::Duration) -> (Option<Owed>, Vec<serde_json::Value>) {
     let rules = match rules {
         Ok(rules) => rules,
         Err(error) => {
@@ -162,8 +164,7 @@ pub fn for_turn(db: &crate::runtime::DbLock, session_id: &str) -> (Option<Owed>,
     let Some(folder) = rules.folder.as_deref() else {
         return (None, rules.commit_rules);
     };
-    // The turn before may have just ended with its snapshot still queued.
-    if !crate::chat_changes::wait_for_end(session_id, END_WAIT) {
+    if !wait.is_zero() && !crate::chat_changes::wait_for_end(session_id, wait) {
         eprintln!("[bridge] team rule reminder for {session_id}: the last turn's snapshot is late, matching without it");
     }
     let changed = match crate::chat_changes::touched_paths(folder, session_id) {

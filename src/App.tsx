@@ -1,5 +1,6 @@
 import { defaultsFromSettings, harnessLaunchOverrides, WORKER_EFFORTS } from "./chatDefaults";
 import { useResolvedChatDraft } from "./useChatDefaults";
+import { createChatWarmup } from "./chatWarmup";
 import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
@@ -1948,6 +1949,7 @@ function AppContent() {
     };
   const draftOpen = adaptersReady && !selectedSessionId && view === "workspace" && paradigm === "single";
   const chatPrewarm = useChatPrewarm(draftOpen, prewarmRequest);
+  const [chatWarmup] = useState(() => createChatWarmup());
   // The first new chat on an ACP agent asks once whether to warm it. Closing
   // the dialog saves nothing and keeps it closed until the app restarts.
   const [warmStartDismissed, setWarmStartDismissed] = useState<ReadonlySet<string>>(() => new Set());
@@ -5384,7 +5386,7 @@ function AppContent() {
                       </div> : undefined
                     }
                     value={composer}
-                    onChange={value => { setComposer(value); setHarnessShortcutFailure(undefined); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); setAgentShortcutDismissed(false); setAgentShortcutIndex(0); setHarnessShortcutDismissed(false); setHarnessShortcutIndex(0); refreshReferences(value); }}
+                    onChange={value => { setComposer(value); if (value.trim() && !session.parentSessionId) chatWarmup.typed(session.id); setHarnessShortcutFailure(undefined); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); setAgentShortcutDismissed(false); setAgentShortcutIndex(0); setHarnessShortcutDismissed(false); setHarnessShortcutIndex(0); refreshReferences(value); }}
                     onSelectionChange={(start, end) => setComposerSelection(current => current?.[0] === start && current[1] === end ? current : [start, end])}
                     onSubmit={() => void sendPrompt()}
                     onKeyDown={onComposerKeyDown}

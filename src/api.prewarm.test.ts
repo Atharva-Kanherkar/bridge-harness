@@ -43,6 +43,16 @@ describe("chat prewarm bindings", () => {
     await expect(bridgeApi.cancelChatPrewarm("r-1")).resolves.toEqual({ cancelled: false });
   });
 
+  it("tells the host about typing, and reports a host without the method", async () => {
+    const daemon = pinDaemon(async () => null);
+    await expect(bridgeApi.warmChat("s-1")).resolves.toBe(true);
+    expect(daemon.call.mock.calls).toEqual([["sessions/warm_chat", { sessionId: "s-1" }]]);
+    pinDaemon(async () => { throw JSON.stringify({ code: -32000, kind: "internal", message: "boom" }); });
+    await expect(bridgeApi.warmChat("s-1")).resolves.toBe(true);
+    pinDaemon(async () => { throw JSON.stringify({ code: -32601, kind: "method_not_found", message: "unknown method sessions/warm_chat" }); });
+    await expect(bridgeApi.warmChat("s-1")).resolves.toBe(false);
+  });
+
   it("resolves skipped on any other failure, without the unsupported mark", async () => {
     pinDaemon(async () => { throw JSON.stringify({ code: -32000, kind: "internal", message: "boom" }); });
     await expect(bridgeApi.prewarmChat(draft)).resolves.toEqual({ outcome: "skipped", reason: "unavailable" });

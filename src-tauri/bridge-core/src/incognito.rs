@@ -413,7 +413,7 @@ pub fn end(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError
     };
     let _claims = family
         .iter()
-        .map(|id| core.claim_session_lifecycle(id, "end incognito chat"))
+        .map(|id| core.claim_session_lifecycle_after_warmup(id, "end incognito chat"))
         .collect::<Result<Vec<_>, _>>()?;
     crate::live_turn::stop_session_for_archive(core, session_id, crate::live_turn::StopCause::User)?;
     for id in family.iter().filter(|id| id.as_str() != session_id) {

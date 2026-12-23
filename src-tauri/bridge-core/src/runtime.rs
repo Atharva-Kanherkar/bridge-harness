@@ -596,6 +596,8 @@ pub struct BridgeCore {
     /// runtimes map — is what keeps a concurrent start from racing a
     /// teardown/commit window and orphaning a live adapter.
     pub lifecycle_claims: Mutex<HashMap<String, &'static str>>,
+    /// Signalled when a claim is released.
+    pub(crate) lifecycle_released: std::sync::Condvar,
     /// The tool choice that each warm chat launched with. `start_chat`
     /// writes an entry after a launch succeeds. A send relaunches a chat
     /// whose stored revision differs.
@@ -676,6 +678,7 @@ impl Drop for SessionLifecycleClaim<'_> {
             .lock()
             .unwrap()
             .remove(&self.session_id);
+        self.core.lifecycle_released.notify_all();
     }
 }
 
@@ -858,6 +861,34 @@ impl BridgeCore {
         })
     }
 
+    /// [`Self::claim_session_lifecycle`] for an operation the person asked
+    /// for: it waits for a start that only their typing caused
+    /// (`crate::chat_warmup`) instead of failing on it. Hold no database lock.
+    pub(crate) fn claim_session_lifecycle_after_warmup(
+        &self,
+        session_id: &str,
+        operation: &'static str,
+    ) -> Result<SessionLifecycleClaim<'_>, BridgeError> {
+        self.wait_for_warmup(session_id);
+        self.claim_session_lifecycle(session_id, operation)
+    }
+
+    /// Wait for a start that typing caused to finish. False when none ran.
+    pub(crate) fn wait_for_warmup(&self, session_id: &str) -> bool {
+        let warming = |claims: &mut HashMap<String, &'static str>| {
+            claims.get(session_id) == Some(&crate::chat_warmup::OPERATION)
+        };
+        let mut claims = self.lifecycle_claims.lock().unwrap_or_else(PoisonError::into_inner);
+        if !warming(&mut *claims) {
+            return false;
+        }
+        let _released = self
+            .lifecycle_released
+            .wait_timeout_while(claims, crate::chat_warmup::LONGEST_WAIT, warming)
+            .unwrap_or_else(PoisonError::into_inner);
+        true
+    }
+
     pub(crate) fn workspace_operation(&self, workspace_id: &str) -> Arc<Mutex<()>> {
         Arc::clone(
             self.workspace_operations
@@ -968,6 +999,7 @@ impl BridgeCore {
             auto_runs: Default::default(),
             sleep_guard: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
+            lifecycle_released: std::sync::Condvar::new(),
             applied_tools: Mutex::new(HashMap::new()),
             workspace_operations: Mutex::new(HashMap::new()),
             external_import_discoveries: Mutex::new(HashMap::new()),
@@ -1209,6 +1241,7 @@ impl BridgeCore {
             auto_runs: Default::default(),
             sleep_guard: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
+            lifecycle_released: std::sync::Condvar::new(),
             applied_tools: Mutex::new(HashMap::new()),
             workspace_operations: Mutex::new(HashMap::new()),
             external_import_discoveries: Mutex::new(HashMap::new()),

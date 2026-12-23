@@ -509,6 +509,84 @@ fn a_warm_chat_with_the_same_revision_is_reused() {
     assert_eq!(tool_selection::applied_revision(&core, &chat), 1);
 }
 
+/// A chat that ran once and whose idle process was released.
+fn released(core: &Arc<BridgeCore>, script: &Shared, harness: &str) -> String {
+    let chat = chat_on(core, harness, None);
+    start_chat(core, chat.clone()).unwrap();
+    assert!(core.adapters.lock().unwrap().remove(&chat).is_some());
+    asked(script);
+    chat
+}
+
+#[test]
+fn typing_resumes_a_stopped_agent_once_and_says_nothing_to_it() {
+    let (_dir, core, script) = live();
+    for harness in ["claude", "codex", "opencode"] {
+        let chat = released(&core, &script, harness);
+        let thread = row_of(&core, &chat).1.unwrap();
+        assert!(resume_while_typing(&core, &chat).unwrap(), "{harness}");
+        assert!(!resume_while_typing(&core, &chat).unwrap(), "{harness}: it already runs");
+        assert_eq!(row_of(&core, &chat), ("ready".to_owned(), Some(thread.clone())), "{harness}");
+        submit_input(&core, chat.clone(), "hello".into()).unwrap();
+        assert_eq!(verbs(&asked(&script)), [("resume", Some(thread.as_str()))], "{harness}: the send starts nothing");
+        let sent = std::mem::take(&mut script.lock().unwrap().sent);
+        assert!(sent.len() == 1 && sent[0].1.contains("hello"), "{harness}: {sent:?}");
+    }
+}
+
+#[test]
+fn typing_starts_nothing_that_a_send_must_decide() {
+    let (dir, core, script) = live();
+    let set = |sql: &str, chat: &str| assert_eq!(core.db.lock().unwrap().execute(sql, params![chat]).unwrap(), 1, "{sql}");
+    // Never launched: there is no thread to resume.
+    let first = chat_on(&core, "claude", None);
+    let working = released(&core, &script, "claude");
+    set("UPDATE sessions SET status='working' WHERE id=?1", &working);
+    let archived = released(&core, &script, "claude");
+    set("UPDATE sessions SET archived_at='now' WHERE id=?1", &archived);
+    let fork = released(&core, &script, "claude");
+    set("UPDATE session_heads SET restoration_mode='native_fork' WHERE session_id=?1", &fork);
+    let gone = released(&core, &script, "claude");
+    let missing = dir.path().join("gone").to_string_lossy().into_owned();
+    core.db.lock().unwrap().execute("UPDATE sessions SET cwd=?2 WHERE id=?1", params![gone, missing]).unwrap();
+    for (what, chat) in [("first launch", &first), ("working", &working), ("archived", &archived), ("fork", &fork), ("no folder", &gone)] {
+        assert!(!resume_while_typing(&core, chat).unwrap(), "{what}");
+    }
+    assert!(asked(&script).is_empty());
+}
+
+#[test]
+fn a_send_during_a_start_by_typing_waits_for_it() {
+    let (_dir, core, script) = live();
+    let chat = released(&core, &script, "claude");
+    // The launch blocks on the script until this guard goes.
+    let held = script.lock().unwrap();
+    let typing = std::thread::spawn({
+        let (core, chat) = (core.clone(), chat.clone());
+        move || resume_while_typing(&core, &chat).unwrap()
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !core.lifecycle_claims.lock().unwrap().contains_key(&chat) {
+        assert!(std::time::Instant::now() < deadline, "typing claimed nothing");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let send = std::thread::spawn({
+        let (core, chat) = (core.clone(), chat.clone());
+        move || submit_input(&core, chat, "hello".into()).map(drop)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!send.is_finished(), "the send did not wait");
+    drop(held);
+    assert!(typing.join().unwrap());
+    send.join().unwrap().unwrap();
+    let launched = asked(&script);
+    assert_eq!(launched.iter().map(|launch| launch.verb).collect::<Vec<_>>(), ["resume"], "one start for both");
+    assert_eq!(script.lock().unwrap().sent.len(), 1);
+    // Any other operation still refuses a second one at once.
+    let _held = core.claim_session_lifecycle(&chat, "model switch").unwrap();
+    assert!(!core.wait_for_warmup(&chat));
+}
+
 #[test]
 fn the_exit_of_a_runtime_removes_its_applied_entry() {
     let (_dir, core, script) = live();
@@ -2235,7 +2313,7 @@ fn idle_release_and_the_early_trigger_cannot_both_act() -> TestResult {
     // The release first: it stops the oldest idle runtime, the Claude chat,
     // and the sweep then finds no runtime to compact.
     let (world, _) = marked(CLAUDE_CHAT)?;
-    crate::runtime_budget::IdleRuntimes::default().maintain(&world.core);
+    crate::runtime_budget::IdleRuntimes::keeping(2).maintain(&world.core);
     assert!(!lock(&world.core.adapters).contains_key(CLAUDE_CHAT), "the release kept the Claude runtime");
     world.fire();
     assert!(world.compacts(CLAUDE_CHAT).is_empty() && world.attempts(CLAUDE_CHAT)?.is_empty());
@@ -2248,7 +2326,7 @@ fn idle_release_and_the_early_trigger_cannot_both_act() -> TestResult {
     world.levers.on_compact(move || {
         if let Some(core) = core.upgrade() {
             *lock(&seen) = Some(core.input_activity.try_read().is_err());
-            crate::runtime_budget::IdleRuntimes::default().maintain(&core);
+            crate::runtime_budget::IdleRuntimes::keeping(2).maintain(&core);
         }
     });
     world.fire();
