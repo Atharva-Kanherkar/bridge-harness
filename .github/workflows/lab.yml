@@ -1,0 +1,29 @@
+name: Lab
+on:
+  push:
+    branches: ['lab/new-chat-warm']
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ['53524b04642c3b12bdb7fea84c6bfd5e49df1ace', 'dcf0221d92795ff7cf4f43e95a0cf1450cbdf1ae']
+        node: ['22', 'image']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - if: matrix.node != 'image'
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+      - run: git checkout --detach ${{ matrix.ref }} && node --version && bun install --frozen-lockfile
+      - run: bunx vitest run src/components/AgentConversation.scroll.test.tsx
+        continue-on-error: true
+      - run: bunx vitest run
