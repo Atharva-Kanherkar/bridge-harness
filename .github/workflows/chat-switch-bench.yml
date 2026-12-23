@@ -152,6 +152,7 @@ jobs:
       # Playwright's own image: its engines need an OS that release supports,
       # which the runner's can outrun. The checks drive them over its socket.
       - name: Start browser engines
+        id: engines
         run: |
           version=$(node -p "require('./node_modules/playwright/package.json').version")
           docker run -d --name engines --network host --init --ipc=host "mcr.microsoft.com/playwright:v$version-noble" \
@@ -179,7 +180,7 @@ jobs:
       # Both frontends on this branch's daemon: what moved on the merge base,
       # and what must not on this branch.
       - name: Check that the text stays still
-        if: ${{ !cancelled() && !inputs.webview_only }}
+        if: ${{ !cancelled() && steps.engines.outcome == 'success' && !inputs.webview_only }}
         shell: bash
         run: |
           status=0
@@ -197,7 +198,7 @@ jobs:
           exit $status
 
       - name: Put the films side by side
-        if: ${{ !cancelled() && !inputs.webview_only }}
+        if: ${{ !cancelled() && steps.engines.outcome == 'success' && !inputs.webview_only }}
         continue-on-error: true
         shell: bash
         run: |
