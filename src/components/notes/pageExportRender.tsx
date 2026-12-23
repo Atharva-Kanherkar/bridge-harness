@@ -7,10 +7,12 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { pagesOrigin } from "../../artifactLinks";
 import { themeCode, type BundlePiece } from "../../artifactBundle";
-import { ExportTooLarge, HTML_EXPORT_LIMIT, staticHtml } from "../../artifactExport";
+import { ExportTooLarge, HTML_EXPORT_LIMIT, staticHtml, type BlockSource } from "../../artifactExport";
 import { exportImages } from "../../pageExport";
 import type { NotePageExport } from "../../types";
 import { openSharedTheme } from "../../themes/shared";
+import { assetHash } from "../interactive/blockImages";
+import { rememberedHeight } from "../interactive/InteractiveBlock";
 import { Markdown } from "../Markdown";
 import { ThemeCredit, ThemeSample } from "../themes/ThemeSample";
 import { readingParts, SharedDrawing } from "./SharedPages";
@@ -59,10 +61,10 @@ export function ExportBody({ pieces, images }: { pieces: BundlePiece[]; images: 
   </>;
 }
 
-/** Each HTML block's own HTML by block id, nested toggles included. */
-function blockSources(pieces: BundlePiece[], into = new Map<string, string>()): Map<string, string> {
+/** Each HTML block's source by block id, nested toggles included. */
+function blockSources(pieces: BundlePiece[], into = new Map<string, BlockSource>()): Map<string, BlockSource> {
   for (const piece of pieces) {
-    if (piece.kind === "html") into.set(piece.blockId, piece.html);
+    if (piece.kind === "html") into.set(piece.blockId, { kind: "html", html: piece.html, height: rememberedHeight(piece.html) });
     if (piece.kind === "toggle") blockSources(piece.pieces, into);
   }
   return into;
@@ -116,7 +118,7 @@ export async function renderExportHtml(page: NotePageExport): Promise<string> {
     if (host.querySelector('[aria-busy="true"]')) throw new Error(SLOW_DRAWING);
     const article = host.querySelector("article");
     if (!article) throw new Error("Bridge could not draw this page to export it.");
-    return await staticHtml(article, blockSources(pieces));
+    return await staticHtml(article, blockSources(pieces), { images: async path => images.get(assetHash(path)) ?? null });
   } finally {
     root.unmount();
     host.remove();

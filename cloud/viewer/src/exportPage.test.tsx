@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { ExportTooLarge } from "@/artifactExport";
+import { HTML_POLICY } from "../../../shared/interactive/frame";
 import type { Bundle } from "./bundle";
 import { articleHtml, blockSources } from "./exportPage";
 import { Page } from "./Page";
@@ -25,6 +26,8 @@ function page(): Bundle {
   };
 }
 
+const asset = (sha256: string) => `/p/pub_t/assets/${sha256}`;
+
 function article(): HTMLElement {
   const node = document.createElement("article");
   node.innerHTML = [
@@ -42,7 +45,7 @@ function article(): HTMLElement {
 
 describe("blockSources", () => {
   it("finds each HTML block's code and each app's view, inside toggles too", () => {
-    expect(Object.fromEntries(blockSources(page()))).toEqual({ "html-1": '<p id="chart">chart</p>', "app-1": "<div>board view</div>" });
+    expect(Object.fromEntries(blockSources(page()))).toEqual({ "html-1": { kind: "html", html: '<p id="chart">chart</p>' }, "app-1": { kind: "app", html: "<div>board view</div>" } });
   });
 });
 
@@ -51,7 +54,7 @@ describe("articleHtml", () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) =>
       String(input).endsWith("/abc") ? new Response(PNG, { headers: { "content-type": "image/png" } }) : new Response(null, { status: 404 }),
     ) as unknown as typeof fetch;
-    const html = await articleHtml(article(), page(), fetcher);
+    const html = await articleHtml(article(), page(), asset, fetcher);
     const out = document.createElement("div");
     out.innerHTML = html;
     const frames = [...out.querySelectorAll("iframe")];
@@ -77,6 +80,24 @@ describe("articleHtml", () => {
     expect(fetcher).toHaveBeenCalledWith("/p/pub_t/assets/abc", { credentials: "same-origin" });
   });
 
+  it("gives an HTML block its libraries and the page's images, and an app's view neither (A15)", async () => {
+    const name = "assets/0123456789abcdef.png";
+    const bundle = page();
+    bundle.markdown = bundle.markdown.replace("chart</p>", `<img src="${name}"></p>`);
+    bundle.images = [{ sha256: "full", shortHash: "0123456789abcdef" } as Bundle["images"][number]];
+    bundle.apps[0]!.viewHtml = `<img src="${name}">`;
+    const fetcher = vi.fn(async (input: RequestInfo | URL) =>
+      String(input) === "/p/pub_t/assets/full" ? new Response(PNG, { headers: { "content-type": "image/png" } }) : new Response(null, { status: 404 }),
+    ) as unknown as typeof fetch;
+    const out = document.createElement("div");
+    out.innerHTML = await articleHtml(article(), bundle, asset, fetcher);
+    const [html, app] = [...out.querySelectorAll("iframe")].map((frame) => frame.getAttribute("srcdoc") ?? "");
+    expect(html).toContain('<img src="data:image/png;base64,');
+    expect(html).toContain(HTML_POLICY);
+    expect(app).toContain(`<img src="${name}">`);
+    expect(app).not.toContain("cdnjs");
+  });
+
   it("turns the notices of a site that runs no blocks into the blocks' own frames", async () => {
     const host = document.createElement("div");
     document.body.append(host);
@@ -85,7 +106,7 @@ describe("articleHtml", () => {
     const live = host.querySelector("article")!;
     expect(live.querySelector("iframe")).toBeNull();
     expect(live.textContent).toContain("This HTML block shows in Bridge only.");
-    const html = await articleHtml(live, page(), (async () => new Response(null, { status: 404 })) as unknown as typeof fetch);
+    const html = await articleHtml(live, page(), asset, (async () => new Response(null, { status: 404 })) as unknown as typeof fetch);
     act(() => root.unmount());
     host.remove();
     const out = document.createElement("div");
@@ -106,7 +127,7 @@ describe("articleHtml", () => {
     const btoa = vi.spyOn(globalThis, "btoa");
     const node = document.createElement("article");
     node.innerHTML = Array.from({ length: 40 }, () => '<img src="/p/pub_t/assets/big" alt="">').join("");
-    await expect(articleHtml(node, page(), fetcher)).rejects.toBeInstanceOf(ExportTooLarge);
+    await expect(articleHtml(node, page(), asset, fetcher)).rejects.toBeInstanceOf(ExportTooLarge);
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(btoa).not.toHaveBeenCalled();
   });
@@ -124,7 +145,7 @@ describe("articleHtml", () => {
     const node = document.createElement("article");
     node.innerHTML = Array.from({ length: 12 }, (_, index) => `<img src="/p/pub_t/assets/${index}" alt="">`).join("");
     const out = document.createElement("div");
-    out.innerHTML = await articleHtml(node, page(), fetcher);
+    out.innerHTML = await articleHtml(node, page(), asset, fetcher);
     expect(most).toBe(4);
     expect([...out.querySelectorAll("img")].every((image) => image.getAttribute("src")?.startsWith("data:image/png;base64,"))).toBe(true);
   });
@@ -133,7 +154,7 @@ describe("articleHtml", () => {
     const node = document.createElement("article");
     node.innerHTML = '<a href="/a/art_CHILDCHILDCHILDCHILDCHIL">Child</a><a href="#later">Later</a><a href="//evil.example/x">x</a>';
     const out = document.createElement("div");
-    out.innerHTML = await articleHtml(node, page(), (async () => new Response(null, { status: 404 })) as unknown as typeof fetch, "https://pages.example");
+    out.innerHTML = await articleHtml(node, page(), asset, (async () => new Response(null, { status: 404 })) as unknown as typeof fetch, "https://pages.example");
     expect([...out.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([
       "https://pages.example/a/art_CHILDCHILDCHILDCHILDCHIL",
       "#later",
@@ -144,7 +165,7 @@ describe("articleHtml", () => {
   it("leaves the page on screen untouched", async () => {
     const node = article();
     const before = node.outerHTML;
-    await articleHtml(node, page(), (async () => new Response(null, { status: 404 })) as unknown as typeof fetch);
+    await articleHtml(node, page(), asset, (async () => new Response(null, { status: 404 })) as unknown as typeof fetch);
     expect(node.outerHTML).toBe(before);
   });
 });

@@ -66,4 +66,13 @@ export function assetUrl(src: string): Promise<string> {
   return url;
 }
 
+/** The image at `path` as a `data:` URI, for an HTML block: its frame cannot
+ *  read the object URL a fresh upload has. */
+export async function assetData(path: string): Promise<string> {
+  const url = await assetUrl(path);
+  if (url.startsWith("data:")) return url;
+  const asset = await bridgeApi.readNoteAsset(path);
+  return `data:${asset.mime};base64,${asset.data}`;
+}
+
 export const isAssetPath = (src: string) => /^assets\/[0-9a-f]{16}\.[a-z0-9]+$/.test(src);

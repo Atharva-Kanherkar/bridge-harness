@@ -53,7 +53,7 @@ function PageSkeleton({ title }: { title: string }) {
 }
 
 /** The reader's Export menu: files made in this browser, sent nowhere. */
-export function ExportMenu({ bundle, article }: { bundle: Bundle; article: () => HTMLElement | null }) {
+export function ExportMenu({ bundle, article, asset }: { bundle: Bundle; article: () => HTMLElement | null; asset: (sha256: string) => string }) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: 200, height: 12 + 3 * 36 });
   const [state, setState] = useState<"idle" | "working" | "too_large" | "failed">("idle");
   const html = async () => {
@@ -61,7 +61,7 @@ export function ExportMenu({ bundle, article }: { bundle: Bundle; article: () =>
     if (!node) return;
     setState("working");
     try {
-      await exportAsHtml(node, bundle);
+      await exportAsHtml(node, bundle, asset);
       setState("idle");
     } catch (error) {
       setState(error instanceof ExportTooLarge ? "too_large" : "failed");
@@ -270,7 +270,7 @@ function Reader({ boot: opened }: { boot: Reading }) {
   const pagePath = /^\/p\/[^/]+/.exec(window.location.pathname)?.[0] ?? "/";
   return (
     <div ref={content} className={embedded ? "mx-auto flex min-h-dvh max-w-3xl flex-col gap-4 px-5 py-6" : "mx-auto flex min-h-dvh max-w-3xl flex-col gap-6 px-6 py-10 has-[aside[aria-label=Comments]]:lg:max-w-6xl"}>
-      {!embedded && bundle !== null && <ExportMenu bundle={bundle} article={() => content.current?.querySelector("article") ?? null} />}
+      {!embedded && bundle !== null && <ExportMenu bundle={bundle} asset={routes.asset} article={() => content.current?.querySelector("article") ?? null} />}
       {older && (
         <p role="status" className="rounded-lg border border-border px-3 py-2 text-ui text-muted-foreground">
           You're reading an earlier version.{" "}

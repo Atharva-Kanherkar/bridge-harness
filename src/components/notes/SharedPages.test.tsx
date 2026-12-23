@@ -178,6 +178,23 @@ describe("reader", () => {
     expect(host.querySelector("iframe")?.getAttribute("sandbox")).toBe("");
   });
 
+  it("gives a shared page's HTML block that page's own images (A15)", async () => {
+    vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    const sha256 = "0123456789abcdef".repeat(4);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, images: [{ sha256, shortHash: "0123456789abcdef" }] as never, markdown: "Chart\n\n```html id=calc\n<img src=\"assets/0123456789abcdef.png\"><img src=\"assets/fedcba9876543210.png\">\n```\n" });
+    const image = vi.spyOn(bridgeApi, "readArtifactImage").mockResolvedValue({ mime: "image/png", data: "AAAA" } as never);
+    await read();
+    await settle();
+    const frame = host.querySelector<HTMLIFrameElement>("[data-interactive-block=calc] iframe")!;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => undefined);
+    act(() => { window.dispatchEvent(new MessageEvent("message", { data: { type: "bridge-frame-ready", v: 1 }, source: frame.contentWindow, origin: "null" })); });
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    // A name the page has no image for stays as written.
+    expect((post.mock.calls[0]![0] as { html: string }).html).toContain('<img src="data:image/png;base64,AAAA"><img src="assets/fedcba9876543210.png">');
+    expect(image.mock.calls).toEqual([[base.artifact.id, sha256]]);
+  });
+
   it("fills the reading area with a page that is one HTML block, and not with a block among words (A15)", async () => {
     vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
     const base = await bridgeApi.readArtifact(ROADMAP);
