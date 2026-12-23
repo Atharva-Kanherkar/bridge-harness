@@ -125,8 +125,8 @@ export function AutoSandboxChoice({ choice, disabled }: { choice: SandboxChoice;
                 ? <p className="text-caption text-muted-foreground">Nothing. Bridge found no lockfile.</p>
                 : install.map((command, index) => <code key={`${index}-${command}`} className="block font-mono text-caption wrap-anywhere text-foreground">{command}</code>)}
             </div>
-            <Button variant="quiet" size="xs" disabled={disabled} onClick={() => setEditing(true)}>
-              <PencilLine className="size-3" strokeWidth={1.75} aria-hidden="true" />
+            <Button variant="ghost" size="compact" disabled={disabled} onClick={() => setEditing(true)}>
+              <PencilLine strokeWidth={1.75} aria-hidden="true" />
               Edit
             </Button>
           </div>
@@ -149,7 +149,7 @@ export function AutoSandboxChoice({ choice, disabled }: { choice: SandboxChoice;
             <Textarea id={`${id}-sites`} size="sm" spellCheck={false} disabled={disabled} value={choice.sites} onChange={event => choice.setSites(event.target.value)} />
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="xs" onClick={() => setEditing(false)}>Done</Button>
+            <Button variant="outline" size="compact" onClick={() => setEditing(false)}>Done</Button>
             <span className="text-caption text-muted-foreground">Bridge remembers this for the repository.</span>
           </div>
         </div>
