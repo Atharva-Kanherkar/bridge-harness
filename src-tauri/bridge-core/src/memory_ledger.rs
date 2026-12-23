@@ -28,10 +28,10 @@ pub const PROVENANCE_AGENT_PROPOSAL: &str = "agent_proposal";
 /// Long enough to survive a holiday, short enough that a review queue nobody
 /// opens drains instead of holding the scope at its budget forever.
 pub const PROPOSAL_TTL_DAYS: i64 = crate::memory_retention::DEFAULT_PROPOSAL_TTL_DAYS;
-const STATUS_ACTIVE: &str = "active";
-const STATUS_PROPOSED: &str = "proposed";
+pub(crate) const STATUS_ACTIVE: &str = "active";
+pub(crate) const STATUS_PROPOSED: &str = "proposed";
 pub(crate) const STATUS_REJECTED: &str = "rejected";
-const STATUS_SUPERSEDED: &str = "superseded";
+pub(crate) const STATUS_SUPERSEDED: &str = "superseded";
 const STATUS_DELETED: &str = "deleted";
 /// Reached only by the sweep. Distinct from superseded, which names a
 /// successor, and from deleted, which is the user saying to forget.
@@ -1333,7 +1333,7 @@ pub(crate) fn body_already_known(
 /// The active record in scope whose text is the same as `body` once case,
 /// whitespace and edge punctuation are folded. An explicit save's idempotency
 /// check: exact text only, because a person typing a similar pin means it.
-fn active_with_same_text(
+pub(crate) fn active_with_same_text(
     db: &Connection,
     scope_key: &str,
     body: &str,
@@ -1810,7 +1810,20 @@ pub fn search(
     limit: Option<u32>,
     offset: u64,
 ) -> Result<Vec<MemoryRecord>, BridgeError> {
-    let scope_key = parse_scope_key(scope_key)?;
+    search_scopes(db, &[scope_key.to_string()], query, limit, offset)
+}
+
+/// [`search`] over several scopes at once, ranked together, so a chat reads
+/// account memory and its own project in one page order.
+pub fn search_scopes(
+    db: &Connection,
+    scope_keys: &[String],
+    query: &str,
+    limit: Option<u32>,
+    offset: u64,
+) -> Result<Vec<MemoryRecord>, BridgeError> {
+    let scopes = scope_keys.iter().map(|scope| parse_scope_key(scope)).collect::<Result<Vec<_>, _>>()?;
+    let scopes = serde_json::to_string(&scopes).map_err(|error| BridgeError::Invalid(error.to_string()))?;
     let match_query = crate::session_recall::fts_match_query(query)
         .map_err(|_| BridgeError::Invalid("Memory search needs a word to look for.".into()))?;
     let limit = match limit {
@@ -1829,11 +1842,11 @@ pub fn search(
     // word of the question, so a short AND result is topped up with records
     // that share any content word, best match first, after the AND hits. The
     // AND hits keep their place, so paging stays stable.
-    let mut records = search_matching(db, &scope_key, &match_query, wanted)?;
+    let mut records = search_matching(db, &scopes, &match_query, wanted)?;
     if (records.len() as i64) < wanted {
         if let Some(any_word) = any_word_query(query) {
             let seen: std::collections::HashSet<String> = records.iter().map(|record| record.id.clone()).collect();
-            let relaxed = search_matching(db, &scope_key, &any_word, wanted.saturating_add(seen.len() as i64))?;
+            let relaxed = search_matching(db, &scopes, &any_word, wanted.saturating_add(seen.len() as i64))?;
             records.extend(relaxed.into_iter().filter(|record| !seen.contains(&record.id)));
         }
     }
@@ -1871,7 +1884,8 @@ fn any_word_query(query: &str) -> Option<String> {
     (words.len() > 1).then(|| words.iter().map(|word| format!("\"{word}\"")).collect::<Vec<_>>().join(" OR "))
 }
 
-fn search_matching(db: &Connection, scope_key: &str, match_query: &str, limit: i64) -> Result<Vec<MemoryRecord>, BridgeError> {
+/// `scopes` is a JSON array of scope keys.
+fn search_matching(db: &Connection, scopes: &str, match_query: &str, limit: i64) -> Result<Vec<MemoryRecord>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT m.id, m.scope_key, m.kind, m.body, m.provenance, m.status,
                 m.source_session_id, m.confidence_bps, m.rationale,
@@ -1881,13 +1895,13 @@ fn search_matching(db: &Connection, scope_key: &str, match_query: &str, limit: i
                 m.visibility, m.cloud_owner_id
          FROM memory_record_fts f
          JOIN memory_records m ON m.id = f.record_id
-         WHERE f.scope_key = ?1 AND memory_record_fts MATCH ?2 AND m.status = ?3
+         WHERE f.scope_key IN (SELECT value FROM json_each(?1)) AND memory_record_fts MATCH ?2 AND m.status = ?3
            AND m.layer = 'memory'
          ORDER BY rank, m.updated_at DESC, m.id
          LIMIT ?4",
     )?;
     let records = statement
-        .query_map(params![scope_key, match_query, STATUS_ACTIVE, limit], map_row)?
+        .query_map(params![scopes, match_query, STATUS_ACTIVE, limit], map_row)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(records)
 }

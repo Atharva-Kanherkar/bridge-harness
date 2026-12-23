@@ -397,6 +397,8 @@ typed_methods![
     (GetCleanupSuggestions, _, MemoryCleanupSuggestions),
     (CleanUp, CleanUpParams, MemoryCleanUpResult),
     (GetTopics, _, MemoryTopics),
+    (ListMemoryProjects, _, ListMemoryProjectsResult),
+    (MoveMemoryRecord, MoveMemoryRecordParams, MemoryRecord),
     // taste
     (ListTasteRules, ListTasteRulesParams, ListTasteRulesResult),
     (GetTasteEvidence, GetTasteEvidenceParams, TasteEvidence),

@@ -178,15 +178,33 @@ impl ConsolidationModel for LiveDream<'_> {
     }
 }
 
+/// What one night cleans: the run's own scope, then, for account memory, every
+/// project with something waiting or changed since the last night.
+fn shelves_for_night(db: &rusqlite::Connection, scope_key: &str) -> Result<Vec<String>, BridgeError> {
+    let mut shelves = vec![scope_key.to_string()];
+    if scope_key == memory_ledger::account_memory_scope() {
+        let since = crate::knowledge::last_cleaned(db)?;
+        shelves.extend(crate::knowledge::shelves_to_clean(db, since.as_deref())?);
+    }
+    Ok(shelves)
+}
+
 pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedConsolidation) {
     let ClaimedConsolidation { run_id, scope_key, lease_owner, harness, model, .. } = claimed;
     let mut live = LiveDream { core, harness: &harness, model: model.as_deref() };
+    let shelves = match Locked(core).with(|db| shelves_for_night(db, &scope_key)) {
+        Ok(shelves) => shelves,
+        Err(error) => {
+            settle(core, &run_id, &lease_owner, STATUS_FAILED, &error.to_string(), &harness, model.as_deref(), None);
+            return;
+        }
+    };
     // The report is stored after every batch, which also renews the lease;
     // a worker that lost its lease stops instead of writing over the next.
     let outcome = memory_dream::drive(
         &Locked(core),
         &mut live,
-        &scope_key,
+        &shelves,
         Utc::now(),
         |db, report| {
             let stored = serde_json::to_string(report)

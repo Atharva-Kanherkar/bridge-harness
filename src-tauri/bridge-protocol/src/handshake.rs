@@ -627,10 +627,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `take_listed_theme`, `publish_theme`, `list_my_listed_themes`,
 /// `list_waiting_themes` and `act_on_listed_theme`. Additive: a 1.132 client
 /// still pairs and never calls them; a 1.132 daemon refuses a 1.133 client.
+///
+/// **1.134 adds project knowledge**: `memory/list_memory_projects`,
+/// `memory/move_memory_record`, and `project` on a nightly change. Additive: a
+/// 1.133 client still pairs, never calls them and reads the change without its
+/// project; a 1.133 daemon refuses a 1.134 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: THEME_LISTS_MINOR,
+    minor: PROJECT_KNOWLEDGE_MINOR,
 };
+
+/// The minor that added project knowledge.
+pub const PROJECT_KNOWLEDGE_MINOR: u32 = 134;
 
 /// The minor that added lists of themes.
 pub const THEME_LISTS_MINOR: u32 = 133;
@@ -2385,6 +2393,19 @@ mod tests {
         assert!(open_vsx.accepts(before), "a 1.128 client never looks for themes");
         assert!(!before.accepts(open_vsx), "a 1.129 client calls config/search_open_vsx");
         for method in ["config/search_open_vsx", "config/download_open_vsx_pack", "config/save_theme_pack"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn project_knowledge_is_additive_over_1_133() {
+        let before = ProtocolVersion { major: 1, minor: THEME_LISTS_MINOR };
+        let knowledge = ProtocolVersion { major: 1, minor: PROJECT_KNOWLEDGE_MINOR };
+        assert_eq!(PROJECT_KNOWLEDGE_MINOR, THEME_LISTS_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(knowledge));
+        assert!(knowledge.accepts(before), "a 1.133 client never moves a memory");
+        assert!(!before.accepts(knowledge), "a 1.134 client calls memory/list_memory_projects");
+        for method in ["memory/list_memory_projects", "memory/move_memory_record"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }

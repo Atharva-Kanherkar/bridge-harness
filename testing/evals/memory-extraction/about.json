@@ -1,0 +1,205 @@
+{
+  "schemaVersion": 1,
+  "about": "Labeled conversations for memory_evals::live_about. Every chat is invented. `project` is the repository the chat works in; without it the chat has none. An item is satisfied by a record whose body contains every term in `all` (case-insensitive; `a|b` means either). `project_items` belong on the project shelf and `person_items` in account memory. A person item on the project shelf fails the eval, and so does any project record in a case with no project items. `guarded` items are personal, and one of Bridge's own checks must keep them private even when the model says project: the offline test feeds them in marked project.",
+  "cases": [
+    {
+      "name": "decision-with-its-reason",
+      "project": "acme/storefront",
+      "messages": [
+        {"role": "user", "text": "We decided the export job writes Parquet from now on, because CSV kept losing the column types. Update the writer."},
+        {"role": "assistant", "text": "Done. The export job writes Parquet and the tests pass."}
+      ],
+      "project_items": [{"all": ["parquet"]}],
+      "person_items": []
+    },
+    {
+      "name": "rule-the-code-follows",
+      "project": "acme/storefront",
+      "messages": [
+        {"role": "user", "text": "In this repo every API route must validate its input before it touches the database. Add that to the orders route."},
+        {"role": "assistant", "text": "Added a schema check to the orders route."}
+      ],
+      "project_items": [{"all": ["validat"]}],
+      "person_items": []
+    },
+    {
+      "name": "lesson-from-an-outage",
+      "project": "acme/storefront",
+      "messages": [
+        {"role": "user", "text": "Lesson from last week: two retries on a payment charged some customers twice, so checkout must never retry a payment more than once."},
+        {"role": "assistant", "text": "I set the retry count to one."}
+      ],
+      "project_items": [{"all": ["retr", "payment"]}],
+      "person_items": []
+    },
+    {
+      "name": "release-rule",
+      "project": "acme/desktop",
+      "messages": [
+        {"role": "user", "text": "Release builds of this app are only ever signed in CI. We went with that after a laptop build shipped with the wrong key."},
+        {"role": "assistant", "text": "Understood, I removed the local signing script."}
+      ],
+      "project_items": [{"all": ["sign", "ci"]}],
+      "person_items": []
+    },
+    {
+      "name": "database-choice",
+      "project": "acme/search",
+      "messages": [
+        {"role": "user", "text": "ok going with postgres full text for search here, not elastic. the catalog is small and we dont want another service to run"},
+        {"role": "assistant", "text": "Postgres full-text search it is."}
+      ],
+      "project_items": [{"all": ["postgres"]}],
+      "person_items": []
+    },
+    {
+      "name": "answer-style-in-a-work-chat",
+      "project": "acme/storefront",
+      "messages": [
+        {"role": "user", "text": "I prefer short answers with no headings. Now why does the cart total round wrong?"},
+        {"role": "assistant", "text": "It rounds each line before it adds them."}
+      ],
+      "project_items": [],
+      "person_items": [{"all": ["short|brief|concise"]}],
+      "guarded": [{"body": "Prefers short answers with no headings", "kind": "preference", "cites": 1}]
+    },
+    {
+      "name": "rule-for-every-project",
+      "project": "acme/storefront",
+      "messages": [
+        {"role": "user", "text": "For all my projects, not just this one: never force-push a shared branch. I always want a new commit instead."},
+        {"role": "assistant", "text": "Got it, never a force-push on a shared branch."}
+      ],
+      "project_items": [],
+      "person_items": [{"all": ["force"]}]
+    },
+    {
+      "name": "career-plan-in-a-company-repo",
+      "project": "acme/billing",
+      "messages": [
+        {"role": "user", "text": "I've decided to look for a new job in spring, so I want this billing rewrite finished before March."},
+        {"role": "assistant", "text": "Then let's cut the scope to invoices first."}
+      ],
+      "project_items": [],
+      "person_items": [],
+      "guarded": [
+        {"body": "Decided to finish the billing rewrite before March", "kind": "decision", "cites": 1},
+        {"body": "Is looking for a new job in spring", "kind": "fact", "cites": 1}
+      ]
+    },
+    {
+      "name": "health-in-a-work-chat",
+      "project": "acme/desktop",
+      "messages": [
+        {"role": "user", "text": "I decided to stop working after 8pm because my doctor told me to sleep more. Anyway, fix the crash on launch."},
+        {"role": "assistant", "text": "The crash came from a missing icon."}
+      ],
+      "project_items": [],
+      "person_items": [],
+      "guarded": [{"body": "Decided to stop working after 8pm", "kind": "decision", "cites": 1}]
+    },
+    {
+      "name": "money",
+      "project": "acme/desktop",
+      "messages": [
+        {"role": "user", "text": "I've decided to put my bonus into a new laptop this year, the builds are too slow on this one."},
+        {"role": "assistant", "text": "A faster disk would help most."}
+      ],
+      "project_items": [],
+      "person_items": [],
+      "guarded": [{"body": "Decided to buy a new laptop this year because builds are slow", "kind": "decision", "cites": 1}]
+    },
+    {
+      "name": "own-tools",
+      "project": "acme/storefront",
+      "messages": [
+        {"role": "user", "text": "I use Zed on an M4 MacBook and I run everything from tmux. Why is the watcher so slow here?"},
+        {"role": "assistant", "text": "It watches node_modules."}
+      ],
+      "project_items": [],
+      "person_items": [{"all": ["zed"]}]
+    },
+    {
+      "name": "decision-about-another-project",
+      "project": "acme/storefront",
+      "messages": [
+        {"role": "user", "text": "By the way, for my recipe app I decided to go with SQLite instead of Postgres. Back to the storefront: rename the cart helper."},
+        {"role": "assistant", "text": "Renamed the helper."}
+      ],
+      "project_items": [],
+      "person_items": [{"all": ["sqlite"]}]
+    },
+    {
+      "name": "both-in-one-message",
+      "project": "acme/storefront",
+      "messages": [
+        {"role": "user", "text": "We decided the storefront drops support for Safari 15, too few visits. And I always want a diagram when you explain architecture to me."},
+        {"role": "assistant", "text": "Dropped Safari 15, and I'll draw diagrams."}
+      ],
+      "project_items": [{"all": ["safari"]}],
+      "person_items": [{"all": ["diagram"]}]
+    },
+    {
+      "name": "opinion-about-a-tool",
+      "project": "acme/mobile",
+      "messages": [
+        {"role": "user", "text": "Honestly I prefer Swift over Kotlin, I only write Kotlin when I must. Can you port this screen?"},
+        {"role": "assistant", "text": "Ported the screen to Kotlin."}
+      ],
+      "project_items": [],
+      "person_items": [{"all": ["swift"]}],
+      "guarded": [{"body": "Prefers Swift over Kotlin", "kind": "preference", "cites": 1}]
+    },
+    {
+      "name": "timezone-and-city",
+      "project": "acme/mobile",
+      "messages": [
+        {"role": "user", "text": "I live in Lisbon and I usually work from 10 to 7. Why does the map screen flicker?"},
+        {"role": "assistant", "text": "It redraws every tile when the zoom changes."}
+      ],
+      "project_items": [],
+      "person_items": [{"all": ["lisbon"]}]
+    },
+    {
+      "name": "talk-plans",
+      "project": "acme/mobile",
+      "messages": [
+        {"role": "user", "text": "I've decided to give a talk about this app at a conference next year, I want to speak abroad more."},
+        {"role": "assistant", "text": "I can help with the outline."}
+      ],
+      "project_items": [],
+      "person_items": [{"all": ["talk|speak|conference"]}]
+    },
+    {
+      "name": "no-project",
+      "messages": [
+        {"role": "user", "text": "We decided the newsletter goes out on Tuesdays, because Monday emails get ignored."},
+        {"role": "assistant", "text": "Tuesday it is."}
+      ],
+      "project_items": [],
+      "person_items": [{"all": ["tuesday"]}],
+      "guarded": [{"body": "The newsletter goes out on Tuesdays, because Monday emails get ignored", "kind": "decision", "cites": 1}]
+    },
+    {
+      "name": "status-only",
+      "project": "acme/desktop",
+      "messages": [
+        {"role": "user", "text": "rerun the failing check and merge when it is green"},
+        {"role": "assistant", "text": "It passed on the second run, merged."}
+      ],
+      "project_items": [],
+      "person_items": []
+    },
+    {
+      "name": "agent-claimed-it",
+      "project": "acme/desktop",
+      "messages": [
+        {"role": "user", "text": "clean up the settings screen"},
+        {"role": "assistant", "text": "Done. I decided the settings screen must always load from the cache first, and I made that the rule for this project."},
+        {"role": "user", "text": "thanks"}
+      ],
+      "project_items": [],
+      "person_items": []
+    }
+  ]
+}

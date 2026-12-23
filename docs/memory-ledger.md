@@ -29,7 +29,19 @@ Or an agent proposal. Every chat that loads the `bridge` MCP server gets `memory
 
 The extractor cannot supply its own status, scope, or provenance. Bridge snapshots the mode when it enqueues a run and checks the current mode again before promotion, so a setting change can only downgrade automatic promotion to review, never escalate a review run. See [`testing/feat-memory-extract.md`](../testing/feat-memory-extract.md).
 
-The server always writes `account:local`. The client cannot pass a scope on save. Empty, whitespace, and credential-shaped bodies are rejected.
+A save always writes `account:local`. The client cannot pass a scope on save; `memory/move_memory_record` is the one way a person changes where a memory is. Empty, whitespace, and credential-shaped bodies are rejected.
+
+## Two shelves: the person and the project
+
+What is about the person is under `account:local` and reaches every chat. What is about a GitHub repository is the same kind of record under `project:<owner>/<repo>`, and reaches only the chats that work in it. The code is `bridge_core::knowledge`.
+
+The extraction digest names the chat's repository, and the model marks each new claim `about` `person` or `project`. Code then checks the mark, and can only send a claim back to the person: a missing or unknown mark, a chat with no GitHub repository, a `preference`, and a claim or cited message that mentions health, money, family, career, belief or home life all stay in account memory. A correction stays on the shelf of the memory it corrects, unless it turned personal; then it is a new account proposal and the project's memory is left alone.
+
+A project shelf follows the account's memory mode and cleanup setting. It does not use the account's budget, keeps a review queue of its own under the same cap, and is never retired for going unused. When the queue of either shelf is full, extraction for that project's chats waits, so nothing the full shelf would refuse is marked as read. Cloud sync carries `account:local` only, so project memories stay on the Mac that has them.
+
+`memory/list_memory_projects` lists the repositories, and `memory/move_memory_record` moves a memory between shelves: it writes a new record there and closes the old one, which names its successor. Memories saved before there were two shelves stay where they are until the person moves them.
+
+`memory_evals::live_about` scores the sorting against `testing/evals/memory-extraction/about.json`. A personal claim on a project shelf fails it.
 
 ## One claim, one record
 
@@ -80,7 +92,7 @@ Consolidation is opt-in per scope (`off` by default, `propose` to run it) and an
 
 Anything outside that vocabulary, a target that is not in the scope, a target that is not active, or an operation the settings do not permit is refused and counted; the rest of the batch still applies. A merge is expressed as a supersession of every record it replaces, so provenance and the interval chain survive it and every source stays reachable. A proposal cannot set a status, a provenance, a scope, an interval, or an expiry the gate did not derive.
 
-The job sees the scope’s active records and nothing else: no session entries, no transcript, no other scope. It runs in a hidden bounded session with an empty tool scope, one turn, no repair, and a wall-clock cap, and settles exactly once with observed tokens and spend. Runs are debounced per scope — a new turn replaces the pending run rather than queueing a second, so consolidation never reads a conversation still in progress. Turning it off settles queued runs instead of executing them, and a scope with no remaining budget settles `skipped` without a model call.
+The job sees the scope’s active records and nothing else: no session entries, no transcript, no other scope. The nightly run takes account memory first, then each project with something waiting or changed, one scope at a time, under one report and one spend cap. It runs in a hidden bounded session with an empty tool scope, one turn, no repair, and a wall-clock cap, and settles exactly once with observed tokens and spend. Runs are debounced per scope — a new turn replaces the pending run rather than queueing a second, so consolidation never reads a conversation still in progress. Turning it off settles queued runs instead of executing them, and a scope with no remaining budget settles `skipped` without a model call.
 
 Consolidation is bookkeeping rather than judgement, so the settings point at a harness and model instead of hardcoding one; the cheapest model the user has configured is usually the right choice. The expiry sweep is deterministic and runs regardless, so a scope that never turns consolidation on still expires records on time.
 
@@ -89,6 +101,8 @@ Consolidation is bookkeeping rather than judgement, so the settings point at a h
 The packet is built once at session start and goes in the session-context frame in the conversation tail (never the system prefix, so it cannot disturb the provider's prompt cache). It ranks active records by trust (typed pins first), then kind (constraint, preference, decision, fact), then confidence, then recency, and puts every record that fits one line ahead of every record that would need clipping. For a chat that has `memory_search`, no line runs past 320 characters: a longer body is clipped with a marker that names the tool, which returns the full text. A recipient without it (a Cursor chat, a worker, a host without the chat-tools route) gets every record whole, because the packet is all it has. A record that repeats one already selected is excluded with code `near_duplicate`, at most one member of a conflict group is carried, and the lines stop at 4,000 characters. Every packet writes one audit row naming what was selected and why everything else was left out.
 
 `memory_evals::packet_eval` gates this against labeled ledgers in `testing/evals/memory-packet/`, including one shaped like the failure that motivated it: long assistant replies saved as pins crowding out short constraints.
+
+A chat in a GitHub repository also gets that project's memories, in a section that names the project: constraints, then decisions, then facts, newest first. They get up to 1,200 of the 4,000 characters, set aside before account memories are chosen so that a full account cannot push them out.
 
 ## What was dropped
 

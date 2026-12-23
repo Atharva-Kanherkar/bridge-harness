@@ -4514,6 +4514,30 @@ pub fn restore_memory_record(
     Ok(record)
 }
 
+/// The projects a memory can be about, with how many each holds.
+pub fn list_memory_projects(core: &Arc<BridgeCore>) -> Result<wire::ListMemoryProjectsResult, BridgeError> {
+    core.with_read(crate::knowledge::list_projects)
+}
+
+/// Move a memory between About you and a project. Both shelves changed, so
+/// both are announced.
+pub fn move_memory_record(
+    core: &Arc<BridgeCore>,
+    record_id: &str,
+    scope_key: &str,
+) -> Result<wire::MemoryRecord, BridgeError> {
+    let (from, record) = {
+        let db = lock_db(core);
+        let from = memory_ledger::load_record(&db, record_id.trim())?.map(|record| record.scope_key);
+        (from, crate::knowledge::move_record(&db, record_id, scope_key)?)
+    };
+    for scope_key in from.into_iter().chain([record.scope_key.clone()]) {
+        core.events.publish(CoreEvent::MemoryChanged { scope_key });
+    }
+    crate::cloud_sync::notify_local_change(core);
+    Ok(record)
+}
+
 pub fn get_memory_model(core: &Arc<BridgeCore>) -> Result<wire::MemoryModelSettings, BridgeError> {
     let db = lock_db(core);
     crate::memory_model::resolve(&db, &core.adapter_registry)

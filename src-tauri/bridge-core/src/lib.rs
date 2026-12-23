@@ -156,6 +156,7 @@ mod handoff_properties;
 pub mod history_tools;
 #[cfg(test)]
 mod history_tools_eval;
+pub mod knowledge;
 pub mod latency;
 pub mod learning_job;
 pub mod learning_router;

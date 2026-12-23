@@ -8,7 +8,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import type { AdapterDescriptor, MemoryChangedPayload, MemoryDreamReport, MemoryExtractionSettings, MemoryModelSettings, MemoryRecord, MemoryRetentionSettings } from "../types";
-import { bodyLength, MemoryDialog } from "./MemoryDialog";
+import { MemoryDialog } from "./MemoryDialog";
+import { bodyLength } from "./MemoryParts";
 import { chooseMenuItem, openSearch } from "../testing/controls";
 
 const record = (id: string, body: string, kind = "preference"): MemoryRecord => ({
@@ -107,6 +108,7 @@ beforeEach(() => {
     scopeKey,
     records: store.filter(item => item.status === (status ?? "active")),
   }));
+  vi.spyOn(bridgeApi, "memoryProjects").mockResolvedValue({ projects: [] });
   vi.spyOn(bridgeApi, "getExtractionSettings").mockImplementation(async () => structuredClone(extractionSettings));
   maxRecords = 200;
   vi.spyOn(bridgeApi, "getConsolidationSettings").mockImplementation(async () => ({
@@ -1165,5 +1167,126 @@ describe("Memory clean-up", () => {
     await flush();
     expect(onError).toHaveBeenCalledWith("1 memory changed since, so nothing was done to it.");
     expect(notice()).not.toBeNull();
+  });
+});
+
+describe("the Projects tab", () => {
+  const SHOP = "project:acme/storefront";
+  const DOCS = "project:acme/docs";
+  const about = (scopeKey: string, id: string, body: string, status = "active"): MemoryRecord => ({ ...record(id, body, "decision"), scopeKey, status, provenance: "model_proposal" });
+
+  beforeEach(() => {
+    store.push(
+      about(SHOP, "s-parquet", "The export job writes Parquet"),
+      about(SHOP, "s-retry", "Checkout never retries a payment twice", "proposed"),
+      about(SHOP, "s-old", "The importer runs on Sundays", "expired"),
+      about(DOCS, "d-tag", "The docs deploy from the release tag"),
+    );
+    vi.mocked(bridgeApi.listMemoryRecords).mockImplementation(async (scopeKey, status) => ({
+      scopeKey,
+      records: store.filter(item => item.scopeKey === scopeKey && item.status === (status ?? "active")),
+    }));
+    vi.mocked(bridgeApi.memoryProjects).mockImplementation(async () => {
+      const count = (scopeKey: string, status: string) => store.filter(item => item.scopeKey === scopeKey && item.status === status).length;
+      return {
+        projects: [SHOP, DOCS].map(scopeKey => ({
+          scopeKey, name: scopeKey.slice("project:".length),
+          active: count(scopeKey, "active"), waiting: count(scopeKey, "proposed"), retired: count(scopeKey, "expired"),
+        })),
+      };
+    });
+    vi.spyOn(bridgeApi, "moveMemoryRecord").mockImplementation(async (recordId, scopeKey) => {
+      const old = store.find(item => item.id === recordId)!;
+      const moved: MemoryRecord = { ...old, id: `${old.id}-moved`, scopeKey, supersedes: old.id };
+      old.status = "superseded";
+      store = [moved, ...store];
+      memoryHandler?.({ scopeKey });
+      return moved;
+    });
+  });
+
+  const openProjects = async () => {
+    mount();
+    await flush();
+    click(tab("Projects"));
+    await flush();
+  };
+
+  it("counts what waits and shows only the picked project's items", async () => {
+    await openProjects();
+    expect(tab("Projects").textContent).toContain("1");
+    expect(container.textContent).toContain("The export job writes Parquet");
+    expect(container.textContent).toContain("Checkout never retries a payment twice");
+    expect(container.textContent).not.toContain("The docs deploy");
+    expect(container.textContent).not.toContain("Prefers tabs over spaces");
+    await chooseMenuItem(document, "Project", "acme/docs");
+    await flush();
+    expect(container.textContent).toContain("The docs deploy from the release tag");
+    expect(container.textContent).not.toContain("Parquet");
+  });
+
+  it("keeps project items out of the person's own list", async () => {
+    mount();
+    await flush();
+    expect(container.textContent).toContain("Prefers tabs over spaces");
+    expect(container.textContent).not.toContain("Parquet");
+  });
+
+  it("moves an item to Memories, and the project stops listing it", async () => {
+    await openProjects();
+    const move = inMemory("The export job writes Parquet", "Move to Memories");
+    await act(async () => { click(move); });
+    await flush();
+    expect(bridgeApi.moveMemoryRecord).toHaveBeenCalledWith("s-parquet", "account:local");
+    expect(container.textContent).not.toContain("The export job writes Parquet");
+    click(tab("Memories"));
+    await flush();
+    expect(container.textContent).toContain("The export job writes Parquet");
+  });
+
+  it("moves a saved memory to a project", async () => {
+    mount();
+    await flush();
+    openMemory("Works in IST");
+    await chooseMenuItem(document, "Move to a project", "Move to acme/docs");
+    await flush();
+    expect(bridgeApi.moveMemoryRecord).toHaveBeenCalledWith("r-tz", DOCS);
+    expect(container.textContent).not.toContain("Works in IST");
+  });
+
+  it("approves, rejects and restores in place", async () => {
+    const restore = vi.spyOn(bridgeApi, "restoreMemoryRecord").mockImplementation(async recordId => {
+      const found = store.find(item => item.id === recordId)!;
+      found.status = "active";
+      memoryHandler?.({ scopeKey: SHOP });
+      return found;
+    });
+    await openProjects();
+    await act(async () => { click(buttonNamed("Approve")!); });
+    await flush();
+    expect(bridgeApi.approveMemoryRecord).toHaveBeenCalledWith("s-retry");
+    expect(container.querySelector('[aria-label="Waiting for review"]')).toBeNull();
+    click(buttonByText("Retired"));
+    await act(async () => { click(buttonNamed("Restore")!); });
+    expect(restore).toHaveBeenCalledWith("s-old");
+  });
+
+  it("says why it is empty when no project has a GitHub remote", async () => {
+    vi.mocked(bridgeApi.memoryProjects).mockResolvedValue({ projects: [] });
+    await openProjects();
+    expect(container.textContent).toContain("No GitHub projects yet");
+  });
+
+  it("reports a failed move and keeps the item", async () => {
+    const onError = vi.fn();
+    vi.mocked(bridgeApi.moveMemoryRecord).mockRejectedValue(new Error("Memory is full."));
+    mount({ onError });
+    await flush();
+    click(tab("Projects"));
+    await flush();
+    const move = inMemory("The export job writes Parquet", "Move to Memories");
+    await act(async () => { click(move); });
+    expect(onError).toHaveBeenCalled();
+    expect(container.textContent).toContain("The export job writes Parquet");
   });
 });
