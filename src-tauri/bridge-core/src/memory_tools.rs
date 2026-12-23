@@ -105,7 +105,7 @@ fn refused(status: u16, message: impl Into<String>) -> ToolError {
 }
 
 fn summary(record: &MemoryRecord) -> Value {
-    json!({
+    let mut summary = json!({
         "id": record.id,
         "kind": record.kind,
         "body": record.body,
@@ -114,7 +114,12 @@ fn summary(record: &MemoryRecord) -> Value {
         // When Bridge learned it: what makes "when did I" and "what is my
         // latest" answerable, and tells an old claim from its correction.
         "since": record.valid_from.get(..10).unwrap_or(&record.valid_from),
-    })
+    });
+    // Absent for what is about the person.
+    if let Some(project) = crate::knowledge::project_name(&record.scope_key) {
+        summary["project"] = project.into();
+    }
+    summary
 }
 
 /// What one memory tool call did. `changed` says whether the ledger moved,
@@ -135,7 +140,7 @@ pub fn run(
     args: &Value,
 ) -> Result<Outcome, ToolError> {
     match tool {
-        SEARCH => search(db, args),
+        SEARCH => search(db, session_id, args),
         PROPOSE if !may_propose => Err(refused(
             403,
             "this session can search memory but not propose to it",
@@ -145,11 +150,12 @@ pub fn run(
     }
 }
 
-fn search(db: &Connection, args: &Value) -> Result<Outcome, ToolError> {
+fn search(db: &Connection, session_id: &str, args: &Value) -> Result<Outcome, ToolError> {
     let args: SearchArgs = serde_json::from_value(args.clone())
         .map_err(|error| bad(format!("memory_search takes {{query, limit?, offset?}}: {error}")))?;
     let limit = args.limit.unwrap_or(10).clamp(1, MAX_SEARCH_RESULTS);
-    let records = memory_ledger::search(db, ACCOUNT_MEMORY_SCOPE, &args.query, Some(limit), args.offset)
+    let shelves = crate::knowledge::shelves_of_chat(db, session_id).map_err(|error| refused(500, error.to_string()))?;
+    let records = memory_ledger::search_scopes(db, &shelves, &args.query, Some(limit), args.offset)
         .map_err(|error| bad(error.to_string()))?;
     crate::memory_retention::stamp_used(db, records.iter().map(|record| record.id.as_str()), chrono::Utc::now())
         .map_err(|error| bad(error.to_string()))?;
@@ -203,9 +209,15 @@ fn propose(db: &Connection, session_id: &str, args: &Value) -> Result<Outcome, T
     }
     let rationale: String = rationale.chars().take(MAX_RATIONALE_CHARS).collect();
 
-    if let Some(existing) =
-        memory_ledger::near_duplicate_of(db, ACCOUNT_MEMORY_SCOPE, &body).map_err(internal)?
-    {
+    let shelves = crate::knowledge::shelves_of_chat(db, session_id).map_err(internal)?;
+    let mut existing = None;
+    for shelf in &shelves {
+        existing = memory_ledger::near_duplicate_of(db, shelf, &body).map_err(internal)?;
+        if existing.is_some() {
+            break;
+        }
+    }
+    if let Some(existing) = existing {
         return Ok(Outcome {
             result: json!({
                 "written": false,

@@ -40,6 +40,8 @@ implementation.
   setting.
 - Project items do not count toward the account's active budget.
 - Each shelf has the same cap on waiting proposals, counted on its own.
+- When the waiting queue of any of the chat's shelves is full, extraction for
+  that chat waits. A run would mark the chat as read and lose what was refused.
 - An unused project item never retires. A waiting one expires after the wait
   the person set.
 

@@ -165,7 +165,7 @@ pub fn settings(db: &Connection, scope_key: &str) -> Result<ExtractionSettings, 
     let mode = db
         .query_row(
             "SELECT mode FROM memory_extraction_settings WHERE scope_key=?1",
-            params![scope_key],
+            params![crate::knowledge::settings_scope(&scope_key)],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -243,7 +243,7 @@ pub fn enqueue_after_turn(
     // A full scope refuses every proposal the run could produce, so the run
     // would be a model call that can only be thrown away. The Memory surface
     // shows the full scope; the remedy is review, not another paid turn.
-    if crate::memory_retention::proposals_full(db, ACCOUNT_MEMORY_SCOPE)? {
+    if queue_full(db, ACCOUNT_MEMORY_SCOPE, session_id)? {
         return Ok(false);
     }
     let due_at = (now + Duration::seconds(IDLE_SECONDS)).to_rfc3339();
@@ -341,7 +341,7 @@ pub fn claim_due(
         };
         // A run queued before the scope filled must not spend a turn whose
         // every proposal the budget will refuse.
-        let full = profile.is_some() && crate::memory_retention::proposals_full(db, &scope_key)?;
+        let full = profile.is_some() && queue_full(db, &scope_key, &session_id)?;
         let profile = if full { None } else { profile };
         let Some((harness, model)) = profile else {
             let detail = if full {
@@ -511,7 +511,7 @@ pub struct ExtractionDigest {
 /// terms, then pins, then active before waiting, then newest.
 pub(crate) fn similar_memories(
     db: &Connection,
-    scope_key: &str,
+    shelves: &[String],
     evidence: &str,
     limit: usize,
 ) -> Result<Vec<MemoryRecord>, BridgeError> {
@@ -520,7 +520,11 @@ pub(crate) fn similar_memories(
         return Ok(Vec::new());
     }
     let mut scored: Vec<(u32, usize, bool, bool, MemoryRecord)> = Vec::new();
-    for record in memory_ledger::reconcilable_records(db, scope_key, MAX_RECONCILE_CANDIDATES)? {
+    let mut candidates = Vec::new();
+    for shelf in shelves {
+        candidates.extend(memory_ledger::reconcilable_records(db, shelf, MAX_RECONCILE_CANDIDATES)?);
+    }
+    for record in candidates {
         let terms = crate::memory_similarity::terms(&record.body);
         if terms.is_empty() {
             continue;
@@ -533,12 +537,34 @@ pub(crate) fn similar_memories(
             scored.push((coverage, shared, pin, active, record));
         }
     }
-    // The candidates arrive newest first and the sort is stable, so recency
-    // breaks the remaining ties.
+    // Each shelf's candidates arrive newest first and the sort is stable, so
+    // recency breaks the remaining ties within one.
     scored.sort_by(|left, right| {
         right.0.cmp(&left.0).then(right.1.cmp(&left.1)).then(right.2.cmp(&left.2)).then(right.3.cmp(&left.3))
     });
     Ok(scored.into_iter().take(limit).map(|(_, _, _, _, record)| record).collect())
+}
+
+/// The shelves a run for `scope_key` reads and writes. An account run also has
+/// the shelf of the project its chat works in, when it works in one.
+fn shelves(db: &Connection, scope_key: &str, session_id: &str) -> Result<Vec<String>, BridgeError> {
+    if scope_key == ACCOUNT_MEMORY_SCOPE {
+        crate::knowledge::shelves_of_chat(db, session_id)
+    } else {
+        Ok(vec![scope_key.to_string()])
+    }
+}
+
+/// Whether a shelf this chat's items could go on has no room in its queue. A
+/// run then waits: one that read the chat anyway would mark it as read, and
+/// what the full shelf refused would never be looked for again.
+fn queue_full(db: &Connection, scope_key: &str, session_id: &str) -> Result<bool, BridgeError> {
+    for shelf in shelves(db, scope_key, session_id)? {
+        if crate::memory_retention::proposals_full(db, &shelf)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn known_label(record: &MemoryRecord) -> &'static str {
@@ -602,6 +628,7 @@ pub fn build_digest(
     session_id: &str,
 ) -> Result<Option<ExtractionDigest>, BridgeError> {
     let after = read_after_sequence(db, session_id)?;
+    let shelves = shelves(db, scope_key, session_id)?;
     let mut statement = db.prepare(
         "SELECT id, kind, coalesce(json_extract(payload,'$.text'), ''),
                 coalesce(json_extract(payload,'$.appId'), ''),
@@ -682,8 +709,10 @@ pub fn build_digest(
         lines.push(line);
         through_entry_id = id;
     }
-    let similar = similar_memories(db, scope_key, &evidence, MAX_KNOWN_MEMORIES)?;
-    let (mut text, known) = render_known(&similar);
+    let similar = similar_memories(db, &shelves, &evidence, MAX_KNOWN_MEMORIES)?;
+    let (known_text, known) = render_known(&similar);
+    let mut text = project_line(&shelves);
+    text.push_str(&known_text);
     text.push_str(&conversation_dates(&days));
     if !lines.is_empty() {
         text.push_str("Conversation:\n");
@@ -697,6 +726,15 @@ pub fn build_digest(
     }
     let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
     Ok(Some(ExtractionDigest { text, sha256, through_entry_id, more, has_evidence, known }))
+}
+
+/// Names the project a claim may be about. Empty for a chat in none.
+fn project_line(shelves: &[String]) -> String {
+    shelves
+        .iter()
+        .find_map(|shelf| crate::knowledge::project_name(shelf))
+        .map(|project| format!("Project: {project}\n\n"))
+        .unwrap_or_default()
 }
 
 /// The anchor for "yesterday" or "last month", so a dated claim can be
@@ -720,7 +758,8 @@ fn render_known(similar: &[MemoryRecord]) -> (String, Vec<(String, String)>) {
     for (index, record) in similar.iter().enumerate() {
         let alias = format!("m{}", index + 1);
         let body = crate::memory_packet::render_body(&record.body);
-        text.push_str(&format!("[{alias}] {} · {}: {}\n", known_label(record), record.kind, clip(&body, MAX_KNOWN_BODY_CHARS)));
+        let shelf = if crate::knowledge::project_name(&record.scope_key).is_some() { " · this project" } else { "" };
+        text.push_str(&format!("[{alias}] {} · {}{shelf}: {}\n", known_label(record), record.kind, clip(&body, MAX_KNOWN_BODY_CHARS)));
         known.push((alias, record.id.clone()));
     }
     text.push('\n');
@@ -827,8 +866,11 @@ pub fn record_coverage(
 
 pub fn extraction_instructions() -> String {
     "You review one conversation digest and propose only durable facts the user \
-     directly stated about themselves, their life, or how they work: preferences, \
-     conventions, decisions, constraints, and personal facts. Personal facts include \
+     directly stated, about two subjects. The first is themselves, their life, or how \
+     they work: preferences, conventions, decisions, constraints, and personal facts. \
+     The second is the project named on the digest's Project line, when there is one: \
+     what the user decided about it and why, a rule it must follow, or a lesson they \
+     drew from it. Personal facts include \
      what they own, use, bought, made, did, attended, or plan; the people and pets \
      in their life; their places, routines, and the numbers they gave (counts, \
      amounts, durations, scores, prices, dates). Write each as one standalone \
@@ -853,13 +895,24 @@ pub fn extraction_instructions() -> String {
      several lines show and that falls inside the scope written after the app's \
      name; never propose from a single one-off event, and never anything outside \
      that scope. Cite the activity line's id. \
+     Mark every add with about. Answer \"project\" only when the claim is about the \
+     project on the Project line itself and would be just as true and useful to anyone \
+     else working on that project: how it is built, what was decided for it and why, a \
+     rule its code or releases follow. Answer \"person\" for everything else: how the \
+     user likes to work or be answered, their tools, plans, health, money, family, job \
+     or opinions, a rule they want in every project, and anything about another project, \
+     product or company than the one on the Project line. A personal remark made while \
+     working on the project is still \"person\". When you are not sure, or there is no \
+     Project line, answer \"person\". A claim that mixes both is two claims. Name the \
+     thing a project claim is about, so it reads alone, for example \
+     `The export job writes Parquet, because CSV lost column types`. \
      Known memories, when listed, are what Bridge already remembers or is waiting \
      to confirm, each with an id such as m1. Check every durable claim against them \
      first. If a known memory already says it, answer {\"op\":\"noop\",\"target\":\"m1\"}. \
      If the user changed or corrected a known memory that is not a pin, answer \
      {\"op\":\"update\",\"target\":\"m2\",\"body\":...,\"kind\":...,\"confidenceBps\":...,\"rationale\":...} \
      with the whole corrected claim as body; a pin is never updated. Only when no \
-     known memory covers the claim, answer {\"op\":\"add\",\"body\":...,\"kind\":...,\"confidenceBps\":...,\"rationale\":...}. \
+     known memory covers the claim, answer {\"op\":\"add\",\"about\":...,\"body\":...,\"kind\":...,\"confidenceBps\":...,\"rationale\":...}. \
      Use only the ids listed; never invent one. \
      Answer with exactly one fenced code block tagged bridge-memory-proposals \
      containing a JSON array of these operations and no other fields. body is the \
@@ -879,6 +932,9 @@ pub fn extraction_instructions() -> String {
 struct RawUpdate {
     target: String,
     body: String,
+    /// Accepted and read as a veto only: the target decides the shelf.
+    #[serde(default)]
+    about: Option<String>,
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -892,6 +948,9 @@ struct RawUpdate {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawNoop {
     target: String,
+    /// Accepted because an answer may mark every operation; nothing reads it.
+    #[serde(default, rename = "about")]
+    _about: Option<serde_json::Value>,
     #[serde(default)]
     rationale: Option<String>,
 }
@@ -923,6 +982,9 @@ fn parse_operation(mut element: serde_json::Value) -> Option<RawOperation> {
 struct RawProposal {
     body: String,
     kind: String,
+    /// `person` or `project`. Anything else, or nothing, is read as `person`.
+    #[serde(default)]
+    about: Option<String>,
     #[serde(default)]
     confidence_bps: Option<u32>,
     #[serde(default)]
@@ -1760,10 +1822,13 @@ fn eligible_for_auto_apply(
     if !source_supports_claim(kind, body, &source) {
         return Ok(false);
     }
-    if matches_deleted_claim(db, scope_key, body)? || likely_conflict(db, scope_key, body)? {
-        return Ok(false);
+    // Forgotten on one shelf is forgotten: it does not save itself on the other.
+    for shelf in shelves(db, ACCOUNT_MEMORY_SCOPE, session_id)? {
+        if matches_deleted_claim(db, &shelf, body)? {
+            return Ok(false);
+        }
     }
-    Ok(true)
+    Ok(!likely_conflict(db, scope_key, body)?)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1779,10 +1844,13 @@ pub struct ExtractionReport {
     pub known: usize,
     /// Proposals that replace a known memory once approved.
     pub updates: usize,
+    /// How many of `written` went on the chat's project shelf.
+    pub project: usize,
 }
 
 struct GatedCandidate {
     raw: RawProposal,
+    shelf: String,
     body: String,
     kind: &'static str,
     auto_eligible: bool,
@@ -1827,6 +1895,8 @@ pub fn gate_and_insert(
     let scope_key = memory_ledger::parse_scope_key(scope_key)?;
     let current_mode = settings(db, &scope_key)?.mode;
     let auto_apply = claimed_mode == MODE_AUTO_APPLY && current_mode == MODE_AUTO_APPLY;
+    let shelves = shelves(db, &scope_key, session_id)?;
+    let project = shelves.get(1).cloned();
     let mut report = ExtractionReport::default();
     let Some(payload) = fenced_payload(model_text) else {
         return Err(BridgeError::Invalid(
@@ -1854,8 +1924,12 @@ pub fn gate_and_insert(
                 continue;
             }
             Some(RawOperation::Update(update)) => {
-                gate_update(db, &scope_key, session_id, known, update, &mut batch_bodies, &mut report)?;
-                continue;
+                match gate_update(db, &shelves, session_id, known, update, &mut batch_bodies, &mut report)? {
+                    // A personal correction of a project item: the item stays
+                    // as it is and the correction is the person's own memory.
+                    Some(personal) => personal,
+                    None => continue,
+                }
             }
             None => {
                 report.invalid += 1;
@@ -1885,22 +1959,26 @@ pub fn gate_and_insert(
                 continue;
             }
         };
+        let source = cited_user_message(db, session_id, raw.rationale.as_deref())?;
+        let shelf = project
+            .as_ref()
+            .filter(|_| crate::knowledge::is_about_project(raw.about.as_deref(), kind, &body, source.as_deref()))
+            .unwrap_or(&scope_key)
+            .clone();
         // Inside one batch only the same text is a repeat. A near duplicate
         // that is not identical may be the correction of the other, so both
         // go on to the conflict guard below rather than one being dropped
         // before it can see the other.
         let body_key = crate::memory_similarity::normalize(&body);
-        if memory_ledger::body_already_known(db, &scope_key, &body)?
-            || memory_ledger::near_duplicate_of(db, &scope_key, &body)?.is_some()
-            || !batch_bodies.insert(body_key)
-        {
+        if known_on_any(db, &shelves, &body, None)? || !batch_bodies.insert(body_key) {
             report.duplicates += 1;
             continue;
         }
         let auto_eligible =
-            auto_apply && eligible_for_auto_apply(db, &scope_key, session_id, &body, kind, &raw)?;
+            auto_apply && eligible_for_auto_apply(db, &shelf, session_id, &body, kind, &raw)?;
         candidates.push(GatedCandidate {
             raw,
+            shelf,
             body,
             kind,
             auto_eligible,
@@ -1923,6 +2001,7 @@ pub fn gate_and_insert(
     for (candidate, batch_conflict) in candidates.into_iter().zip(batch_conflicts) {
         let GatedCandidate {
             raw,
+            shelf,
             body,
             kind,
             auto_eligible,
@@ -1936,7 +2015,7 @@ pub fn gate_and_insert(
             .map(|value| value.chars().take(MAX_RATIONALE_CHARS).collect::<String>());
         match memory_ledger::insert_proposal(
             db,
-            &scope_key,
+            &shelf,
             &body,
             kind,
             confidence,
@@ -1945,11 +2024,12 @@ pub fn gate_and_insert(
         ) {
             Ok(proposal) => {
                 report.written += 1;
+                report.project += usize::from(shelf != scope_key);
                 // A full active budget leaves an eligible candidate in the
                 // queue for review rather than failing the run.
                 if auto_eligible
                     && !batch_conflict
-                    && !crate::memory_consolidation::scope_full(db, &scope_key)?
+                    && !crate::memory_consolidation::scope_full(db, &shelf)?
                 {
                     memory_ledger::approve(db, &proposal.id)?;
                     report.activated += 1;
@@ -1967,61 +2047,84 @@ pub fn gate_and_insert(
     Ok(report)
 }
 
+/// Whether any shelf already holds the claim, or once did in the same words.
+/// `except` is the record an update would replace.
+fn known_on_any(db: &Connection, shelves: &[String], body: &str, except: Option<&str>) -> Result<bool, BridgeError> {
+    for shelf in shelves {
+        if memory_ledger::body_already_known(db, shelf, body)?
+            || memory_ledger::near_duplicate_of(db, shelf, body)?.is_some_and(|other| Some(other.id.as_str()) != except)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// One `update`: checked like an add, then written as a proposal that
 /// replaces its target on approval. Never auto-applied: replacing what a
 /// person already accepted is theirs to decide.
+///
+/// The replacement stays on its target's shelf. One that may not be on a
+/// project shelf is handed back as an add for account memory instead.
 fn gate_update(
     db: &Connection,
-    scope_key: &str,
+    shelves: &[String],
     session_id: &str,
     known: &[(String, String)],
     update: RawUpdate,
     batch_bodies: &mut BTreeSet<String>,
     report: &mut ExtractionReport,
-) -> Result<(), BridgeError> {
+) -> Result<Option<RawProposal>, BridgeError> {
     let Some((_, target_id)) = known.iter().find(|(alias, _)| *alias == update.target) else {
         report.invalid += 1;
-        return Ok(());
+        return Ok(None);
     };
     let Some(target) = memory_ledger::load_record(db, target_id)?
-        .filter(|record| record.scope_key == scope_key && matches!(record.status.as_str(), "active" | "proposed"))
+        .filter(|record| shelves.contains(&record.scope_key) && matches!(record.status.as_str(), "active" | "proposed"))
     else {
         // Decided or forgotten while the model was answering.
         report.refused += 1;
-        return Ok(());
+        return Ok(None);
     };
     if target.provenance == "user_explicit" {
         // A pin is the person's own words; extraction never rewrites it.
         report.refused += 1;
-        return Ok(());
+        return Ok(None);
     }
     if contains_secret_material(&update.body) || update.rationale.as_deref().is_some_and(contains_secret_material) {
         report.refused += 1;
-        return Ok(());
+        return Ok(None);
     }
     let Ok(body) = memory_ledger::require_body(&update.body) else {
         report.refused += 1;
-        return Ok(());
+        return Ok(None);
     };
     let Ok(kind) = memory_ledger::parse_kind(Some(update.kind.as_deref().unwrap_or(&target.kind))) else {
         report.invalid += 1;
-        return Ok(());
+        return Ok(None);
     };
-    if cited_user_message(db, session_id, update.rationale.as_deref())?.is_none() {
+    let Some(source) = cited_user_message(db, session_id, update.rationale.as_deref())? else {
         report.refused += 1;
-        return Ok(());
+        return Ok(None);
+    };
+    let on_project = crate::knowledge::project_name(&target.scope_key).is_some();
+    if on_project && (update.about.as_deref() == Some("person") || !crate::knowledge::may_hold(kind, &body, &source)) {
+        return Ok(Some(RawProposal {
+            body,
+            kind: kind.to_string(),
+            about: None,
+            confidence_bps: update.confidence_bps,
+            rationale: update.rationale,
+        }));
     }
     if crate::memory_similarity::near_duplicate(&body, &target.body) {
         report.known += 1;
-        return Ok(());
+        return Ok(None);
     }
     let body_key = crate::memory_similarity::normalize(&body);
-    if memory_ledger::body_already_known(db, scope_key, &body)?
-        || memory_ledger::near_duplicate_of(db, scope_key, &body)?.is_some_and(|other| other.id != target.id)
-        || !batch_bodies.insert(body_key)
-    {
+    if known_on_any(db, shelves, &body, Some(&target.id))? || !batch_bodies.insert(body_key) {
         report.duplicates += 1;
-        return Ok(());
+        return Ok(None);
     }
     let rationale = update
         .rationale
@@ -2031,7 +2134,7 @@ fn gate_update(
         .map(|value| value.chars().take(MAX_RATIONALE_CHARS).collect::<String>());
     match memory_ledger::insert_update_proposal(
         db,
-        scope_key,
+        &target.scope_key,
         &target,
         &body,
         kind,
@@ -2042,12 +2145,13 @@ fn gate_update(
         Ok(_) => {
             report.written += 1;
             report.updates += 1;
+            report.project += usize::from(on_project);
             report.queued_for_review += 1;
         }
         Err(BridgeError::Invalid(_)) => report.refused += 1,
         Err(error) => return Err(error),
     }
-    Ok(())
+    Ok(None)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
