@@ -458,11 +458,39 @@ enum Outcome {
     Again(MemoryRecord),
     /// A rule to save. `waits` when it comes too close to a removed one, goes
     /// against one the person wrote, pinned or taught later, would end more
-    /// than the rule it replaces, or names one that is no longer there.
+    /// than the rule it replaces, names one that is no longer there, or comes
+    /// from a sentence an earlier reading used.
     Rule { scope: String, body: String, replaces: Option<MemoryRecord>, waits: bool },
 }
 
-fn outcome(db: &Connection, scope: &str, known: &[KnownRule], correction: &Correction, accepted: &Accepted) -> Result<Outcome, BridgeError> {
+/// Whether a rule learned from the correction `signal` was removed.
+fn taught_a_removed_rule(db: &Connection, signal: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM memory_evidence e JOIN memory_records r ON r.id=e.record_id
+                       WHERE e.signal_id=?1 AND r.status IN ('deleted','rejected'))",
+        params![signal],
+        |row| row.get(0),
+    )?)
+}
+
+/// `recorded` are the corrections this run wrote down itself.
+fn outcome(
+    db: &Connection,
+    scope: &str,
+    known: &[KnownRule],
+    recorded: &BTreeSet<String>,
+    correction: &Correction,
+    accepted: &Accepted,
+) -> Result<Outcome, BridgeError> {
+    // One sentence may ask for two rules, and one answer names both. A later
+    // reading that finds another rule in a sentence already used may only be
+    // wording the first one anew, so the person decides.
+    let earlier = signals::correction(db, &subject(accepted))?.filter(|signal| !recorded.contains(signal));
+    if let Some(signal) = &earlier {
+        if taught_a_removed_rule(db, signal)? {
+            return Ok(Outcome::Known);
+        }
+    }
     let taught = taught_by(db, &accepted.entry)?;
     // The rules it names may have changed since the model read them.
     let mut moved = false;
@@ -507,7 +535,7 @@ fn outcome(db: &Connection, scope: &str, known: &[KnownRule], correction: &Corre
         Some(rule) => (ACCOUNT_MEMORY_SCOPE, rule.body.clone(), Some(rule)),
         None => (scope, accepted.rule.clone(), replaced),
     };
-    let mut waits = taken_out == Wording::Close || overrides || moved;
+    let mut waits = taken_out == Wording::Close || overrides || moved || earlier.is_some();
     if let Some(old) = &replaces {
         // Ending a waiting rule also ends the one it would have replaced. The
         // correction did not name that one, so the person decides.
@@ -525,7 +553,7 @@ pub fn to_check(db: &Connection, session_id: &str, known: &[KnownRule], answer: 
     let (mut items, mut plans) = (Vec::new(), Passed::new());
     for (index, correction) in parse(answer).unwrap_or_default().iter().take(MAX_PER_RUN).enumerate() {
         let Some(accepted) = accept(db, session_id, correction)? else { continue };
-        let Outcome::Rule { scope, body, replaces, waits: false } = outcome(db, &here, known, correction, &accepted)? else { continue };
+        let Outcome::Rule { scope, body, replaces, waits: false } = outcome(db, &here, known, &BTreeSet::new(), correction, &accepted)? else { continue };
         plans.insert(index + 1, Plan::new(&scope, &body, replaces.as_ref()));
         let (before, message): (String, String) = db.query_row(
             "SELECT coalesce(json_extract(a.payload,'$.text'), ''), coalesce(json_extract(u.payload,'$.text'), '')
@@ -558,6 +586,7 @@ pub fn learn(
     passed: &Passed,
 ) -> Result<Report, BridgeError> {
     let mut report = Report::default();
+    let mut recorded = BTreeSet::new();
     let Some(corrections) = parse(answer) else { return Ok(report) };
     let scope = scope_of(db, session_id)?;
     report.refused += corrections.len().saturating_sub(MAX_PER_RUN);
@@ -566,15 +595,20 @@ pub fn learn(
             report.refused += 1;
             continue;
         };
-        let outcome = outcome(db, &scope, known, &correction, &accepted)?;
+        let outcome = outcome(db, &scope, known, &recorded, &correction, &accepted)?;
         if matches!(outcome, Outcome::Known) {
             report.known += 1;
             continue;
         }
         memory_ledger::with_savepoint(db, || {
-            let Some(signal) = signals::record_correction(db, &scope, session_id, &subject(&accepted), &accepted.quote, &accepted.at)? else {
-                report.known += 1;
-                return Ok(());
+            let subject = subject(&accepted);
+            // The same words may already be written down for another rule.
+            let signal = match signals::record_correction(db, &scope, session_id, &subject, &accepted.quote, &accepted.at)? {
+                Some(signal) => {
+                    recorded.insert(signal.clone());
+                    signal
+                }
+                None => signals::correction(db, &subject)?.ok_or_else(|| BridgeError::Invalid("The correction was not recorded.".into()))?,
             };
             match outcome {
                 Outcome::Known => {}

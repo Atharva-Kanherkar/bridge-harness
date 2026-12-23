@@ -495,6 +495,17 @@ pub(crate) fn record_correction(
     )
 }
 
+/// The recorded correction about `subject_id`, if there is one.
+pub(crate) fn correction(db: &Connection, subject_id: &str) -> Result<Option<String>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT id FROM taste_signals WHERE source=?1 AND subject_id=?2 AND superseded_by IS NULL",
+            params![SOURCE_CORRECTION, subject_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 /// A person answered a tool request in a chat. `accept` and
 /// `acceptForSession` are allowed, `decline` declined; a cancel (stopping the
 /// turn) says nothing about the request and writes nothing.

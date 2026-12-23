@@ -744,3 +744,37 @@ fn two_rules_from_one_message_may_end_the_same_one() {
     checked_then(&db, "shop", both, || {});
     assert_eq!(rules(&db, SHOP, "active"), ["Keep replies short.", "Never use tables."]);
 }
+
+#[test]
+fn one_sentence_can_teach_two_rules() {
+    let (_dir, db) = open();
+    let said = "Keep replies short and never use tables";
+    entry(&db, "shop", "u1", "user.message", said);
+    let both = serde_json::json!([
+        {"entry": "u1", "quote": said, "rule": "Keep replies short."},
+        {"entry": "u1", "quote": said, "rule": "Never use tables."},
+    ]);
+    let first = checked_then(&db, "shop", both.clone(), || {});
+    assert_eq!((first.saved.len(), first.known, first.counted.len()), (2, 0, 2));
+    assert_eq!(rules(&db, SHOP, "active"), ["Keep replies short.", "Never use tables."]);
+    for id in &first.saved {
+        let evidence = memory_ledger::taste_evidence(&db, id).unwrap();
+        assert_eq!(evidence.signals.len(), 1, "both show what you said");
+    }
+    let (_, known) = known_rules(&db, SHOP).unwrap();
+    let again = apply(&db, "shop", &known, &answer(both));
+    assert_eq!((again.saved.len(), again.confirmed, again.known), (0, 0, 2), "read twice, taught once");
+}
+
+#[test]
+fn a_later_reading_of_the_same_sentence_does_not_apply_by_itself() {
+    let (_dir, db) = open();
+    let said = "Keep replies short and never use tables";
+    let short = step_in(&db, "shop", "u1", said, serde_json::json!({"rule": "Keep replies short."})).saved.remove(0);
+    let tables = reread(&db, "shop", "u1", serde_json::json!({"quote": said, "rule": "Never use tables."}));
+    assert_eq!((tables.saved.len(), rules(&db, SHOP, "active")), (1, vec!["Keep replies short.".to_string()]));
+    assert_eq!(rules(&db, SHOP, "proposed"), ["Never use tables."], "not lost either");
+    memory_ledger::forget(&db, &short).unwrap();
+    let anew = reread(&db, "shop", "u1", serde_json::json!({"quote": said, "rule": "Answer in few words."}));
+    assert_eq!((anew.saved.len(), anew.known), (0, 1), "a removed rule does not return in other words");
+}
