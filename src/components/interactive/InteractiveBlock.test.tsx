@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FRAME_POLICY, HTML_POLICY, relayDocument } from "../../../shared/interactive/frame";
-import { InteractiveBlock, contentKey, forgetHeights, PAUSE_TEXT, PING_AFTER_MS, SHARE_PROMPT, START_TIMEOUT_MS, type BlockFix, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
+import { InteractiveBlock, contentKey, forgetHeights, PAUSE_TEXT, PING_AFTER_MS, rememberedHeight, SHARE_PROMPT, START_TIMEOUT_MS, type BlockFix, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
 import type { BlockStorage, Reply } from "./rpc";
 import { appRuntime, type AppHooks } from "./appHost";
 import { guardKey } from "./guard";
@@ -109,6 +109,36 @@ describe("InteractiveBlock frame", () => {
     ready(iframe.contentWindow);
     const html = String((post.mock.calls[0]![0] as { html: unknown }).html);
     for (const declaration of ["--background:#0b0b0c", "--card:#141417", "--chart-1:#5688cf", "--radius:10px", "--color-background-primary:#141417"]) expect(html).toContain(declaration);
+  });
+
+  it("gives the block its page's images, under the key its source has (A15)", async () => {
+    const name = "assets/0123456789abcdef.png";
+    const html = `<img src="${name}">`;
+    const show = (images: (path: string) => Promise<string | null>) => {
+      act(() => root.render(<InteractiveBlock html={html} blockId="calc" frame="local" storage={storage()} consent={null} theme="dark" images={images} />));
+      const iframe = container.querySelector("iframe")!;
+      return { iframe, post: vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => undefined) };
+    };
+    const { iframe, post } = show(async path => (path === name ? "data:image/png;base64,AAAA" : null));
+    ready(iframe.contentWindow);
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    const { message, port } = relayPort(post);
+    expect(message.html).toContain('<img src="data:image/png;base64,AAAA">');
+    expect(message.html).not.toContain(name);
+    port.postMessage({ bridge: 1, id: 0, method: "host.resize", params: { height: 432 } });
+    await vi.waitFor(() => expect(rememberedHeight(html)).toBe(432));
+  });
+
+  it("never starts a block removed while its image loads (A15)", async () => {
+    let answer: (uri: string) => void = () => undefined;
+    act(() => root.render(<InteractiveBlock html={'<img src="assets/0123456789abcdef.png">'} blockId="calc" frame="local" storage={storage()} consent={null} theme="dark" images={() => new Promise(resolve => { answer = resolve; })} />));
+    const iframe = container.querySelector("iframe")!;
+    const post = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
+    ready(iframe.contentWindow);
+    await act(async () => { await Promise.resolve(); });
+    act(() => root.render(<p />));
+    await act(async () => { answer("data:image/png;base64,AAAA"); await new Promise(resolve => setTimeout(resolve, 5)); });
+    expect(post).not.toHaveBeenCalled();
   });
 
   it("stays hidden until the relay has the host's theme", () => {
@@ -453,6 +483,16 @@ describe("app blocks", () => {
     ready(iframe.contentWindow);
     await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     expect(relayPort(post).message.html).toContain(`content="${FRAME_POLICY}"`);
+    // Nor are the page's images put into its view.
+    const view = '<img src="assets/0123456789abcdef.png">';
+    const images = vi.fn(async () => "data:image/png;base64,AAAA");
+    act(() => root.render(<InteractiveBlock html="" app={{ view, input: {}, callTool: async () => ({ content: [] }) }} blockId="board" frame="local" storage={storage()} consent={null} theme="dark" images={images} />));
+    const named = container.querySelector("iframe")!;
+    const namedPost = vi.spyOn(named.contentWindow!, "postMessage").mockImplementation(() => undefined);
+    ready(named.contentWindow);
+    await vi.waitFor(() => expect(namedPost).toHaveBeenCalledTimes(1));
+    expect(relayPort(namedPost).message.html).toContain(view);
+    expect(images).not.toHaveBeenCalled();
     act(() => {
       root.render(<InteractiveBlock html="" app={{ view: "<p>board</p>", input: {}, callTool: async () => ({ content: [] }) }} blockId="board" frame={{ origin: "https://sandbox.example" }} storage={storage()} consent={null} theme="dark" />);
     });

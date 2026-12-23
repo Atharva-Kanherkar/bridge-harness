@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { HTML_POLICY } from "../shared/interactive/frame";
 import { BLOCK_FRAME_CSP, ExportTooLarge, HTML_EXPORT_LIMIT, exportMarkdown, fileName, htmlDocument, sandboxFrame, type ExportBundle } from "./artifactExport";
 
 const ORIGIN = "https://pages.test";
@@ -49,8 +50,8 @@ describe("exportMarkdown", () => {
 });
 
 describe("sandboxFrame", () => {
-  it("runs the block on an opaque origin under a policy that reaches nothing", () => {
-    const frame = sandboxFrame("<script>fetch('https://evil.example')</script>");
+  it("runs an app's view on an opaque origin under a policy that reaches nothing", () => {
+    const frame = sandboxFrame({ kind: "app", html: "<script>fetch('https://evil.example')</script>" });
     expect(frame).toMatch(/^<iframe sandbox="allow-scripts" /);
     expect(frame).not.toMatch(/allow-same-origin|allow-top-navigation|allow-popups|allow-downloads|allow-forms/);
     const doc = document_(frame);
@@ -58,8 +59,21 @@ describe("sandboxFrame", () => {
     expect(doc.indexOf("Content-Security-Policy")).toBeLessThan(doc.indexOf("<script>fetch"));
   });
 
+  it("runs an HTML block under the policy, theme and height it has on the page (A15)", () => {
+    const frame = sandboxFrame({ kind: "html", html: '<script src="https://cdnjs.cloudflare.com/x.js"></script>', height: 512.4 }, { theme: "dark", variables: { "--chart-1": "#5688cf" } });
+    expect(frame).toMatch(/^<iframe sandbox="allow-scripts" /);
+    expect(frame).toContain("color-scheme:dark;width:100%;height:513px;");
+    const doc = document_(frame);
+    expect(doc).toContain(`content="${HTML_POLICY}"`);
+    expect(doc).toContain("--chart-1:#5688cf");
+    // Nobody answers `window.bridge` in a file: it answers itself, before the block's own script.
+    expect(doc.indexOf("value:null,rev:0")).toBeGreaterThan(-1);
+    expect(doc.indexOf("value:null,rev:0")).toBeLessThan(doc.indexOf("cdnjs.cloudflare.com/x.js"));
+    expect(sandboxFrame({ kind: "html", html: "", height: 40 })).toContain("height:320px;");
+  });
+
   it("cannot be broken out of by quotes, ampersands or a closing iframe", () => {
-    const frame = sandboxFrame(`</iframe><script>alert(1)</script>" onload="alert(2)&amp;`);
+    const frame = sandboxFrame({ kind: "html", html: `</iframe><script>alert(1)</script>" onload="alert(2)&amp;` });
     expect(frame.match(/<iframe/g)).toHaveLength(1);
     expect(frame.match(/<\/iframe>/g)).toHaveLength(1);
     expect(frame.endsWith("></iframe>")).toBe(true);

@@ -2045,6 +2045,24 @@ mod tests {
     }
 
     #[test]
+    fn notes_html_pictures_a_block_with_the_pages_images_and_saves_their_names() {
+        let (_dir, notes) = service();
+        let actor = "agent:claude:chat-1";
+        let part = notes.put_asset_part(None, "iVBORw0KGgo=").unwrap();
+        let image = notes.finish_asset(&part.upload_id, "image/png").unwrap().path;
+        let id = run(&notes, Access::Write, actor, "notes_create", &json!({"title": "Shot", "content": format!("![shot]({image})")})).unwrap()["created"]["id"].as_str().unwrap().to_owned();
+        let missing = "assets/0000000000000000.png";
+        let html = format!("<img src=\"{image}\"><style>a{{background:url({image})}}</style><img src=\"{missing}\"><p>{image}</p>");
+        super::super::html_block::run(&notes, actor, &json!({"id": id, "html": html}), &|document, _, _| {
+            let uri = "data:image/png;base64,iVBORw0KGgo=";
+            assert!(document.contains(&format!("<img src=\"{uri}\"><style>a{{background:url({uri})}}</style><img src=\"{missing}\"><p>{image}</p>")), "{document}");
+            Ok(shot())
+        })
+        .unwrap();
+        assert!(notes.read(&id).unwrap().markdown.contains(&html));
+    }
+
+    #[test]
     fn notes_html_keeps_a_blocks_id_so_its_saved_data_stays_with_it() {
         let (_dir, notes) = service();
         let actor = "agent:claude:chat-1";

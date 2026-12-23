@@ -7,6 +7,7 @@ import { ChevronRight, Code2, FileText, Table2 } from "lucide-react";
 import { useDarkTheme } from "@/appearance";
 import { onlyHtmlBlock, pieceKeys } from "@/artifactBundle";
 import { Markdown, loadMath } from "@/components/Markdown";
+import { fetchedImages, type BlockImages } from "@/components/interactive/blockImages";
 import { InteractiveBlock } from "@/components/interactive/InteractiveBlock";
 import { PageMode } from "@/components/interactive/PageMode";
 import { AppBlockView } from "@/components/interactive/AppBlock";
@@ -114,10 +115,17 @@ function Database({ database, title }: { database: BundleDatabase | undefined; t
   );
 }
 
+/** The page's images for its HTML blocks, by the hash their names carry. */
+export const bundleImages = (bundle: Bundle, asset: (sha256: string) => string, fetcher?: typeof fetch): BlockImages =>
+  fetchedImages((shortHash) => {
+    const image = bundle.images.find((candidate) => candidate.shortHash === shortHash);
+    return image && asset(image.sha256);
+  }, fetcher);
+
 /** An HTML block, run in the sandbox host's frame. Comments quote around it, never inside. */
-function HtmlBlock({ blockId, html, blocks, page }: { blockId: string; html: string; blocks: Blocks; page: boolean }) {
+function HtmlBlock({ blockId, html, blocks, images, page }: { blockId: string; html: string; blocks: Blocks; images: BlockImages; page: boolean }) {
   const dark = useDarkTheme();
-  const block = <InteractiveBlock html={html} blockId={blockId} frame={blocks.frame} storage={blocks.storage(blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} fill={page} />;
+  const block = <InteractiveBlock html={html} blockId={blockId} frame={blocks.frame} storage={blocks.storage(blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} images={images} fill={page} />;
   return (
     <div data-comment-skip="" data-export-block={blockId}>
       <PageMode on={page}>{block}</PageMode>
@@ -213,7 +221,7 @@ function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pie
               </div>
             );
           case "html":
-            return blocks ? <HtmlBlock key={key} blockId={piece.blockId} html={piece.html} blocks={blocks} page={page} /> : null;
+            return blocks ? <HtmlBlock key={key} blockId={piece.blockId} html={piece.html} blocks={blocks} images={bundleImages(bundle, asset)} page={page} /> : null;
           case "app":
             return blocks ? <AppBlock key={key} blockId={piece.blockId} bundle={bundle} blocks={blocks} /> : null;
         }

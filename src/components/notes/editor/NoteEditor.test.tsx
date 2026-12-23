@@ -3,6 +3,7 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Editor } from "@tiptap/core";
+import { bridgeApi } from "../../../api";
 import { resetMockNotes } from "../../../notesMock";
 import { NoteEditor, HAND_OVER_MS, type NoteEditorHandle, type NoteEditorProps } from "./NoteEditor";
 import { imageWidthOf } from "./views";
@@ -541,6 +542,18 @@ describe("rich fences", () => {
     await typeAfter("Intro", "!");
     await commit();
     expect(onChange.mock.calls.at(-1)?.[0]).toBe(text.replace("Intro", "Intro!"));
+  });
+
+  it("gives a running HTML fence the page's own images (A15)", async () => {
+    const read = vi.spyOn(bridgeApi, "readNoteAsset").mockResolvedValue({ path: "assets/0123456789abcdef.png", mime: "image/png", data: "AAAA" });
+    const { props, rerender } = await mount("```html id=calc\n<img src=\"assets/0123456789abcdef.png\">\n```\n");
+    await rerender({ pages: { ...props.pages, interactiveBlocks: { pageId: "pg_1", consent: () => null } } });
+    const frame = host.querySelector<HTMLIFrameElement>("[data-interactive-block=calc] iframe")!;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => undefined);
+    act(() => { window.dispatchEvent(new MessageEvent("message", { data: { type: "bridge-frame-ready", v: 1 }, source: frame.contentWindow, origin: "null" })); });
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect((post.mock.calls[0]![0] as { html: string }).html).toContain('<img src="data:image/png;base64,AAAA">');
+    expect(read).toHaveBeenCalledWith("assets/0123456789abcdef.png");
   });
 
   it("opens an outside copy's blocks paused, and holds a placeholder while that is worked out (A15)", async () => {

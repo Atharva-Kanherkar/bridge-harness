@@ -399,6 +399,13 @@ criterion.
   images and frames stay blocked. App blocks keep `/frame/v1` and its closed
   policy. A loaded library is code the block runs, so it can do whatever the
   block's own script can, and no more.
+- A15 block images: an HTML block may name an image of its page as
+  `assets/<16 hex>.<ext>`. The host puts the image's `data:` URI in the name's
+  place just before the block runs (`src/components/interactive/blockImages.ts`,
+  at most 20 MB per block), in the `notes_html` picture and in exports too. The
+  saved source keeps the name. An exported HTML block runs under `HTML_POLICY`,
+  so opening the file may load a library from the hosts above; an exported app
+  view keeps the closed policy.
 - A9 part 1 as built: the viewer frames one relay page (`/frame/v1`) that
   takes the block's HTML once, from an allowed host, and runs it in an inner
   `sandbox="allow-scripts"` srcdoc. The widget's only way out is the port:

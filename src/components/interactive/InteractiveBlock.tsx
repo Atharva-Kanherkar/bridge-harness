@@ -19,13 +19,13 @@ import { Check, Copy, Download, Pause, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { FRAME_VERSION, HTML_FRAME_PATH, HTML_POLICY, relayDocument } from "../../../shared/interactive/frame";
-import { themeVariables } from "../../html-render/themeVariables";
 import { styleVariables } from "../../mcp-apps/styleVariables";
 import { useLatest } from "../../useLatest";
 import { useAppearance } from "../../appearance";
 import { appDocument, isJsonRpc, startAppHost, type AppHooks, type AppHost } from "./appHost";
 import { answer, problemLine, type BlockFile, type BlockStorage, type HostHooks } from "./rpc";
-import { widgetDocument, type FrameTheme } from "./widget";
+import { withBlockImages, type BlockImages } from "./blockImages";
+import { blockVariables, widgetDocument, type FrameTheme } from "./widget";
 import { blockGuard, guardKey as digestKey, pauseReason, type BlockRun, type PauseReason } from "./guard";
 
 /** Where the relay comes from: the sandbox Worker's origin, or Bridge's srcdoc shell. */
@@ -54,6 +54,8 @@ interface Props {
   save?: (file: BlockFile) => Promise<boolean>;
   /** An app block's view and its MCP Apps host; absent for an HTML block, which can never call a tool. */
   app?: AppHooks;
+  /** The page's images, for an HTML block that names one. */
+  images?: BlockImages;
   /** Page mode (A15): the block fills its box, here a page's reading area,
    *  and the height it reports is ignored. */
   fill?: boolean;
@@ -97,10 +99,6 @@ function sizeLabel(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** A block's theme: the variables `notes_html` tells agents to color with, and
- *  the MCP Apps names. */
-const blockVariables = (anchor: Element | null) => ({ ...themeVariables(anchor), ...styleVariables(anchor) });
-
 const START_HEIGHT = 120;
 const MAX_REMEMBERED = 200;
 /** The height each block's content last reported, so reopening it does not jump (A15). */
@@ -115,6 +113,9 @@ export function contentKey(kind: "app" | "html", content: string): string {
   }
   return `${kind}:${content.length}:${(hash >>> 0).toString(36)}`;
 }
+
+/** The height an HTML block's content last reported, for its frame in an export. */
+export const rememberedHeight = (html: string): number | undefined => rememberedHeights.get(contentKey("html", html));
 
 function remember(key: string, height: number) {
   rememberedHeights.delete(key);
@@ -215,7 +216,7 @@ function GuardedBlock(props: Props & { relay: string | null; guardKey: string })
   );
 }
 
-function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, theme, save = browserSave, app, fill = false, fix, className }: Props & { relay: string | null; guardKey: string }) {
+function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, theme, save = browserSave, app, images, fill = false, fix, className }: Props & { relay: string | null; guardKey: string }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const port = useRef<MessagePort | null>(null);
   const sizeKey = contentKey(app ? "app" : "html", app?.view ?? html);
@@ -232,7 +233,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
   const consentWaiters = useRef<((ok: boolean) => void)[]>([]);
   const offerWaiter = useRef<((saved: boolean) => void) | null>(null);
   const colors = useAppearance();
-  const latest = useLatest({ storage, consent, theme, save, app });
+  const latest = useLatest({ storage, consent, theme, save, app, images });
   const appHost = useRef<AppHost | null>(null);
   const isApp = app !== undefined;
   const view = app?.view ?? html;
@@ -395,20 +396,26 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
       sent = true;
       window.removeEventListener("message", onReady);
       const target = node.contentWindow;
-      const start = (host: AppHost | null) => {
+      const start = (host: AppHost | null, content = view) => {
         if (!live || (isApp && !host)) return;
         clearTimeout(timer);
         const now: FrameTheme = { theme: latest.current.theme, variables: blockVariables(node) };
-        const document = isApp ? appDocument(view, now) : widgetDocument(view, now, HTML_POLICY);
+        const document = isApp ? appDocument(view, now) : widgetDocument(content, now, HTML_POLICY);
         // The relay's origin is opaque, so "*"; the port goes to this frame's window only.
         target.postMessage({ type: "bridge-frame-init", v: FRAME_VERSION, html: document, title: `Interactive block ${blockId}`, theme: now.theme }, "*", [channel.port2]);
         port.current = channel.port1;
         setStarted(true);
         armPing();
       };
-      // An HTML block starts at once; an app block once its host listens.
-      if (!isApp) start(null);
-      else void hostReady?.then(start, () => undefined);
+      // An HTML block starts once its images are in it; an app block once its host listens.
+      if (isApp) {
+        void hostReady?.then(host => start(host), () => undefined);
+        return;
+      }
+      const pageImages = latest.current.images;
+      const filled = pageImages ? withBlockImages(view, pageImages) : null;
+      if (filled) void filled.then(content => start(null, content));
+      else start(null);
     };
     window.addEventListener("message", onReady);
     timer = setTimeout(() => {
