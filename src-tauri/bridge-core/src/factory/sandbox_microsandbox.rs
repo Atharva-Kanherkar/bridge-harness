@@ -224,43 +224,62 @@ impl MicrosandboxConfig {
 /// `egress::classify` names them.
 const EXTRA_METADATA: [&str; 3] = ["100.100.100.200/32", "192.0.0.192/32", "[fd00:ec2::254/128]"];
 
+/// Plain HTTP: allowed by host without TLS interception.
+const PLAIN_HTTP_PORT: u16 = 80;
+
+/// Every host port but DNS. msb's `host` group also answers DNS queries to
+/// the gateway, so a bare `deny@host` ahead of the site rules would stop
+/// allowed names from resolving too.
+const HOST_EXCEPT_DNS: [&str; 4] = ["deny@host:tcp:1-52", "deny@host:tcp:54-65535", "deny@host:udp:1-52", "deny@host:udp:54-65535"];
+
 /// The `msb create` flags for an egress policy.
 ///
 /// Explicit rules run before the `--net` profile and the first match wins,
-/// so every policy starts with the same refusals, ahead of any `allow@`:
-/// gateway DNS is allowed first (msb's `host` group also matches DNS queries
-/// to the gateway, so `deny@host` before it would end all DNS), then cloud
-/// metadata and the host are denied. An opened private network that covers
-/// the gateway or the host's LAN address therefore still cannot reach them.
+/// so every policy refuses cloud metadata and the host ahead of any site or
+/// private network. An opened private network that covers the gateway or the
+/// host's LAN address therefore still cannot reach them.
 ///
 /// - Guardrail: msb's `public` profile (public addresses only) plus the
-///   policy's private networks.
-/// - Allowlist: nothing but gateway DNS, the policy's host rules and its
-///   private networks. With `--net-strict` (msb's default) a host rule needs
-///   TLS interception on its port, so every distinct port is passed with
-///   `--tls-intercept-port` (an explicit list replaces msb's default 443).
-///   Private networks alone need no interception.
+///   policy's private networks. Any name resolves (`allow@dns`).
+/// - Allowlist: nothing but the policy's host rules and its private
+///   networks. **There is no `allow@dns`:** it would forward a lookup of any
+///   name, and `<secret>.attacker.example` is a way out. msb resolves the
+///   names of host rules without it and answers every other name NXDOMAIN
+///   itself. With `--net-strict` (msb's default) a host rule needs TLS
+///   interception on its port, so every distinct port but 80 (plain HTTP,
+///   which interception breaks) is passed with `--tls-intercept-port` (an
+///   explicit list replaces msb's default 443). Private networks alone need
+///   no interception.
 /// - An allowlist with no rules and no private networks: no network.
 pub fn msb_network_args(egress: &EgressPolicy) -> Vec<String> {
     let private = egress.private_networks().iter().map(|net| format!("allow@{}", msb_cidr(net)));
-    let mut rules: Vec<String> = vec!["allow@dns".into(), "deny@meta".into()];
+    let mut rules: Vec<String> = vec!["deny@meta".into()];
     rules.extend(EXTRA_METADATA.iter().map(|cidr| format!("deny@{cidr}")));
-    rules.push("deny@host".into());
     let mut intercept_ports = std::collections::BTreeSet::new();
     let profile = match egress.mode() {
         EgressMode::Guardrail => {
+            // Before `deny@host`, which would end all DNS.
+            rules.insert(0, "allow@dns".into());
+            rules.push("deny@host".into());
             rules.extend(private);
             "public"
         }
         EgressMode::Allowlist if egress.rules().is_empty() && egress.private_networks().is_empty() => return vec!["--no-net".into()],
         EgressMode::Allowlist => {
+            rules.extend(HOST_EXCEPT_DNS.map(String::from));
             for host in egress.rules() {
                 // `HostRule` displays as `name:port` or `*.name:port`.
                 let text = host.to_string();
                 let name = text.rsplit_once(':').map_or(text.as_str(), |(name, _)| name);
                 rules.push(format!("allow@{name}:tcp:{}", host.port()));
-                intercept_ports.insert(host.port());
+                // Port 80 is plain HTTP: msb checks its Host header without
+                // interception, and intercepting it as TLS breaks every
+                // request (apt's default Debian mirrors, for one).
+                if host.port() != PLAIN_HTTP_PORT {
+                    intercept_ports.insert(host.port());
+                }
             }
+            rules.push("deny@host".into());
             rules.extend(private);
             "none"
         }
@@ -317,6 +336,33 @@ pub struct MicrosandboxProvider {
 }
 
 impl MicrosandboxProvider {
+    /// The `msb create` flags for how big a task's VM is and how long it lives.
+    fn size_args(&self, task: &TaskSpec) -> [String; 8] {
+        let resources = task.resources.as_ref();
+        let cpus = resources.map_or(self.config.cpus, |res| res.cpus);
+        let memory = resources.map_or_else(|| self.config.memory.clone(), |res| format!("{}M", res.memory_mib));
+        // Without `--root-disk` msb gives the guest a 4 GB writable layer,
+        // which a dependency install plus a build overflows.
+        let disk_gib = resources.map_or(super::sandbox::DEFAULT_AUTO_DISK_GIB, |res| res.disk_gib);
+        // Reserve headroom beyond the host wall-clock budget for VM seeding and
+        // post-run inventory, branch export, and evidence collection so the VM
+        // is never hard-killed before the host deadline fires.
+        let max_duration = resources.map_or_else(
+            || self.config.max_duration.clone(),
+            |res| format!("{}s", res.max_wall_clock_secs.saturating_add(MSB_DURATION_MARGIN_SECS)),
+        );
+        [
+            "--cpus".into(),
+            cpus.to_string(),
+            "--memory".into(),
+            memory,
+            "--root-disk".into(),
+            format!("{disk_gib}G"),
+            "--max-duration".into(),
+            max_duration,
+        ]
+    }
+
     pub fn new(cli: Result<Arc<dyn MsbCli>, String>, host: Result<(), String>, config: MicrosandboxConfig) -> Self {
         Self { cli: Mutex::new(cli), detect: None, host, config, live: Mutex::default() }
     }
@@ -695,15 +741,6 @@ impl SandboxProvider for MicrosandboxProvider {
             branch: task.branch.clone(),
             staging,
         };
-        let cpus = task.resources.as_ref().map_or(self.config.cpus, |res| res.cpus);
-        let memory = task.resources.as_ref().map_or_else(|| self.config.memory.clone(), |res| format!("{}M", res.memory_mib));
-        // Reserve headroom beyond the host wall-clock budget for VM seeding and
-        // post-run inventory, branch export, and evidence collection so the VM
-        // is never hard-killed before the host deadline fires.
-        let max_duration = task.resources.as_ref().map_or_else(
-            || self.config.max_duration.clone(),
-            |res| format!("{}s", res.max_wall_clock_secs.saturating_add(MSB_DURATION_MARGIN_SECS)),
-        );
         let mut args = vec![
             "create".to_string(),
             "--name".into(),
@@ -711,15 +748,9 @@ impl SandboxProvider for MicrosandboxProvider {
             "--pull".into(),
             "if-missing".into(),
             "--quiet".into(),
-            "--cpus".into(),
-            cpus.to_string(),
-            "--memory".into(),
-            memory,
-            "--max-duration".into(),
-            max_duration,
-            "--label".into(),
-            MSB_LABEL.into(),
         ];
+        args.extend(self.size_args(task));
+        args.extend(["--label".into(), MSB_LABEL.into()]);
         args.extend(msb_network_args(egress));
         let secret_conf_path = secrets
             .injected
@@ -918,3 +949,7 @@ mod tests;
 #[cfg(test)]
 #[path = "sandbox_msb_live_tests.rs"]
 mod live_tests;
+
+#[cfg(test)]
+#[path = "sandbox_setup_evals.rs"]
+mod setup_evals;
