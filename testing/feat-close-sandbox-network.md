@@ -41,3 +41,12 @@ the task branch survive. No person is asked anything.
   can, and also keeps the label.
 - The open VM can be removed before the closed one starts, so the two never
   run together and the name is reused.
+
+## Results, 2026-12-23
+
+- Unit: 35 passed in `sandbox_microsandbox`.
+- `attack_evals`: open network 29 of 41 probes got out, site list 7, closed 0.
+- `recipe_offline_evals`: 14 of 15 repositories pass every check after a
+  close (see `feat-cloud-attack-evals.md`).
+- Closing took 4.7 to 16.7 s, most of it saving memory and disk, with three
+  VMs busy at once. It happens once per task.
