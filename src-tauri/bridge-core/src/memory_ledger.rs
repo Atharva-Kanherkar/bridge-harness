@@ -1365,28 +1365,39 @@ pub(crate) fn active_with_same_text(
     Ok(None)
 }
 
-/// The record a new proposal would repeat: an active, proposed or rejected
-/// record in scope that makes the same claim by
-/// [`crate::memory_similarity::near_duplicate`]. Rejected counts, so a claim
-/// the person turned down does not come back with a word changed.
+/// The record a new proposal would repeat: the first of
+/// [`near_duplicates_of`].
 pub(crate) fn near_duplicate_of(
     db: &Connection,
     scope_key: &str,
     body: &str,
 ) -> Result<Option<MemoryRecord>, BridgeError> {
+    Ok(near_duplicates_of(db, scope_key, body)?.into_iter().next())
+}
+
+/// The active, proposed and rejected records in scope that make the same claim
+/// by [`crate::memory_similarity::near_duplicate`], active ones first. Rejected
+/// counts, so a claim the person turned down does not come back with a word
+/// changed.
+pub(crate) fn near_duplicates_of(
+    db: &Connection,
+    scope_key: &str,
+    body: &str,
+) -> Result<Vec<MemoryRecord>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT {RECORD_COLUMNS} FROM memory_records
          WHERE scope_key=?1 AND layer='memory' AND status IN ('active','proposed','rejected')
          ORDER BY status='active' DESC, created_at, id",
     ))?;
     let records = statement.query_map(params![scope_key], map_row)?;
+    let mut found = Vec::new();
     for record in records {
         let record = record?;
         if crate::memory_similarity::near_duplicate(&record.body, body) {
-            return Ok(Some(record));
+            found.push(record);
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 /// `proposed -> active`. The only path to active a proposal has, and the

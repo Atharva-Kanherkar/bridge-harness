@@ -1675,6 +1675,13 @@ fn deleted_claims(db: &Connection, scope_key: &str) -> Result<Vec<String>, Bridg
     Ok(deleted.collect::<Result<_, _>>()?)
 }
 
+/// Whether a person who asked for a reading of `session_id` is shown `record`:
+/// not a suggestion of what they removed, which an automatic run may keep for
+/// review.
+pub(crate) fn offered_on_request(db: &Connection, session_id: &str, record: &MemoryRecord) -> Result<bool, BridgeError> {
+    Ok(record.status != "proposed" || !says_a_deleted_claim(db, &shelves(db, ACCOUNT_MEMORY_SCOPE, session_id)?, &record.body)?)
+}
+
 /// Whether `body` is a claim the person removed, said in the same words in the
 /// same order: narrower than [`matches_deleted_claim`], which also holds back
 /// what is only related, since this one drops the claim. "Spaces over tabs" is
@@ -2240,7 +2247,7 @@ pub fn gate(
                 continue;
             }
             Some(RawOperation::Update(update)) => {
-                match gate_update(db, &shelves, session_id, known, update, &mut batch_bodies, &mut report)? {
+                match gate_update(db, &shelves, session_id, known, update, asked, &mut batch_bodies, &mut report)? {
                     // A personal correction of a project item: the item stays
                     // as it is and the correction is the person's own memory.
                     Some(personal) => personal,
@@ -2290,7 +2297,7 @@ pub fn gate(
         // go on to the conflict guard below rather than one being dropped
         // before it can see the other.
         let body_key = crate::memory_similarity::normalize(&body);
-        if known_on_any(db, &shelves, &body, None)? || !batch_bodies.insert(body_key) {
+        if known_on_any(db, &shelves, &body, None, asked)? || !batch_bodies.insert(body_key) {
             report.duplicates += 1;
             continue;
         }
@@ -2369,12 +2376,14 @@ pub fn gate(
 }
 
 /// Whether any shelf already holds the claim, or once did in the same words.
-/// `except` is the record an update would replace.
-fn known_on_any(db: &Connection, shelves: &[String], body: &str, except: Option<&str>) -> Result<bool, BridgeError> {
+/// `except` is the record an update would replace. In a reading a person asked
+/// for, one they rejected holds back only its own words, as a removed one does.
+fn known_on_any(db: &Connection, shelves: &[String], body: &str, except: Option<&str>, asked: bool) -> Result<bool, BridgeError> {
+    let repeats = |other: &MemoryRecord| {
+        Some(other.id.as_str()) != except && (!asked || other.status != "rejected" || same_claim_in_order(&other.body, body))
+    };
     for shelf in shelves {
-        if memory_ledger::body_already_known(db, shelf, body)?
-            || memory_ledger::near_duplicate_of(db, shelf, body)?.is_some_and(|other| Some(other.id.as_str()) != except)
-        {
+        if memory_ledger::body_already_known(db, shelf, body)? || memory_ledger::near_duplicates_of(db, shelf, body)?.iter().any(repeats) {
             return Ok(true);
         }
     }
@@ -2387,12 +2396,14 @@ fn known_on_any(db: &Connection, shelves: &[String], body: &str, except: Option<
 ///
 /// The replacement stays on its target's shelf. One that may not be on a
 /// project shelf is handed back as an add for account memory instead.
+#[allow(clippy::too_many_arguments)]
 fn gate_update(
     db: &Connection,
     shelves: &[String],
     session_id: &str,
     known: &[(String, String)],
     update: RawUpdate,
+    asked: bool,
     batch_bodies: &mut BTreeSet<String>,
     report: &mut ExtractionReport,
 ) -> Result<Option<RawProposal>, BridgeError> {
@@ -2443,7 +2454,7 @@ fn gate_update(
         return Ok(None);
     }
     let body_key = crate::memory_similarity::normalize(&body);
-    if known_on_any(db, shelves, &body, Some(&target.id))? || !batch_bodies.insert(body_key) {
+    if known_on_any(db, shelves, &body, Some(&target.id), asked)? || !batch_bodies.insert(body_key) {
         report.duplicates += 1;
         return Ok(None);
     }

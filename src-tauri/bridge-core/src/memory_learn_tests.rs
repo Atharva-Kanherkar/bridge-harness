@@ -532,3 +532,23 @@ fn a_failed_reading_says_why_and_an_empty_chat_is_done() {
     let empty = learning(&db, &run_id).unwrap();
     assert_eq!((empty.status, empty.failure), (wire::ChatLearningStatus::Done, None));
 }
+
+#[test]
+fn the_opposite_of_a_memory_you_rejected_reaches_you() {
+    let tail = "in every source file of the whole project repository including generated code and test fixtures";
+    for (rejected, now) in [
+        (format!("Prefers tabs over spaces {tail}"), format!("Prefers spaces over tabs {tail}")),
+        (format!("Uses Postgres {tail}"), format!("Uses MySQL {tail}")),
+    ] {
+        for mode in [MODE_PROPOSE, MODE_REMEMBER] {
+            let (_dir, db) = open(mode);
+            entry(&db, "e3", "user.message", &now);
+            let first = asked_about(&db, &rejected);
+            memory_ledger::reject(&db, &first.memories[0].id).unwrap();
+            let result = asked_about(&db, &now);
+            assert_eq!((result.memories.len(), result.already_known), (1, 0), "{mode}: {now}");
+            assert_eq!(result.memories[0].status, "proposed", "{mode}");
+            assert!(asked_about(&db, &format!("{rejected}!")).memories.is_empty(), "{mode}: the rejected one stays so");
+        }
+    }
+}
