@@ -3,6 +3,7 @@
 //
 //   node scripts/bench/themes.mjs --dist dist                    A6: 200 switches in a long chat
 //   node scripts/bench/themes.mjs --dist dist --drag             B6: drag a color for 10 s over a long chat
+//   node scripts/bench/themes.mjs --dist dist --drafts           D5: a chat proposes 100 themes in a long chat
 //   node scripts/bench/themes.mjs --together                     A7: every surface and window, 100 switches
 //   node scripts/bench/themes.mjs --dist dist --starts --core <link> [--write <link>]   A8, A9
 //   node scripts/bench/themes.mjs --dist dist --unchanged <base dist>                   G1
@@ -22,7 +23,7 @@ const browserName = arg("browser") ?? "webkit";
 const palettes = JSON.parse(readFileSync(path.join(root, "src/themes/palettes.json"), "utf8"));
 const DARK = ["grove", "ocean", "ember", "iris"];
 const at = (values, share) => [...values].sort((a, b) => a - b)[Math.ceil(share * values.length) - 1];
-const line = values => `p50 ${at(values, 0.5).toFixed(1)}  p95 ${at(values, 0.95).toFixed(1)}  max ${at(values, 1).toFixed(1)} ms  (n=${values.length})`;
+const line = values => !values.length ? "none" : `p50 ${at(values, 0.5).toFixed(1)}  p95 ${at(values, 0.95).toFixed(1)}  max ${at(values, 1).toFixed(1)} ms  (n=${values.length})`;
 let failed = false;
 const check = (what, good, seen) => { console.log(`${good ? "ok  " : "FAIL"} ${what}: ${seen}`); if (!good) failed = true; };
 
@@ -162,6 +163,62 @@ async function drag() {
   check("B6 input to paint, p95 at most 100 ms", seen.times.length > 100 && at(seen.times, 0.95) <= 100, line(seen.times));
   check("B6 repaints in one frame, at most 1", Math.max(...seen.perFrame) === 1, `${Math.max(...seen.perFrame)} over ${seen.perFrame.length} frames`);
   check("B6 writes to storage", seen.writes === 0, `${seen.writes}`);
+}
+
+async function drafts() {
+  const url = await serveDist(arg("dist"));
+  const context = await browser.newContext({ colorScheme: "dark", viewport: { width: 1440, height: 900 } });
+  const page = await open(context, `${url}/?mockLoad=chats:80,running:6,turns:300,drafts:100`);
+  await page.getByText("Load chat 1", { exact: true }).first().click();
+  await page.waitForTimeout(2500);
+  const seen = await page.evaluate(async () => {
+    const drawn = new Map();
+    const stalls = [];
+    let last = performance.now();
+    const beat = setInterval(() => { const now = performance.now(); stalls.push(now - last - 10); last = now; }, 10);
+    const look = () => {
+      for (const card of document.querySelectorAll("[data-theme-draft]")) {
+        const name = card.getAttribute("aria-label").replace("Theme draft ", "");
+        if (drawn.has(name)) continue;
+        drawn.set(name, 0);
+        const { port1, port2 } = new MessageChannel();
+        // After the frame with the card is painted.
+        requestAnimationFrame(() => { port1.onmessage = () => drawn.set(name, performance.now()); port2.postMessage(0); });
+      }
+    };
+    new MutationObserver(look).observe(document.body, { childList: true, subtree: true });
+    // A card below the fold is not drawn yet, and Playwright's WebKit opens a
+    // long chat above its end. So the chat is held at its end, where a person
+    // who waits for an answer is.
+    const scroller = [...document.querySelectorAll("div")].find(each => each.className.includes?.("overscroll-y-none"));
+    let holding = true;
+    const hold = () => { if (!holding) return; scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" }); requestAnimationFrame(hold); };
+    hold();
+    // What six streaming chats cost on this machine without any draft.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    stalls.length = 0;
+    await new Promise(resolve => setTimeout(resolve, 10_000));
+    const before = stalls.splice(0);
+    window.dispatchEvent(new Event("bridge.mockDrafts"));
+    const end = performance.now() + 60_000;
+    const fromEnd = [];
+    while (!(drawn.get("Theme 100") > 0) && performance.now() < end) {
+      fromEnd.push(Math.round(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight));
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    holding = false;
+    clearInterval(beat);
+    const answers = performance.getEntriesByType("mark").filter(({ name }) => name.startsWith("Theme "));
+    return { elements: document.querySelectorAll("*").length, stalls, before, fromEnd, answers: answers.length, waits: answers.filter(({ name }) => drawn.get(name) > 0).map(({ name, startTime }) => drawn.get(name) - startTime) };
+  });
+  check("the chat is long enough", seen.elements >= 2000, `${seen.elements} elements`);
+  const shot = arg("shot");
+  if (shot) await page.screenshot({ path: shot });
+  console.log(`     px from the end of the chat: ${line(seen.fromEnd)}, first ${seen.fromEnd.slice(0, 12).join(" ")}`);
+  console.log(`     stalls in the 10 s before the first draft: ${line(seen.before)}`);
+  check("D5 drafts with a card", seen.waits.length === 100, `${seen.waits.length} of ${seen.answers}`);
+  check("D5 answer to card, p95 at most 200 ms", at(seen.waits, 0.95) <= 200, line(seen.waits));
+  check("D5 longest stall, at most 100 ms", Math.max(...seen.stalls) <= 100, line(seen.stalls));
 }
 
 async function together() {
@@ -358,6 +415,7 @@ async function unchanged() {
 try {
   if (has("together")) await together();
   else if (has("drag")) await drag();
+  else if (has("drafts")) await drafts();
   else if (has("starts")) await starts();
   else if (has("unchanged")) await unchanged();
   else await switches();

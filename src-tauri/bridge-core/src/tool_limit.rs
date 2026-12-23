@@ -85,7 +85,7 @@ impl Limit {
 }
 
 /// Every tool of the `bridge` and `bridge-org` servers and its class.
-const TABLE: [(&str, Class); 55] = [
+const TABLE: [(&str, Class); 57] = [
     ("notes_search", Class::List { key: "pages" }),
     ("memory_search", Class::List { key: "records" }),
     ("notes_read", Class::Document { key: "markdown" }),
@@ -93,6 +93,8 @@ const TABLE: [(&str, Class); 55] = [
     ("chats_read", Class::Bounded),
     ("chats_history", Class::Bounded),
     ("settings_read", Class::Bounded),
+    (crate::themes::draft::READ_TOOL, Class::Bounded),
+    (crate::themes::draft::DRAFT_TOOL, Class::Write),
     (crate::html_render::RENDER_TOOL, Class::Bounded),
     (crate::html_render::PREVIEW_TOOL, Class::Bounded),
     ("org_overview", Class::Bounded),

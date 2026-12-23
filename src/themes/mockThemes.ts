@@ -1,6 +1,6 @@
 // The theme methods without a core, for `bun run dev` and component tests.
 // Same answers as src-tauri/bridge-core/src/themes.rs; nothing is kept.
-import type { OpenVsxPack, OpenVsxSearchResult, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, ThemeAppearance, ThemeFile, ThemeLibrary, ThemeWriteOutcome, ThemeWriteResult } from "../protocol/generated/protocol";
+import type { GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, ThemeAppearance, ThemeDraft, ThemeFile, ThemeLibrary, ThemeWriteOutcome, ThemeWriteResult } from "../protocol/generated/protocol";
 import { checkTheme } from "./check";
 
 const BUILT_IN_IDS = ["grove", "ocean", "ember", "iris"];
@@ -93,5 +93,28 @@ export const mockOpenVsx = {
     const pack = SAMPLES.find(each => each.extension.id === extensionId);
     if (!pack) throw new Error("Bridge cannot reach Open VSX right now.");
     return structuredClone(pack);
+  },
+};
+
+/** What a chat drafted, without a core: one theme made for this. */
+export const MOCK_THEME_DRAFT: ThemeDraft = {
+  draftId: "draft-0123456789ab",
+  contentHash: `sha256:${"c".repeat(64)}`,
+  name: "Coffee shop",
+  steps: [{ appearance: "dark", background: "#2a1f1a", accent: "#d9a066" }],
+};
+const drafted = new Map<string, ThemeDraft>([[MOCK_THEME_DRAFT.contentHash, MOCK_THEME_DRAFT]]);
+export const mockThemeDrafts = {
+  /** The `number`th theme of a chat that proposes many. */
+  add(number: number): { draftId: string; contentHash: string; name: string } {
+    const hex = number.toString(16);
+    const draft: ThemeDraft = { draftId: `draft-${hex.padStart(12, "0")}`, contentHash: `sha256:${hex.padStart(64, "0")}`, name: `Theme ${number}`, steps: [{ appearance: number % 2 ? "dark" : "light", background: `${number % 2 ? "#2a1f" : "#faf3"}${(number % 256).toString(16).padStart(2, "0")}`, accent: "#d9a066" }] };
+    drafted.set(draft.contentHash, draft);
+    return { draftId: draft.draftId, contentHash: draft.contentHash, name: draft.name };
+  },
+  get({ contentHash }: GetThemeDraftParams): ThemeDraft {
+    const draft = drafted.get(contentHash);
+    if (!draft) throw new Error("This draft is no longer kept. Ask for it again.");
+    return structuredClone(draft);
   },
 };

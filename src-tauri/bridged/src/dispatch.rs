@@ -1339,6 +1339,7 @@ pub fn dispatch(
         MethodName::SelectThemes => { let p:wire::SelectThemesParams=decode(method,params)?; reply(api::select_themes(core,&p)) },
         MethodName::SaveThemePack => { let p:wire::SaveThemePackParams=decode(method,params)?; reply(api::save_theme_pack(core,&p)) },
         MethodName::SearchOpenVsx => { let p:wire::SearchOpenVsxParams=decode(method,params)?; reply(api::search_open_vsx(&p)) },
+        MethodName::GetThemeDraft => { let p:wire::GetThemeDraftParams=decode(method,params)?; reply(api::get_theme_draft(core,&p)) },
         MethodName::DownloadOpenVsxPack => { let p:wire::DownloadOpenVsxPackParams=decode(method,params)?; reply(api::download_open_vsx_pack(&p)) },
         MethodName::SaveAppPreferences => { let p:wire::SaveAppPreferencesParams=decode(method,params)?; reply(api::save_app_preferences(core,&p)) },
         MethodName::ResolveChatSettings => { let p:wire::ResolveChatSettingsParams=decode(method,params)?; reply(api::resolve_chat_settings(core,&p)) },

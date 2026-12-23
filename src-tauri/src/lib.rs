@@ -2166,6 +2166,11 @@ async fn search_open_vsx(query: String, sort: Option<bridge_protocol::messages::
 }
 
 #[tauri::command]
+async fn get_theme_draft(draft_id: String, content_hash: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeDraft, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme draft", move || api::get_theme_draft(&core, &bridge_protocol::messages::GetThemeDraftParams { draft_id, content_hash })).await
+}
+#[tauri::command]
 async fn download_open_vsx_pack(extension_id: String) -> Result<bridge_protocol::messages::OpenVsxPack, BridgeError> {
     blocking("Theme download", move || api::download_open_vsx_pack(&bridge_protocol::messages::DownloadOpenVsxPackParams { extension_id })).await
 }
@@ -5934,6 +5939,7 @@ pub fn run() -> i32 {
             remove_theme,
             select_themes,
             save_theme_pack,
+            get_theme_draft,
             search_open_vsx,
             download_open_vsx_pack,
             resolve_chat_settings,

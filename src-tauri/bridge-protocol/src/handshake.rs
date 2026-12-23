@@ -610,10 +610,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `config/download_open_vsx_pack` and `config/save_theme_pack`. Additive: a
 /// 1.128 client still pairs and never calls them; a 1.128 daemon refuses a
 /// 1.129 client.
+///
+/// **1.130 adds color themes a chat proposes**: `config/get_theme_draft`, the
+/// card behind the `themes_draft` tool. Additive: a 1.129 client still pairs
+/// and never calls it; a 1.129 daemon refuses a 1.130 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: OPEN_VSX_MINOR,
+    minor: THEME_DRAFTS_MINOR,
 };
+
+/// The minor that added color themes a chat proposes.
+pub const THEME_DRAFTS_MINOR: u32 = 130;
 
 /// The minor that added themes from Open VSX.
 pub const OPEN_VSX_MINOR: u32 = 129;
@@ -2299,6 +2306,17 @@ mod tests {
         for method in ["config/list_themes", "config/save_theme", "config/remove_theme", "config/select_themes"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn theme_drafts_are_additive_over_1_129() {
+        let before = ProtocolVersion { major: 1, minor: OPEN_VSX_MINOR };
+        let drafts = ProtocolVersion { major: 1, minor: THEME_DRAFTS_MINOR };
+        assert_eq!(THEME_DRAFTS_MINOR, OPEN_VSX_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(drafts));
+        assert!(drafts.accepts(before), "a 1.129 client never reads a draft");
+        assert!(!before.accepts(drafts), "a 1.130 client calls config/get_theme_draft");
+        assert!(MethodName::parse("config/get_theme_draft").is_some());
     }
 
     #[test]

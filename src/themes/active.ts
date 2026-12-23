@@ -211,6 +211,8 @@ interface State {
   library: ThemeLibrary | null;
   /** The choice on screen: the core's, under whatever was picked here and is not written yet. */
   choice: ThemeChoice;
+  /** Goes up with every pick made here, also of what is chosen already. */
+  picks: number;
 }
 
 /** A theme that is being made: painted in this window only, over the choice, and never kept. */
@@ -235,7 +237,8 @@ export function createThemes(api: ThemesApi) {
   /** Picked here, not yet written. */
   let wanted: ThemeChoice = {};
   let preview: ThemePreview | null = null;
-  let state: State = { library, choice: {} };
+  let picks = 0;
+  let state: State = { library, choice: {}, picks };
   const listeners = new Set<() => void>();
   let running = false;
   let stopListening: (() => void) | undefined;
@@ -258,7 +261,7 @@ export function createThemes(api: ThemesApi) {
   };
 
   const show = () => {
-    state = { library, choice: { light: library?.state.light, dark: library?.state.dark, ...wanted } };
+    state = { library, choice: { light: library?.state.light, dark: library?.state.dark, ...wanted }, picks };
     // Before the first answer the other half is unknown, so only a full choice can be painted.
     if (library || ("light" in wanted && "dark" in wanted)) {
       writePainted(paintedFor(library, state.choice));
@@ -327,6 +330,7 @@ export function createThemes(api: ThemesApi) {
 
   function choose(change: ThemeChoice): Promise<void> {
     waiting += 1;
+    picks += 1;
     wanted = { ...wanted, ...change };
     show();
     // Only the half picked here changes. The other one stays what the core has.
