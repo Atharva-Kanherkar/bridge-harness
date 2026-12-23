@@ -43,7 +43,7 @@ const describeTarget = (harness: string, account: string | null) =>
 
 export function ChatToolsControl(props: ChatToolsControlProps) {
   const { disabled } = props;
-  const menu = useMenuPanel<HTMLButtonElement>({ width: 376, height: 480 });
+  const menu = useMenuPanel<HTMLButtonElement>({ width: 376, height: 480, beside: true });
   const sessionId = props.sessionId;
   const draftHarness = props.draft?.harness;
   const draftAccount = props.draft?.account ?? null;
@@ -273,7 +273,8 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
         : offCount > 0 && <span className="whitespace-nowrap rounded-full bg-accent px-1.5 tabular-nums text-foreground">{offCount} off</span>}
       <ChevronDown size={14} className={cn("shrink-0 transition-transform @max-md/composer:hidden", menu.open && "rotate-180")} aria-hidden="true" />
     </Button>
-    <MenuPanel controller={menu} label="Tools of this chat" className="flex flex-col overflow-hidden">
+    {/* A long list keeps its height, so the search field stays in place while the results change. */}
+    <MenuPanel controller={menu} label="Tools of this chat" className={cn("@container flex flex-col", long && "h-120")}>
       <div className="shrink-0 px-2 pb-1.5 pt-1">
         <div className="flex min-h-6 items-center justify-between gap-2">
           <p className="text-ui font-medium text-foreground">Tools of this chat</p>
@@ -319,11 +320,11 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       {long && <ToolSearch query={query} onQuery={setQuery} trigger={triggerRef} />}
       {tabs.length > 1 && <SegmentedGroup tabs label="Kind of tool" className="mx-1 mb-1">
         {tabs.map(entry => <SegmentedItem key={entry.tab} tab active={entry.tab === activeTab} onClick={() => setTab(entry.tab)} className="flex-1">
-          {entry.tab}<span className="tabular-nums text-muted-foreground">{entry.count}</span>
+          {entry.tab}<span className="tabular-nums text-muted-foreground @max-xs:hidden">{entry.count}</span>
         </SegmentedItem>)}
       </SegmentedGroup>}
       {/* A new tab or search starts at the top of its list. */}
-      {data && base && <div key={`${activeTab ?? ""}:${wanted}`} data-tool-list="" className="min-h-0 flex-1 overflow-y-auto">
+      {data && base && <div key={`${activeTab ?? ""}:${wanted}`} data-tool-list="" className={cn("flex-1 overflow-y-auto", long ? "min-h-28" : "min-h-0")}>
         {!items.length && <p className="px-2 py-1.5 text-meta text-muted-foreground">
           {unitless ? data.selection.notAppliedReason ?? "Nothing to list yet." : "Nothing to list yet."}
         </p>}
