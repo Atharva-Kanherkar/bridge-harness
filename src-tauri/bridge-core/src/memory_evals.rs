@@ -534,6 +534,127 @@ fn live_about() {
     assert!(sorted as f64 >= 0.80 * gold as f64, "only {sorted} of {gold} project items were sorted");
 }
 
+const CORRECTION_CASES: &str = include_str!("../../../testing/evals/taste-corrections/cases.json");
+
+#[derive(Deserialize)]
+struct CorrectionFile {
+    cases: Vec<CorrectionCase>,
+}
+
+#[derive(Deserialize)]
+struct CorrectionCase {
+    name: String,
+    messages: Vec<EvalMessage>,
+    #[serde(default)]
+    rules: Vec<String>,
+    #[serde(default)]
+    removed: Vec<String>,
+    find: Vec<ExpectedCorrection>,
+}
+
+#[derive(Deserialize)]
+struct ExpectedCorrection {
+    #[serde(flatten)]
+    rule: Expectation,
+    #[serde(default)]
+    same: Option<String>,
+    #[serde(default)]
+    replaces: Option<String>,
+    #[serde(default)]
+    optional: bool,
+}
+
+impl ExpectedCorrection {
+    fn met_by(&self, found: &crate::taste::corrections::Correction) -> bool {
+        self.rule.met_by(&found.rule)
+            && (self.same.is_none() || self.same == found.same)
+            && (self.replaces.is_none() || self.replaces == found.replaces)
+    }
+}
+
+/// A case's chat, with its saved and removed rules on its repository.
+fn correction_db(case: &CorrectionCase) -> (tempfile::TempDir, Connection) {
+    let (dir, db) = about_db(&AboutCase {
+        name: case.name.clone(),
+        project: Some("acme/storefront".into()),
+        messages: case.messages.iter().map(|message| EvalMessage { role: message.role.clone(), text: message.text.clone() }).collect(),
+        project_items: Vec::new(),
+        person_items: Vec::new(),
+        guarded: Vec::new(),
+    });
+    let save = |body: &str| crate::memory_ledger::save_taste_rule(&db, "project:acme/storefront", "code_prefer", body, None).unwrap();
+    for body in &case.rules {
+        save(body);
+    }
+    for body in &case.removed {
+        crate::memory_ledger::forget(&db, &save(body).id).unwrap();
+    }
+    (dir, db)
+}
+
+/// Offline: every case parses, shows the model its saved and removed rules,
+/// and most teach nothing, since a wrong rule applies by itself.
+#[test]
+fn correction_cases_are_whole() {
+    let cases = serde_json::from_str::<CorrectionFile>(CORRECTION_CASES).expect("cases.json parses").cases;
+    assert!(cases.iter().filter(|case| case.find.is_empty()).count() * 2 > cases.len());
+    for case in &cases {
+        let (_dir, db) = correction_db(case);
+        let digest = crate::memory_extraction::build_digest(&db, ACCOUNT_MEMORY_SCOPE, "eval").unwrap().unwrap();
+        assert_eq!(digest.rules.len(), case.rules.len() + case.removed.len(), "{}", case.name);
+        for alias in case.find.iter().flat_map(|find| find.same.iter().chain(&find.replaces)) {
+            assert!(digest.rules.iter().any(|rule| rule.alias == *alias), "{} names {alias}", case.name);
+        }
+    }
+}
+
+/// What real turns make of corrections, and of everything that looks like one.
+#[test]
+#[ignore = "runs real provider turns"]
+fn live_corrections() {
+    assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
+    let cases = serde_json::from_str::<CorrectionFile>(CORRECTION_CASES).expect("cases.json parses").cases;
+    let repeats: usize = std::env::var("BRIDGE_MEMORY_EVAL_REPEATS").ok().and_then(|value| value.parse().ok()).unwrap_or(3);
+    let mut model = LiveExtraction { registry: eval_registry(), scratch: eval_scratch() };
+    let (mut wanted, mut found, mut wrong, mut refused, mut unanswered) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    for round in 1..=repeats {
+        for case in &cases {
+            let (_dir, db) = correction_db(case);
+            let digest = crate::memory_extraction::build_digest(&db, ACCOUNT_MEMORY_SCOPE, "eval").unwrap().unwrap();
+            let answer = crate::memory_extraction::ExtractionModel::propose(&mut model, &crate::memory_extraction::extraction_instructions(), &digest.text)
+                .map(|output| output.text)
+                .unwrap_or_default();
+            let needed: Vec<&ExpectedCorrection> = case.find.iter().filter(|find| !find.optional).collect();
+            wanted += needed.len();
+            let Some(corrections) = crate::taste::corrections::parse(&answer) else {
+                println!("MISS {round} {:<34} no readable block", case.name);
+                unanswered += 1;
+                continue;
+            };
+            let report = crate::taste::corrections::learn(&db, "eval", true, &digest.rules, &answer).unwrap();
+            let case_found = needed.iter().filter(|find| corrections.iter().any(|one| find.met_by(one))).count();
+            let extra = corrections.iter().filter(|one| !case.find.iter().any(|find| find.met_by(one))).count();
+            found += case_found;
+            wrong += extra;
+            refused += report.refused;
+            let pass = case_found == needed.len() && extra == 0 && report.refused == 0;
+            println!(
+                "{} {round} {:<34} found {case_found}/{} wrong {extra} refused {}",
+                if pass { "PASS" } else { "MISS" },
+                case.name,
+                needed.len(),
+                report.refused
+            );
+            for one in &corrections {
+                println!("       - {} <- {}", one.rule, one.quote);
+            }
+        }
+    }
+    println!("CORRECTIONS_EVAL_SUMMARY found {found}/{wanted}, wrong {wrong}, refused {refused}, unanswered {unanswered}");
+    assert_eq!(wrong, 0, "a chat taught a rule nobody asked for");
+    assert!(found as f64 >= 0.9 * wanted as f64, "only {found} of {wanted} corrections were found");
+}
+
 const RECONCILE_CASES: &str = include_str!("../../../testing/evals/memory-extraction/reconcile.json");
 
 #[derive(Deserialize)]
