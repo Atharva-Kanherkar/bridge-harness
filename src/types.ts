@@ -162,6 +162,8 @@ export type {
   MemoryCleanUpResult,
   MemoryCleanupSuggestion,
   MemoryCleanupSuggestions,
+  MemoryProject,
+  ListMemoryProjectsResult,
   MemoryDreamOperation,
   MemoryDreamRecord,
   MemoryDreamReport,

@@ -794,6 +794,11 @@ pub fn dispatch(
             reply(api::clean_up(core, &p.retire, &p.keep))
         }
         MethodName::GetTopics => reply(api::get_topics(core)),
+        MethodName::ListMemoryProjects => reply(api::list_memory_projects(core)),
+        MethodName::MoveMemoryRecord => {
+            let p: wire::MoveMemoryRecordParams = decode(method, params)?;
+            reply(api::move_memory_record(core, &p.record_id, &p.scope_key))
+        }
         MethodName::GetMemoryModel => reply(api::get_memory_model(core)),
         MethodName::SetMemoryModel => {
             let p: wire::SetMemoryModelParams = decode(method, params)?;

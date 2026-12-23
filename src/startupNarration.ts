@@ -211,3 +211,17 @@ export function computeTurnLiveState(input: TurnLiveInput): TurnLiveView {
     reducedMotion,
   };
 }
+
+/** How long a turn may say nothing before Bridge offers to stop it. */
+export const QUIET_AFTER_MS = 45_000;
+
+/**
+ * Whether a running turn has gone quiet. The silence counts from the later of
+ * the chat's last event and the moment the turn had nothing left to show:
+ * right after Send the last event belongs to the turn before, and may be hours
+ * old. `silentSince` is null while the turn is visibly busy or is waiting on
+ * the reader.
+ */
+export function turnWentQuiet({ silentSince, lastEventAt, now }: { silentSince: number | null; lastEventAt: number; now: number }): boolean {
+  return silentSince !== null && lastEventAt > 0 && now - Math.max(silentSince, lastEventAt) > QUIET_AFTER_MS;
+}

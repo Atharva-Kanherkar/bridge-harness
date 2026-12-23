@@ -424,6 +424,20 @@ pub fn dream_instructions(automatic: bool) -> String {
 /// Author-controlled framing, then the untrusted records, then the rules, so
 /// the last word is Bridge's.
 pub fn compose_prompt(batch: &DreamBatch, automatic: bool, now: DateTime<Utc>) -> String {
+    compose_shelf_prompt(batch, automatic, now, None)
+}
+
+/// [`compose_prompt`] for one shelf: account memory, or the project named.
+fn compose_shelf_prompt(batch: &DreamBatch, automatic: bool, now: DateTime<Utc>, project: Option<&str>) -> String {
+    let subject = match project {
+        None => "the memories a person keeps across their chats.".to_string(),
+        Some(project) => format!(
+            "what a person's chats have settled about one project, {project}. A decision, rule or \
+             lesson about the project that the person stated counts the way a fact about them does. \
+             A decision that a newer one replaced is still history: correct it, never retire it only \
+             for being old."
+        ),
+    };
     let mode = if automatic {
         "Automatic review is on, so waiting proposals are yours to approve or reject."
     } else {
@@ -432,8 +446,7 @@ pub fn compose_prompt(batch: &DreamBatch, automatic: bool, now: DateTime<Utc>) -
          repeats another record, so the person reviews each claim once."
     };
     format!(
-        "Today is {}. This is one night's cleanup of the memories a person keeps across their \
-         chats. {mode}\n\nRecords:\n{}\n\n{}",
+        "Today is {}. This is one night's cleanup of {subject} {mode}\n\nRecords:\n{}\n\n{}",
         now.format("%Y-%m-%d"),
         batch.payload,
         dream_instructions(automatic)
@@ -1190,8 +1203,9 @@ pub struct DreamOutcome {
     pub sha256: Option<String>,
 }
 
-/// One dream: plan, then one bounded call per batch under the spend cap, each
-/// answer gated as it arrives.
+/// One dream over several shelves, in order: the first scope, then the rest.
+/// They share one report and one spend cap, and each shelf is planned and
+/// gated on its own, so no operation ever touches two.
 ///
 /// `after_batch` runs under the store after every gated batch, with the
 /// report so far; returning `false` stops the dream (a lost lease). A model
@@ -1201,32 +1215,77 @@ pub struct DreamOutcome {
 pub fn drive<D: DreamDb>(
     db: &D,
     model: &mut dyn ConsolidationModel,
-    scope_key: &str,
+    scope_keys: &[String],
     now: DateTime<Utc>,
     mut after_batch: impl FnMut(&Connection, &DreamReport) -> bool,
     mut on_change: impl FnMut(),
 ) -> Result<DreamOutcome, BridgeError> {
-    let (plan, mut gate) = db.with(|db| -> Result<_, BridgeError> {
-        memory_ledger::sweep_expired(db, now)?;
-        Ok((plan(db, scope_key)?, DreamGate::new(db, scope_key)?))
-    })?;
-    gate.report.deferred = plan.deferred;
-    let mut spent = ConsolidationOutput { text: String::new(), observed_tokens: 0, spend_microusd: 0 };
-    if plan.batches.is_empty() {
-        return Ok(DreamOutcome { report: gate.report, output: spent, sha256: None });
+    let mut night = Night {
+        report: DreamReport::default(),
+        spent: ConsolidationOutput { text: String::new(), observed_tokens: 0, spend_microusd: 0 },
+        digests: Vec::new(),
+        stopped: false,
+    };
+    db.with(|db| memory_ledger::sweep_expired(db, now))?;
+    for scope_key in scope_keys {
+        clean_shelf(db, model, scope_key, now, &mut night, &mut after_batch, &mut on_change)?;
+        if night.stopped {
+            break;
+        }
     }
+    // One shelf keeps its own digest; several are digested together.
+    let sha256 = match night.digests.as_slice() {
+        [] => None,
+        [only] => Some(only.clone()),
+        many => Some(format!("{:x}", Sha256::digest(many.join("\n").as_bytes()))),
+    };
+    Ok(DreamOutcome { report: night.report, output: night.spent, sha256 })
+}
+
+/// What the shelves of one dream share.
+struct Night {
+    report: DreamReport,
+    spent: ConsolidationOutput,
+    digests: Vec<String>,
+    /// The model failed or the lease was lost: no further shelf is read.
+    stopped: bool,
+}
+
+/// One shelf of a dream: plan, then one bounded call per batch under the
+/// night's spend cap, each answer gated as it arrives.
+fn clean_shelf<D: DreamDb>(
+    db: &D,
+    model: &mut dyn ConsolidationModel,
+    scope_key: &str,
+    now: DateTime<Utc>,
+    night: &mut Night,
+    after_batch: &mut impl FnMut(&Connection, &DreamReport) -> bool,
+    on_change: &mut impl FnMut(),
+) -> Result<(), BridgeError> {
+    let (plan, mut gate) =
+        db.with(|db| -> Result<_, BridgeError> { Ok((plan(db, scope_key)?, DreamGate::new(db, scope_key)?)) })?;
+    gate.report = std::mem::take(&mut night.report);
+    gate.report.deferred += plan.deferred;
+    if plan.batches.is_empty() {
+        night.report = gate.report;
+        return Ok(());
+    }
+    let project = crate::knowledge::project_name(scope_key);
+    let spent = &mut night.spent;
     for (index, batch) in plan.batches.iter().enumerate() {
         if spent.spend_microusd >= SPEND_CAP_MICROUSD {
             gate.report.deferred += plan.batches[index..].iter().map(|batch| batch.aliases.len()).sum::<usize>();
             break;
         }
         gate.report.batches += 1;
-        let output = match model.consolidate(&compose_prompt(batch, gate.automatic(), now)) {
+        let output = match model.consolidate(&compose_shelf_prompt(batch, gate.automatic(), now, project)) {
             Ok(output) => output,
-            Err(error) if index == 0 => return Err(error),
+            // Nothing was read yet, so there is nothing to keep.
+            Err(error) if gate.report.batches == 1 => return Err(error),
             Err(error) => {
                 eprintln!("memory dream: batch {} failed: {error}", index + 1);
                 gate.report.failed_batches += 1;
+                night.stopped = true;
                 break;
             }
         };
@@ -1248,10 +1307,13 @@ pub fn drive<D: DreamDb>(
             on_change();
         }
         if !keep_going {
+            night.stopped = true;
             break;
         }
     }
-    Ok(DreamOutcome { report: gate.report, output: spent, sha256: Some(plan.sha256) })
+    night.report = gate.report;
+    night.digests.push(plan.sha256);
+    Ok(())
 }
 
 /// [`drive`] on one connection with nothing to persist between batches.
@@ -1261,7 +1323,7 @@ pub fn run_dream(
     scope_key: &str,
     now: DateTime<Utc>,
 ) -> Result<(DreamReport, ConsolidationOutput), BridgeError> {
-    let outcome = drive(db, model, scope_key, now, |_, _| true, || {})?;
+    let outcome = drive(db, model, &[scope_key.to_string()], now, |_, _| true, || {})?;
     Ok((outcome.report, outcome.output))
 }
 
@@ -1333,10 +1395,11 @@ fn before_of<'a>(operation: &'a DreamOperation, id: &str) -> Option<&'a Snapshot
     operation.before.iter().find(|row| row.id == id)
 }
 
-/// How many active memories undoing an operation adds, net.
+/// How many active account memories undoing an operation adds, net. A project
+/// item takes no account space, so its undo never waits for any.
 fn undo_growth(db: &Connection, operation: &DreamOperation) -> Result<i64, BridgeError> {
     let mut growth = 0i64;
-    for after in &operation.after {
+    for after in operation.after.iter().filter(|row| row.scope_key == ACCOUNT_SCOPE) {
         let swept = snapshot(db, &after.id)?.is_some_and(|current| current.status == memory_ledger::STATUS_EXPIRED);
         match before_of(operation, &after.id) {
             None if after.status == "active" => growth -= 1,
@@ -1515,6 +1578,11 @@ impl StoredDream {
                     index: operation.index as i64,
                     operation: operation.operation.clone(),
                     reason: operation.reason.clone(),
+                    project: operation
+                        .after
+                        .first()
+                        .and_then(|row| crate::knowledge::project_name(&row.scope_key))
+                        .map(str::to_string),
                     before: operation.before.iter().map(wire_record).collect(),
                     after: operation.after.iter().map(wire_record).collect(),
                     undone_at: operation.undone_at.clone(),
@@ -2345,7 +2413,7 @@ mod tests {
         let claimed = crate::memory_consolidation::claim_due(db, now, &memory).unwrap().unwrap();
         let mut model = Scripted { answer, spend: 1_000, calls: 0 };
         let lease = claimed.lease_owner.clone();
-        let outcome = drive(db, &mut model, ACCOUNT_MEMORY_SCOPE, now, |db, report| {
+        let outcome = drive(db, &mut model, &[ACCOUNT_MEMORY_SCOPE.to_string()], now, |db, report| {
             crate::memory_consolidation::record_report(db, &run_id, &lease, &serde_json::to_string(report).unwrap(), now).unwrap()
         }, || {})
         .unwrap();

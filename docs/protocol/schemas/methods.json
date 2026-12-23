@@ -1444,6 +1444,20 @@
       "resultSchema": "memory-topics.json"
     },
     {
+      "command": "list_memory_projects",
+      "domain": "memory",
+      "method": "memory/list_memory_projects",
+      "paramsSchema": null,
+      "resultSchema": "list-memory-projects-result.json"
+    },
+    {
+      "command": "move_memory_record",
+      "domain": "memory",
+      "method": "memory/move_memory_record",
+      "paramsSchema": "move-memory-record-params.json",
+      "resultSchema": "memory-record.json"
+    },
+    {
       "command": "list_taste_rules",
       "domain": "taste",
       "method": "taste/list_taste_rules",
@@ -4029,7 +4043,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 133
+    "minor": 134
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -630,12 +630,47 @@ pub struct MemoryDreamOperation {
     /// A rejection's reason or a group's subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// `owner/repo` for a change to project knowledge. Absent for a change to
+    /// what Bridge knows about the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// The records it changed, as they were.
     pub before: Vec<MemoryDreamRecord>,
     /// The records it changed or created, as it left them.
     pub after: Vec<MemoryDreamRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undone_at: Option<String>,
+}
+
+/// A repository memory can be about, and what it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryProject {
+    /// `project:<owner>/<repo>`, the scope its records list under.
+    pub scope_key: String,
+    /// `owner/repo`.
+    pub name: String,
+    pub active: i64,
+    pub waiting: i64,
+    /// Records that stopped applying and can be restored.
+    pub retired: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListMemoryProjectsResult {
+    /// The fullest first. A repository Bridge knows but holds nothing about
+    /// is listed with zeroes, so a memory can move there.
+    pub projects: Vec<MemoryProject>,
+}
+
+/// Move a saved or waiting memory to `account:local` or to a project scope.
+/// The answer is the record there, which has a new id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoveMemoryRecordParams {
+    pub record_id: String,
+    pub scope_key: String,
 }
 
 /// Everything one dream did.
@@ -1019,6 +1054,7 @@ mod tests {
                 before: vec![MemoryDreamRecord { id: "a".into(), body: "b".into(), kind: "fact".into(), status: "active".into(), pin: false, expires_at: None }],
                 after: vec![],
                 undone_at: None,
+                project: None,
             }],
             kept: 1,
             refused: 0,
@@ -1028,6 +1064,7 @@ mod tests {
         assert_eq!(wire["report"]["runId"], json!("r"));
         assert_eq!(wire["report"]["spendMicrousd"], json!(1));
         assert!(wire["report"]["operations"][0].get("undoneAt").is_none());
+        assert!(wire["report"]["operations"][0].get("project").is_none(), "an account change has no project");
         assert!(wire["report"]["operations"][0]["before"][0].get("expiresAt").is_none());
         assert_eq!(wire["skipped"][0]["index"], json!(0));
         let started = serde_json::to_value(MemoryDreamStarted { run_id: "r".into(), already_open: true }).unwrap();
