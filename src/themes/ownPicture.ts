@@ -23,7 +23,7 @@ export const newPicture = (id: string): ThemePicture => ({ id, dim: 25, blur: 0,
 /** A picture that came with a theme. Its maker chose the two together, so it is shown as it is. */
 export const theirPicture = (id: string): ThemePicture => ({ ...newPicture(id), dim: 0, solid: 0 });
 
-async function open(url: string): Promise<HTMLImageElement> {
+export async function openPicture(url: string): Promise<HTMLImageElement> {
   const image = new Image();
   image.src = url;
   try {
@@ -61,7 +61,7 @@ export async function keepPicture(file: Blob): Promise<{ id: string; pixels: Pix
   if (file.size > MAX_PICTURE_FILE) throw new PictureRefused("This picture is over 60 MB. Try a smaller one.");
   const source = URL.createObjectURL(file);
   try {
-    return await keep(await open(source));
+    return await keep(await openPicture(source));
   } finally {
     URL.revokeObjectURL(source);
   }
@@ -83,12 +83,12 @@ async function keep(image: HTMLImageElement): Promise<{ id: string; pixels: Pixe
 /** The pixels of a picture that is kept already, or null when it is gone. */
 export async function pixelsOf(id: string): Promise<Pixels | null> {
   const url = await pictureUrl(id, true);
-  return url ? read(await open(url)) : null;
+  return url ? read(await openPicture(url)) : null;
 }
 
 /** The pixels behind text: finer than the colors need, so a small bright spot dims only what is near it. Null when they can't be read. */
 export async function pixelsBehind(url: string): Promise<Pixels | null> {
-  return open(url).then(image => read(image, 4 * SAMPLE)).catch(() => null);
+  return openPicture(url).then(image => read(image, 4 * SAMPLE)).catch(() => null);
 }
 
 /** Colors this close in hue count as one. */

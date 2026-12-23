@@ -4,6 +4,7 @@ import { lazy, Suspense, useContext, useEffect, useState } from "react";
 import { Copy } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
+import { refreshLinkCard } from "../../linkCard";
 import type { ThemeFile, ThemeLibrary, ThemeListing } from "../../protocol/generated/protocol";
 import { useThemesState } from "../../themes/active";
 import { goingOut } from "../../themes/file";
@@ -43,6 +44,9 @@ interface Loaded {
   teams: ThemeList[];
   listings: ThemeListing[];
 }
+
+/** The longest a new link waits for its preview image. */
+const PREVIEW_MS = 8_000;
 
 /** Why a way is not open to this theme, or null when it is. */
 export function whyNot(way: Way, theme: ThemeFile, { artifact: { sharingPolicy, takedown }, teams }: Pick<Loaded, "artifact" | "teams">): string | null {
@@ -91,6 +95,8 @@ export function ShareTheme({ theme, onClose }: { theme: ThemeFile; onClose: () =
         if (!active) return;
         const found = { artifact, current, teams: listsOf(owners).filter(({ id }) => id !== PUBLIC_LIST), listings };
         setLoaded(found);
+        // A link from before previews showed the theme gets one now.
+        void refreshLinkCard(artifact);
         // Starts on the first way that is open.
         setWay(WAYS.find(each => !whyNot(each.way, goingOut(theme, keepsCss(themes.state().library, theme)), found))?.way ?? "link");
       } catch (error) {
@@ -127,6 +133,7 @@ export function ShareTheme({ theme, onClose }: { theme: ThemeFile; onClose: () =
   const update = async () => {
     const { artifact, current } = await bridgeApi.shareTheme({ themeId: theme.id, update: true, includeCss });
     setLoaded(now => now && { ...now, artifact, current });
+    void refreshLinkCard(artifact);
     if (includeCss) await themes.refresh();
   };
   const link = (on: boolean) => act("share", async () => {
@@ -134,6 +141,8 @@ export function ShareTheme({ theme, onClose }: { theme: ThemeFile; onClose: () =
     const artifact = await bridgeApi.shareArtifact({ artifactId: loaded!.artifact.id, publicLink: on ? "viewer" : "off" });
     setLoaded(now => now && { ...now, artifact });
     if (!on) return "The link is off. It opens nothing any more.";
+    // Chat apps keep the first preview they see, so it is there before the link can be copied.
+    await Promise.race([refreshLinkCard(artifact), new Promise(resolve => setTimeout(resolve, PREVIEW_MS))]);
     return "The link is on.";
   }, on ? "Couldn't make the link." : "Couldn't turn the link off.");
   const copy = () => act("copy", async () => { await navigator.clipboard.writeText(publicUrl!); return "Link copied."; }, "Couldn't copy the link.");
