@@ -59,7 +59,8 @@
     { "name": "RL_PRESIGN", "namespace_id": "9201", "simple": { "limit": 100000, "period": 60 } },
     { "name": "RL_PUBLISH", "namespace_id": "9202", "simple": { "limit": 100000, "period": 60 } },
     { "name": "RL_INVITE", "namespace_id": "9203", "simple": { "limit": 100000, "period": 60 } },
-    { "name": "RL_TOKEN_MINT", "namespace_id": "9204", "simple": { "limit": 100000, "period": 60 } }
+    { "name": "RL_TOKEN_MINT", "namespace_id": "9204", "simple": { "limit": 100000, "period": 60 } },
+    { "name": "RL_THEMES", "namespace_id": "9205", "simple": { "limit": 100000, "period": 60 } }
   ],
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["OwnerStore"] },
@@ -118,7 +119,8 @@
         { "name": "RL_PRESIGN", "namespace_id": "1201", "simple": { "limit": 60, "period": 60 } },
         { "name": "RL_PUBLISH", "namespace_id": "1202", "simple": { "limit": 10, "period": 60 } },
         { "name": "RL_INVITE", "namespace_id": "1203", "simple": { "limit": 20, "period": 60 } },
-        { "name": "RL_TOKEN_MINT", "namespace_id": "1204", "simple": { "limit": 30, "period": 60 } }
+        { "name": "RL_TOKEN_MINT", "namespace_id": "1204", "simple": { "limit": 30, "period": 60 } },
+        { "name": "RL_THEMES", "namespace_id": "1205", "simple": { "limit": 120, "period": 60 } }
       ],
       "r2_buckets": [
         { "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-staging" },
@@ -173,7 +175,8 @@
         { "name": "RL_PRESIGN", "namespace_id": "2201", "simple": { "limit": 60, "period": 60 } },
         { "name": "RL_PUBLISH", "namespace_id": "2202", "simple": { "limit": 10, "period": 60 } },
         { "name": "RL_INVITE", "namespace_id": "2203", "simple": { "limit": 20, "period": 60 } },
-        { "name": "RL_TOKEN_MINT", "namespace_id": "2204", "simple": { "limit": 30, "period": 60 } }
+        { "name": "RL_TOKEN_MINT", "namespace_id": "2204", "simple": { "limit": 30, "period": 60 } },
+        { "name": "RL_THEMES", "namespace_id": "2205", "simple": { "limit": 120, "period": 60 } }
       ],
       "r2_buckets": [
         { "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-production" },

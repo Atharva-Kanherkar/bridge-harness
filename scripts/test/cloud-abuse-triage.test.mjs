@@ -5,7 +5,7 @@ import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cloudBase, formatReport, listPath, moreLine, parseArgs, printable, reviewerSecret } from "../cloud-abuse-triage.mjs";
+import { cloudBase, formatReport, formatThemeReport, listPath, moreLine, parseArgs, printable, reviewerSecret } from "../cloud-abuse-triage.mjs";
 
 test("parses the three commands and refuses anything else", () => {
   assert.deepEqual(parseArgs(["list"]), { command: "list", status: "open", artifact: null, before: null });
@@ -15,6 +15,16 @@ test("parses the three commands and refuses anything else", () => {
   assert.equal(parseArgs(["takedown", "arep_xxxxxxxxxxxxxxxxxxxxxxxx"]), null);
   assert.equal(parseArgs(["dismiss"]), null);
   assert.equal(parseArgs(["delete", "arep_xxxxxxxxxxxxxxxxxxxxxxxx"]), null);
+});
+
+test("parses the commands for themes, and only with a listing's id", () => {
+  const id = `thl_${"a".repeat(32)}`;
+  assert.deepEqual(parseArgs(["themes"]), { command: "themes" });
+  assert.deepEqual(parseArgs(["theme-remove", id, "--reason", "copied"]), { command: "theme-remove", id, reason: "copied" });
+  assert.deepEqual(parseArgs(["theme-restore", id]), { command: "theme-restore", id });
+  assert.deepEqual(parseArgs(["theme-dismiss", id]), { command: "theme-dismiss", id });
+  for (const wrong of [["themes", id], ["theme-remove", id], ["theme-restore", "arep_xxxxxxxxxxxxxxxxxxxxxxxx"], ["dismiss", id], ["theme-dismiss", "--all"], ["theme-restore", id, "--reason", "x"]]) assert.equal(parseArgs(wrong), null);
+  assert.equal(formatThemeReport({ listing_id: id, created_at: "2026-12-23", reason: "stolen", name: "Har\u001b[2Kbor", detail: "Mine\n\u202eback" }), `${id}  2026-12-23  stolen      "Har [2Kbor"\n    Mine back`);
 });
 
 test("prints no control characters from a report", () => {

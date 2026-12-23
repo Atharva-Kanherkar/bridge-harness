@@ -106,6 +106,10 @@ export const AUDIT_ACTIONS = [
   "skill.publish",
   "skill.update",
   "skill.remove",
+  "theme.approve",
+  "theme.reject",
+  "theme.remove",
+  "theme.restore",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
