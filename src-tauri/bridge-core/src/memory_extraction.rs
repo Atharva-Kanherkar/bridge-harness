@@ -299,7 +299,8 @@ pub fn due_now(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<
 }
 
 /// The run a person asked for on one chat, due now: the reading under way when
-/// there is one, else the queued run brought forward, else a new one. Asking is
+/// there is one, or one that lost its lease in a crash, for the claim to start
+/// again; else the queued run brought forward, else a new one. Asking is
 /// allowed in every mode; with extraction off, what it finds waits for review.
 pub fn ask(db: &Connection, session_id: &str, memory: &MemoryModelSettings, now: DateTime<Utc>) -> Result<String, BridgeError> {
     let refuse = |reason: &str| Err(BridgeError::Invalid(reason.into()));
@@ -324,9 +325,9 @@ pub fn ask(db: &Connection, session_id: &str, memory: &MemoryModelSettings, now:
     let open: Option<(String, String)> = db
         .query_row(
             "SELECT id, status FROM memory_extraction_runs
-             WHERE session_id=?1 AND (status='queued' OR (status='running' AND lease_expires_at >= ?2))
-             ORDER BY status='running' DESC LIMIT 1",
-            params![session_id, at],
+             WHERE session_id=?1 AND status IN ('queued','running')
+             ORDER BY status='running' DESC, coalesce(lease_expires_at, '') DESC, created_at LIMIT 1",
+            params![session_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -400,18 +401,20 @@ pub fn claim(
     only: Option<&str>,
 ) -> Result<Option<ClaimedExtraction>, BridgeError> {
     loop {
-        // A queued run waits for its chat to go quiet, and never starts beside
-        // a run of the same chat that still holds its lease: two runs reading
-        // one chat at once would read the same entries twice.
+        // A queued run waits for its chat to go quiet. Neither it nor a run
+        // whose lease ran out starts beside a run of the same chat that still
+        // holds its own: two runs reading one chat at once would read the same
+        // entries twice.
         let candidate: Option<(String, String, String, String, bool)> = db
             .query_row(
                 "SELECT id, scope_key, session_id, mode, asked FROM memory_extraction_runs AS run
-                 WHERE (?2 IS NULL OR id=?2) AND ((status='queued' AND COALESCE(due_at, created_at) <= ?1
-                        AND NOT EXISTS (
-                            SELECT 1 FROM memory_extraction_runs AS other
-                            WHERE other.session_id = run.session_id AND other.status='running'
-                              AND other.lease_expires_at >= ?1))
+                 WHERE (?2 IS NULL OR id=?2)
+                   AND ((status='queued' AND COALESCE(due_at, created_at) <= ?1)
                     OR (status='running' AND (lease_expires_at IS NULL OR lease_expires_at < ?1)))
+                   AND NOT EXISTS (
+                        SELECT 1 FROM memory_extraction_runs AS other
+                        WHERE other.session_id = run.session_id AND other.id <> run.id AND other.status='running'
+                          AND other.lease_expires_at >= ?1)
                  ORDER BY COALESCE(due_at, created_at), created_at LIMIT 1",
                 params![now.to_rfc3339(), only],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),

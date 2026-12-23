@@ -157,6 +157,48 @@ fn a_waiting_run_is_brought_forward_and_a_running_one_is_joined() {
 }
 
 #[test]
+fn a_click_after_a_crash_starts_the_lost_reading_again_and_no_second_one() {
+    for asked_before in [true, false] {
+        let (_dir, db) = open(MODE_AUTO_APPLY);
+        let before = Utc::now() - chrono::Duration::hours(1);
+        if asked_before {
+            memory_extraction::ask(&db, "chat", &model(&db), before).unwrap();
+        } else {
+            memory_extraction::enqueue_after_turn(&db, "chat", &model(&db), before - chrono::Duration::hours(1)).unwrap();
+        }
+        let lost = memory_extraction::claim_due(&db, before, &model(&db)).unwrap().unwrap();
+        // Bridge restarts, and the click comes before the first maintenance tick.
+        let run_id = ask(&db).unwrap();
+        assert_eq!(run_id, lost.run_id);
+        let again = memory_extraction::claim(&db, Utc::now(), &model(&db), Some(&run_id)).unwrap().unwrap();
+        assert_ne!(again.lease_owner, lost.lease_owner);
+        assert!(memory_extraction::claim_due(&db, Utc::now(), &model(&db)).unwrap().is_none(), "one reading, not two");
+        assert_eq!(finish(&db, &again, correction()).1.rules.len(), 1);
+    }
+}
+
+#[test]
+fn a_lost_reading_waits_for_the_one_that_holds_its_lease() {
+    let (_dir, db) = open(MODE_AUTO_APPLY);
+    let insert = |id: &str, lease: chrono::DateTime<Utc>| {
+        db.execute(
+            "INSERT INTO memory_extraction_runs(id,scope_key,session_id,mode,status,due_at,lease_owner,lease_expires_at,created_at,updated_at)
+             VALUES(?1,?2,'chat','propose','running','2026-01-01',?1,?3,'2026-01-01','2026-01-01')",
+            params![id, ACCOUNT_MEMORY_SCOPE, lease.to_rfc3339()],
+        )
+        .unwrap();
+    };
+    insert("lost", Utc::now() - chrono::Duration::hours(1));
+    insert("live", Utc::now() + chrono::Duration::minutes(5));
+    assert!(memory_extraction::claim_due(&db, Utc::now(), &model(&db)).unwrap().is_none());
+    assert!(memory_extraction::claim(&db, Utc::now(), &model(&db), Some("lost")).unwrap().is_none());
+    assert_eq!(ask(&db).unwrap(), "live", "a click joins the one under way");
+    let later = Utc::now() + chrono::Duration::hours(1);
+    assert!(memory_extraction::claim_due(&db, later, &model(&db)).unwrap().is_some());
+    assert!(memory_extraction::claim_due(&db, later, &model(&db)).unwrap().is_none(), "one at a time after that too");
+}
+
+#[test]
 fn naming_a_run_claims_no_other() {
     let (_dir, db) = open(MODE_AUTO_APPLY);
     session(&db, "other", "direct", false);
