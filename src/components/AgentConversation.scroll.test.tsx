@@ -365,7 +365,8 @@ describe("AgentConversation scroll placement", () => {
       const entries = history("send", 40);
       await show({ session, forestEntries: entries, activeLeafId: entries[entries.length - 1].id, pendingMessages: [{ text: "One more thing", attachments: [] }] }, 41);
       expect(el.scrollTop).toBe(bottom());
-      expect(jumpButton()).toBeNull();
+      // The button fades out before it leaves the page.
+      await act(async () => { await vi.waitFor(() => expect(jumpButton()).toBeNull(), { timeout: 5000 }); });
     });
 
     describe("when the layout changes on its own", () => {
