@@ -14,6 +14,7 @@ pub mod host_delivery;
 pub mod memory_queue;
 pub mod recipes;
 pub mod runner;
+pub mod sandbox_run;
 pub mod toolchain;
 
 #[cfg(test)]

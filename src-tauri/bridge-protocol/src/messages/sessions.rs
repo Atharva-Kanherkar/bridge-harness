@@ -681,6 +681,20 @@ pub struct AutoPlanProposal {
 pub struct ApproveAutoPlanParams {
     pub session_id: String,
     pub plan_id: String,
+    /// Runs the plan in a closed sandbox instead of on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<AutoSandboxSetup>,
+}
+
+/// What the person approved for the sandbox of an Auto run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutoSandboxSetup {
+    /// Sites the install commands may reach, such as `registry.npmjs.org`.
+    /// None is open once the agent starts.
+    pub sites: Vec<String>,
+    /// Commands that install the repository, in order.
+    pub install: Vec<String>,
 }
 
 /// `sessions/revise_auto_plan`: request changes to the active proposed plan in
@@ -1485,8 +1499,8 @@ mod tests {
         assert_eq!(proposal_wire["goalSpec"]["goalKind"], json!("code_change"));
         assert_eq!(round_trip(&proposal), proposal);
         assert_eq!(
-            round_trip(&ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into() }),
-            ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into() }
+            round_trip(&ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into(), sandbox: None }),
+            ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into(), sandbox: None }
         );
         assert_eq!(
             round_trip(&ReviseAutoPlanParams {

@@ -589,7 +589,7 @@ pub fn dispatch(
         }
         MethodName::ApproveAutoPlan => {
             let p: wire::ApproveAutoPlanParams = decode(method, params)?;
-            reply(api::approve_auto_plan(core, &p.session_id, &p.plan_id))
+            reply(api::approve_auto_plan(core, &p.session_id, &p.plan_id, p.sandbox))
         }
         MethodName::ReviseAutoPlan => {
             let p: wire::ReviseAutoPlanParams = decode(method, params)?;

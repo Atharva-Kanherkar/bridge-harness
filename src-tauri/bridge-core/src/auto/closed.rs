@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::runner::{AutoExecContext, ExecuteAutoRunParams};
+use super::runner::{AutoExecContext, ExecuteAutoRunParams, RunStage};
 use crate::factory::agent_gateway::ModelRoute;
 use crate::factory::egress::{EgressMode, EgressPolicy};
 use crate::factory::egress_proxy::{AgentDoors, EgressProxy, SandboxGrant};
@@ -118,8 +118,16 @@ impl Drop for OpenDoors<'_> {
 
 /// Installs the repository, closes the network and opens the doors. On an
 /// error nothing may run in the sandbox any more.
-pub(super) fn close<'a>(closed: &ClosedRun<'a>, pass: &Zeroizing<String>, ctx: &mut AutoExecContext<'_>) -> Result<OpenDoors<'a>, SandboxError> {
+pub(super) fn close<'a>(
+    closed: &ClosedRun<'a>,
+    pass: &Zeroizing<String>,
+    ctx: &mut AutoExecContext<'_>,
+    stage: &dyn Fn(RunStage),
+) -> Result<OpenDoors<'a>, SandboxError> {
     let mut failed_installs = Vec::new();
+    if !closed.install.is_empty() {
+        stage(RunStage::Installing);
+    }
     for command in closed.install {
         if ctx.is_cancelled() || ctx.remaining().is_zero() {
             break;
@@ -130,6 +138,7 @@ pub(super) fn close<'a>(closed: &ClosedRun<'a>, pass: &Zeroizing<String>, ctx: &
         }
     }
 
+    stage(RunStage::Closing);
     let sandbox_id = ctx.handle.id.clone();
     let door = ctx
         .provider

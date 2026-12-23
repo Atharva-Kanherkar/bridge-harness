@@ -636,13 +636,20 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.135 adds pictures to color themes**: `picture` on a theme file and on a
 /// theme draft. Additive: a 1.134 client still pairs and shows the colors; a
 /// 1.134 daemon refuses a 1.135 client, as it would drop the picture.
+///
+/// **1.136 runs an Auto plan in a closed sandbox**: `sandbox` on
+/// `sessions/approve_auto_plan`. Additive: a 1.135 client still pairs and its
+/// approvals run on this computer; a 1.135 daemon refuses a 1.136 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: THEME_PICTURES_MINOR,
+    minor: AUTO_SANDBOX_MINOR,
 };
 
 /// The minor that added pictures to color themes.
 pub const THEME_PICTURES_MINOR: u32 = 135;
+
+/// The minor that let an Auto plan run in a closed sandbox.
+pub const AUTO_SANDBOX_MINOR: u32 = 136;
 
 /// The minor that added project knowledge.
 pub const PROJECT_KNOWLEDGE_MINOR: u32 = 134;
@@ -2425,5 +2432,15 @@ mod tests {
         assert!(PROTOCOL_VERSION.accepts(pictures));
         assert!(pictures.accepts(before), "a 1.134 client shows the colors of a theme with a picture");
         assert!(!before.accepts(pictures), "a 1.134 daemon would save a theme without its picture");
+    }
+
+    #[test]
+    fn auto_sandboxes_are_additive_over_1_135() {
+        let before = ProtocolVersion { major: 1, minor: THEME_PICTURES_MINOR };
+        let sandboxes = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_MINOR };
+        assert_eq!(AUTO_SANDBOX_MINOR, THEME_PICTURES_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(sandboxes));
+        assert!(sandboxes.accepts(before), "a 1.135 client approves plans for this computer");
+        assert!(!before.accepts(sandboxes), "a 1.135 daemon cannot run a plan in a sandbox");
     }
 }

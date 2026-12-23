@@ -3598,8 +3598,12 @@ pub fn approve_auto_plan(
     core: &Arc<BridgeCore>,
     session_id: &str,
     plan_id: &str,
+    sandbox: Option<wire::AutoSandboxSetup>,
 ) -> Result<wire::AutoRunActionResult, BridgeError> {
-    let (session, proposal) = crate::auto_run::approve_with_events(core, session_id, plan_id)?;
+    let (session, proposal) = match sandbox {
+        Some(setup) => crate::auto::sandbox_run::approve(core, session_id, plan_id, setup)?,
+        None => crate::auto_run::approve_with_events(core, session_id, plan_id)?,
+    };
     Ok(wire::AutoRunActionResult {
         session: protocol_wire(session)?,
         proposal,
