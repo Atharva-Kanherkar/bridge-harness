@@ -63,9 +63,6 @@ impl DoorRefusal {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The model door
-
 /// What the host signs model calls with. It never enters the sandbox.
 pub enum ModelCredential {
     /// A `claude setup-token` or login token.
@@ -192,9 +189,6 @@ fn check_content(content: &Value, depth: usize) -> Result<(), DoorRefusal> {
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// The download door
 
 /// Hosts a Go module may live on without anyone approving them: code hosts,
 /// and vanity domains of large projects. Exact names, and none that serves a

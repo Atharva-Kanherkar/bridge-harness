@@ -476,9 +476,6 @@ fn real_git_clones_and_pushes_its_branch_and_cannot_push_main() {
     assert!(auths.iter().all(|auth| auth.as_deref() == Some(expected.as_str())), "{auths:?}");
 }
 
-// ---------------------------------------------------------------------------
-// The doors of a closed sandbox
-
 struct DoorCall {
     method: String,
     url: String,

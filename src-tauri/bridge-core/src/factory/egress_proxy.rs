@@ -814,9 +814,6 @@ fn relay(inner: &Inner, mut client: TcpStream, mut response: reqwest::blocking::
     client.shutdown(Shutdown::Both).ok();
 }
 
-// ---------------------------------------------------------------------------
-// The doors of a closed sandbox
-
 const MODEL_FORWARDED: [&str; 2] = ["anthropic-version", "anthropic-beta"];
 const MODEL_RETURNED: [&str; 5] = ["content-type", "request-id", "retry-after", "x-should-retry", "anthropic-ratelimit-unified-status"];
 const PACKAGE_RETURNED: [&str; 4] = ["content-type", "content-length", "content-encoding", "etag"];
