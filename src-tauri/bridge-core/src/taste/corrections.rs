@@ -387,7 +387,8 @@ enum Outcome {
     Known,
     /// Evidence for a rule that already holds here.
     Again(MemoryRecord),
-    /// A rule to save. `waits` when it comes too close to a removed one.
+    /// A rule to save. `waits` when it comes too close to a removed one, or
+    /// would end more than the rule it replaces.
     Rule { scope: String, body: String, replaces: Option<MemoryRecord>, waits: bool },
 }
 
@@ -413,13 +414,19 @@ fn outcome(db: &Connection, scope: &str, known: &[KnownRule], correction: &Corre
     if already_said(db, &accepted.entry, &accepted.rule, &[repeat.as_ref(), replaced.as_ref()])? {
         return Ok(Outcome::Known);
     }
-    let waits = taken_out == Wording::Close;
-    Ok(match repeat {
-        Some(rule) if rule.scope_key == scope || rule.scope_key == ACCOUNT_MEMORY_SCOPE => Outcome::Again(rule),
+    let (scope, body, replaces) = match repeat {
+        Some(rule) if rule.scope_key == scope || rule.scope_key == ACCOUNT_MEMORY_SCOPE => return Ok(Outcome::Again(rule)),
         // Said in a second repository: now one rule for all of them.
-        Some(rule) => Outcome::Rule { scope: ACCOUNT_MEMORY_SCOPE.to_string(), body: rule.body.clone(), replaces: Some(rule), waits },
-        None => Outcome::Rule { scope: scope.to_string(), body: accepted.rule.clone(), replaces: replaced, waits },
-    })
+        Some(rule) => (ACCOUNT_MEMORY_SCOPE, rule.body.clone(), Some(rule)),
+        None => (scope, accepted.rule.clone(), replaced),
+    };
+    let mut waits = taken_out == Wording::Close;
+    if let Some(old) = &replaces {
+        // Ending a waiting rule also ends the one it would have replaced. The
+        // correction did not name that one, so the person decides.
+        waits |= !memory_ledger::ended_by(db, &old.id)?.is_empty();
+    }
+    Ok(Outcome::Rule { scope: scope.to_string(), body, replaces, waits })
 }
 
 /// The rules in `answer` that would apply by themselves, for a second look:

@@ -316,6 +316,8 @@ fn a_replaced_suggestion_can_no_longer_be_approved() {
     let stale = waiting(&db, "Indent with two spaces.", Some(&first));
     let replaces = alias(&db, SHOP, &stale);
     let new = step_in(&db, "shop", "u2", "no, four spaces please", serde_json::json!({"rule": "Indent with four spaces.", "replaces": replaces})).saved.remove(0);
+    assert_eq!(rules(&db, SHOP, "active"), ["Use tabs for indentation."], "it would end more than it names, so the person decides");
+    memory_ledger::approve(&db, &new).unwrap();
     assert_eq!(rules(&db, SHOP, "active"), ["Indent with four spaces."], "the rule the suggestion would have ended goes too");
     for gone in [&first, &stale] {
         let by: String = db.query_row("SELECT superseded_by FROM memory_records WHERE id=?1", params![gone], |row| row.get(0)).unwrap();
@@ -624,4 +626,22 @@ fn a_hidden_message_is_neither_shown_nor_answered() {
     entry(&db, "shop", "u2", "user.message", "no tables please");
     let tables = answer(serde_json::json!([{"entry": "u2", "quote": "no tables please", "rule": "Do not use tables."}]));
     assert_eq!(learn(&db, "shop", true, &[], &tables, &all()).unwrap().refused, 1, "nothing the person saw was said before it");
+}
+
+#[test]
+fn a_check_never_ends_a_rule_it_was_not_shown() {
+    let (_dir, db) = open();
+    let tests = step_in(&db, "shop", "u1", "always run the unit tests", serde_json::json!({"rule": "Always run unit tests."})).saved.remove(0);
+    entry(&db, "shop", "u2", "user.message", "use tabs for indentation");
+    let tabs = serde_json::json!([{"entry": "u2", "quote": "use tabs for indentation", "rule": "Use tabs for indentation.", "replaces": alias(&db, SHOP, &tests)}]);
+    read_chat(&db, "shop", tabs, NONE_PASS);
+    assert_eq!((rules(&db, SHOP, "active"), rules(&db, SHOP, "proposed")), (vec!["Always run unit tests.".to_string()], vec!["Use tabs for indentation.".to_string()]));
+    let tabs: String = db.query_row("SELECT id FROM memory_records WHERE body='Use tabs for indentation.'", [], |row| row.get(0)).unwrap();
+
+    entry(&db, "shop", "u3", "user.message", "no, use spaces for indentation");
+    let spaces = serde_json::json!([{"entry": "u3", "quote": "use spaces for indentation", "rule": "Use spaces for indentation.", "replaces": alias(&db, SHOP, &tabs)}]);
+    let (asked, _) = read_chat(&db, "shop", spaces, Ok("```bridge-taste-check\n[1]\n```"));
+    assert!(asked.is_empty(), "it waits whatever a check says, so none is paid for");
+    assert_eq!(rules(&db, SHOP, "active"), ["Always run unit tests."], "a rule nobody spoke about stays");
+    assert_eq!(rules(&db, SHOP, "proposed").len(), 2);
 }
