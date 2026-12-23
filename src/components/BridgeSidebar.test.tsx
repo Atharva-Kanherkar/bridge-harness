@@ -193,7 +193,8 @@ describe("BridgeSidebar responsive rail", () => {
     expect(html).toContain("invisible -translate-x-full");
     expect(html).toContain("sm:visible");
     // It must still be laid out normally from the sm breakpoint up.
-    expect(html).toContain("sm:translate-x-0");
+    // No translate at all: one of zero would cut the theme's picture to the rail.
+    expect(html).toContain("sm:translate-none");
     expect(html).toContain("sm:relative");
   });
 

@@ -34,14 +34,14 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "account", id: "bridge-account", label: "Bridge account", description: "Sign in or sign out of Bridge, and who is signed in" },
 
   { page: "general", id: "mode", label: "Mode", description: "Match macOS, Paper, or Graphite" },
-  { page: "general", id: "theme", label: "Theme", description: "Colors for light and dark mode: Grove, Ocean, Ember, Iris, or Bridge's own" },
-  { page: "general", id: "your-themes", label: "Your themes", description: "Find, make, edit, open, export or delete a color theme" },
   { page: "general", id: "window-background", label: "Window background", description: "Solid or tinted by your desktop" },
   { page: "general", id: "zoom", label: "Window zoom", description: "Scale the whole window" },
   { page: "general", id: "show-thinking", label: "Show thinking", description: "Draw or hide the model's reasoning text in the transcript" },
   { page: "general", id: "edit-activity", label: "Open edit activity automatically", description: "Open short Activity sections with file diffs in the transcript" },
   { page: "general", id: "tool-calls", label: "Tool calls in chat", description: "Show all, hide successful, hide all, or Zen: final answers only" },
   { page: "general", id: "mission-control", label: "Show worker chats in Mission Control", description: "Also show chats for background tasks" },
+
+  { page: "themes", id: "theme", label: "Theme", description: "Colors and a picture behind Bridge: describe one, use your own picture, or try on Ridge, Silk, Grove and others. Share, edit and export yours" },
 
   { page: "notifications", id: "notices", label: "Notices", description: "Toast, banner and sound for needs you, a waiting result, failed and completed turns" },
   { page: "notifications", id: "quiet-hours", label: "Quiet hours", description: "No banners or sounds between two times" },

@@ -2,7 +2,7 @@
 // step by step; the colors are worked out here, by the functions of the theme
 // editor, so a change in a chat moves the same colors as one made by hand.
 import type { ThemeAppearance, ThemeDraft, ThemeDraftStep, ThemeFile } from "../protocol/generated/protocol";
-import { BUILT_IN_THEMES } from "./active";
+import { BUILT_IN_THEMES, SCENE_THEMES } from "./active";
 import { parseThemeColor, themeColorToHex, themeOklchToRgb, themeRgbToHexColor } from "./color";
 import { asSaved, copyOf, halvesOf, isFromTwoColors, namesake, plainTheme, withColor, withOtherHalf } from "./draft";
 import { themeText } from "./file";
@@ -36,12 +36,13 @@ function withStep(theme: ThemeFile, { appearance, background, accent, colors }: 
 
 /** The theme after each step of `draft`, the last one being the draft itself. */
 function versions(draft: ThemeDraft): ThemeFile[] {
-  const builtIn = BUILT_IN_THEMES.find(({ id }) => id === draft.builtIn);
+  const builtIn = [...BUILT_IN_THEMES, ...SCENE_THEMES].find(({ id }) => id === draft.builtIn);
   const start = draft.base ?? builtIn;
   const own = draft.base && !draft.base.collection ? draft.base : null;
   let theme = own ?? (start ? copyOf(start, draft.name) : plainTheme(draft.steps[0]?.appearance ?? "dark"));
   const found = [theme];
   for (const step of draft.steps) found.push(theme = withStep(theme, step));
+  if (draft.picture) found.push({ ...theme, picture: draft.picture });
   return found;
 }
 

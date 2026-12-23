@@ -203,6 +203,18 @@ pub fn block_document(html: &str, appearance: Appearance) -> String {
     with_head(html, &head)
 }
 
+/// The functions a theme's scene draws with (`themes_draft`).
+const SCENE_KIT: &str = include_str!("../themes/scene-kit.js");
+
+/// A theme's scene as it is pictured: a page exactly as large as the picture,
+/// under the limits of a note's block, with [`SCENE_KIT`] and no styles of ours.
+pub fn scene_document(html: &str) -> String {
+    let head = format!(
+        "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{BLOCK_CSP}\"><style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#000}}</style><script>{BLOCK_SANDBOX}</script><script>{SCENE_KIT}</script>"
+    );
+    with_head(html, &head)
+}
+
 /// The page as a browser loads it: a leading doctype, then the head, then the
 /// model's markup.
 pub fn page_document(html: &str, appearance: Appearance) -> String {

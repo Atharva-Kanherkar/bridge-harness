@@ -83,6 +83,10 @@ impl Random {
         if self.chance() {
             theme["source"] = json!({"publisher": self.words(50), "license": "MIT", "copyright": format!("{}\n{}", self.words(200), self.words(200)), "url": format!("https://example.com/{}", self.next())});
         }
+        if self.chance() {
+            let id = if self.chance() { "scene:ridge".to_owned() } else { format!("assets/{:016x}.jpg", self.next()) };
+            theme["picture"] = json!({"id": id, "dim": self.below(101), "blur": self.below(41), "solid": self.below(101), "x": self.below(101), "y": self.below(101)});
+        }
         theme
     }
 }
@@ -440,4 +444,29 @@ fn a_pack_sets_aside_a_damaged_theme_it_writes_over() {
     db.execute("INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES('theme_v1','a','broken','x','x')", []).unwrap();
     apply(save_pack(&db, 0, "p", &[of_pack("a", "p")]));
     assert_eq!((count(&db, DAMAGED), ids(&db)), (1, vec!["a".to_owned()]));
+}
+
+#[test]
+fn local_css_stays_on_this_mac_and_is_cleaned_up_with_its_theme() {
+    let db = memory();
+    let css = ".u-vibrancy-sidebar { opacity: 0.9; }";
+    apply(save_with_css(&db, 0, &night("mine"), false, Some(css)));
+    let lib = read(&db);
+    assert_eq!(lib.local_css.get("mine").map(String::as_str), Some(css));
+    // Never leaves this Mac in shared fields.
+    let shared = share::fields(&lib.themes[0]).unwrap();
+    assert!(shared.get("css").is_none() && shared.get("localCss").is_none());
+
+    // Over 64 KB is refused.
+    let huge = "a".repeat(MAX_LOCAL_CSS_BYTES + 1);
+    assert!(refused(save_with_css(&db, 1, &night("mine"), true, Some(&huge))).contains("64 KB"));
+
+    // Blank clears it; removing the theme deletes it too.
+    apply(save_with_css(&db, 1, &night("mine"), true, Some("   ")));
+    assert!(!read(&db).local_css.contains_key("mine"));
+    apply(save_with_css(&db, 2, &night("mine"), true, Some(css)));
+    assert_eq!(read(&db).local_css.get("mine").map(String::as_str), Some(css));
+    apply(remove(&db, 3, "mine"));
+    assert!(read(&db).local_css.is_empty());
+    assert_eq!(count(&db, LOCAL_CSS), 0);
 }

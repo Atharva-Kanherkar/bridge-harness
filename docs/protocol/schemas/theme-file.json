@@ -25,6 +25,54 @@
       ],
       "type": "object"
     },
+    "ThemePicture": {
+      "description": "A picture behind the window. The theme's own background is laid over it, and what holds text is a see-through panel on top.",
+      "properties": {
+        "blur": {
+          "description": "In pixels, 0 to 40.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "dim": {
+          "description": "How much of the background covers it, 0 to 100.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "A scene that ships with Bridge, `scene:ridge`, or a stored picture, `assets/<16 hex>.<jpg|png|webp>`.",
+          "type": "string"
+        },
+        "solid": {
+          "description": "How solid the panels with text are, 0 to 100. Spots of the picture on which text would be hard to read are covered more than this.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "x": {
+          "description": "Which part stays in view when it is cropped, 0 to 100 from the left.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "y": {
+          "description": "The same, from the top.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "blur",
+        "dim",
+        "id",
+        "solid",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
     "ThemeSource": {
       "description": "Where a theme came from. Travels with it when it is copied or shared.",
       "properties": {
@@ -171,6 +219,16 @@
     },
     "name": {
       "type": "string"
+    },
+    "picture": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ThemePicture"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "source": {
       "anyOf": [

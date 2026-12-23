@@ -1412,10 +1412,10 @@ export function BridgeSidebar({
           "z-40 flex shrink-0 flex-col font-sans antialiased",
           "fixed inset-y-0 left-0 w-[min(84vw,20rem)] transition-transform duration-300 ease-out-bridge",
           mobileOpen ? "visible translate-x-0" : "invisible -translate-x-full",
-          "sm:visible sm:relative sm:z-20 sm:w-(--sidebar-w) sm:translate-x-0",
+          "sm:visible sm:relative sm:z-20 sm:w-(--sidebar-w) sm:translate-none",
           "u-vibrancy-sidebar bg-sidebar",
           // Hidden means hidden: no rail, no icons, not even the seam.
-          hidden ? "overflow-hidden" : "border-r border-sidebar-border",
+          hidden ? "overflow-hidden" : "border-r border-sidebar-border picture:border-transparent",
           animateWidth ? "sm:transition-[width] sm:duration-300 sm:ease-out-bridge" : "sm:transition-none",
         )}
         style={{

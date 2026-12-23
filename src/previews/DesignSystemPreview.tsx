@@ -35,7 +35,7 @@ const gallery: Record<Layer, Example[]> = {
     { title: "Buttons", description: "Default, compact, disabled and busy. Use one primary action per toolbar.", terms: "icon link destructive ghost outline secondary inline", draw: Buttons },
     { title: "Fields", description: "Label inputs and keep validation beside the field.", terms: "Input InputGroup Label Textarea validation", draw: Fields },
     { title: "Composer", description: "Dock and hero use the same frame and field.", terms: "ComposerFrame ComposerField dock hero", draw: Composers },
-    { title: "Choices", description: "Use a radio group for one choice and checkboxes for independent choices.", terms: "Checkbox Switch RadioGroup SelectField Segmented", draw: Choices },
+    { title: "Choices", description: "Use a radio group for one choice and checkboxes for independent choices.", terms: "Checkbox Switch Slider RadioGroup SelectField Segmented", draw: Choices },
     { title: "Rows", description: "Select a row to compare the active and resting states.", terms: "RowButton navigation card rail selection", draw: Rows },
     { title: "Toggles", description: "A pressed control keeps its state until pressed again.", terms: "ToggleGroup Tip Tooltip", draw: Toggles },
     { title: "Tabs", description: "Switch between related panels without leaving the current view.", terms: "TabsList Separator underline", draw: TabExamples },

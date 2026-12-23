@@ -39,6 +39,8 @@ interface ListingRow {
   light: 0 | 1;
   dark: 0 | 1;
   card: string | null;
+  /** The name its author wants shown. */
+  author_name: string | null;
   listed_at: string | null;
   pending_hash: string | null;
   pending: string | null;
@@ -52,22 +54,25 @@ interface ListingRow {
   adds: number;
 }
 
-/** A theme as a list shows it. It never says who made or added it. */
+/** A theme as a list shows it. It never says who added it. */
 interface ThemeItem {
   id: string;
   hash: string;
   added: number;
   listed_at: string;
+  /** Whoever published it, if they want to be named. */
+  author: string | null;
   card: ThemeCard;
 }
 
 export type ThemeState = "listed" | "waiting" | "rejected" | "withdrawn" | "removed" | "hidden_by_organization";
 
-const itemOf = (row: Pick<ListingRow, "id" | "live_hash" | "adds" | "listed_at" | "card">): ThemeItem => ({
+const itemOf = (row: Pick<ListingRow, "id" | "live_hash" | "adds" | "listed_at" | "card" | "author_name">): ThemeItem => ({
   id: row.id,
   hash: row.live_hash ?? "",
   added: row.adds,
   listed_at: row.listed_at ?? "",
+  author: row.author_name,
   card: JSON.parse(row.card ?? "null") as ThemeCard,
 });
 
@@ -112,7 +117,7 @@ export async function readList(db: D1Database, listId: string, query: Map<string
   const wanted = searchText(text ?? "");
   // `mode` is one of two words here, so it can name the column its index has.
   const only = (table: string) => `${table}.shown = 1${mode ? ` AND ${table}.${mode} = 1` : ""}`;
-  const columns = "l.id, l.live_hash, l.adds, l.listed_at, l.card";
+  const columns = "l.id, l.live_hash, l.adds, l.listed_at, l.card, l.author_name";
   const page = <Row extends ListingRow>(rows: Row[], next: (last: Row) => string) => {
     const last = rows.length > THEME_PAGE ? rows[THEME_PAGE - 1] : undefined;
     return { rows: rows.slice(0, THEME_PAGE), next: last ? next(last) : null };
@@ -344,15 +349,23 @@ function reasonOf(value: unknown, required: boolean): string {
   return reason;
 }
 
-async function submission(ctx: Context, allowed: readonly string[]): Promise<{ body: Record<string, unknown>; theme: CheckedTheme }> {
+async function submission(ctx: Context, allowed: readonly string[]): Promise<{ body: Record<string, unknown>; theme: CheckedTheme; named: boolean }> {
   const body = strictObject(await readJson(ctx.request, MAX_REQUEST_BYTES), allowed, "body");
-  return { body, theme: await checkSubmission(body.theme, body.mine) };
+  const { named = false } = body;
+  if (typeof named !== "boolean") throw badRequest("body.named: expected a boolean");
+  return { body, theme: await checkSubmission(body.theme, body.mine), named };
 }
 
-/** POST /v1/themes { list, theme, mine }: publish to the public list, or submit to a team's. */
+/** The author's name as it is now, or none. Never their address: a person without a name stays unnamed. */
+const nameAuthor = (db: D1Database, id: string, named: boolean) =>
+  db
+    .prepare("UPDATE theme_listings SET author_name = CASE WHEN ?2 THEN (SELECT nullif(trim(p.name), '') FROM persons p WHERE p.id = author_id) END WHERE id = ?1")
+    .bind(id, named ? 1 : 0);
+
+/** POST /v1/themes { list, theme, mine, named }: publish to the public list, or submit to a team's. */
 export async function submitThemeHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
-  const { body, theme } = await submission(ctx, ["list", "theme", "mine"]);
+  const { body, theme, named } = await submission(ctx, ["list", "theme", "mine", "named"]);
   const list = body.list;
   if (typeof list !== "string" || (list !== PUBLIC && !OWNER_ID.test(list))) throw badRequest("body.list: invalid");
   const { live, decides } = await goesLive(ctx, list);
@@ -364,16 +377,17 @@ export async function submitThemeHandler(ctx: Context): Promise<Response> {
     countSubmission(db, ctx.caller.personId, at),
     keepCopy(db, theme, at),
     db.prepare("INSERT INTO theme_listings (id, list_id, author_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)").bind(id, list, ctx.caller.personId, at),
+    nameAuthor(db, id, named),
     ...(live ? goLive(db, id, theme, at) : [wait(db, id, theme, at)]),
     ...(decides ? [record(db, decides, "approve", { id, list_id: list }, theme.hash, "", at)] : []),
   ]);
   return json(201, { listing: mineOf(await listing(db, id)) });
 }
 
-/** PUT /v1/themes/:id { theme, mine }: a new version. The old one stays up until the new one is allowed. */
+/** PUT /v1/themes/:id { theme, mine, named }: a new version. The old one stays up until the new one is allowed. */
 export async function changeThemeHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
-  const { theme } = await submission(ctx, ["theme", "mine"]);
+  const { theme, named } = await submission(ctx, ["theme", "mine", "named"]);
   const row = await ownListing(ctx);
   const { live, decides } = await goesLive(ctx, row.list_id);
   if (row.withdrawn_at || row.removed_at) throw new HttpError(409, "theme_moved", "This theme is no longer on the list.");
@@ -384,6 +398,7 @@ export async function changeThemeHandler(ctx: Context): Promise<Response> {
     stillAs(db, row),
     countSubmission(db, ctx.caller.personId, at),
     keepCopy(db, theme, at),
+    nameAuthor(db, row.id, named),
     ...(live ? goLive(db, row.id, theme, at) : [wait(db, row.id, theme, at)]),
     ...(decides ? [record(db, decides, "approve", row, theme.hash, "", at)] : []),
   ]);

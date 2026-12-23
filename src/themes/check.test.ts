@@ -35,8 +35,8 @@ describe("the theme file check", () => {
   });
 
   it("answers with the theme it was given, less the fields it does not know", () => {
-    const known = ["version", "id", "name", "appearance", "canvas", "accent", "colors", "variants", "collection", "syntax", "source"];
-    for (const item of cases.filter(item => item.ok && item.id !== "good-collection-extra-field")) {
+    const known = ["version", "id", "name", "appearance", "canvas", "accent", "colors", "variants", "collection", "syntax", "source", "picture"];
+    for (const item of cases.filter(item => item.ok && item.id !== "good-collection-extra-field" && item.id !== "good-picture-extra-field")) {
       const given = Object.fromEntries(Object.entries(JSON.parse(item.text) as object).filter(([key]) => known.includes(key)));
       expect(canonical(checkThemeText(textOf(item))), item.id).toBe(canonical(given));
     }
@@ -44,7 +44,7 @@ describe("the theme file check", () => {
   });
 
   it("knows the shared rules", () => {
-    const { version, maxThemes: _maxThemes, builtInIds: _builtInIds, reservedIds, colorRoles, ...limits } = rules;
+    const { version, maxThemes: _maxThemes, builtInIds: _builtInIds, sceneIds: _sceneIds, reservedIds, colorRoles, ...limits } = rules;
     expect(THEME_VERSION).toBe(version);
     expect(THEME_LIMITS).toEqual(limits);
     expect([...RESERVED_THEME_IDS]).toEqual(reservedIds);
@@ -91,6 +91,9 @@ describe("the theme file check", () => {
       [{ ...good, source: { license: "x".repeat(101) } }, "source.license: use 1 to 100 visible characters"],
       [{ ...good, source: { copyright: "a\u202e\nb" } }, "source.copyright: use 1 to 1000 visible characters"],
       [{ ...good, source: { url: "http://a.b" } }, "source.url: use a plain https link"],
+      [{ ...good, picture: 1 }, "picture: this must be an object"],
+      [{ ...good, picture: { id: "https://a.b/c.jpg" } }, "picture.id: use a scene of Bridge or a picture saved in Bridge"],
+      [{ ...good, picture: { id: "scene:ridge", dim: 101 } }, "picture.dim: use a whole number from 0 to 100"],
       [{ ...good, source: { author: "x" } }, "source.author: a source has a publisher, a license, a copyright and a url"],
     ];
     for (const [given, message] of wrong) {

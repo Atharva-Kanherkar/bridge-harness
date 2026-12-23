@@ -35,9 +35,10 @@ export function AppTitleBar({ title, navOpen, onOpenNav, leading, actions, flush
   return (
     <header
       data-tauri-drag-region="deep"
+      data-title-only={actions ? undefined : ""}
       className={cn(
         "flex h-11 shrink-0 items-center gap-2",
-        flush ? "bg-background pr-3" : "u-vibrancy-sidebar border-b border-border bg-sidebar pr-window-control",
+        flush ? "u-picture-strip bg-background pr-3" : "u-vibrancy-sidebar border-b border-border bg-sidebar pr-window-control",
         !flush || sidebarHidden ? "u-traffic-inset pl-24" : "pl-5",
       )}
     >

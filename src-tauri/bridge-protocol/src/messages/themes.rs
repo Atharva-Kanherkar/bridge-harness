@@ -76,6 +76,26 @@ pub struct ThemeSource {
     pub url: Option<String>,
 }
 
+/// A picture behind the window. The theme's own background is laid over it, and
+/// what holds text is a see-through panel on top.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ThemePicture {
+    /// A scene that ships with Bridge, `scene:ridge`, or a stored picture,
+    /// `assets/<16 hex>.<jpg|png|webp>`.
+    pub id: String,
+    /// How much of the background covers it, 0 to 100.
+    pub dim: u32,
+    /// In pixels, 0 to 40.
+    pub blur: u32,
+    /// How solid the panels with text are, 0 to 100. Spots of the picture on
+    /// which text would be hard to read are covered more than this.
+    pub solid: u32,
+    /// Which part stays in view when it is cropped, 0 to 100 from the left.
+    pub x: u32,
+    /// The same, from the top.
+    pub y: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ThemeFile {
     pub version: u32,
@@ -96,6 +116,8 @@ pub struct ThemeFile {
     pub syntax: Option<ThemeSyntax>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ThemeSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<ThemePicture>,
 }
 
 /// The theme for light and the theme for dark, by id: a saved theme or a
@@ -119,6 +141,9 @@ pub struct ThemeLibrary {
     pub themes: Vec<ThemeFile>,
     /// Ids of stored themes this version cannot read. They are kept, not used.
     pub damaged: Vec<String>,
+    /// Custom CSS stored on this Mac only, by theme id. Never shared or exported.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_css: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -151,6 +176,9 @@ pub struct SaveThemeParams {
     /// Overwrite the theme already saved under this id.
     #[serde(default)]
     pub replace: bool,
+    /// Custom CSS kept on this Mac only for this theme. Empty clears it; absent leaves it as is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_css: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -237,6 +265,9 @@ pub struct ListedTheme {
     pub hash: String,
     /// How many people added it.
     pub added: u64,
+    /// The person who published it, when they want to be named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
     pub theme: ThemeFile,
 }
 
@@ -271,6 +302,9 @@ pub struct PublishThemeParams {
     pub list_id: Option<String>,
     /// The person said that they made this theme.
     pub mine: bool,
+    /// Show their name with it on the list.
+    #[serde(default)]
+    pub named: bool,
     /// Their listing that this is the new version of.
     #[serde(default)]
     pub listing_id: Option<String>,
@@ -402,6 +436,10 @@ pub struct ThemeDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<ThemeFile>,
     pub steps: Vec<ThemeDraftStep>,
+    /// The scene the chat drew for it, as a still picture. Without it the
+    /// theme keeps the picture it started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<ThemePicture>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

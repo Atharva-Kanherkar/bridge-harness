@@ -632,10 +632,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `memory/move_memory_record`, and `project` on a nightly change. Additive: a
 /// 1.133 client still pairs, never calls them and reads the change without its
 /// project; a 1.133 daemon refuses a 1.134 client.
+///
+/// **1.135 adds pictures to color themes**: `picture` on a theme file and on a
+/// theme draft. Additive: a 1.134 client still pairs and shows the colors; a
+/// 1.134 daemon refuses a 1.135 client, as it would drop the picture.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: PROJECT_KNOWLEDGE_MINOR,
+    minor: THEME_PICTURES_MINOR,
 };
+
+/// The minor that added pictures to color themes.
+pub const THEME_PICTURES_MINOR: u32 = 135;
 
 /// The minor that added project knowledge.
 pub const PROJECT_KNOWLEDGE_MINOR: u32 = 134;
@@ -2408,5 +2415,15 @@ mod tests {
         for method in ["memory/list_memory_projects", "memory/move_memory_record"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn theme_pictures_are_additive_over_1_134() {
+        let before = ProtocolVersion { major: 1, minor: PROJECT_KNOWLEDGE_MINOR };
+        let pictures = ProtocolVersion { major: 1, minor: THEME_PICTURES_MINOR };
+        assert_eq!(THEME_PICTURES_MINOR, PROJECT_KNOWLEDGE_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(pictures));
+        assert!(pictures.accepts(before), "a 1.134 client shows the colors of a theme with a picture");
+        assert!(!before.accepts(pictures), "a 1.134 daemon would save a theme without its picture");
     }
 }

@@ -1,56 +1,54 @@
-// One list of themes: look, add one, and for an admin of the list, decide.
+// One list of themes: look, try one on, keep a copy, and for an admin of the
+// list, decide.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, CircleMinus, Flag, Search } from "lucide-react";
+import { CircleMinus, Flag, Search } from "lucide-react";
 import { bridgeApi } from "../../api";
-import { useDarkTheme } from "../../appearance";
 import { friendlyError } from "../../errors";
 import type { ListedTheme, ThemeAppearance, ThemeListPage, ThemeListSort, WaitingTheme } from "../../protocol/generated/protocol";
+import { stayInMode } from "../../theme";
+import { useThemesState } from "../../themes/active";
 import { addShared } from "../../themes/addShared";
 import { halvesOf } from "../../themes/draft";
 import { peopleText, PUBLIC_LIST, type ThemeList } from "../../themes/lists";
+import { addedBefore } from "../../themes/shared";
+import { themes } from "../../themes/store";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { ListRow } from "@/components/ui/list-row";
 import { MoreMenu } from "@/components/ui/more-menu";
-import { SkeletonRows } from "@/components/ui/skeleton";
+import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { Select } from "../settings/kit";
-import { WindowPreview } from "../settings/WindowPreview";
-import { groundOf, previewColors } from "./previewColors";
 import { ReasonDialog, type Question } from "./ReasonDialog";
-import { ThemeCredit, ThemeSample } from "./ThemeSample";
+import { ThemeLook } from "./ThemeLook";
+import { ThemeCredit } from "./ThemeSample";
+import { ThemeTile, TILES } from "./ThemeTile";
 
 const TYPING_MS = 350;
 const SORTS: { value: ThemeListSort; label: string }[] = [{ value: "new", label: "Newest" }, { value: "added", label: "Most added" }];
-const MODES = [{ value: "any", label: "Light and dark" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }];
 
 interface Wanted {
   query: string;
   sort: ThemeListSort;
-  mode: string;
 }
-const START: Wanted = { query: "", sort: "new", mode: "any" };
+const START: Wanted = { query: "", sort: "new" };
 
-const browse = (listId: string | null, { query, sort, mode }: Wanted, after: string | null) =>
-  bridgeApi.browseThemeList({ listId, sort, mode: mode === "any" ? null : mode as ThemeAppearance, query: query.trim(), after });
-
-/** One list, from its first page on. Give it a key per list. */
-export function ListedThemes({ list }: { list: ThemeList }) {
+/** One list, from its first page on, in one mode. Give it a key per list and mode. */
+export function ListedThemes({ list, half }: { list: ThemeList; half: ThemeAppearance }) {
   const listId = list.id || null;
+  const { library, choice } = useThemesState(themes);
   const [wanted, setWanted] = useState(START);
   const [found, setFound] = useState<ListedTheme[] | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [admin, setAdmin] = useState(false);
-  /** The list, the next page, or a theme by its id. */
-  const [busy, setBusy] = useState<string | null>("list");
+  const [busy, setBusy] = useState<"list" | "more" | null>("list");
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
-  const [added, setAdded] = useState<ReadonlySet<string>>(new Set());
   const [question, setQuestion] = useState<Question | null>(null);
   /** Only the answer to the latest question is shown. */
   const turn = useRef(0);
   const typing = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const half: ThemeAppearance = useDarkTheme() ? "dark" : "light";
 
+  const browse = useCallback(({ query, sort }: Wanted, after: string | null) =>
+    bridgeApi.browseThemeList({ listId, sort, mode: half, query: query.trim(), after }), [listId, half]);
   const receive = useCallback((answer: Promise<ThemeListPage>, more: boolean) => {
     const mine = ++turn.current;
     return answer.then(page => {
@@ -67,15 +65,15 @@ export function ListedThemes({ list }: { list: ThemeList }) {
     });
   }, []);
   useEffect(() => {
-    void receive(browse(listId, START, null), false);
+    void receive(browse(START, null), false);
     return () => { turn.current += 1; clearTimeout(typing.current); };
-  }, [listId, receive]);
+  }, [browse, receive]);
 
   const load = (what: Wanted, after: string | null = null) => {
     clearTimeout(typing.current);
     setBusy(after ? "more" : "list");
     setProblem("");
-    void receive(browse(listId, what, after), !!after);
+    void receive(browse(what, after), !!after);
   };
   const want = (change: Partial<Wanted>) => {
     const what = { ...wanted, ...change };
@@ -85,17 +83,16 @@ export function ListedThemes({ list }: { list: ThemeList }) {
     else typing.current = setTimeout(() => load(what), TYPING_MS);
   };
 
-  const add = async ({ listingId, hash, theme }: ListedTheme) => {
-    setBusy(listingId);
-    setProblem("");
+  const keep = ({ listingId, hash, theme }: ListedTheme) => async (shown: ThemeAppearance): Promise<string | null> => {
+    const undo = stayInMode(shown);
     try {
       await addShared(await bridgeApi.takeListedTheme({ listId, listingId, hash }), null);
-      setAdded(before => new Set(before).add(listingId));
       setNote(`${theme.name} is yours now, and on.`);
+      return null;
     } catch (error) {
-      setProblem(friendlyError(error, "Couldn't add this theme."));
+      undo();
+      return friendlyError(error, "Couldn't add this theme.");
     }
-    setBusy(null);
   };
 
   const more = ({ listingId, theme }: ListedTheme) => admin
@@ -111,20 +108,13 @@ export function ListedThemes({ list }: { list: ThemeList }) {
   // A team's list is looked after by its admins. Reports are for the public one.
   const hasMore = admin || list.id === PUBLIC_LIST;
 
-  const row = (item: ListedTheme) => {
-    const { listingId, theme } = item;
-    const shown = halvesOf(theme).includes(half) ? half : theme.appearance;
-    const ground = groundOf(shown);
-    const { publisher, license } = theme.source ?? {};
-    const modes = halvesOf(theme).length > 1 ? "Light and dark" : theme.appearance === "dark" ? "Dark" : "Light";
-    const facts = [modes, publisher && `by ${publisher}`, license && `${license} license`, peopleText(item.added)].filter(Boolean);
-    return <li key={listingId}><ListRow rule="always" lead={<WindowPreview small sidebar={ground} canvas={ground} colors={previewColors(theme, shown)} />} title={theme.name} description={facts.join(", ")}
-      end={<>
-        {added.has(listingId)
-          ? <Button variant="outline" size="compact" disabled><Check aria-hidden="true" />Added</Button>
-          : <Button variant="outline" size="compact" aria-label={`Add ${theme.name}`} loading={busy === listingId} disabled={busy !== null} onClick={() => void add(item)}>Add</Button>}
-        {hasMore && <MoreMenu label={`More for ${theme.name}`} actions={[more(item)]} />}
-      </>} /></li>;
+  const tile = (item: ListedTheme) => {
+    const { listingId, theme, author, added } = item;
+    // The person who put it there, or else who the file says made it.
+    const by = author ?? theme.source?.publisher;
+    const mine = addedBefore(theme, library?.themes ?? []);
+    return <ThemeTile key={listingId} card={listingId} theme={theme} name={theme.name} by={by ?? undefined} half={half} worn={!!mine && halvesOf(theme).some(each => each === half && choice[each] === mine.id)} onKeep={keep(item)} onProblem={setProblem}
+      note={added ? peopleText(added) : undefined} menu={hasMore ? <MoreMenu size="icon-compact" label={`More for ${theme.name}`} actions={[more(item)]} /> : undefined} />;
   };
 
   return <>
@@ -134,17 +124,16 @@ export function ListedThemes({ list }: { list: ThemeList }) {
         <InputGroupAddon><Search className="size-3.5" aria-hidden="true" /></InputGroupAddon>
         <InputGroupInput value={wanted.query} maxLength={100} onChange={event => want({ query: event.target.value })} placeholder="Search by name" aria-label="Search this list" autoCorrect="off" spellCheck={false} />
       </InputGroup></span>
-      <Select label="Mode" width="w-36" value={wanted.mode} options={MODES} onChange={mode => want({ mode })} />
-      <Select label="Sort by" width="w-32" value={wanted.sort} options={SORTS} onChange={sort => want({ sort: sort as ThemeListSort })} />
+      <Select label="Sort by" width="w-36" value={wanted.sort} options={SORTS} onChange={sort => want({ sort: sort as ThemeListSort })} />
     </div>
     <p role="status" className={note ? "mt-3 text-meta text-foreground/65" : "sr-only"}>{note || (busy === "list" ? "Opening the list" : found ? `${found.length} themes` : "")}</p>
     {problem && <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 text-meta text-destructive"><p>{problem}</p>{!found && <Button variant="outline" size="compact" onClick={() => load(wanted)}>Try again</Button>}</div>}
-    <div className="mt-3 h-80 overflow-y-auto" aria-busy={busy === "list"}>
+    <div className="mt-4" aria-busy={busy === "list"}>
       {busy === "list" && !found
-        ? <SkeletonRows label="Opening the list" rows={4} trailing framed={false} />
+        ? <SkeletonRegion label="Opening the list" className="grid grid-cols-2 gap-x-4 gap-y-4 @min-[580px]/settings:grid-cols-3">{[0, 1, 2].map(each => <Skeleton key={each} className="aspect-[8/5] rounded-card" />)}</SkeletonRegion>
         : found?.length
-          ? <><ul aria-label={`Themes on ${list.name}`}>{found.map(row)}</ul>{next && <Button className="my-3" variant="ghost" size="compact" loading={busy === "more"} disabled={busy !== null} onClick={() => load(wanted, next)}>Show more</Button>}</>
-          : found && <p className="py-6 text-ui text-foreground/65">{wanted.query || wanted.mode !== "any" ? "No theme here fits that." : "No theme here yet. Publish one of yours from Your themes."}</p>}
+          ? <><ul aria-label={`Themes on ${list.name}`} className={TILES}>{found.map(tile)}</ul>{next && <Button className="mt-4" variant="ghost" size="compact" loading={busy === "more"} disabled={busy !== null} onClick={() => load(wanted, next)}>Show more</Button>}</>
+          : found && <p className="py-4 text-ui text-foreground/65">{wanted.query ? "No theme here fits that." : `No ${half} theme here yet. Share one of yours to start the list.`}</p>}
     </div>
     {question && <ReasonDialog {...question} onClose={() => setQuestion(null)} />}
   </>;
@@ -185,7 +174,7 @@ function WaitingList({ listId, onDecided, ask }: { listId: string; onDecided: (n
     {problem && <p role="alert" className="mt-2 text-meta text-destructive">{problem}</p>}
     <ul className="mt-2 flex max-h-96 flex-col gap-3 overflow-y-auto">{waiting.map(each => <li key={each.listingId} className="flex flex-col gap-3 rounded-card border border-border p-3">
       <p className="text-ui text-foreground">{each.theme.name} <span className="text-meta text-foreground/65">{[each.authorName && `from ${each.authorName}`, each.isUpdate && "a new version"].filter(Boolean).join(", ")}</span></p>
-      <ThemeSample theme={each.theme} />
+      <ThemeLook theme={each.theme} />
       <ThemeCredit theme={each.theme} />
       <div className="flex gap-2">
         <Button size="compact" aria-label={`Approve ${each.theme.name}`} loading={busy === each.listingId} disabled={busy !== null} onClick={() => void approve(each)}>Approve</Button>

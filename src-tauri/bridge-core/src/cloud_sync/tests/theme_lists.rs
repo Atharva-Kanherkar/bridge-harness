@@ -34,7 +34,7 @@ fn take(mac: &Install, cloud: &FakeCloud, of: Option<&str>, id: &str, hash: &str
 }
 
 fn publish(mac: &Install, cloud: &FakeCloud, theme: &str, of: Option<&str>, listing: Option<&str>) -> crate::artifacts::Result<wire::ThemeListing> {
-    publish_with(&mac.core, &cloud.config, &mac.auth, &wire::PublishThemeParams { theme_id: theme.into(), list_id: of.map(Into::into), mine: true, listing_id: listing.map(Into::into) })
+    publish_with(&mac.core, &cloud.config, &mac.auth, &wire::PublishThemeParams { theme_id: theme.into(), list_id: of.map(Into::into), mine: true, named: true, listing_id: listing.map(Into::into) })
 }
 
 fn night() -> Value {
@@ -134,9 +134,9 @@ fn publishing_sends_the_theme_and_nothing_else_of_this_mac() {
     let sent = json!({ "version": 1, "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" } });
     let calls = cloud.with(|state| state.theme_calls.clone());
     let expected = [
-        ("POST /v1/themes", json!({ "list": "public", "theme": sent, "mine": true })),
-        ("POST /v1/themes", json!({ "list": TEAM, "theme": sent, "mine": true })),
-        ("PUT /v1/themes/thl_1", json!({ "theme": sent, "mine": true })),
+        ("POST /v1/themes", json!({ "list": "public", "theme": sent, "mine": true, "named": true })),
+        ("POST /v1/themes", json!({ "list": TEAM, "theme": sent, "mine": true, "named": true })),
+        ("PUT /v1/themes/thl_1", json!({ "theme": sent, "mine": true, "named": true })),
     ];
     assert_eq!(calls, expected.map(|(call, body)| ("ana".to_owned(), call.to_owned(), body)));
 
@@ -146,6 +146,34 @@ fn publishing_sends_the_theme_and_nothing_else_of_this_mac() {
     assert!(publish(&mac, &cloud, "marker-id", None, None).unwrap_err().to_string().contains("my-project"));
     assert!(publish(&mac, &cloud, "gone", None, None).unwrap_err().to_string().contains("not saved"));
     assert_eq!(cloud.with(|state| state.theme_calls.len()), 3);
+
+    // A picture of the person's own never goes to a list, not even by its name. A scene of Bridge's does.
+    theme.as_object_mut().unwrap().remove("syntax");
+    let mut picture = json!({ "id": "assets/0123456789abcdef.jpg", "dim": 0, "blur": 0, "solid": 86, "x": 50, "y": 50 });
+    theme["picture"] = picture.clone();
+    save(&mac, &theme);
+    assert!(publish(&mac, &cloud, "marker-id", None, None).unwrap_err().to_string().contains("with a link instead"));
+    assert_eq!(cloud.with(|state| state.theme_calls.len()), 3);
+    picture["id"] = "scene:ridge".into();
+    theme["picture"] = picture.clone();
+    save(&mac, &theme);
+    publish(&mac, &cloud, "marker-id", None, None).unwrap();
+    assert_eq!(cloud.with(|state| state.theme_calls[3].2["theme"]["picture"].clone()), picture);
+}
+
+#[test]
+fn a_listed_theme_says_who_published_it_on_one_short_line() {
+    let cloud = cloud_with(&[]);
+    let mac = Install::new(None, "");
+    list(&cloud, "thl_1", "public", &night());
+    let named = |name: Value| {
+        cloud.with(|state| state.theme_author = name);
+        browse(&mac, &cloud, wire::BrowseThemeListParams::default()).unwrap().themes[0].author.clone()
+    };
+    assert_eq!(named(Value::Null), None);
+    assert_eq!(named(json!(" Ana\n\u{0007} L ")).as_deref(), Some("Ana L"));
+    assert_eq!(named(json!("\u{0000} ")), None);
+    assert_eq!(named(json!("a".repeat(500))).unwrap().len(), 60);
 }
 
 #[test]
@@ -178,6 +206,7 @@ fn a_refusal_says_what_to_do() {
         (409, "theme_listed_already", "exactly these colors"),
         (429, "theme_day_limit", "five themes a day"),
         (400, "theme_license", "license does not allow"),
+        (400, "theme_picture", "with a link instead"),
         (403, "disabled_by_policy", "Your organization"),
         (403, "role_required", "Only an admin"),
         (410, "list_moved", "Open it again"),

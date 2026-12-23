@@ -3,6 +3,8 @@
 @source "../launch-video/src";
 
 @custom-variant dark (&:is(.dark *));
+/* A theme with a picture is worn, and the picture is there (ThemeBackdrop.tsx). */
+@custom-variant picture (html[data-picture] &);
 @custom-variant reduced-transparency (@media (prefers-reduced-transparency: reduce));
 
 /* ── Graphite & Paper ───────────────────────────────────────────────────────
@@ -1020,6 +1022,67 @@ html[data-native-fullscreen] .u-traffic-inset {
   }
   html.dark[data-tauri][data-skin="vibrancy"] .u-vibrancy-canvas {
     background-color: color-mix(in srgb, var(--color-background) var(--veil-canvas, 82%), transparent);
+  }
+
+  /* A picture behind the window (ThemeBackdrop.tsx). Text lies on a shade that
+     covers each spot of the picture only as much as text there needs
+     (src/themes/shade.ts). It is as large as the window everywhere, so every
+     part shows its own piece of it. The attribute is named three times to win
+     over the native material above, which the picture covers anyway. */
+  html[data-picture] {
+    --picture-behind: var(--picture-shade) var(--picture-at) / cover no-repeat fixed;
+  }
+  @media (min-width: 40rem) {
+    html[data-picture][data-picture][data-picture] .u-vibrancy-sidebar {
+      background: var(--picture-shade-side) var(--picture-at) / cover no-repeat fixed;
+    }
+  }
+  html[data-picture][data-picture][data-picture] .u-vibrancy-canvas {
+    --picture-veil: color-mix(in srgb, var(--color-background) 60%, transparent);
+    background: linear-gradient(var(--picture-veil), var(--picture-veil)), var(--picture-behind);
+  }
+  html[data-picture][data-picture][data-picture] .u-vibrancy-canvas[data-open-canvas] {
+    background: transparent;
+  }
+  html[data-picture] .u-picture-glass {
+    --picture-veil: color-mix(in srgb, var(--color-card) 45%, transparent);
+    background: linear-gradient(var(--picture-veil), var(--picture-veil)), var(--picture-behind);
+    backdrop-filter: blur(16px);
+  }
+  /* No shade has an edge: past the text it fades out into the picture. */
+  html[data-picture] :is(.u-picture-column, .u-picture-panel, .u-picture-strip) {
+    position: relative;
+    isolation: isolate;
+    background-color: transparent;
+  }
+  html[data-picture] :is(.u-picture-column, .u-picture-panel, .u-picture-strip)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: var(--picture-behind);
+  }
+  /* The stops count from the middle, so a narrow window is covered in full. */
+  html[data-picture] .u-picture-column::before {
+    --picture-half: calc(var(--container-conversation-frame) / 2);
+    mask-image: linear-gradient(90deg, transparent calc(50% - var(--picture-half) - 5rem), #000 calc(50% - var(--picture-half) + 1rem), #000 calc(50% + var(--picture-half) - 1rem), transparent calc(50% + var(--picture-half) + 5rem));
+  }
+  html[data-picture] .u-picture-panel::before {
+    inset: -9rem;
+    --picture-fade: transparent, rgb(0 0 0 / 0.15) 2.5rem, rgb(0 0 0 / 0.85) 6.5rem, #000 9rem, #000 calc(100% - 9rem), rgb(0 0 0 / 0.85) calc(100% - 6.5rem), rgb(0 0 0 / 0.15) calc(100% - 2.5rem), transparent;
+    mask-image: linear-gradient(90deg, var(--picture-fade)), linear-gradient(var(--picture-fade));
+    mask-composite: intersect;
+  }
+  html[data-picture] .u-picture-strip::before {
+    bottom: -5rem;
+    mask-image: linear-gradient(#000 calc(100% - 5rem), rgb(0 0 0 / 0.8) calc(100% - 3.75rem), rgb(0 0 0 / 0.2) calc(100% - 1.25rem), transparent);
+  }
+  /* A bar with only a title leaves the rest of the top edge to the picture. */
+  html[data-picture] .u-picture-strip[data-title-only]::before {
+    right: auto;
+    width: 32rem;
+    mask-image: radial-gradient(farthest-side at 0 0, #000 45%, transparent);
   }
 }
 

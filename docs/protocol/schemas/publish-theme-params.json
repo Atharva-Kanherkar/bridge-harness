@@ -23,6 +23,11 @@
       "description": "The person said that they made this theme.",
       "type": "boolean"
     },
+    "named": {
+      "default": false,
+      "description": "Show their name with it on the list.",
+      "type": "boolean"
+    },
     "themeId": {
       "type": "string"
     }

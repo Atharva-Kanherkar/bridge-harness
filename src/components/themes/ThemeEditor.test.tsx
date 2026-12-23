@@ -6,10 +6,11 @@ import { bridgeApi } from "../../api";
 import * as pageExport from "../../pageExport";
 import { applyTheme } from "../../theme";
 import { themeEditor } from "../../themes/editor";
+import * as ownPicture from "../../themes/ownPicture";
 import { colorsOnPage } from "../../themes/measure";
 import { themes } from "../../themes/store";
-import { AppearancePage } from "../settings/AppearancePage";
 import { ThemeEditorHost } from "./ThemeEditorHost";
+import { ThemesPage } from "./ThemesPage";
 
 // Making a theme the way a person does, from Settings, on the mock core.
 let container: HTMLDivElement;
@@ -30,12 +31,12 @@ const type = async (field: HTMLInputElement, text: string) => {
 };
 const press = (target: Element, key: string, init: KeyboardEventInit = {}) => act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init })); });
 const pointer = (target: Element, kind: string, x: number, y: number, init: PointerEventInit = {}) => act(async () => { target.dispatchEvent(new PointerEvent(kind, { bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX: x, clientY: y, ...init })); });
-const openFile = async (text: string, size?: number) => {
+const openFile = async (text: string, size?: number, picture?: File) => {
   const input = named<HTMLInputElement>("Choose a theme file");
   const file = new File([text], "theme.json");
   Object.defineProperty(file, "text", { value: async () => text });
   if (size) Object.defineProperty(file, "size", { value: size });
-  Object.defineProperty(input, "files", { value: [file], configurable: true });
+  Object.defineProperty(input, "files", { value: picture ? [picture, file] : [file], configurable: true });
   await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
   await settle();
 };
@@ -53,8 +54,9 @@ beforeEach(async () => {
   container = document.createElement("div");
   document.body.append(container);
   stop = themes.start();
-  await act(async () => { root = createRoot(container); root.render(<><AppearancePage /><ThemeEditorHost /></>); });
+  await act(async () => { root = createRoot(container); root.render(<><ThemesPage /><ThemeEditorHost /></>); });
   await settle(60);
+  await click("Yours");
 });
 
 afterEach(async () => {
@@ -83,9 +85,7 @@ describe("making a theme", () => {
     expect(colorsOnPage()!["--light-background"]).toBe("#fbeff0");
     await click("Save theme", panel()!);
     expect(panel()).toBeNull();
-    const picked = container.querySelector('[role="radiogroup"][aria-labelledby="theme-light"] [aria-checked="true"]');
-    expect(picked!.textContent).toBe("Rosewood");
-    expect(container.textContent).toContain("Light mode");
+    expect(named("On now: Rosewood")).toBeTruthy();
   });
 
   it("shows every color, finds one by name and explains text that is not a color", async () => {
@@ -292,6 +292,20 @@ describe("opening a file", () => {
     expect(panel()!.textContent).toContain("This file has custom CSS. Bridge does not use it, so it was left out.");
     expect(colorsOnPage()!["--dark-background"]).toBe("#201018");
     expect(themes.state().library!.themes).toHaveLength(0);
+  });
+
+  it("opens a T3 Code theme together with the picture beside it, shown as its maker made it", async () => {
+    const keep = vi.spyOn(ownPicture, "keepPicture").mockResolvedValue({ id: "assets/0123456789abcdef.jpg", pixels: { data: new Uint8Array(4), width: 1, height: 1 } });
+    const picture = new File(["x"], "rose.png", { type: "image/png" });
+    await openFile(JSON.stringify({ version: 1, name: "Rose", appearance: "dark", colors: { canvas: "oklch(0.213423 0 0)" }, css: ".dark{}" }), undefined, picture);
+    await opened();
+    expect(themeEditor.state()!.theme).toMatchObject({ id: "rose", picture: { id: "assets/0123456789abcdef.jpg", dim: 0, blur: 0, solid: 0 } });
+    expect(panel()!.textContent).not.toContain("open both files together");
+    keep.mockClear();
+    await openFile("{}", undefined, picture);
+    expect(alerts()[0]).toContain("version: ");
+    expect(keep).not.toHaveBeenCalled();
+    keep.mockRestore();
   });
 
   it("names the field that is wrong, for each limit of a file", async () => {

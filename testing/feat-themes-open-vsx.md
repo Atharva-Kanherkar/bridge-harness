@@ -31,7 +31,7 @@ VS Code themes in Bridge, from Open VSX or from a file (#1687, fourth part of
 | C7 | `scripts/theme-corpus.mjs` for the time, the built app for stalls, `src/themes/finder.test.ts` for cancelling |
 | C8 | `themes/tests.rs`, `src/themes/finder.test.ts` |
 | The wire | `src-tauri/bridged/tests/themes.rs` |
-| The screen | `src/components/themes/FindThemes.test.tsx` |
+| The screen | `src/components/themes/ThemesPage.test.tsx` |
 
 ## Decisions that protect people, each with a named test
 

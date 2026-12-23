@@ -46,13 +46,15 @@ export async function checkSubmission(value: unknown, mine: unknown): Promise<Ch
     throw refuse("theme_source_unknown", "Say that you made this theme, or name its license.");
   }
   if (license && !THEME_LICENSES.includes(license)) throw refuse("theme_license", "This license does not let a theme be passed on.");
+  // A list keeps text, not files. A scene that ships with Bridge is only a name.
+  if (theme.picture && !theme.picture.id.startsWith("scene:")) throw refuse("theme_picture", "A theme with a picture of your own cannot go on a list.");
   const file: ThemeCard & Pick<ThemeFile, "syntax"> = JSON.parse(themeText({ ...theme, collection: undefined })) as ThemeFile;
   Reflect.deleteProperty(file, "id");
   const body = JSON.stringify(file);
   if (encoder.encode(body).length > MAX_THEME_BYTES) throw refuse("theme_too_large", "A listed theme is 64 KB or smaller.");
   const halves = { [file.appearance]: file.colors, ...file.variants };
   const { syntax, ...card } = file;
-  const look = { light: halves.light, dark: halves.dark, canvas: file.canvas, accent: file.accent, code: syntax };
+  const look = { light: halves.light, dark: halves.dark, canvas: file.canvas, accent: file.accent, code: syntax, picture: file.picture };
   return {
     hash: await sha256Hex(encoder.encode(body)),
     body,

@@ -137,6 +137,8 @@ pub struct State {
     pub theme_calls: Vec<(String, String, Value)>,
     /// The refusal every one of those gets, when set: `(status, code)`.
     pub theme_refusal: Option<(u16, String)>,
+    /// Who published the listed themes.
+    pub theme_author: Value,
     /// Shared skills (#1483), as the cloud stores them, oldest first.
     pub shared_skills: Vec<Value>,
     pub skill_seq: u64,
@@ -736,7 +738,7 @@ fn theme_list(state: &State, list: &str, rest: &str) -> (u16, Value) {
     let item = |id: &String, body: &String| {
         let mut card: Value = serde_json::from_str(body).unwrap_or_default();
         card.as_object_mut().map(|card| card.remove("syntax"));
-        json!({ "id": id, "hash": theme_hash(body), "added": 3, "listed_at": "2026-12-23T00:00:00.000Z", "card": card })
+        json!({ "id": id, "hash": theme_hash(body), "added": 3, "listed_at": "2026-12-23T00:00:00.000Z", "author": state.theme_author, "card": card })
     };
     if let Some(id) = rest.strip_prefix('/') {
         return match state.listed_themes.get_key_value(id) {

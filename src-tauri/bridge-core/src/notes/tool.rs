@@ -855,7 +855,7 @@ fn tool_module_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, ac
         if !crate::themes::draft::offered(harness) {
             return Some(Err(ToolError { status: 403, message: "This agent cannot propose themes yet. Tell the person to make one in Settings, Appearance.".into() }));
         }
-        return Some(crate::themes::draft::run(core, access == Access::Write, tool, args));
+        return Some(crate::themes::draft::run(core, session_id, access == Access::Write, tool, args));
     }
     if crate::cloud_sync::comments::READ_TOOLS.contains(&tool) || crate::cloud_sync::comments::WRITE_TOOLS.contains(&tool) {
         return Some(crate::cloud_sync::comments::run_tool(core, harness, access == Access::Write, tool, args));

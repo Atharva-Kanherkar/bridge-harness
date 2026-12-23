@@ -3,13 +3,14 @@
 // or in the core. The panel only shows this state (ThemeEditor.tsx).
 import { useSyncExternalStore } from "react";
 import { errorMessage } from "../errors";
-import type { ThemeAppearance, ThemeFile } from "../protocol/generated/protocol";
+import type { ThemeAppearance, ThemeFile, ThemePicture } from "../protocol/generated/protocol";
 import { showMode } from "../theme";
 import { ThemeMoved, type Themes } from "./active";
 import { checkTheme, ThemeFault } from "./check";
 import { themeColorToHex } from "./color";
 import { asSaved, copyName, copyOf, halvesOf, isFromTwoColors, namesake, otherHalf, plainTheme, withColor, withHalf, withOtherHalf, withoutHalf } from "./draft";
 import { openAnyThemeFile } from "./vscode";
+import { themeFromTwoColors } from "./generate";
 import type { ThemeColorRole } from "./roles";
 import { themes } from "./store";
 import { completeColors } from "./tokens";
@@ -25,6 +26,8 @@ export interface EditorState {
   typed: Partial<Record<ThemeColorRole, string>>;
   /** The opened file had custom CSS, which is not used. */
   leftOutCss: boolean;
+  /** Custom CSS kept on this Mac only for this theme. Never shared or exported. */
+  localCss: string;
   /** Something would be lost by closing. */
   changed: boolean;
   /** Closing was asked for and there is something to lose. */
@@ -52,7 +55,9 @@ export function createThemeEditor(themes: Themes, show: (mode: ThemeAppearance |
   const set = (next: EditorState | null, dragged = false) => {
     const before = state;
     state = next;
-    if (next && (before?.theme !== next.theme || before.half !== next.half)) themes.preview({ theme: next.theme, half: next.half }, dragged);
+    if (next && (before?.theme !== next.theme || before.half !== next.half || before.localCss !== next.localCss)) {
+      themes.preview(next.localCss.trim() ? { theme: next.theme, half: next.half, localCss: next.localCss } : { theme: next.theme, half: next.half }, dragged);
+    }
     if (before?.half !== next?.half) show(next?.half ?? null);
     if (!next) themes.preview(null);
     listeners.forEach(listener => listener());
@@ -86,7 +91,7 @@ export function createThemeEditor(themes: Themes, show: (mode: ThemeAppearance |
     given = null;
     const halves = halvesOf(theme);
     const at = halves.includes(half) ? half : halves[0];
-    set({ theme, base: null, half: at, every: !isFromTwoColors(theme, at), typed: {}, leftOutCss: false, changed: false, leaving: false, saving: false, nameError: null, error: null, ...more });
+    set({ theme, base: null, half: at, every: !isFromTwoColors(theme, at), typed: {}, leftOutCss: false, localCss: "", changed: false, leaving: false, saving: false, nameError: null, error: null, ...more });
   }
 
   return {
@@ -102,16 +107,22 @@ export function createThemeEditor(themes: Themes, show: (mode: ThemeAppearance |
     create(worn: ThemeFile | null, half: ThemeAppearance): void {
       begin(worn ? copyOf(worn, "") : plainTheme(half), half, { every: false });
     },
+    /** A new theme around a picture. */
+    createWithPicture(picture: ThemePicture, { canvas, accent }: { canvas: string; accent: string }, half: ThemeAppearance): void {
+      begin({ ...plainTheme(half), colors: themeFromTwoColors(half, canvas, accent), picture }, half, { every: false, changed: true });
+    },
     duplicate(theme: ThemeFile, half: ThemeAppearance, names: readonly string[]): void {
-      begin(copyOf(theme, copyName(theme.name, names)), half, { changed: true });
+      const localCss = themes.state().library?.localCss?.[theme.id] ?? "";
+      begin(copyOf(theme, copyName(theme.name, names)), half, { changed: true, localCss });
     },
     change(theme: ThemeFile, half: ThemeAppearance): void {
-      begin(theme, half, { base: theme });
+      const localCss = themes.state().library?.localCss?.[theme.id] ?? "";
+      begin(theme, half, { base: theme, localCss });
     },
-    /** Shows the theme in a file. It is not kept until the person saves it. Throws a ThemeFault when it cannot be read. */
-    openFile(text: string, half: ThemeAppearance): void {
+    /** Shows the theme in a file, with the picture that came beside it. It is not kept until the person saves it. Throws a ThemeFault when it cannot be read. */
+    openFile(text: string, half: ThemeAppearance, picture?: ThemePicture): void {
       const { theme: { collection: _collection, ...theme }, leftOutCss } = openAnyThemeFile(text);
-      begin(theme, half, { leftOutCss, changed: true });
+      begin(picture ? { ...theme, picture } : theme, half, { leftOutCss, changed: true });
       given = { name: theme.name, id: theme.id };
     },
 
@@ -146,6 +157,21 @@ export function createThemeEditor(themes: Themes, show: (mode: ThemeAppearance |
       if (completeColors(state.theme, state.half)?.[role] === color) return update({ typed });
       edit(withColor(state.theme, state.half, role, color, state.every), { typed }, dragged);
     },
+    /** The picture behind Bridge, or null for none. `dragged`: from a slider, with more to come. */
+    setPicture(picture: ThemePicture | null, dragged = false): void {
+      if (!state) return;
+      const { picture: before, ...theme } = state.theme;
+      // Letting go of a slider sends what is there already, which is no change of the theme.
+      if (picture && before && !dragged && (Object.keys(picture) as (keyof ThemePicture)[]).every(field => picture[field] === before[field])) return update({ theme: { ...state.theme } });
+      edit(picture ? { ...theme, picture } : theme, {}, dragged);
+    },
+    /** The whole half again, from a background and an accent. */
+    setTwoColors({ canvas, accent }: { canvas: string; accent: string }): void {
+      if (state) edit(withHalf(state.theme, state.half, themeFromTwoColors(state.half, canvas, accent)), { typed: {}, every: false });
+    },
+    setLocalCss(localCss: string): void {
+      if (state && state.localCss !== localCss) update({ localCss, changed: true, leaving: false, error: null });
+    },
     /** Back to the colors from before a picker was opened. */
     restore(theme: ThemeFile): void {
       const colors = state && completeColors(theme, state.half);
@@ -173,7 +199,9 @@ export function createThemeEditor(themes: Themes, show: (mode: ThemeAppearance |
       const { theme, over } = target(now);
       update({ saving: true, leaving: false, error: null });
       try {
-        await themes.save(theme, now.base ?? over);
+        const hadCss = Boolean(themes.state().library?.localCss?.[theme.id]?.trim());
+        if (now.localCss.trim() || hadCss) await themes.save(theme, now.base ?? over, now.localCss);
+        else await themes.save(theme, now.base ?? over);
       } catch (error) {
         update({ saving: false, error: errorMessage(error), ...(error instanceof ThemeMoved ? { base: error.now } : {}) });
         return;

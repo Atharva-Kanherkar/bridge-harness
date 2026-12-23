@@ -1,7 +1,7 @@
 // A color theme an agent proposes, in the chat. The agent only drafts it: Try
-// it, Save and everything else that changes Bridge is a click here.
-import { useContext, useEffect, useMemo, useState } from "react";
-import { Check, Eye, EyeOff, Palette, Pencil, RotateCcw } from "lucide-react";
+// it on, Save and everything else that changes Bridge is a click here.
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Paintbrush, Palette, Pencil, RotateCcw, Undo2 } from "lucide-react";
 import { bridgeApi } from "../api";
 import { useAppearance } from "../appearance";
 import type { ConversationItem } from "../conversation";
@@ -15,7 +15,7 @@ import { themeText } from "../themes/file";
 import { themes } from "../themes/store";
 import { trials, useTrial } from "../themes/trying";
 import { themeDraftReference } from "../transcript/themeDraft";
-import { WindowPreview } from "./settings/WindowPreview";
+import { TileWindow, WindowPreview } from "./settings/WindowPreview";
 import { groundOf, previewColors } from "./themes/previewColors";
 import { Button } from "./ui/button";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
@@ -79,7 +79,7 @@ function Draft({ draft, drawn, sessionId, card, readOnly }: Loaded & { sessionId
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState("");
   /** The saved version the person was asked about. Another one asks again. */
-  const [agreed, setAgreed] = useState("");
+  const agreed = useRef("");
 
   const over = useMemo(() => replacedBy(drawn.theme, library?.themes ?? []), [drawn, library]);
   const theme = useMemo(() => inPlaceOf(drawn.theme, over), [drawn, over]);
@@ -87,11 +87,13 @@ function Draft({ draft, drawn, sessionId, card, readOnly }: Loaded & { sessionId
   const worn = saved && choice[drawn.half] === theme.id;
 
   const putOn = () => themes.putOn(theme).catch(error => setProblem(friendlyError(error, "Couldn't put this theme on.")));
-  const save = async () => {
-    if (saving) return;
-    if (over && !drawn.knows(over) && agreed !== themeText(over)) {
-      setAgreed(themeText(over));
-      return setProblem(`You already have another version of ${over.name}. Save again to replace it.`);
+  /** Answers what is in the way, which the card shows too. */
+  const save = async (): Promise<string | null> => {
+    const say = (text: string) => { setProblem(text); return text; };
+    if (saving) return null;
+    if (over && !drawn.knows(over) && agreed.current !== themeText(over)) {
+      agreed.current = themeText(over);
+      return say(`You already have another version of ${over.name}. Save again to replace it.`);
     }
     setSaving(true);
     setProblem("");
@@ -99,22 +101,29 @@ function Draft({ draft, drawn, sessionId, card, readOnly }: Loaded & { sessionId
       await themes.save(theme, over);
       // Choosing it ends the trial, in the same step.
       await putOn();
+      return null;
     } catch (error) {
-      if (error instanceof ThemeMoved) setAgreed(themeText(error.now));
-      setProblem(errorMessage(error));
+      if (error instanceof ThemeMoved) agreed.current = themeText(error.now);
+      return say(errorMessage(error));
     } finally {
       setSaving(false);
     }
   };
+  // The bar's Keep it saves as this card would now, with what the person has agreed to by then.
+  const keep = useRef(save);
+  useEffect(() => { keep.current = save; });
   const tryIt = () => {
     setProblem("");
     if (trying) return trials.stop();
-    if (!trials.start({ card, chat: sessionId, theme: drawn.theme, half: drawn.half })) setProblem("Bridge can't show it right now. Try again in a moment.");
+    if (!trials.start({ card, chat: sessionId, theme: drawn.theme, half: drawn.half, keep: () => keep.current() })) setProblem("Bridge can't show it right now. Try again in a moment.");
   };
 
   return <div role="group" aria-label={`Theme draft ${draft.name}`} data-theme-draft={worn ? "worn" : saved ? "saved" : trying ? "trying" : "draft"} className="min-w-0 rounded-card border border-border bg-card px-4 py-3 text-foreground">
     <div className="flex items-center gap-4">
-      <WindowPreview sidebar={groundOf(drawn.half)} canvas={groundOf(drawn.half)} small colors={previewColors(drawn.theme, drawn.half)} />
+      {/* A picture needs more room than colors to be seen. */}
+      {drawn.theme.picture
+        ? <span className="w-44 shrink-0"><TileWindow ground={groundOf(drawn.half)} colors={previewColors(drawn.theme, drawn.half)} picture={drawn.theme.picture} /></span>
+        : <WindowPreview sidebar={groundOf(drawn.half)} canvas={groundOf(drawn.half)} small colors={previewColors(drawn.theme, drawn.half)} />}
       <div className="min-w-0 flex-1">
         <p className="flex items-center gap-1.5 text-ui"><Palette size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span className="truncate">{draft.name}</span></p>
         <p role="status" className="mt-0.5 text-meta text-foreground/65">{worn ? `Saved, and on in ${drawn.half} mode` : saved ? "Saved with your themes" : trying ? "You are trying this. It is not saved." : `A ${drawn.half} theme for Bridge. Nothing has changed yet.`}</p>
@@ -128,7 +137,7 @@ function Draft({ draft, drawn, sessionId, card, readOnly }: Loaded & { sessionId
         : saved
           ? <Button onClick={() => void putOn()}>Use it</Button>
           : <Button loading={saving} disabled={saving || !library} onClick={() => void save()}>{over ? `Replace ${over.name}` : "Save"}</Button>}
-      {!worn && <Button variant="outline" aria-pressed={trying} disabled={omarchy || editing || !library} onClick={tryIt}>{trying ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}{trying ? "Stop trying" : "Try it"}</Button>}
+      {!worn && <Button variant="outline" aria-pressed={trying} disabled={omarchy || editing || !library} onClick={tryIt}>{trying ? <Undo2 aria-hidden="true" /> : <Paintbrush aria-hidden="true" />}{trying ? "Put back" : "Try it on"}</Button>}
       {actions?.ask && <Button variant="ghost" onClick={() => actions.ask?.(`Change the theme draft “${draft.name}” (${draft.draftId}): `)}><Pencil aria-hidden="true" />Revise</Button>}
     </div>}
   </div>;
