@@ -63,6 +63,7 @@ impl DoorRefusal {
 }
 
 /// What the host signs model calls with. It never enters the sandbox.
+#[derive(Clone)]
 pub enum ModelCredential {
     /// A `claude setup-token` or login token.
     Bearer(Zeroizing<String>),
@@ -79,6 +80,7 @@ impl ModelCredential {
     }
 }
 
+#[derive(Clone)]
 pub struct ModelRoute {
     /// `https://api.anthropic.com` outside tests.
     pub upstream: String,
