@@ -2,15 +2,17 @@
 // Canvas 2D from the title and summary the link card already shows, so it
 // reveals nothing new. Drawn, not screenshotted: WKWebView taints a canvas
 // that draws HTML, and a page's body text is unreadable at thumbnail size.
+// The page of a theme shows the theme instead (themes/linkPicture.ts).
 
 import { bridgeApi } from "./api";
+import { themeBlockIn } from "./themes/shareQuestion";
 import type { Artifact } from "./types";
 
 export const CARD_WIDTH = 1200;
 export const CARD_HEIGHT = 630;
 const PAD = 88;
 const READING = '"Source Serif 4 Variable", Georgia, "Hiragino Mincho ProN", "Noto Serif CJK JP", serif';
-const SANS = '"Geist Variable", "Inter Variable", -apple-system, system-ui, sans-serif';
+export const SANS = '"Geist Variable", "Inter Variable", -apple-system, system-ui, sans-serif';
 
 /**
  * `text` as at most `lines` lines no wider than `width`, the last cut with an
@@ -93,48 +95,56 @@ export function drawLinkCard({ title, summary }: { title: string; summary: strin
   return canvas;
 }
 
-/** The card as base64 PNG, or null when it cannot be drawn. */
-export function linkCardPng(card: { title: string; summary: string }, doc: Document = document): string | null {
-  const canvas = drawLinkCard(card, doc);
-  if (!canvas) return null;
+/** `canvas` as base64 PNG, or null when it cannot be read. */
+export function pngOf(canvas: HTMLCanvasElement): string | null {
   const url = canvas.toDataURL("image/png");
   return url.startsWith("data:image/png;base64,") ? url.slice("data:image/png;base64,".length) : null;
 }
 
-/** Per artifact: the card last sent or in flight, the newest request, and the upload chain. */
+/** The card as base64 PNG, or null when it cannot be drawn. */
+export function linkCardPng(card: { title: string; summary: string }, doc: Document = document): string | null {
+  const canvas = drawLinkCard(card, doc);
+  return canvas && pngOf(canvas);
+}
+
+/** The picture of the theme with this text. Loaded when a theme is shared, since Notes has no use for it. */
+async function themePng(block: string, doc: Document): Promise<string | null> {
+  const [{ openSharedTheme }, { linkPicturePng }] = await Promise.all([import("./themes/shared"), import("./themes/linkPicture")]);
+  const theme = openSharedTheme(block);
+  return theme && linkPicturePng(theme, doc);
+}
+
+/** Per artifact: the card last sent, the newest request, and the upload chain. */
 const sent = new Map<string, string>();
 const newest = new Map<string, number>();
 const chains = new Map<string, Promise<void>>();
 let generation = 0;
 
 /**
- * Give a public link its card, once per title and summary. Best effort:
- * nothing waits on it and a failure never reaches the person, so the link
- * keeps the fallback card. Uploads for one artifact run one at a time, and
- * one superseded by a newer card before its turn is dropped, so an older
- * card never lands after a newer one.
+ * Give a public link its card, once per title, summary and theme. Best effort:
+ * a failure never reaches the person, so the link keeps the card it had.
+ * Uploads for one artifact run one at a time, and one superseded by a newer
+ * request before its turn is dropped, so an older card never lands after a
+ * newer one.
  */
 export async function refreshLinkCard(artifact: Artifact, doc: Document = document): Promise<void> {
   if (!artifact.publicLinkRole || artifact.publicLinkSuspended || artifact.takedown || artifact.viewerRole !== "owner") return;
-  const id = artifact.id;
-  const key = `${artifact.title}\u0000${artifact.summary}`;
-  if (sent.get(id) === key) return;
+  const { id, pageId, title, summary } = artifact;
   const mine = ++generation;
   newest.set(id, mine);
-  sent.set(id, key);
   const upload = async () => {
     if (newest.get(id) !== mine) return;
     try {
+      // Read from the page: whoever asks, a theme never gets the text card.
+      const block = pageId ? themeBlockIn((await bridgeApi.readNotePage(pageId)).markdown) : null;
+      const key = `${title}\u0000${summary}\u0000${block ?? ""}`;
+      if (sent.get(id) === key) return;
       await doc.fonts?.ready;
-      const png = linkCardPng({ title: artifact.title, summary: artifact.summary }, doc);
-      if (!png) {
-        if (sent.get(id) === key) sent.delete(id);
-        return;
-      }
+      const png = (block !== null && await themePng(block, doc)) || linkCardPng({ title, summary }, doc);
+      if (!png) return;
       await bridgeApi.putArtifactOgImage(id, png);
+      sent.set(id, key);
     } catch (cause) {
-      // Only clear our own entry: a newer card may have claimed it meanwhile.
-      if (sent.get(id) === key) sent.delete(id);
       console.warn("[link-card] preview image upload failed", cause);
     }
   };

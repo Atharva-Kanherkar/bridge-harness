@@ -4,10 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockAccountStatus, mockBeginAccountSignIn, mockSignOutAccount } from "../../accountMock";
 import { bridgeApi } from "../../api";
+import { forgetSentCards } from "../../linkCard";
 import type { ThemeFile } from "../../protocol/generated/protocol";
 import { themes } from "../../themes/store";
 import type { Artifact } from "../../types";
 import { ShareTheme } from "./ShareTheme";
+
+vi.mock("../../themes/linkPicture", () => ({ linkPicturePng: async ({ colors }: ThemeFile) => `theme ${colors.canvas}` }));
 
 // One place to share a theme, on the mock core and the mock cloud.
 let container: HTMLDivElement;
@@ -37,6 +40,7 @@ const allows = (audiences: string[], artifacts: "on" | "off" = "on") => {
 beforeEach(async () => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal("matchMedia", (media: string) => ({ matches: false, media, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
+  forgetSentCards();
   mockBeginAccountSignIn();
   await until(() => mockAccountStatus().state === "signed_in");
   await themes.refresh();
@@ -70,6 +74,50 @@ describe("sharing a theme", () => {
     await click("Turn off");
     await until(() => page().includes("The link is off."));
     expect(shared.mock.lastCall![0]).toMatchObject({ publicLink: "off" });
+  });
+
+  it("shows the theme in the link's preview: before the link can be copied, on a link from before, and after an update", async () => {
+    let arrive!: () => void;
+    const real = bridgeApi.putArtifactOgImage;
+    const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockImplementationOnce(async (id, png) => { await new Promise<void>(resolve => { arrive = resolve; }); return real(id, png); });
+    const lagoon = { ...tide, id: "lagoon", name: "Lagoon" };
+    await open(lagoon);
+    expect(put, "nobody has a link yet").not.toHaveBeenCalled();
+    await tick("I made this theme, or may share it");
+    await click("Make the link");
+    await until(() => put.mock.calls.length);
+    expect(off("Copy link")).toBe(true);
+    expect(page()).not.toContain("The link is on.");
+    await act(async () => arrive());
+    await until(() => page().includes("The link is on."));
+    expect(off("Copy link")).toBe(false);
+
+    const again = async (theme: ThemeFile) => {
+      await act(async () => root.unmount());
+      await act(async () => { root = createRoot(container); root.render(<ShareTheme theme={theme} onClose={() => {}} />); });
+      await until(() => named("Everyone in Bridge"));
+      await settle();
+    };
+    forgetSentCards();
+    await again(lagoon);
+    const changed = { ...lagoon, colors: { canvas: "#201010" } };
+    await act(async () => { await themes.save(changed, lagoon); });
+    await again(changed);
+    const sent = () => put.mock.calls.map(([, png]) => png);
+    expect(sent(), "the page still shows the theme as it was").toEqual(["theme #0b1c22", "theme #0b1c22"]);
+    await click("Update the page");
+    await until(() => sent().length === 3);
+    expect(sent()[2]).toBe("theme #201010");
+  });
+
+  it("makes the link also when its preview cannot be sent", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(bridgeApi, "putArtifactOgImage").mockRejectedValue(new Error("offline"));
+    await open({ ...tide, id: "cove", name: "Cove" });
+    await tick("I made this theme, or may share it");
+    await click("Make the link");
+    await until(() => page().includes("The link is on."));
+    expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("leaves a page people have as it is until it is told to update it", async () => {
