@@ -574,3 +574,16 @@ fn the_rest_read_in_the_background_does_not_offer_what_you_removed() {
     assert_eq!((shown.memories.len(), shown.already_known), (0, 1));
     assert_eq!(waiting(), 1, "and the run is left as it was");
 }
+
+#[test]
+fn a_rule_paused_since_the_reading_can_still_be_removed() {
+    let (_dir, db) = open(MODE_AUTO_APPLY);
+    let (_, result) = read(&db, correction());
+    let id = result.rules[0].record.id.clone();
+    crate::taste::score::set_state(&db, &id, Some("paused"), None).unwrap();
+    let later = learning(&db, &result.run_id).unwrap();
+    assert_eq!(later.rules[0].record.status, "paused", "the window says so");
+    assert_eq!(memory_ledger::forget(&db, &id).unwrap().status, "deleted");
+    assert!(learning(&db, &result.run_id).unwrap().rules.is_empty());
+    assert!(read(&db, correction()).1.rules.is_empty(), "and it stays removed");
+}

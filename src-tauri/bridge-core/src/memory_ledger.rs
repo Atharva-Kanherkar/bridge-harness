@@ -777,8 +777,9 @@ pub fn forget(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeEr
     let updated_at = Utc::now().to_rfc3339();
     // A tombstone is the claim ceasing to hold, so it closes the interval at
     // the same instant. History still answers what the user believed before.
+    // A taste rule the person paused can be removed as it is.
     let changed = db.execute(
-        "UPDATE memory_records SET status=?1, valid_to=?2, updated_at=?2 WHERE id=?3 AND status=?4",
+        "UPDATE memory_records SET status=?1, valid_to=?2, updated_at=?2 WHERE id=?3 AND status IN (?4,'paused')",
         params![STATUS_DELETED, updated_at, record_id, STATUS_ACTIVE],
     )?;
     if changed == 0 {

@@ -83,6 +83,18 @@ describe("LearnFromChatDialog", () => {
     expect(document.querySelector('[data-learned="draft"]')).toBeNull();
   });
 
+  it("says when a rule is paused, and removes it", async () => {
+    vi.spyOn(bridgeApi, "learnFromChat").mockResolvedValue(learning({ rules: [{ record: record("stopped", { status: "paused" }) }] }));
+    const remove = vi.spyOn(bridgeApi, "deleteMemoryRecord").mockResolvedValue(record("stopped", { status: "deleted" }));
+    await mount(<LearnFromChatDialog chat={CHAT} onClose={() => {}} />);
+    const row = document.querySelector('[data-learned="stopped"]')!;
+    expect(row.textContent).toContain("Paused by you");
+    expect([...row.querySelectorAll("button")].map(item => item.textContent)).toEqual(["Remove"]);
+    await click("Remove");
+    expect(remove).toHaveBeenCalledWith("stopped");
+    expect(document.querySelector('[data-learned="stopped"]')).toBeNull();
+  });
+
   it("says when there is nothing new, and reads the rest of a long chat", async () => {
     const ask = vi.spyOn(bridgeApi, "learnFromChat").mockResolvedValue(learning({ more: true }));
     await mount(<LearnFromChatDialog chat={CHAT} onClose={() => {}} />);

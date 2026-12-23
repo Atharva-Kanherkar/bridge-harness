@@ -39,6 +39,7 @@ function Learned({ record, said, busy, onApprove, onRemove }: { record: MemoryRe
       <p className="text-ui leading-relaxed text-foreground">{record.body}</p>
       {said && <p className="mt-0.5 text-meta text-muted-foreground">You said <q>{said}</q></p>}
       {waiting && <p className="mt-0.5 text-meta text-warning">Waiting for you</p>}
+      {record.status === "paused" && <p className="mt-0.5 text-meta text-muted-foreground">Paused by you</p>}
     </div>
     {waiting && <Button variant="outline" size="compact" disabled={busy} onClick={onApprove}>Approve</Button>}
     <Button variant="ghost" size="compact" disabled={busy} onClick={onRemove}>Remove</Button>
