@@ -10,8 +10,10 @@
 //!   route must name the sandbox's repository, a push may only update its
 //!   branch, and the call is forwarded to GitHub with the ephemeral token,
 //!   which never enters the sandbox.
+//! - `/model/...` and `/pkg/...`: the doors of a sandbox whose network is
+//!   closed. [`super::agent_gateway`] holds their rules.
 //!
-//! Anything else is refused. Both kinds authenticate with the sandbox's id
+//! Anything else is refused. Every kind authenticates with the sandbox's id
 //! and pass, compared in constant time. Every input here comes from the
 //! sandbox, so heads, bodies and chunk framing are bounded.
 
@@ -28,6 +30,9 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use zeroize::Zeroizing;
 
+use super::agent_gateway::{
+    self, DoorRefusal, ModelRoute, PackageCall, PackageHosts, MAX_INDEX_BYTES, MAX_MODEL_BODY_BYTES, MODEL_PREFIX, PACKAGE_PREFIX,
+};
 use super::egress::{Denial, Destination, EgressPolicy};
 use super::git_gateway::{self, GatewayRefusal, GitCall, GitService, GATEWAY_PREFIX, MAX_COMMAND_BYTES, MAX_PKT_LEN};
 use super::git_tokens::{EphemeralToken, RepoSlug, TaskBranch};
@@ -103,12 +108,20 @@ pub struct GitRoute {
     pub token: Option<Arc<EphemeralToken>>,
 }
 
+/// The doors of a sandbox whose network is closed. A `None` door is shut.
+#[derive(Default)]
+pub struct AgentDoors {
+    pub model: Option<ModelRoute>,
+    pub packages: Option<PackageHosts>,
+}
+
 /// What one sandbox may do through the proxy.
 pub struct SandboxGrant {
     pub sandbox_id: String,
     pub pass: Zeroizing<String>,
     pub policy: EgressPolicy,
     pub git: Option<GitRoute>,
+    pub doors: Option<AgentDoors>,
 }
 
 /// One refused request, kept per sandbox for status and audit.
@@ -523,7 +536,11 @@ fn basic_credentials(value: Option<&str>) -> Option<(String, Zeroizing<String>)>
 impl Inner {
     fn authenticate(&self, value: Option<&str>) -> Option<Arc<SandboxGrant>> {
         let (id, pass) = basic_credentials(value)?;
-        let grant = self.grants.lock().unwrap_or_else(PoisonError::into_inner).get(&id).cloned()?;
+        self.authenticate_pair(&id, &pass)
+    }
+
+    fn authenticate_pair(&self, id: &str, pass: &str) -> Option<Arc<SandboxGrant>> {
+        let grant = self.grants.lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned()?;
         constant_time_eq(grant.pass.as_bytes(), pass.as_bytes()).then_some(grant)
     }
 
@@ -562,6 +579,10 @@ fn handle(inner: &Inner, mut client: TcpStream) {
         connect(inner, client, &head, leftover);
     } else if head.target.starts_with(GATEWAY_PREFIX) {
         gateway(inner, client, &head, leftover);
+    } else if head.target.starts_with(MODEL_PREFIX) {
+        model_door(inner, client, &head, leftover);
+    } else if head.target.starts_with(PACKAGE_PREFIX) {
+        package_door(inner, client, &head);
     } else if head.target.contains("://") {
         match inner.authenticate(head.header("proxy-authorization")) {
             Some(grant) => inner.deny(&mut client, &grant, &head.target, 0, "plain_http_refused", "Plain HTTP is refused; use HTTPS."),
@@ -766,17 +787,22 @@ fn forward(inner: &Inner, mut client: TcpStream, head: &RequestHead, route: &Git
         }
         request = request.body(reqwest::blocking::Body::from(body));
     }
-    let mut response = match request.send() {
+    let response = match request.send() {
         Ok(response) => response,
         Err(error) => {
             respond(&mut client, 502, "Bad Gateway", &[], &format!("GitHub could not be reached: {}\n", error.without_url())).ok();
             return;
         }
     };
+    relay(inner, client, response, &RETURNED_HEADERS);
+}
+
+/// Send an upstream answer back as it arrives, with only the named headers.
+fn relay(inner: &Inner, mut client: TcpStream, mut response: reqwest::blocking::Response, returned: &[&str]) {
     let status = response.status();
     let mut out = format!("HTTP/1.1 {} {}\r\nConnection: close\r\n", status.as_u16(), status.canonical_reason().unwrap_or("Status"));
-    for name in RETURNED_HEADERS {
-        if let Some(value) = response.headers().get(name).and_then(|value| value.to_str().ok()) {
+    for name in returned {
+        if let Some(value) = response.headers().get(*name).and_then(|value| value.to_str().ok()) {
             out.push_str(&format!("{name}: {value}\r\n"));
         }
     }
@@ -786,6 +812,138 @@ fn forward(inner: &Inner, mut client: TcpStream, head: &RequestHead, route: &Git
         io::copy(&mut response, &mut client).ok();
     }
     client.shutdown(Shutdown::Both).ok();
+}
+
+// ---------------------------------------------------------------------------
+// The doors of a closed sandbox
+
+const MODEL_FORWARDED: [&str; 2] = ["anthropic-version", "anthropic-beta"];
+const MODEL_RETURNED: [&str; 5] = ["content-type", "request-id", "retry-after", "x-should-retry", "anthropic-ratelimit-unified-status"];
+const PACKAGE_RETURNED: [&str; 4] = ["content-type", "content-length", "content-encoding", "etag"];
+
+/// `<sandbox>.<pass>`, as the agent's own CLI sends its token or API key.
+fn model_credentials(head: &RequestHead) -> Option<(&str, &str)> {
+    let bearer = head.header("authorization").and_then(|value| value.strip_prefix("Bearer "));
+    bearer.or_else(|| head.header("x-api-key"))?.trim().split_once('.')
+}
+
+/// The API's own error shape, so the agent's CLI shows the reason.
+fn refuse_model(inner: &Inner, client: &mut TcpStream, grant: &SandboxGrant, refusal: &DoorRefusal) {
+    inner.record(&grant.sandbox_id, "model", 0, refusal.code());
+    let error = serde_json::json!({ "type": "error", "error": { "type": "permission_error", "message": refusal.to_string() } });
+    respond(client, 403, "Forbidden", &[("X-Bridge-Egress-Denied", refusal.code()), ("X-Should-Retry", "false")], &error.to_string()).ok();
+}
+
+fn model_door(inner: &Inner, mut client: TcpStream, head: &RequestHead, leftover: Vec<u8>) {
+    let Some(grant) = model_credentials(head).and_then(|(id, pass)| inner.authenticate_pair(id, pass)) else {
+        respond(&mut client, 401, "Unauthorized", &[], "This door only serves Bridge sandboxes.\n").ok();
+        return;
+    };
+    let Some(route) = grant.doors.as_ref().and_then(|doors| doors.model.as_ref()) else {
+        return refuse_model(inner, &mut client, &grant, &DoorRefusal::ModelPath);
+    };
+    let path = match agent_gateway::model_path(&head.method, &head.target) {
+        Ok(path) => path,
+        Err(refusal) => return refuse_model(inner, &mut client, &grant, &refusal),
+    };
+    if head.header("content-encoding").is_some() {
+        return refuse_model(inner, &mut client, &grant, &DoorRefusal::MalformedModelRequest("it is compressed"));
+    }
+    client.set_read_timeout(Some(inner.config.upstream_timeout)).ok();
+    let mut body = Vec::new();
+    match spool(head, leftover, &client, MAX_MODEL_BODY_BYTES).and_then(|spooled| match spooled {
+        Spooled::File(mut file) => file.read_to_end(&mut body).map(|_| true),
+        Spooled::TooLarge => Ok(false),
+    }) {
+        Ok(true) => {}
+        Ok(false) => {
+            respond(&mut client, 413, "Payload Too Large", &[], "The model request is too large.\n").ok();
+            return;
+        }
+        Err(error) => {
+            respond(&mut client, 400, "Bad Request", &[], &format!("The request body could not be read: {error}\n")).ok();
+            return;
+        }
+    }
+    let checked = match agent_gateway::check_model_request(&body) {
+        Ok(checked) => checked,
+        Err(refusal) => return refuse_model(inner, &mut client, &grant, &refusal),
+    };
+    for what in &checked.removed {
+        inner.record(&grant.sandbox_id, &format!("model:{what}"), 0, "model_part_removed");
+    }
+    let (name, credential) = route.credential.header();
+    let mut request = inner
+        .http
+        .post(format!("{}{path}", route.upstream.trim_end_matches('/')))
+        .header("Content-Type", "application/json")
+        .header(name, credential.as_str());
+    for name in MODEL_FORWARDED {
+        if let Some(value) = head.header(name) {
+            request = request.header(name, value);
+        }
+    }
+    match request.body(checked.body).send() {
+        Ok(response) => relay(inner, client, response, &MODEL_RETURNED),
+        Err(error) => {
+            respond(&mut client, 502, "Bad Gateway", &[], &format!("The model provider could not be reached: {}\n", error.without_url())).ok();
+        }
+    }
+}
+
+fn package_door(inner: &Inner, mut client: TcpStream, head: &RequestHead) {
+    let credentials = agent_gateway::package_credentials(&head.target);
+    let Some((grant, (id, pass, rest))) = credentials.and_then(|parts| Some((inner.authenticate_pair(parts.0, parts.1)?, parts))) else {
+        respond(&mut client, 401, "Unauthorized", &[], "This door only serves Bridge sandboxes.\n").ok();
+        return;
+    };
+    // Never the whole target: it holds the pass.
+    let label = format!("packages:{rest}");
+    let host = head.header("host").filter(|host| host.bytes().all(|b| b.is_ascii_alphanumeric() || b".:-[]".contains(&b)));
+    let call = match (grant.doors.as_ref().and_then(|doors| doors.packages.as_ref()), host) {
+        (Some(hosts), Some(host)) => agent_gateway::package_call(&head.method, rest, &format!("http://{host}{PACKAGE_PREFIX}{id}/{pass}"), hosts),
+        _ => Err(DoorRefusal::PackagePath),
+    };
+    let (url, rewrite) = match call {
+        Ok(PackageCall::Archive { url }) => (url, None),
+        Ok(PackageCall::Index { url, from, to }) => (url, Some((from, to))),
+        Ok(PackageCall::Inline { body }) => {
+            respond(&mut client, 200, "OK", &[], &body).ok();
+            return;
+        }
+        Err(refusal) => return inner.deny(&mut client, &grant, &label, 0, refusal.code(), &refusal.to_string()),
+    };
+    let mut request = inner.http.get(url).header("User-Agent", "bridge-factory-downloads");
+    if let Some(accept) = head.header("accept") {
+        request = request.header("Accept", accept);
+    }
+    let unreachable = "The package registry could not be reached.\n";
+    let response = match request.send() {
+        Ok(response) => response,
+        Err(_) => {
+            respond(&mut client, 502, "Bad Gateway", &[], unreachable).ok();
+            return;
+        }
+    };
+    let (Some((from, to)), true) = (rewrite, response.status().is_success()) else {
+        return relay(inner, client, response, &PACKAGE_RETURNED);
+    };
+    let content_type = response.headers().get("content-type").and_then(|value| value.to_str().ok()).unwrap_or("application/json").to_string();
+    let mut index = String::new();
+    // Not UTF-8, cut short or past the limit: no index is better than half.
+    match response.take(MAX_INDEX_BYTES + 1).read_to_string(&mut index) {
+        Ok(read) if read as u64 <= MAX_INDEX_BYTES => {}
+        _ => {
+            respond(&mut client, 502, "Bad Gateway", &[], unreachable).ok();
+            return;
+        }
+    }
+    let index = index.replace(&from, &to);
+    client.set_write_timeout(Some(inner.config.upstream_timeout)).ok();
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", index.len());
+    if client.write_all(head.as_bytes()).is_ok() {
+        client.write_all(index.as_bytes()).ok();
+    }
 }
 
 #[cfg(test)]
