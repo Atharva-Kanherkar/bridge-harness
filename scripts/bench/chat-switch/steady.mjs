@@ -141,7 +141,7 @@ window.__steady = {
       const style = getComputedStyle(row);
       const faint = Number(style.opacity) < 0.99;
       const moved = style.transform !== 'none' && !/^matrix\\(1, 0, 0, 1, 0, 0\\)$/.test(style.transform);
-      out.push({ key: row.dataset.rowKey, entry: row.dataset.entryId || row.dataset.anchorEntry || '', top: rect.top - box.top, height: rect.height, rising: faint || moved, image: !!row.querySelector('img[src^="data:image"]') });
+      out.push({ key: row.dataset.rowKey, entry: row.dataset.entryId || row.dataset.anchorEntry || '', top: rect.top - box.top, height: rect.height, shown: Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top), rising: faint || moved, image: !!row.querySelector('img[src^="data:image"]') });
     }
     return out;
   },
@@ -287,8 +287,9 @@ async function checkBrowser(kind, playwright) {
           const reading = await page.evaluate(async at => {
             const el = window.__bench.scroller();
             window.__bench.to(el, Math.round((el.scrollHeight - el.clientHeight) * at));
-            await window.__bench.frames(4);
-            return window.__steady.reading();
+            let now = null;
+            for (let frame = 0; frame < 30 && !now; frame += 1) { await window.__bench.frames(1); now = window.__steady.reading(); }
+            return now;
           }, fraction);
           await sleep(1400);
           const [samples, where] = await page.evaluate(() => [window.__steady.stop("rows"), window.__steady.stop("where")]);
@@ -314,11 +315,12 @@ async function checkBrowser(kind, playwright) {
           for (const [key, row] of heights) {
             const change = Math.abs(row.last - row.first);
             if (known.has(key)) seen.again = Math.max(seen.again, change);
-            known.add(key);
             seen.rows += 1;
             seen.grew = Math.max(seen.grew, change);
             if (row.image) { seen.imageRows += 1; seen.images = Math.max(seen.images, change); }
           }
+          // Seen: still there at the end of the stop, and more than a sliver.
+          for (const row of samples.at(-1)?.[1] ?? []) if (row.shown >= Math.min(row.height, 100)) known.add(row.key);
         }
         return seen;
       };
@@ -562,7 +564,7 @@ const FILMS = {
     await page.evaluate(() => window.__film.caption("Replies are arriving"));
     await sleep(2000);
     await page.evaluate(() => window.__film.caption("Scroll up a little to read"));
-    for (let turn = 0; turn < 3; turn += 1) { await page.mouse.wheel(0, -30); await sleep(250); }
+    for (let turn = 0; turn < 2; turn += 1) { await page.mouse.wheel(0, -30); await sleep(250); }
     await sleep(5000);
     stop();
     return from;
@@ -598,21 +600,6 @@ const FILMS = {
       await sleep(180);
     }
     await sleep(1500);
-    return from;
-  },
-  async media(app) {
-    const { page } = app;
-    await openChat(page, "media");
-    await page.evaluate(() => window.__steady.park(0.62));
-    await sleep(1500);
-    await page.evaluate(() => window.__steady.bottom());
-    await sleep(600);
-    const from = Date.now();
-    await page.evaluate(() => window.__film.caption("Jump back up to images and diagrams"));
-    for (const fraction of [0.86, 0.74, 0.62]) {
-      await page.evaluate(at => { const el = window.__bench.scroller(); window.__bench.to(el, Math.round((el.scrollHeight - el.clientHeight) * at)); }, fraction);
-      await sleep(1500);
-    }
     return from;
   },
 };
