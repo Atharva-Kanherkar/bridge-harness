@@ -225,6 +225,23 @@ fn a_long_chat_already_read_is_read_again_from_its_latest_part() {
 }
 
 #[test]
+fn a_long_stretch_without_you_is_passed_over_in_every_mode() {
+    for mode in [MODE_REMEMBER, MODE_PROPOSE, MODE_AUTO_APPLY] {
+        let (_dir, db) = open(mode);
+        read(&db, serde_json::json!([]));
+        for index in 0..130 {
+            entry(&db, &format!("agent{index}"), "assistant.message", &format!("step {index} {}", "word ".repeat(400)));
+        }
+        entry(&db, "last", "user.message", "never touch the lock file by hand");
+        let rule = serde_json::json!([{ "entry": "last", "quote": "never touch the lock file by hand", "rule": "Do not edit the lock file by hand." }]);
+        let (digest, result) = read(&db, rule);
+        assert!(digest.contains("never touch the lock file"), "{mode}");
+        assert_eq!((result.rules.len(), result.more), (1, false), "{mode}");
+        assert_eq!(runs(&db, "queued"), 0, "{mode}");
+    }
+}
+
+#[test]
 fn unread_messages_further_back_come_first() {
     let (_dir, db) = open(MODE_AUTO_APPLY);
     read(&db, serde_json::json!([]));

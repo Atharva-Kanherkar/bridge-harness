@@ -916,6 +916,15 @@ fn render_activity(activity: &[(String, &'static crate::apps::BuiltinApp, String
     text
 }
 
+/// Whether a person asked for this run, before or after it was claimed.
+pub fn asked_for(db: &Connection, run_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row("SELECT asked FROM memory_extraction_runs WHERE id=?1", params![run_id], |row| row.get(0)).optional()?.unwrap_or(false))
+}
+
+fn sequence_of(db: &Connection, entry_id: &str) -> Result<Option<i64>, BridgeError> {
+    Ok(db.query_row("SELECT sequence FROM session_entries WHERE id=?1", params![entry_id], |row| row.get(0)).optional()?)
+}
+
 /// The digest a claimed run reads, or `None` once the run has been settled
 /// with detail `nothing_new` and no model call.
 ///
@@ -924,7 +933,8 @@ fn render_activity(activity: &[(String, &'static crate::apps::BuiltinApp, String
 /// activity in scope) still settles `completed` with its watermark, so the
 /// next run starts after it; when entries remain, the follow-up is due at
 /// once. Otherwise a long stretch of assistant messages would be re-read and
-/// cancelled forever, and the user message after it never reached.
+/// cancelled forever, and the user message after it never reached. A run a
+/// person asked for goes on to that message itself.
 pub fn digest_for_run(
     db: &Connection,
     scope_key: &str,
@@ -932,9 +942,22 @@ pub fn digest_for_run(
     run_id: &str,
     lease_owner: &str,
 ) -> Result<Option<ExtractionDigest>, BridgeError> {
-    let asked = db.query_row("SELECT asked FROM memory_extraction_runs WHERE id=?1", params![run_id], |row| row.get(0)).optional()?.unwrap_or(false);
-    let after = if asked { asked_after_sequence(db, session_id)? } else { read_after_sequence(db, session_id)? };
-    match digest_after(db, scope_key, session_id, after)? {
+    let asked = asked_for(db, run_id)?;
+    let mut after = if asked { asked_after_sequence(db, session_id)? } else { read_after_sequence(db, session_id)? };
+    let mut digest = digest_after(db, scope_key, session_id, after)?;
+    // The person is waiting for this answer, and no run may follow it: pass
+    // over what holds no evidence until there is some, or the chat ends.
+    while let Some(empty) = digest.as_ref().filter(|digest| asked && !digest.has_evidence && digest.more) {
+        let through = sequence_of(db, &empty.through_entry_id)?.unwrap_or(after);
+        if through <= after {
+            break;
+        }
+        after = through;
+        // Nothing readable after it: the empty part was the last.
+        let Some(next) = digest_after(db, scope_key, session_id, after)? else { break };
+        digest = Some(next);
+    }
+    match digest {
         Some(digest) if digest.has_evidence => Ok(Some(digest)),
         Some(digest) => {
             record_coverage(db, run_id, lease_owner, &digest.through_entry_id, 0)?;
