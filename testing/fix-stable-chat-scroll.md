@@ -26,6 +26,14 @@ moves by itself only while the reader follows the newest message.
 - The browser cutting the scroll offset is not the reader scrolling. It does so
   when the transcript gets shorter, and WebKit also in the middle of a commit
   that swaps rows. Following goes on, and a reader further up keeps their row.
+- That cut never starts following either: a reader further up who ends at the
+  bottom because the chat got shorter is still not following. The exception is
+  a chat that now fits whole: everything is on screen.
+- Until an opened chat has its own rows, nothing moves the viewport and nothing
+  forgets where that chat was read.
+- While a turn runs, every control that opens something counts as opening it.
+- A wheel turned up inside a block that keeps its own scrolling (a thought's
+  body) does not end following, also at the top of that block.
 
 ### Reading further up
 - The first row on screen and its offset stay within 2 px, on every painted
@@ -43,7 +51,11 @@ moves by itself only while the reader follows the newest message.
   placeholder in between. The cache is bounded and keyed by source and colors.
 
 - A visual seen before keeps its height while its page draws itself again. A
-  page that is really shorter now takes its new height a moment later.
+  page that is really shorter now takes its new height a moment later. That
+  moment is counted only while the visual is on screen, because a browser may
+  pause a page that is not, and nothing runs on a timer while it is off screen.
+- A diagram is remembered under the colors it was drawn in: also right after a
+  theme switch, and never while a theme's color is being dragged.
 
 ### Entrances and reduced motion
 - Rows restored by a switch, an earlier page or the mounted window appear at
@@ -83,7 +95,17 @@ on the merge base and on the branch; only the branch must pass.
 
 - With rows swapped and the offset cut in between, a reader at the bottom stays
   there, and one near the bottom keeps their row and is not made to follow.
-- A visual that mounts again holds its height through a shorter first report.
+- A visual that mounts again holds its height through a shorter first report,
+  however long it stays off screen first, with no timer pending there.
+- A layout change between opening a chat and its rows arriving leaves the
+  viewport and the remembered row alone.
+- A reader near the bottom of a chat that gets shorter is not made to follow;
+  with the whole chat on screen, following resumes.
+- During a turn, each of the opening controls holds what was clicked.
+- A wheel up at the top of a block with contained scrolling keeps following; a
+  wheel event something else handled is ignored.
+- A diagram drawn right after a theme switch is not drawn twice. One drawn
+  while a color is dragged is not remembered.
 
 ### Unit (Vitest)
 - Image size from PNG, JPEG (with metadata first, and rotated by EXIF), GIF
