@@ -97,6 +97,17 @@ describe("a shown page", () => {
       expect(height()).toBe("420px");
       act(() => { vi.advanceTimersByTime(5000); });
       expect(height()).toBe("200px");
+      // Off screen the browser may have paused it before it was done.
+      act(() => root.render(null));
+      render(row);
+      const place = vi.spyOn(container.querySelector("[data-html-render-state=shown]")!, "getBoundingClientRect");
+      place.mockReturnValue({ top: 5000, bottom: 5200 } as DOMRect);
+      report(90);
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(height()).toBe("200px");
+      place.mockReturnValue({ top: 100, bottom: 300 } as DOMRect);
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(height()).toBe("90px");
     } finally {
       vi.useRealTimers();
     }

@@ -33,10 +33,17 @@ export const ZOOM_MIN = 50;
 export const ZOOM_MAX = 200;
 export const ZOOM_STEP = 25;
 
-/** How long a page shown before may take to draw itself again. Until then a
- *  height under the one it had is a page still loading, not a shorter page. */
+/** How long a page shown before may take to draw itself again, on screen: a
+ *  browser may pause a page that is not. Until then a height under the one it
+ *  had is a page still loading, not a shorter page. */
 const REDRAW_MS = 1500;
 const MAX_REMEMBERED = 200;
+
+function onScreen(node: Element | null): boolean {
+  if (!node) return false;
+  const { top, bottom } = node.getBoundingClientRect();
+  return bottom >= 0 && top <= window.innerHeight;
+}
 /** The height each page last reported, so a remounted frame opens at it. */
 const rememberedHeights = new Map<string, number>();
 
@@ -199,9 +206,15 @@ function ShownPage({ id, html, title, agentHeight }: { id: string; html: string;
     clearTimeout(shorter.current);
     redrawnBy.current ??= Date.now() + REDRAW_MS;
     const apply = () => { remember(id, next); setContentHeight(next); };
-    const wait = redrawnBy.current - Date.now();
-    if (wait > 0 && contentHeight !== undefined && next < contentHeight) shorter.current = setTimeout(apply, wait);
-    else apply();
+    if (Date.now() >= redrawnBy.current || contentHeight === undefined || next >= contentHeight) { apply(); return; }
+    const settle = (seen: boolean) => {
+      shorter.current = setTimeout(() => {
+        const visible = onScreen(ref.current);
+        if (seen && visible) apply();
+        else settle(visible);
+      }, REDRAW_MS);
+    };
+    settle(onScreen(ref.current));
   };
   return (
     <div ref={ref} data-html-render-state="shown" className="rich-block min-w-0" style={{ height }}>

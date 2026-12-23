@@ -186,7 +186,7 @@ window.__steady = {
     });
     const toggle = where === 'last' ? found.at(-1) : found.sort((a, b) => Math.abs(a.getBoundingClientRect().top - middle) - Math.abs(b.getBoundingClientRect().top - middle))[0];
     toggle?.setAttribute('data-steady-toggle', '');
-    return toggle ? { expanded: toggle.getAttribute('aria-expanded'), top: toggle.getBoundingClientRect().top - box.top } : null;
+    return toggle ? { expanded: toggle.getAttribute('aria-expanded'), top: toggle.getBoundingClientRect().top - box.top, height: toggle.parentElement.getBoundingClientRect().height } : null;
   },
   toggle() {
     const el = window.__bench.scroller();
@@ -246,7 +246,7 @@ async function checkBrowser(kind, playwright) {
     apps.push(app);
     result.version = app.version;
     result.errors.push(...app.errors);
-    app.page.on("pageerror", error => result.errors.push(String(error?.stack ?? error)));
+    app.page.on("pageerror", error => result.errors.push(`${error?.name}: ${error?.message} ${error?.stack ?? ""} (${page?.url().split("#")[0]}, after ${result.checks.at(-1)?.name ?? "opening"})`));
     return app;
   };
   let stopWriter = () => {};
@@ -501,7 +501,7 @@ async function checkBrowser(kind, playwright) {
       await clickToggle(page);
       await sleep(600);
       const opened = await page.evaluate(() => window.__steady.stop("toggle"));
-      const heights = [...new Set(opened.map(([, value]) => round(value?.height)))];
+      const heights = [...new Set([picked.height, ...opened.map(([, value]) => value?.height)].map(round))];
       await openChat(page, "medium-06");
       await page.evaluate(() => window.__steady.bottom());
       stopWriter = startWriter(still.dataDir, fixture.sessions["medium-06"], 4);
@@ -557,13 +557,13 @@ const FILMS = {
     await openChat(page, "medium-05");
     await page.evaluate(() => window.__steady.bottom());
     await overTranscript(page);
-    const stop = startWriter(app.dataDir, fixture.sessions["medium-05"], 3);
+    const stop = startWriter(app.dataDir, fixture.sessions["medium-05"], 5);
     const from = Date.now();
     await page.evaluate(() => window.__film.caption("Replies are arriving"));
-    await sleep(1800);
+    await sleep(2000);
     await page.evaluate(() => window.__film.caption("Scroll up a little to read"));
     for (let turn = 0; turn < 3; turn += 1) { await page.mouse.wheel(0, -30); await sleep(250); }
-    await sleep(3500);
+    await sleep(5000);
     stop();
     return from;
   },
