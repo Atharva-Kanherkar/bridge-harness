@@ -406,19 +406,7 @@ test('the viewer smoke check targets the hostnames cloud/pages/wrangler.jsonc ro
   }
 });
 
-// ---------------------------------------------------------------- sandbox and viewer
-
-const sandboxWrangler = parseJsonc(readFileSync(join(root, 'cloud', 'sandbox', 'wrangler.jsonc'), 'utf8'));
-
-test('each environment has its own sandbox on workers.dev, framed only by its own pages host', () => {
-  for (const [envName, host] of Object.entries(PAGES)) {
-    const env = sandboxWrangler.env[envName];
-    assert.equal(env.name, `bridge-sandbox-${envName}`);
-    assert.equal(env.workers_dev, true, `${envName}: on workers.dev`);
-    assert.equal(env.routes, undefined, `${envName}: never on agentclash.dev`);
-    assert.equal(env.vars.HOST_ORIGINS, `https://${host}`);
-  }
-});
+// ---------------------------------------------------------------- viewer rollback
 
 /** Run a step (or `script`) in cloud/ with `npx wrangler` played by `wrangler`, a bash function body. */
 function runWith(wrangler, script, env = {}) {
@@ -438,17 +426,6 @@ function runWith(wrangler, script, env = {}) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-
-test('the sandbox origin comes from the deploy log in both environments, and a missing one fails', () => {
-  for (const envName of Object.keys(PAGES)) {
-    const origin = `https://bridge-sandbox-${envName}.acct.workers.dev`;
-    const good = runWith(`echo "Deployed"; echo "  ${origin}"`, runBlock('sandbox'), { TARGET: envName });
-    assert.deepEqual([good.status, good.output], [0, `origin=${origin}\n`], envName);
-  }
-  const other = runWith('echo "  https://bridge-sandbox-staging.acct.workers.dev"', runBlock('sandbox'), { TARGET: 'production' });
-  assert.equal(other.status, 1, "staging's sandbox is never production's");
-  assert.equal(runWith('exit 1', runBlock('sandbox')).status, 1);
-});
 
 const live = (versions) => `echo '${JSON.stringify({ versions })}'`;
 const MISSING = "echo '  This Worker does not exist on your account. [code: 10007]' >&2; exit 1";

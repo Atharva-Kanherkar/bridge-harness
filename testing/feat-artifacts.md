@@ -1215,9 +1215,9 @@ Worker, interactive HTML blocks on the web and in Bridge, and block storage.
 **Part 2**: personal-app blocks in pages, the stripped `PublishedAppBlock`,
 `approve_artifact_app_connection` and the viewer's own connectors. Staging
 runs the sandbox on `bridge-sandbox-staging.<account>.workers.dev`
-(`workers.dev` is a public suffix, so that host is its own site). Production
-does the same (decided 2026-12-22); a bought apex can replace it later. The
-host is one variable, `SANDBOX_ORIGIN`.
+(`workers.dev` is a public suffix, so that host is its own site); production
+gets a bought apex before it is turned on. The host is one variable,
+`SANDBOX_ORIGIN`.
 
 ### A9 part 1 plan (locked before code)
 
@@ -3051,31 +3051,27 @@ landed in the notes.
     a plain white `::before` behind bars that cover most of it, each fail in
     dark; a gradient of theme colors and a `var(--card)` one pass in both.
 
-### A15 production sandbox plan (locked before code)
+### A15 whole viewer deploys plan (locked before code)
 
-Plan note: bridge://p/01a2a17e-f030-7b51-a487-51eb255d467b.
+Plan note: bridge://p/01a2a17e-f030-7b51-a487-51eb255d467b. Production's
+sandbox is out of scope: staging is what this issue needs.
 
-- Production's sandbox runs on `bridge-sandbox-production.<account>.workers.dev`
-  and only frames for `https://bridge-pages.agentclash.dev`.
-- The deploy job deploys and checks the sandbox in both environments, before it
-  touches the viewer's files, so nothing sits between the files and the page
-  that names them. The check waits for a new address to come up.
-- Before the viewer's files are replaced, the job notes which version of them
-  and of `bridge-pages` is live. If the job then fails and `bridge-pages` is
-  still on its old version, the old files go back. If `bridge-pages` did move,
-  the new files stay. The noted version is named, because `wrangler rollback`
-  alone picks the last upload, which after two failed deploys is a broken one.
+- `bridge-pages` names files that only one build of `bridge-viewer` has. The
+  sandbox deploys before the viewer's files, so nothing sits between the files
+  and the page that names them.
+- Before the files are replaced, the job notes which version of them and of
+  `bridge-pages` is live. If the job then fails and `bridge-pages` is still on
+  its old version, the old files go back. If it did move, the new files stay.
+  The noted version is named, because `wrangler rollback` alone picks the last
+  upload, which after two failed deploys is a broken one.
 - A Worker that does not exist yet has no version and nothing goes back. Any
   other failure to read a version stops the deploy before the files change.
 
-### A15 production sandbox test plan (locked before code)
+### A15 whole viewer deploys test plan (locked before code)
 
-- `scripts/test/cloud-deploy.test.mjs`: each environment's sandbox has its own
-  name, is on `workers.dev`, and is framed only by its own pages host; the
-  sandbox's address is read from the log in both environments and a missing
-  one fails; the step order; the version script on a live, a split, a missing
-  and an unreadable Worker; the files go back only when `bridge-pages` did not
-  move.
+- `scripts/test/cloud-deploy.test.mjs`: the step order; the version script on a
+  live, a split, a missing and an unreadable Worker; the files go back only
+  when `bridge-pages` did not move.
 - A throwaway Worker on the real account: after deploys a, b, c, going back to
   a's version serves a's file again and not c's.
 

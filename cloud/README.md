@@ -1224,8 +1224,7 @@ production are separate Workers that share nothing:
 | Deploys | every merge to `main` touching `cloud/` | a manual run of **Cloud deploy** from `main` |
 
 Both accept the app's one WorkOS client for now. `workers.dev` and preview
-URLs are off, except for `bridge-sandbox-<env>`, whose whole point is a site
-apart from `agentclash.dev`.
+URLs are off.
 
 `.github/workflows/cloud-deploy.yml` runs lint, typecheck and tests, builds
 the console (`bun run admin:build`), then
