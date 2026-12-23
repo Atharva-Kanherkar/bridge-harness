@@ -67,7 +67,7 @@ implementation.
 
 ### Moving and reading
 
-- `memory/list_projects` lists every GitHub project Bridge knows and any
+- `memory/list_memory_projects` lists every GitHub project Bridge knows and any
   project with items, with counts of saved, waiting and retired items.
 - `memory/move_memory_record {recordId, scopeKey}` moves an active or waiting
   memory between account memory and a project, or between projects.
@@ -91,7 +91,7 @@ implementation.
   project change alone starting the night, no merge across shelves.
 - `memory_packet` and `memory_tools`: own project, another project, none.
 - `memory_retention`: an unused project item stays; the cap is per shelf.
-- Protocol: 1.130 is additive, and artifacts match.
+- Protocol: 1.132 is additive, and artifacts match.
 - `MemoryDialog` tests for the Projects tab.
 
 ## Evals
