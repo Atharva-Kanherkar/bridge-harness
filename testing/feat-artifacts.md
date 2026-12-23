@@ -3003,16 +3003,20 @@ eval is slice 2b.
   frame has focus. When the system refuses the write, a Copy button under the
   block does it. The preview's `window.bridge` has `copy` too, and `notes_html`
   tells agents about it.
-- A shared page's copy in the pane opens its blocks paused: the pane does not
-  know which organization it came from.
+- A shared page's copy in the pane follows the organization rule: its blocks
+  open paused unless it comes from the reader's own organization.
 
 Added after review:
 
-- A page from another space opened in Notes by its id alone (a note link,
-  **Open in Notes**) shows as a shared page from its first paint: its blocks are
-  paused, writes to shared state ask, and Share and the page menu hide. Once
-  the shared lists name its artifact it opens as that copy, with the Shared bar
-  and the organization rule. One no list names stays as it opened.
+- `notes/read_page` says when a page is this Mac's copy of a shared one, with
+  its artifact, organization, pin and whether access ended. So a copy opened by
+  its id alone (a note link, **Open in Notes**) is a copy from its first paint,
+  whatever the lists say: the Shared bar, the organization rule, consent for
+  shared writes, no Publish or page menu, and locked once access ended. It is
+  then synced, and closes if the sync says its access ended.
+- Access that ends while a copy is in the pane takes it off the screen at once,
+  hidden or not: a removed copy says so, a kept one is locked and saved or
+  removed in Notes.
 - The page under the person's caret is never swapped, also when the dock is a
   sheet over the conversation.
 - What the person opens wins over an agent's write whose page was still being
@@ -3047,9 +3051,15 @@ Added after review:
 - After review, `App.pagePane.test.tsx`: Open in Notes keeps a shared copy's
   block paused, its organization unknown; a second write in sheet mode leaves
   the focused page; a slow row lookup loses to a clicked link.
-  `NotesScreen.test.tsx`: a copy opened by its page id gets the Shared bar.
+  `NotesScreen.test.tsx`: a copy opened by its page id gets the Shared bar and
+  no owner actions while the list is pending or failed, closes when its first
+  sync says it was removed, stays when the sync cannot reach the cloud, and is
+  locked when access had ended. `cloud_sync/tests/mirror.rs`: a read names the
+  copy's artifact, organization and ended access, and an own page none.
   `useLivePage.test.tsx`: hiding clears the active page, showing sets it.
-  `PagePane.test.tsx`: `/page` and a `[[` title make and link a page.
+  `PagePane.test.tsx`: `/page` and a `[[` title make and link a page; access
+  that ends clears a removed copy and locks a kept one, visible or hidden, and
+  a read already on its way does not bring it back.
 
 ## A13: browser editing (#1469)
 
