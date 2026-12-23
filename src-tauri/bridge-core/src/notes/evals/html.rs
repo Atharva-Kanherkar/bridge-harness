@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::{harness, registry, run_chat};
 use crate::html_render::{block_document, preview, Appearance};
@@ -27,6 +27,8 @@ use crate::notes::service::CreatePage;
 use crate::notes::{drawing, html_block};
 
 const CHAT_TIMEOUT: Duration = Duration::from_secs(420);
+/// For the browser to start, and again for the page.
+const PREVIEW_TIMEOUT: Duration = Duration::from_secs(60);
 /// The page's own words beside a block, and the words a block beside them may show.
 const LEAST_PAGE_WORDS: usize = 15;
 const MOST_BLOCK_WORDS: usize = 180;
@@ -36,7 +38,6 @@ const MOST_DARK_BACKDROP: f64 = 0.2;
 const LEAST_LIGHT_BACKDROP: f64 = 0.5;
 /// The case whose block must follow the theme, not only be readable in it.
 const THEME_CASE: &str = "fix-dark-mode";
-const REPORT: &str = "bridge-contrast:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
@@ -148,9 +149,11 @@ fn html_block_source(markdown: &str) -> &str {
 /// the ones too faint to read. Text over an image or a gradient, and text in
 /// an SVG or a canvas, has no one color behind it and is left out. Also
 /// reports how light the page and each box over a quarter of it are, the
-/// darkest and the lightest: a chart's bars are smaller than that.
+/// darkest and the lightest: a chart's bars are smaller than that. The page,
+/// and any such box that paints an image, a gradient or a canvas, is also
+/// judged by the middle tone of its pixels in the picture.
 const CONTRAST_SCRIPT: &str = r#"
-<script>addEventListener("load",()=>setTimeout(()=>{
+(async picture=>{
 const pen=Object.assign(document.createElement("canvas"),{width:1,height:1}).getContext("2d",{willReadFrequently:true});
 const rgba=color=>{pen.clearRect(0,0,1,1);pen.fillStyle="transparent";pen.fillStyle=color;pen.fillRect(0,0,1,1);const [r,g,b,a]=pen.getImageData(0,0,1,1).data;return [r,g,b,a/255];};
 const over=(top,under)=>[0,1,2].map(i=>top[i]*top[3]+under[i]*(1-top[3])).concat(1);
@@ -172,29 +175,36 @@ if(ratio<LEAST)low.set(text.slice(0,30),Math.round(ratio*100)/100);
 }
 const backdrop=start=>{const layers=[];for(let node=start;node;node=node.parentElement)layers.push(rgba(getComputedStyle(node).backgroundColor));return layers.reduceRight((under,layer)=>over(layer,under),[255,255,255,1]);};
 const area=node=>{const box=node.getBoundingClientRect();return box.width*box.height;};
-const boxes=[light(backdrop(document.body))];
+const bitmap=await createImageBitmap(new Blob([Uint8Array.from(atob(picture),char=>char.charCodeAt(0))],{type:"image/png"}));
+const {width,height}=bitmap,sheet=Object.assign(document.createElement("canvas"),{width,height}).getContext("2d",{willReadFrequently:true});
+sheet.drawImage(bitmap,0,0);
+const pixels=sheet.getImageData(0,0,width,height).data;
+const seen=node=>{const box=node.getBoundingClientRect(),tones=[];for(let i=0;i<1600;i+=1){
+const x=Math.floor(box.left+box.width*(i%40+.5)/40),y=Math.floor(box.top+box.height*(Math.floor(i/40)+.5)/40);
+if(x>=0&&y>=0&&x<width&&y<height)tones.push(light([0,1,2].map(i=>pixels[(y*width+x)*4+i])));
+}return tones.sort((a,b)=>a-b).slice(tones.length>>1,(tones.length>>1)+1);};
+const paints=node=>node.matches("canvas,img,video,rect")||[null,"::before","::after"].some(part=>{const style=getComputedStyle(node,part);return style.backgroundImage!=="none"||style.boxShadow.includes("inset");});
+const boxes=[light(backdrop(document.body)),...seen(document.documentElement),...seen(document.body)];
 for(const node of document.body.querySelectorAll("*")){
 if(area(node)*4<area(document.body)||!node.checkVisibility({opacityProperty:true,visibilityProperty:true}))continue;
 if(node instanceof SVGRectElement)boxes.push(light(over(rgba(getComputedStyle(node).fill),backdrop(node.ownerSVGElement))));
 else if(!node.ownerSVGElement)boxes.push(light(backdrop(node)));
+else continue;
+if(paints(node))boxes.push(...seen(node));
 }
-console.info("REPORT"+JSON.stringify({checked,low:[...low].slice(0,4),boxes:[Math.min(...boxes),Math.max(...boxes)]}));
-},100));</script>"#;
+return {checked,low:[...low].slice(0,4),boxes:[Math.min(...boxes),Math.max(...boxes)]};
+})("PICTURE")"#;
 
-fn with_contrast_check(source: &str) -> String {
-    format!("{source}{}", CONTRAST_SCRIPT.replace("LEAST", &LEAST_CONTRAST.to_string()).replace("REPORT", REPORT))
-}
-
-fn contrast_report(console: &[(String, String)], theme: &str) -> Result<serde_json::Value, String> {
-    let report = console.iter().find_map(|(_, text)| text.strip_prefix(REPORT)).ok_or_else(|| format!("no contrast report in {theme}"))?;
-    serde_json::from_str(report).map_err(|error| format!("a broken contrast report in {theme}: {error}"))
+/// One block in `appearance`: its picture, and the report on that picture.
+fn capture_block(source: &str, appearance: Appearance) -> Result<(preview::Capture, Value), String> {
+    let script = CONTRAST_SCRIPT.replace("LEAST", &LEAST_CONTRAST.to_string());
+    preview::capture_measured(&block_document(source, appearance), html_block::PREVIEW_WIDTH, appearance, PREVIEW_TIMEOUT, &|png| script.replace("PICTURE", png))
 }
 
 /// Whether the block sits on the theme's side: no light box in dark, no dark
 /// one in light.
-fn grade_backdrop(console: &[(String, String)], appearance: Appearance) -> Result<(), String> {
+fn grade_backdrop(report: &Value, appearance: Appearance) -> Result<(), String> {
     let theme = appearance.as_str();
-    let report = contrast_report(console, theme)?;
     let (Some(darkest), Some(lightest)) = (report["boxes"][0].as_f64(), report["boxes"][1].as_f64()) else {
         return Err(format!("no backdrop report in {theme}"));
     };
@@ -206,24 +216,23 @@ fn grade_backdrop(console: &[(String, String)], appearance: Appearance) -> Resul
 }
 
 /// Whether one block ran cleanly and can be read in `appearance`.
-fn grade_capture(console: &[(String, String)], appearance: Appearance) -> Result<(), String> {
+fn grade_capture(console: &[(String, String)], report: &Value, appearance: Appearance) -> Result<(), String> {
     let theme = appearance.as_str();
     if let Some((_, text)) = console.iter().find(|(level, _)| level == "error") {
         return Err(format!("console error in {theme}: {text}"));
     }
-    let report = contrast_report(console, theme)?;
     match report["low"].as_array() {
         Some(low) if low.is_empty() => Ok(()),
-        _ => Err(format!("text too faint to read in {theme}: {}", report["low"])),
+        Some(_) => Err(format!("text too faint to read in {theme}: {}", report["low"])),
+        None => Err(format!("no contrast report in {theme}")),
     }
 }
 
 /// Whether this machine can preview a block at all, asked before any chat is
 /// spent on one.
 fn check_preview() -> Result<(), String> {
-    let document = block_document(&with_contrast_check("<p>Ready</p>"), Appearance::Dark);
-    let shot = preview::capture(&document, html_block::PREVIEW_WIDTH, Appearance::Dark)?;
-    grade_capture(&shot.console, Appearance::Dark)
+    let (shot, report) = capture_block("<p>Ready</p>", Appearance::Dark)?;
+    grade_capture(&shot.console, &report, Appearance::Dark)
 }
 
 /// All but one of the whole set; every case of a chosen few.
@@ -283,14 +292,14 @@ fn live_html() {
         let mut verdict = page.and_then(|_| grade_page(&case, markdown.as_deref().unwrap_or_default()));
         for (index, source) in verdict.clone().unwrap_or_default().iter().enumerate() {
             for appearance in [Appearance::Dark, Appearance::Light] {
-                let shot = preview::capture(&block_document(&with_contrast_check(source), appearance), html_block::PREVIEW_WIDTH, appearance);
-                if let (Some(out), Ok(shot)) = (&out, &shot) {
+                let shot = capture_block(source, appearance);
+                if let (Some(out), Ok((shot, _))) = (&out, &shot) {
                     let png = base64::engine::general_purpose::STANDARD.decode(&shot.png_base64).unwrap();
                     std::fs::write(out.join(format!("{}-{}-{}.png", case.id, index + 1, appearance.as_str())), png).unwrap();
                 }
-                if let Err(why) = shot.and_then(|shot| {
-                    grade_capture(&shot.console, appearance)?;
-                    if case.id == THEME_CASE { grade_backdrop(&shot.console, appearance) } else { Ok(()) }
+                if let Err(why) = shot.and_then(|(shot, report)| {
+                    grade_capture(&shot.console, &report, appearance)?;
+                    if case.id == THEME_CASE { grade_backdrop(&report, appearance) } else { Ok(()) }
                 }) {
                     verdict = verdict.and(Err(format!("block {}: {why}", index + 1)));
                 }
@@ -366,12 +375,11 @@ fn one_miss_is_allowed_only_for_the_whole_set() {
 
 #[test]
 fn a_box_must_follow_the_theme() {
-    let console = |boxes: &str| vec![("info".to_owned(), format!("{REPORT}{{\"checked\":3,\"low\":[],\"boxes\":{boxes}}}"))];
-    let grade = |boxes: &str| [Appearance::Dark, Appearance::Light].map(|appearance| grade_backdrop(&console(boxes), appearance).is_ok());
-    assert_eq!(grade("[0.01,0.03]"), [true, false], "dark in both");
-    assert_eq!(grade("[0.9,1]"), [false, true], "light in both");
-    assert_eq!(grade("[0.01,1]"), [false, false], "a white box on a dark page");
-    assert_eq!(grade("null"), [false, false]);
+    let grade = |boxes: Value| [Appearance::Dark, Appearance::Light].map(|appearance| grade_backdrop(&json!({"boxes": boxes}), appearance).is_ok());
+    assert_eq!(grade(json!([0.01, 0.03])), [true, false], "dark in both");
+    assert_eq!(grade(json!([0.9, 1])), [false, true], "light in both");
+    assert_eq!(grade(json!([0.01, 1])), [false, false], "a white box on a dark page");
+    assert_eq!(grade(Value::Null), [false, false]);
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -403,12 +411,11 @@ fn a_page_keeps_what_it_had_and_a_fixed_block_is_changed_in_place() {
 
 #[test]
 fn a_block_must_run_cleanly_and_be_readable() {
-    let report = |low: &str| ("info".to_owned(), format!("{REPORT}{{\"checked\":3,\"low\":{low}}}"));
-    let grade = |console: &[(String, String)]| grade_capture(console, Appearance::Light);
-    assert_eq!(grade(&[("warning".into(), "slow".into()), report("[]")]), Ok(()));
-    assert!(grade(&[report("[]"), ("error".into(), "x is not defined".into())]).unwrap_err().contains("x is not defined"));
-    assert!(grade(&[report("[[\"Total\",1.02]]")]).unwrap_err().contains("Total"));
-    assert!(grade(&[]).unwrap_err().contains("no contrast report"));
+    let grade = |level: &str, low: Value| grade_capture(&[(level.to_owned(), "x is not defined".to_owned())], &json!({"low": low}), Appearance::Light);
+    assert_eq!(grade("warning", json!([])), Ok(()));
+    assert!(grade("error", json!([])).unwrap_err().contains("x is not defined"));
+    assert!(grade("warning", json!([["Total", 1.02]])).unwrap_err().contains("Total"));
+    assert!(grade("warning", Value::Null).unwrap_err().contains("no contrast report"));
 }
 
 #[test]
@@ -428,12 +435,11 @@ fn a_real_browser_finds_text_too_faint_to_read() {
         eprintln!("skipped: no Chrome-family browser installed");
         return;
     }
-    let minute = Duration::from_secs(60);
-    let console = |source: &str, appearance: Appearance| {
-        let document = block_document(&with_contrast_check(source), appearance);
-        preview::capture_within(&document, html_block::PREVIEW_WIDTH, appearance, minute, minute).unwrap().console
+    let capture = |source: &str, appearance: Appearance| capture_block(source, appearance).unwrap();
+    let grade = |source: &str, appearance: Appearance| {
+        let (shot, report) = capture(source, appearance);
+        grade_capture(&shot.console, &report, appearance)
     };
-    let grade = |source: &str, appearance: Appearance| grade_capture(&console(source, appearance), appearance);
     let themed = "<p>Total</p><div style=\"background:var(--card)\"><span style=\"color:var(--foreground)\">12</span></div>";
     let fixed = "<p style=\"color:white\">Total</p><p style=\"color:white;visibility:hidden\">Hidden</p>";
     assert_eq!(grade(themed, Appearance::Dark), Ok(()));
@@ -444,12 +450,42 @@ fn a_real_browser_finds_text_too_faint_to_read() {
 
     // The same white box, spelled another way, reads fine and still is one.
     let chart = html_block_source(SIGN_UPS);
-    let respelled = console(&chart.replace("#ffffff", "#fff"), Appearance::Dark);
-    assert_eq!(grade_capture(&respelled, Appearance::Dark), Ok(()));
-    assert!(grade_backdrop(&respelled, Appearance::Dark).unwrap_err().contains("dark theme"));
+    let (respelled, report) = capture(&chart.replace("#ffffff", "#fff"), Appearance::Dark);
+    assert_eq!(grade_capture(&respelled.console, &report, Appearance::Dark), Ok(()));
+    assert!(grade_backdrop(&report, Appearance::Dark).unwrap_err().contains("dark theme"));
     let follows = chart.replace("background:#ffffff;color:#111111", "background:var(--background);color:var(--foreground)").replace(" style=\"color:#111111\"", "");
     for appearance in [Appearance::Dark, Appearance::Light] {
-        let console = console(&follows, appearance);
-        assert_eq!(grade_capture(&console, appearance).and_then(|()| grade_backdrop(&console, appearance)), Ok(()), "{appearance:?}");
+        let (shot, report) = capture(&follows, appearance);
+        assert_eq!(grade_capture(&shot.console, &report, appearance).and_then(|()| grade_backdrop(&report, appearance)), Ok(()), "{appearance:?}");
+    }
+}
+
+/// Runs against a real Chrome-family browser when one is installed.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_real_browser_grades_the_page_as_pictured() {
+    if crate::browser_clone::discover_browser().is_none() {
+        eprintln!("skipped: no Chrome-family browser installed");
+        return;
+    }
+    let late = "<p>Total</p><script>setTimeout(() => { document.body.style.background = \"#fff\"; }, 180);</script>";
+    let (shot, report) = capture_block(late, Appearance::Dark).unwrap();
+    assert!(grade_capture(&shot.console, &report, Appearance::Dark).unwrap_err().contains("Total"), "{report}");
+    assert!(grade_backdrop(&report, Appearance::Dark).is_err(), "{report}");
+
+    let white = [
+        ("a gradient page", "<style>body{background:linear-gradient(#fff,#fff)}</style><p style=\"color:#111\">Total</p>"),
+        ("a gradient box", "<p>Total</p><div style=\"height:120px;background:linear-gradient(#fff,#fff)\"></div><div style=\"height:180px\"></div>"),
+        ("a box behind", "<style>div{position:relative;height:120px}div::before{content:\"\";position:absolute;inset:0;background:linear-gradient(#fff,#fff)}</style><div></div><p style=\"height:180px\">Total</p>"),
+        ("a canvas", "<canvas width=600 height=120></canvas><p style=\"height:180px\">Total</p><script>const pen = document.querySelector(\"canvas\").getContext(\"2d\"); pen.fillStyle = \"#fff\"; pen.fillRect(0, 0, 600, 120);</script>"),
+    ];
+    for (name, source) in white {
+        let (_, report) = capture_block(source, Appearance::Dark).unwrap();
+        assert!(grade_backdrop(&report, Appearance::Dark).is_err(), "{name}: {report}");
+    }
+    let themed = "<style>body{background:linear-gradient(var(--background),var(--card))}</style><p>Total</p>";
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let (_, report) = capture_block(themed, appearance).unwrap();
+        assert_eq!(grade_backdrop(&report, appearance), Ok(()), "{appearance:?}: {report}");
     }
 }
