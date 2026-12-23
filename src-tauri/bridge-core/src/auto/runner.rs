@@ -31,6 +31,7 @@ use super::evidence::{
     collect_evidence, CollectEvidenceParams, EvidenceCollectionResult, AGENT_MANIFEST_PATH,
     DEFAULT_EXPORT_MAX_BYTES, REPORTED_BY_AGENT,
 };
+use super::memory_queue::{MemoryQueue, MemoryShare};
 use super::recipes::{
     default_base_snapshot_recipe, recipe_for_harness, snapshot_cache_digest,
     DEFAULT_AUTO_BASE_IMAGE,
@@ -65,6 +66,7 @@ struct ActiveAutoRun {
 #[derive(Default)]
 pub struct AutoRunRegistry {
     active: Mutex<HashMap<String, ActiveAutoRun>>,
+    memory: Arc<MemoryQueue>,
 }
 
 impl std::fmt::Debug for AutoRunRegistry {
@@ -123,6 +125,17 @@ impl Drop for AutoRunGuard {
 impl AutoRunRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A registry whose sandboxes share `memory` instead of half this
+    /// computer's.
+    pub fn with_memory(memory: MemoryQueue) -> Self {
+        Self { memory: Arc::new(memory), ..Self::default() }
+    }
+
+    /// The runs waiting for memory.
+    pub fn memory(&self) -> &Arc<MemoryQueue> {
+        &self.memory
     }
 
     /// Acquires the exclusive run lock for `session_id`. Refuses concurrent
@@ -1072,9 +1085,11 @@ fn build_cancelled_outcome(
     target: ResolvedRunTarget,
     started_at: String,
     exec: AutoExecOutcome,
-    teardown: &TeardownGuard,
+    teardown: Option<&TeardownGuard>,
 ) -> AutoRunOutcome {
-    teardown.teardown_now().ok();
+    if let Some(teardown) = teardown {
+        teardown.teardown_now().ok();
+    }
     let now = Utc::now().to_rfc3339();
     let record = AutoRunRecord {
         run_id: params.run_id.to_string(),
@@ -1412,6 +1427,17 @@ fn collect_run_evidence(
     collect_evidence(params.provider.as_ref(), handle, &ev_params)
 }
 
+struct CancelledWhileWaiting;
+
+/// Waits for room on this computer. A sandbox hosted elsewhere needs none.
+fn wait_for_memory(params: &ExecuteAutoRunParams<'_>, guard: &AutoRunGuard) -> Result<Option<MemoryShare>, CancelledWhileWaiting> {
+    if !matches!(params.provider.kind(), SandboxProviderKind::Microsandbox | SandboxProviderKind::Container) {
+        return Ok(None);
+    }
+    let mib = params.goal_spec.resources.memory_mib.into();
+    params.registry.memory().wait(mib, || guard.is_cancelled()).map(Some).ok_or(CancelledWhileWaiting)
+}
+
 /// Runs an approved Auto goal end to end inside a sandbox.
 pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutcome, SandboxError> {
     let guard = params.registry.acquire(params.session_id, params.run_id)?;
@@ -1428,12 +1454,16 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
     let door_pass = closed::new_pass();
     let redactor = build_redactor(&params, &door_pass);
     let wall_clock_secs = params.goal_spec.resources.max_wall_clock_secs.max(1);
+    // Declared before the sandbox, so it is given back after the sandbox is gone.
+    let Ok(_memory) = wait_for_memory(&params, &guard) else {
+        return Ok(build_cancelled_outcome(&params, target, Utc::now().to_rfc3339(), AutoExecOutcome::default(), None));
+    };
     let (handle, teardown) = prepare_auto_sandbox(&params, &target)?;
     guard.attach_teardown(teardown.cancel_callback());
 
     let started_at = Utc::now().to_rfc3339();
     if guard.is_cancelled() {
-        return Ok(build_cancelled_outcome(&params, target, started_at, AutoExecOutcome::default(), &teardown));
+        return Ok(build_cancelled_outcome(&params, target, started_at, AutoExecOutcome::default(), Some(&teardown)));
     }
 
     ensure_bridge_git_exclude(params.provider.as_ref(), &handle);
@@ -1477,7 +1507,7 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
         params.executor.execute(&mut exec_ctx)?
     };
     if exec_ctx.was_cancelled() || guard.is_cancelled() {
-        return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown));
+        return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, Some(&teardown)));
     }
 
     let timed_out = exec_ctx.was_timed_out();
@@ -1485,28 +1515,28 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
     let observed = extract_observed_installs(exec_ctx.observed_commands());
     let ledger = diff_inventories(&base_inventory, &after_inventory, &observed, Utc::now(), params.registry_lookup);
     if guard.is_cancelled() {
-        return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown));
+        return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, Some(&teardown)));
     }
 
     let (exported, base_sha, head_sha) = match export_branch_and_refs(&params, &handle, &target, timed_out) {
         Ok(res) if !guard.is_cancelled() => res,
-        Ok(_) => return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown)),
-        Err(_) if guard.is_cancelled() => return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown)),
+        Ok(_) => return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, Some(&teardown))),
+        Err(_) if guard.is_cancelled() => return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, Some(&teardown))),
         Err(err) => return Err(err),
     };
     let evidence = match collect_run_evidence(&params, &handle, &base_sha, &head_sha, &ledger, &redactor) {
         Ok(ev) if !guard.is_cancelled() => ev,
-        Ok(_) => return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown)),
-        Err(_) if guard.is_cancelled() => return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown)),
+        Ok(_) => return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, Some(&teardown))),
+        Err(_) if guard.is_cancelled() => return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, Some(&teardown))),
         Err(err) => return Err(err),
     };
     let (cache_digest, snapshot_built) = try_build_snapshot(&params, &ledger);
     if guard.is_cancelled() {
-        return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown));
+        return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, Some(&teardown)));
     }
     let delivered_pr = maybe_deliver_pr(&params, &target, &handle, exported.as_ref(), &evidence, &ledger)?;
     if guard.is_cancelled() {
-        return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown));
+        return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, Some(&teardown)));
     }
 
     let closed = doors.as_ref().map(closed::OpenDoors::report);
