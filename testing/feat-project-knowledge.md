@@ -91,7 +91,7 @@ implementation.
   project change alone starting the night, no merge across shelves.
 - `memory_packet` and `memory_tools`: own project, another project, none.
 - `memory_retention`: an unused project item stays; the cap is per shelf.
-- Protocol: 1.132 is additive, and artifacts match.
+- The protocol change is additive, and artifacts match.
 - `MemoryDialog` tests for the Projects tab.
 
 ## Evals
