@@ -2985,6 +2985,17 @@ landed in the notes.
 - On a machine with a Chrome-family browser (the macOS job), the contrast
   check passes text in the theme's colors in both themes and reports fixed
   white text in the light one.
+- Added after review:
+  - A page asked to be one block fails with a drawing beside it.
+  - Every line the person had on the page, outside its blocks, is still there:
+    the calculator fails when either pricing rule is gone.
+  - The dark mode repair needs the chart's box, and the page behind it, dark in
+    the dark preview and light in the light one. `#fff` for `#ffffff` fails in
+    a real browser.
+  - A small known-good block is previewed before the first chat when a chosen
+    case needs HTML, and a machine that cannot preview fails there.
+  - The one allowed miss is for all twelve. A run of some cases needs every one:
+    0/1 fails, 1/1 passes, 10/12 fails, 11/12 passes.
 
 ### A15 slice 2 review fixes
 
