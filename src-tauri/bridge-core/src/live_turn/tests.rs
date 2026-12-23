@@ -1950,6 +1950,7 @@ mod off_trace;
 mod prewarm;
 mod prewarm_acp;
 mod prewarm_characterization;
+mod prewarm_unopened;
 mod send_latency;
 
 #[test]

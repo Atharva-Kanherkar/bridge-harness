@@ -8728,11 +8728,9 @@ pub fn save_harness_config(
         }
     };
     forget_account_keys(&harness, dropped_keys.unwrap_or_default());
-    // A warm Claude process was launched with the settings this replaces
-    // (enabled, accounts, defaults): it stops, and the draft warms again.
-    if harness == "claude" {
-        core.chat_prewarm.stop_all(core);
-    }
+    // A warm process was launched with the settings this replaces (enabled,
+    // accounts, defaults): it stops, and the draft warms again.
+    core.chat_prewarm.stop_harness(core, &harness);
     if let Some(settings) = opencode_settings {
         let directory = opencode_directory(None)?;
         let _ = core.adapter_registry.refresh_opencode(settings, &directory);
@@ -8754,9 +8752,7 @@ pub fn reset_harness_config(
     let dropped_keys = keyed_accounts(core, id).unwrap_or_default();
     let next = agent_config::reset_harness_allowing(&core.db.lock().unwrap(), id, has_env_var_driver)?;
     forget_account_keys(id, dropped_keys);
-    if id == "claude" {
-        core.chat_prewarm.stop_all(core);
-    }
+    core.chat_prewarm.stop_harness(core, id);
     if crate::provider_accounts::supports_accounts(id) || has_env_var_driver {
         core.events.publish(crate::events::CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
     }
@@ -8839,9 +8835,7 @@ pub fn set_account_api_key(
     let state = agent_config::state(&db);
     drop(db);
     // A warm process may sign in with the key this replaces.
-    if harness == "claude" {
-        core.chat_prewarm.stop_all(core);
-    }
+    core.chat_prewarm.stop_harness(core, harness);
     state
 }
 

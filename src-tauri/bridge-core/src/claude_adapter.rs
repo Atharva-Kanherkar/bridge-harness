@@ -474,20 +474,7 @@ pub(crate) fn settings_stamp(cwd: &Path, config_dir: Option<&Path>) -> String {
     files.push(cwd.join(".claude").join("settings.json"));
     files.push(cwd.join(".claude").join("settings.local.json"));
     files.push(cwd.join(".mcp.json"));
-    files
-        .iter()
-        .map(|path| match std::fs::metadata(path) {
-            Ok(metadata) => {
-                let modified = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |since| since.as_nanos());
-                format!("{}\t{}\t{modified}\n", path.display(), metadata.len())
-            }
-            Err(_) => format!("{}\tmissing\n", path.display()),
-        })
-        .collect()
+    crate::adapters::files_stamp(&files)
 }
 
 /// One Claude launch, built and not yet spawned: the sidecar command, and

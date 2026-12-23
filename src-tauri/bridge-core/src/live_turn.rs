@@ -2424,6 +2424,8 @@ pub(crate) fn prewarm_chat_launch(
             account: account.as_ref(),
             on_progress: None,
         };
+        // As the start of the chat will do.
+        crate::taste::commit_hook::prepare_for_draft(&core.db, reserved_id, &row.harness, draft.workspace_id.as_deref());
         let Some(warm) = core.adapter_registry.prewarm_chat(&launch.dispatch_id, request, tools.as_ref())? else {
             return Ok(None);
         };
@@ -2436,10 +2438,9 @@ pub(crate) fn prewarm_chat_launch(
         );
         Ok(Some(crate::chat_prewarm::WarmLaunch {
             adapter_id: launch.dispatch_id,
-            started: warm.started,
+            process: warm.process,
             fingerprint,
             scratch: created_scratch.then(|| scratch_dir.clone()),
-            keep_early_frames: warm.keep_early_frames,
         }))
     })();
     if created_scratch && !matches!(launched, Ok(Some(_))) {
@@ -2485,7 +2486,7 @@ pub(crate) mod adoption_points {
 /// entry, or `None` for a cold launch. Records the outcome on `timing`.
 fn adopt_warm_launch(
     state: &Arc<BridgeCore>,
-    candidate: crate::chat_prewarm::Candidate,
+    mut candidate: crate::chat_prewarm::Candidate,
     timing: &mut LaunchTiming,
     dispatch_id: &str,
     request: adapters::StartRequest<'_>,
@@ -2509,7 +2510,15 @@ fn adopt_warm_launch(
     let mismatch = candidate.fingerprint().diff(&cold);
     if crate::chat_prewarm::adoptable(&mismatch) {
         timing.prewarm = Some(candidate.report("adopted", mismatch));
-        return Some(candidate.adopt());
+        let dead = candidate.report("dead", Vec::new());
+        return match candidate.adopt(request) {
+            Ok(adopted) => Some(adopted),
+            Err(error) => {
+                eprintln!("[bridge] the {dispatch_id} process warmed for {session_id} did not open the chat, starting it again: {error}");
+                timing.prewarm = Some(dead);
+                None
+            }
+        };
     }
     timing.prewarm = Some(candidate.report("mismatch", mismatch));
     candidate.stop(state);
