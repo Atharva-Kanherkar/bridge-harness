@@ -5,7 +5,7 @@ import type { ThemeFile, ThemeSyntax } from "../protocol/generated/protocol";
 import { THEME_COLOR_ROLES } from "./roles";
 
 const inOrder = <T,>(names: readonly string[], fields: Readonly<Record<string, T>>): Record<string, T> =>
-  Object.fromEntries(names.filter(name => Object.hasOwn(fields, name)).map(name => [name, fields[name]]));
+  Object.fromEntries(names.flatMap(name => (Object.hasOwn(fields, name) ? [[name, fields[name] as T]] : [])));
 
 const inRoleOrder = (colors: Readonly<Record<string, string>>) => inOrder(THEME_COLOR_ROLES, colors);
 const byName = <T extends object>(fields: T): T => inOrder(Object.keys(fields).sort(), fields as Record<string, unknown>) as T;

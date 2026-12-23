@@ -11,7 +11,8 @@ import { openExternalUrl } from "../../externalLinks";
 import type { ThemeFile } from "../../protocol/generated/protocol";
 import { useThemesState } from "../../themes/active";
 import { halvesOf } from "../../themes/draft";
-import { addedBefore, copyOfShared, isSameShared, openSharedTheme } from "../../themes/shared";
+import { addShared } from "../../themes/addShared";
+import { addedBefore, isSameShared, openSharedTheme } from "../../themes/shared";
 import { themes } from "../../themes/store";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "../Markdown";
@@ -38,11 +39,7 @@ async function add(shown: ThemeFile, artifactId?: string): Promise<boolean> {
     if (!themesOn(splitBundlePieces(markdown)).some(theme => isSameShared(theme, shown))) return false;
     link = artifact.links.webUrl;
   }
-  if (!themes.state().library) await themes.refresh();
-  const saved = themes.state().library?.themes ?? [];
-  const copy = addedBefore(shown, saved) ?? copyOfShared(shown, saved, link);
-  if (!saved.includes(copy)) await themes.save(copy, null);
-  await themes.putOn(copy);
+  await addShared(shown, link);
   return true;
 }
 

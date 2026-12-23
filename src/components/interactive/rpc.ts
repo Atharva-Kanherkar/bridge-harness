@@ -42,6 +42,12 @@ export interface HostHooks {
   confirmShared?: () => Promise<boolean>;
   /** Shows the file to the reader and resolves with whether they saved it. */
   offerDownload: (file: BlockFile) => Promise<boolean>;
+  /** Whether the reader is in the block now; it may copy only then. */
+  focused: () => boolean;
+  /** Puts text on the clipboard and resolves with whether it got there. */
+  copy: (text: string) => Promise<boolean>;
+  /** The block's script failed. One line of the block's own text: data, never instructions. */
+  problem?: (text: string) => void;
   resize: (height: number) => void;
 }
 
@@ -57,6 +63,8 @@ export const LIMITS = {
   valueBytes: 256 * 1024,
   listLimit: 100,
   downloadBytes: 10 * 1024 * 1024,
+  copyBytes: 100 * 1024,
+  problemChars: 500,
   minHeight: 48,
   maxHeight: 1200,
 } as const;
@@ -106,6 +114,13 @@ function decodeBase64(value: unknown): Uint8Array {
   return bytes;
 }
 
+/** What a block says went wrong, as one bounded line, or null when it said nothing. */
+export function problemLine(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const line = value.slice(0, 4 * LIMITS.problemChars).replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+  return line.slice(0, LIMITS.problemChars).replace(/[\uD800-\uDBFF]$/, "") || null;
+}
+
 async function run(method: string, params: Record<string, unknown>, hooks: HostHooks): Promise<unknown> {
   switch (method) {
     case "storage.get":
@@ -140,6 +155,13 @@ async function run(method: string, params: Record<string, unknown>, hooks: HostH
       const bytes = decodeBase64(params.dataBase64);
       return { saved: await hooks.offerDownload({ filename, mime, bytes }) };
     }
+    case "host.copy": {
+      const { text } = params;
+      if (typeof text !== "string" || text.length === 0) throw new BlockError("bad_request", "text must be a string that is not empty");
+      if (bytesOf(text) > LIMITS.copyBytes) throw new BlockError("too_large", "A block can copy at most 100 KB", { limit: LIMITS.copyBytes });
+      if (!hooks.focused()) throw new BlockError("not_focused", "A block can copy only while the reader is using it");
+      return { copied: await hooks.copy(text) };
+    }
     default:
       throw new BlockError("unknown_method", `No method ${method.slice(0, 64)}`);
   }
@@ -147,7 +169,7 @@ async function run(method: string, params: Record<string, unknown>, hooks: HostH
 
 /**
  * The answer to one message from the block, or null when it needs none (a
- * resize, or something that is not a request at all).
+ * resize, an error report, or something that is not a request at all).
  */
 export async function answer(message: unknown, hooks: HostHooks): Promise<Reply | null> {
   if (!message || typeof message !== "object") return null;
@@ -157,6 +179,11 @@ export async function answer(message: unknown, hooks: HostHooks): Promise<Reply 
   if (method === "host.resize") {
     const height = args.height;
     if (typeof height === "number" && Number.isFinite(height)) hooks.resize(Math.min(LIMITS.maxHeight, Math.max(LIMITS.minHeight, Math.ceil(height))));
+    return null;
+  }
+  if (method === "host.error") {
+    const line = problemLine(args.message);
+    if (line) hooks.problem?.(line);
     return null;
   }
   if (id === 0) return null;

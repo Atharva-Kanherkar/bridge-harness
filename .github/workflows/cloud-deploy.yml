@@ -23,7 +23,7 @@ name: Cloud deploy
 on:
   push:
     branches: [main]
-    paths: ['cloud/**', 'shared/interactive/**']
+    paths: ['cloud/**', 'shared/interactive/**', 'src/themes/*.ts']
   workflow_dispatch:
     inputs:
       environment:

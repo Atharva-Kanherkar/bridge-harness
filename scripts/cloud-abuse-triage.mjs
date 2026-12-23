@@ -1,11 +1,16 @@
 #!/usr/bin/env node
-// Operator triage for abuse reports on personal shared pages (A12). Org
-// reports go to that organization's admin console instead.
+// Operator triage for abuse reports on personal shared pages (A12) and on the
+// public list of themes. Org reports go to that organization's admin console
+// instead.
 //
 //   BRIDGE_CLOUD_URL=https://bridge-cloud-staging.agentclash.dev \
 //   ABUSE_REVIEWER_SECRET=... node scripts/cloud-abuse-triage.mjs list [--status open|dismissed|actioned]
 //   ... dismiss <report_id>
 //   ... takedown <report_id> --reason "Phishing for bank logins"
+//   ... themes
+//   ... theme-remove <listing_id> --reason "Copied without a license"
+//   ... theme-restore <listing_id>
+//   ... theme-dismiss <listing_id>
 //
 // The secret is read from the environment only, never from an argument, so it
 // stays out of shell history.
@@ -16,11 +21,16 @@ import { pathToFileURL } from "node:url";
 const usage = `usage: cloud-abuse-triage.mjs list [--status open|dismissed|actioned] [--artifact <art_id>] [--before <cursor>]
        cloud-abuse-triage.mjs dismiss <report_id>
        cloud-abuse-triage.mjs takedown <report_id> --reason "<why>"
+       cloud-abuse-triage.mjs themes
+       cloud-abuse-triage.mjs theme-remove <listing_id> --reason "<why>"
+       cloud-abuse-triage.mjs theme-restore <listing_id>
+       cloud-abuse-triage.mjs theme-dismiss <listing_id>
 env:   BRIDGE_CLOUD_URL (https, or http on localhost), ABUSE_REVIEWER_SECRET`;
 
-const FLAGS = { list: ["status", "artifact", "before"], dismiss: [], takedown: ["reason"] };
+const FLAGS = { list: ["status", "artifact", "before"], dismiss: [], takedown: ["reason"], themes: [], "theme-remove": ["reason"], "theme-restore": [], "theme-dismiss": [] };
 const REPORT_ID = /^arep_[A-Za-z0-9]{24}$/;
 const ARTIFACT_ID = /^art_[A-Za-z0-9]{24}$/;
+const LISTING_ID = /^thl_[a-f0-9]{32}$/;
 const STATUSES = ["open", "dismissed", "actioned"];
 
 /**
@@ -52,9 +62,11 @@ export function parseArgs(argv) {
     if (flags.artifact !== undefined && !ARTIFACT_ID.test(flags.artifact)) return null;
     return { command, status, artifact: flags.artifact ?? null, before: flags.before ?? null };
   }
+  if (command === "themes") return positional.length === 0 ? { command } : null;
   // A report id, never a stray flag: `dismiss -h` must not send a request.
-  if (positional.length !== 1 || !REPORT_ID.test(positional[0])) return null;
-  if (command === "dismiss") return { command, id: positional[0] };
+  const theme = command.startsWith("theme-");
+  if (positional.length !== 1 || !(theme ? LISTING_ID : REPORT_ID).test(positional[0])) return null;
+  if (command !== "takedown" && command !== "theme-remove") return { command, id: positional[0] };
   const reason = flags.reason?.trim();
   return reason ? { command, id: positional[0], reason } : null;
 }
@@ -90,6 +102,13 @@ export function printable(value) {
 export function formatReport(report) {
   const down = report.takedown_at ? " [taken down]" : "";
   const head = `${printable(report.id)}  ${printable(report.created_at)}  ${printable(report.reason).padEnd(10)}  ${printable(report.artifact_id)}  "${printable(report.title)}"${down}  (${printable(report.open_on_artifact)} open on this page)`;
+  const detail = printable(report.detail).slice(0, 200);
+  return detail ? `${head}\n    ${detail}` : head;
+}
+
+/** How `themes` prints a report. */
+export function formatThemeReport(report) {
+  const head = `${printable(report.listing_id)}  ${printable(report.created_at)}  ${printable(report.reason).padEnd(10)}  "${printable(report.name)}"`;
   const detail = printable(report.detail).slice(0, 200);
   return detail ? `${head}\n    ${detail}` : head;
 }
@@ -138,6 +157,17 @@ async function main() {
     for (const report of reports) console.log(formatReport(report));
     if (next) console.log(moreLine(next));
     return;
+  }
+  if (args.command === "themes") {
+    const { reports } = await call(base, secret, "GET", "/v1/ops/theme-reports");
+    if (reports.length === 0) return console.log("No open reports about themes.");
+    for (const report of reports) console.log(formatThemeReport(report));
+    return;
+  }
+  if (args.command.startsWith("theme-")) {
+    const action = args.command.slice("theme-".length);
+    const { listing } = await call(base, secret, "POST", `/v1/ops/themes/${args.id}`, { action, ...(args.reason ? { reason: args.reason } : {}) });
+    return console.log(`${listing.id} is now ${listing.state}.`);
   }
   const body = args.command === "dismiss" ? { action: "dismiss" } : { action: "takedown", reason: args.reason };
   const result = await call(base, secret, "POST", `/v1/ops/artifact-reports/${encodeURIComponent(args.id)}/resolve`, body);

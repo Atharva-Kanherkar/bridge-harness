@@ -45,6 +45,7 @@ export interface Env {
   RL_PUBLISH?: RateLimit;
   RL_INVITE?: RateLimit;
   RL_TOKEN_MINT?: RateLimit;
+  RL_THEMES?: RateLimit;
   /** Artifact usage events (A12, `src/artifact-events.ts`). Unset, nothing is written. */
   ARTIFACTS_AE?: AnalyticsEngineDataset;
   /** The environment name on each event: `dev`, `staging` or `production`. */

@@ -9,7 +9,7 @@ function hooks(overrides: Partial<HostHooks> = {}): Omit<HostHooks, "storage" | 
     delete: vi.fn(async () => ({ deleted: true })),
     list: vi.fn(async () => ({ items: [], cursor: null })),
   };
-  return { storage, offerDownload: vi.fn(async () => true), resize: vi.fn(), ...overrides } as never;
+  return { storage, offerDownload: vi.fn(async () => true), focused: () => true, copy: vi.fn(async () => true), resize: vi.fn(), ...overrides } as never;
 }
 
 const call = (method: string, params: Record<string, unknown> = {}) => ({ bridge: 1, id: 7, method, params });
@@ -112,5 +112,26 @@ describe("answer", () => {
     expect(safeFilename("a\u0000b\nc")).toBe("a_b_c");
     expect(() => safeFilename("...")).toThrow(BlockError);
     expect(safeFilename("x".repeat(300))).toHaveLength(200);
+  });
+
+  it("hands a block's error on as one bounded line of plain text, with no reply", async () => {
+    const problem = vi.fn();
+    const host = hooks({ problem });
+    const report = (message: unknown) => answer({ bridge: 1, id: 0, method: "host.error", params: { message } }, host);
+    expect(await report("TypeError:\n\u0000 x\u202e is null ")).toBeNull();
+    await report("y".repeat(5000));
+    await report(`${"z".repeat(LIMITS.problemChars - 1)}\u{1F600}`);
+    for (const nothing of ["", " \n", 7, null, undefined]) await report(nothing);
+    expect(problem.mock.calls).toEqual([["TypeError: x is null"], ["y".repeat(LIMITS.problemChars)], ["z".repeat(LIMITS.problemChars - 1)]]);
+  });
+
+  it("copies up to 100 KB of text, only while the reader is in the block", async () => {
+    const copy = vi.fn(async () => true);
+    const host = hooks({ copy });
+    expect((await answer(call("host.copy", { text: "x".repeat(LIMITS.copyBytes) }), host))?.result).toEqual({ copied: true });
+    expect((await answer(call("host.copy", { text: "é".repeat(LIMITS.copyBytes / 2 + 1) }), host))?.error).toMatchObject({ code: "too_large", limit: LIMITS.copyBytes });
+    for (const text of ["", 7, undefined]) expect((await answer(call("host.copy", { text }), host))?.error?.code).toBe("bad_request");
+    expect((await answer(call("host.copy", { text: "x" }), hooks({ copy, focused: () => false })))?.error?.code).toBe("not_focused");
+    expect(copy).toHaveBeenCalledTimes(1);
   });
 });

@@ -12,8 +12,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_IDLE_RUNTIMES: usize = 2;
-pub(crate) const IDLE_TTL: Duration = Duration::from_secs(120);
+/// Idle processes kept across all chats. One idle Claude tree holds about
+/// 500 MB, so this bounds the memory, and [`IDLE_TTL`] bounds how long.
+const MAX_IDLE_RUNTIMES: usize = 3;
+/// How long an idle chat keeps its process. Replaying a week of real sends:
+/// two processes for two minutes made 64% of follow-ups start the agent
+/// again; three for fifteen minutes makes it 34%, and a fourth process or
+/// more time buys little. A chat past this starts its agent again as soon as
+/// the person types (`crate::chat_warmup`).
+pub(crate) const IDLE_TTL: Duration = Duration::from_secs(15 * 60);
 /// How long an open harness subagent may stay silent and still hold its chat's
 /// process. A live Claude or Codex child streams far more often than this (a
 /// single shell call is capped at ten minutes); one the provider never closed
@@ -114,11 +121,22 @@ fn can_release(db: &rusqlite::Connection, id: &str) -> bool {
     idle_for_change(db, id, RELEASE_STATUSES)
 }
 
-#[derive(Default)]
 pub(crate) struct IdleRuntimes {
     seen: HashMap<String, (u32, Instant)>,
+    keep: usize,
+}
+impl Default for IdleRuntimes {
+    fn default() -> Self {
+        Self { seen: HashMap::new(), keep: MAX_IDLE_RUNTIMES }
+    }
 }
 impl IdleRuntimes {
+    /// A budget that keeps `keep` idle processes.
+    #[cfg(test)]
+    pub(crate) fn keeping(keep: usize) -> Self {
+        Self { keep, ..Self::default() }
+    }
+
     fn candidates(&mut self, eligible: &[(String, u32)], now: Instant) -> Vec<String> {
         let ids: HashSet<_> = eligible.iter().map(|(id, _)| id.as_str()).collect();
         self.seen.retain(|id, _| ids.contains(id.as_str()));
@@ -134,7 +152,7 @@ impl IdleRuntimes {
             .map(|(id, (_, since))| (id.clone(), *since))
             .collect();
         ordered.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        let excess = ordered.len().saturating_sub(MAX_IDLE_RUNTIMES);
+        let excess = ordered.len().saturating_sub(self.keep);
         ordered
             .into_iter()
             .enumerate()
@@ -306,7 +324,8 @@ mod tests {
             .enumerate()
             .map(|(i, id)| (id.to_string(), i as u32))
             .collect::<Vec<_>>();
-        assert_eq!(pool.candidates(&idle, now).len(), 2);
+        assert_eq!(pool.candidates(&idle, now), ["claude"], "the oldest goes, three stay");
+        assert_eq!(pool.candidates(&idle, now + IDLE_TTL - Duration::from_secs(1)).len(), 1, "the rest keep their process for the whole window");
         assert_eq!(pool.candidates(&idle, now + IDLE_TTL).len(), 4);
         // Active/approval/startup sessions are absent from the eligible set.
         assert!(pool.candidates(&[], now + IDLE_TTL).is_empty());

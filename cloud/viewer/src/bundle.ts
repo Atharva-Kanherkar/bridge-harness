@@ -95,6 +95,11 @@ export function splitPieces(markdown: string, interactive = false): Piece[] {
   return splitBundlePieces(markdown, { notices: true, interactive });
 }
 
+/** Whether the page runs someone's code: an HTML or app block, inside a toggle too. */
+export function runsBlock(pieces: readonly Piece[]): boolean {
+  return pieces.some(piece => piece.kind === "html" || piece.kind === "app" || (piece.kind === "toggle" && runsBlock(piece.pieces)));
+}
+
 /** The published `shared` state, keeping only `{ blockId: { key: text } }`. */
 export function sharedSnapshotOf(bundle: Bundle): SharedSnapshot {
   const value = bundle.sharedSnapshot;

@@ -231,4 +231,11 @@ fn touched_paths_lists_only_this_chats_finished_turns() {
     assert!(touched_paths(repo.path(), "never-ran").unwrap().is_empty());
     let plain = tempfile::tempdir().unwrap();
     assert!(touched_paths(plain.path(), "chat").unwrap().is_empty(), "not a repository");
+
+    // Kept in memory from here: no Git on a read, and a later turn joins it.
+    let runs = crate::git::git_processes_started_on_this_thread();
+    assert_eq!(touched_paths(repo.path(), "chat").unwrap(), ["docs/b.md", "src/a.rs"]);
+    assert_eq!(crate::git::git_processes_started_on_this_thread(), runs, "a second read started Git");
+    turn(repo.path(), "chat", || write(repo.path(), "src/late.rs", "late\n"));
+    assert_eq!(touched_paths(repo.path(), "chat").unwrap(), ["docs/b.md", "src/a.rs", "src/late.rs"]);
 }

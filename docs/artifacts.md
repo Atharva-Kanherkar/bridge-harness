@@ -378,6 +378,19 @@ criterion.
   `allow-top-navigation`), a `MessageChannel` bound to `iframe.contentWindow`,
   and `connect-src 'none'`. Connector approval is pinned to the block's content
   hash and is asked again when it changes.
+- A15 slice 4: a public page that runs an HTML or app block says "Made by a
+  Bridge user. Not checked by Bridge." above the page. A page that is one HTML
+  block fills the reading area in Notes, in the shared-page reader and on the
+  web (`src/components/interactive/PageMode.tsx`). The hostile checks
+  (`scripts/e2e-interactive-blocks.mjs`) run through both relays, in Chromium,
+  WebKit and a `WKWebView`.
+- A15 slice 3: a note opens beside the chat that writes it, in the dock's Page
+  pane (`src/components/notes/PagePane.tsx`, `src/chatPages.ts`), found from
+  the chat in the change's actor. A block reports its first error or library
+  that did not load (`host.error`); Bridge shows one line, and **Fix** sends it
+  as quoted page data to the chat that wrote the note (`src/blockFix.ts`),
+  never for content from outside the organization. `bridge.copy(text)`
+  (`host.copy`) copies at most 100 KB while the reader is in the block.
 - A15 slice 1b: an HTML block's relay is `/frame/v1/html` (in Bridge, the
   srcdoc relay with the same policy), whose `HTML_POLICY` also allows scripts
   from cdnjs.cloudflare.com, cdn.jsdelivr.net/npm/, cdn.tailwindcss.com,
@@ -752,6 +765,38 @@ them; Notes shows the rail beside a synced page and nothing on others.
 - Comment words, names and the page are fenced as untrusted input in every
   prompt, and comment bodies are shown as text, never as Markdown or HTML.
 
+## Lists of themes
+
+One public list, and one for each team and organization. They are not made of
+artifacts: a page always shows its newest version, and a list shows only the
+version that was checked. The text of a theme is at most 64 KB and is kept in
+D1 by its SHA-256 (`theme_copies`), so lists need no R2.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /v1/themes?sort=new\|added&mode=light\|dark&q=&after=` | The public list, 24 a page, without an account. A marker from two daily counts ago answers `410 list_moved` |
+| `GET /v1/themes/:id` | One public theme with its text |
+| `POST /v1/themes` | `{list, theme, mine}`. Public: up at once. A team's or organization's: waits, unless the caller is its admin. `409 theme_listed_already`, `429 theme_day_limit` |
+| `PUT /v1/themes/:id`, `POST .../withdraw` | A new version, or off the list for good, by its author |
+| `GET /v1/me/themes` | What the caller submitted, with its state and the reason it was refused |
+| `GET /v1/owners/:owner_id/themes`, `.../themes/:id`, `.../themes/waiting` | A team's or organization's list, for members; what waits, for its admins |
+| `POST /v1/themes/:id/approve`, `.../reject` | `{hash}`, `{hash, reason}`: a decision on one version. `409 theme_moved` when it changed since |
+| `POST /v1/themes/:id/remove`, `.../restore` | An admin of a team's or organization's list |
+| `POST /v1/themes/:id/added`, `.../report` | Count the caller once; report a public theme |
+| `GET /v1/ops/theme-reports`, `POST /v1/ops/themes/:id` | The operator, for the public list: `node scripts/cloud-abuse-triage.mjs themes` |
+
+Every version is checked by the app's own checker (`src/themes/check.ts`) and
+needs a license from the list Bridge imports under, or its author's word. The
+same colors are listed once. A person submits five a day.
+
+What a list shows is one column, `shown`, kept by triggers on every change of a
+listing, of an organization's policy and of who manages a person. Each order
+has its own partial index over it, so a page reads as many rows with 10,000
+themes as with 100. "Most added" sorts by a count taken once a day.
+
+Decisions are audited as `theme.approve`, `theme.reject`, `theme.remove` and
+`theme.restore`. The operator's have no actor and no organization.
+
 ## Secrets, bindings and Cloudflare prerequisites
 
 | Resource | Where | Purpose, and behavior when absent |
@@ -802,6 +847,7 @@ keeps the default.
 
 | Binding | Worker | Key | Limit |
 | --- | --- | --- | --- |
+| `RL_THEMES` | bridge-cloud | IP (IPv6 by /64), the public list of themes | 120 a minute |
 | `RL_PRESIGN` | bridge-cloud | owner | 60 a minute |
 | `RL_PUBLISH` | bridge-cloud | artifact | 10 a minute |
 | `RL_INVITE` | bridge-cloud | person | 20 a minute |

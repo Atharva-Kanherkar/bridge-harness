@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkThemeText } from "@/themes/check";
 import { App, REVALIDATE_MS } from "./App";
 import type { Boot } from "./boot";
+import { NOT_CHECKED } from "./Page";
 import shellHtml from "../index.html?raw";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -118,6 +119,78 @@ describe("reading a page", () => {
     expect(host.querySelector("[data-interactive-block=calc]")).not.toBeNull();
     expect(host.textContent).not.toContain("This HTML block shows in Bridge only.");
     expect(host.querySelector("b")).toBeNull();
+  });
+
+  it.each([
+    ["an HTML block", "Before\n\n```html\n<b>x</b>\n```", true],
+    ["an HTML block inside a toggle", "<details><summary>More</summary>\n\n```html\n<b>x</b>\n```\n\n</details>", true],
+    ["an app block", 'Before\n\n```app\n{"app":"issues"}\n```', true],
+    ["no block", "Before\n\n```ts\nlet x = 1;\n```", false],
+  ])("says who made a public page with %s", async (_, markdown, said) => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(bundle(markdown)));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, sandboxOrigin: "https://sandbox.example" });
+    expect(host.querySelector("article")).not.toBeNull();
+    const note = [...host.querySelectorAll("[role=note]")].find((found) => found.textContent === NOT_CHECKED);
+    expect(note !== undefined).toBe(said);
+    // An export copies the article, so the warning stays out of it.
+    if (note) expect(note.closest("article")).toBeNull();
+  });
+
+  it("gives no such warning on a private page, in an embed, or on a site that runs no blocks", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(bundle("Before\n\n```html\n<b>x</b>\n```")));
+    window.history.replaceState(null, "", `/a/${ART}`);
+    await render({ mode: "private", title: "Launch plan", artifactId: ART, role: "owner", version: HASH, currentVersion: HASH, viewerSharedWrites: false, sandboxOrigin: "https://sandbox.example" } as Boot);
+    expect(host.querySelector("iframe")).not.toBeNull();
+    expect(host.textContent).not.toContain(NOT_CHECKED);
+    for (const boot of [{ embed: true }, {}]) {
+      act(() => root.unmount());
+      root = createRoot(host);
+      window.history.replaceState(null, "", boot.embed ? "/p/pub_token/embed" : "/p/pub_token");
+      await render({ mode: "public", title: "Launch plan", currentVersion: HASH, ...boot });
+      expect(host.textContent).toContain("Before");
+      expect(host.textContent).not.toContain(NOT_CHECKED);
+    }
+  });
+
+  it("fills the reading area with a page that is one HTML block, and not with a block among words", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(bundle("\n```html id=calc\n<b>x</b>\n```\n")));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, sandboxOrigin: "https://sandbox.example" });
+    expect(host.querySelector("[data-page-mode] [data-interactive-block=calc][data-fill] iframe")).not.toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    fetch.mockImplementation(async () => Response.json(bundle("Before\n\n```html id=calc\n<b>x</b>\n```\n")));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, sandboxOrigin: "https://sandbox.example" });
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
+    expect(host.querySelector("[data-page-mode], [data-fill]")).toBeNull();
+  });
+
+  it.each([
+    ["alone", "```html id=calc\n<input>\n```\n"],
+    ["in a toggle", "<details><summary>More</summary>\n\n```html id=calc\n<input>\n```\n\n</details>\n"],
+  ])("keeps the running block %s when a republish adds, moves or removes words around it", async (_, block) => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const texts = [block, `${block}\nBelow\n`, `Above\n\n${block}\nBelow\n`, `Above\n\n${block}`, `${block}\nBelow\n`, `Above\n\n${block}`, block];
+    let at = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => (String(input).endsWith("/pointer") ? Response.json({ current_version: String(at).repeat(64) }) : Response.json(bundle(texts[at]!))));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, sandboxOrigin: "https://sandbox.example" });
+    const frame = host.querySelector("iframe");
+    expect(frame).not.toBeNull();
+    // Moving an iframe reloads it as surely as making a new one.
+    const moved = vi.fn();
+    const watch = new MutationObserver((records) => {
+      if (records.some((record) => [...record.removedNodes, ...record.addedNodes].some((node) => node.contains(frame)))) moved();
+    });
+    watch.observe(host, { childList: true, subtree: true });
+    for (at = 1; at < texts.length; at += 1) {
+      await act(async () => window.dispatchEvent(new Event("pageshow")));
+      for (let i = 0; i < 6; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+      for (const words of ["Above", "Below"]) expect(host.textContent?.includes(words), `${at} ${words}`).toBe(texts[at]!.includes(words));
+      expect(host.querySelector("iframe"), String(at)).toBe(frame);
+      expect(moved, String(at)).not.toHaveBeenCalled();
+    }
+    watch.disconnect();
   });
 
   it("shows a color theme from its checked colors only, with its credit and the file to download", async () => {

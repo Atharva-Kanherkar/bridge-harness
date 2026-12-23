@@ -5,14 +5,16 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ChevronRight, Code2, FileText, Table2 } from "lucide-react";
 import { useDarkTheme } from "@/appearance";
+import { onlyHtmlBlock, pieceKeys } from "@/artifactBundle";
 import { Markdown, loadMath } from "@/components/Markdown";
 import { InteractiveBlock } from "@/components/interactive/InteractiveBlock";
+import { PageMode } from "@/components/interactive/PageMode";
 import { AppBlockView } from "@/components/interactive/AppBlock";
 import { snapshotCaller } from "@/components/interactive/appHost";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { parseScene } from "@/components/notes/editor/drawingScene";
-import { bundleApp, splitPieces, type Bundle, type BundleDatabase, type Piece } from "./bundle";
+import { bundleApp, runsBlock, splitPieces, type Bundle, type BundleDatabase, type Piece } from "./bundle";
 import type { Blocks } from "./blocks";
 
 const DrawingPreview = lazy(() => import("@/components/notes/editor/drawingCanvas").then((module) => ({ default: module.DrawingPreview })));
@@ -113,11 +115,12 @@ function Database({ database, title }: { database: BundleDatabase | undefined; t
 }
 
 /** An HTML block, run in the sandbox host's frame. Comments quote around it, never inside. */
-function HtmlBlock({ blockId, html, blocks }: { blockId: string; html: string; blocks: Blocks }) {
+function HtmlBlock({ blockId, html, blocks, page }: { blockId: string; html: string; blocks: Blocks; page: boolean }) {
   const dark = useDarkTheme();
+  const block = <InteractiveBlock html={html} blockId={blockId} frame={blocks.frame} storage={blocks.storage(blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} fill={page} />;
   return (
     <div data-comment-skip="" data-export-block={blockId}>
-      <InteractiveBlock html={html} blockId={blockId} frame={blocks.frame} storage={blocks.storage(blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />
+      <PageMode on={page}>{block}</PageMode>
     </div>
   );
 }
@@ -156,11 +159,12 @@ function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle
   );
 }
 
-function Pieces({ pieces, bundle, asset, blocks, embedded }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null; embedded: boolean }) {
+function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null; embedded: boolean; /** The pieces are one HTML block, which fills the reading area. */ page?: boolean }) {
+  const keys = pieceKeys(pieces);
   return (
     <>
       {pieces.map((piece, index) => {
-        const key = `${piece.kind}-${index}`;
+        const key = keys[index];
         switch (piece.kind) {
           case "markdown":
             return <Markdown key={key} text={piece.text} />;
@@ -209,7 +213,7 @@ function Pieces({ pieces, bundle, asset, blocks, embedded }: { pieces: Piece[]; 
               </div>
             );
           case "html":
-            return blocks ? <HtmlBlock key={key} blockId={piece.blockId} html={piece.html} blocks={blocks} /> : null;
+            return blocks ? <HtmlBlock key={key} blockId={piece.blockId} html={piece.html} blocks={blocks} page={page} /> : null;
           case "app":
             return blocks ? <AppBlock key={key} blockId={piece.blockId} bundle={bundle} blocks={blocks} /> : null;
         }
@@ -218,7 +222,20 @@ function Pieces({ pieces, bundle, asset, blocks, embedded }: { pieces: Piece[]; 
   );
 }
 
-export function Page({ bundle, asset, blocks = null, embedded = false }: { bundle: Bundle; asset: (sha256: string) => string; blocks?: Blocks | null; /** Framed by another site (A10). */ embedded?: boolean }) {
+/** Said on a public page that runs someone's code. */
+export const NOT_CHECKED = "Made by a Bridge user. Not checked by Bridge.";
+
+interface PageProps {
+  bundle: Bundle;
+  asset: (sha256: string) => string;
+  blocks?: Blocks | null;
+  /** Framed by another site (A10). */
+  embedded?: boolean;
+  /** Opened by its public link, by anyone who has it. */
+  publicLink?: boolean;
+}
+
+export function Page({ bundle, asset, blocks = null, embedded = false, publicLink = false }: PageProps) {
   const interactive = blocks !== null;
   const pieces = useMemo(() => splitPieces(bundle.markdown, interactive), [bundle.markdown, interactive]);
   useEffect(() => {
@@ -228,14 +245,22 @@ export function Page({ bundle, asset, blocks = null, embedded = false }: { bundl
     void loadMath();
   }, [bundle.features]);
   return (
-    <article className="flex flex-col gap-4 text-message print:[&>*]:break-inside-avoid">
-      {/* The title is not in the page's words, so comment quotes leave it out. */}
-      {bundle.title && (
-        <h1 data-comment-skip="" className="text-title font-semibold">
-          {bundle.title}
-        </h1>
+    <>
+      {/* Outside the article, which is what an export copies. */}
+      {publicLink && interactive && runsBlock(pieces) && (
+        <p role="note" className="text-meta text-muted-foreground print:hidden">
+          {NOT_CHECKED}
+        </p>
       )}
-      <Pieces pieces={pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} />
-    </article>
+      <article className="flex flex-col gap-4 text-message print:[&>*]:break-inside-avoid">
+        {/* The title is not in the page's words, so comment quotes leave it out. */}
+        {bundle.title && (
+          <h1 data-comment-skip="" className="text-title font-semibold">
+            {bundle.title}
+          </h1>
+        )}
+        <Pieces pieces={pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} page={onlyHtmlBlock(pieces) !== null} />
+      </article>
+    </>
   );
 }

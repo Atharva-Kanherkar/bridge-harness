@@ -18,7 +18,9 @@ import { mockArrangeProjects, mockCreateProjectGroup, mockDeleteProjectGroup, mo
 import { projectWorld } from "./projectLayoutRules";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
-import type { AppPreferences, AppPreferenceValues, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, ThemeDraft, ThemeLibrary, ThemeWriteResult } from "./protocol/generated/protocol";
+import type { ActOnListedThemeParams, AppPreferences, AppPreferenceValues, BrowseThemeListParams, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, PublishThemeParams, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, TakeListedThemeParams, ThemeDraft, ThemeFile, ThemeLibrary, ThemeListing, ThemeListings, ThemeListPage, ThemeWriteResult, WaitingThemes } from "./protocol/generated/protocol";
+import { listsOf } from "./themes/lists";
+import { createMockLists } from "./themes/mockLists";
 import { createMockThemes, mockOpenVsx, mockThemeDrafts } from "./themes/mockThemes";
 import type { UnavailableKind } from "./protocol/generated/protocol";
 import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus, CloudOwners, MyPlaybooks, Playbook, PlaybookDrafts, ProposePlaybookParams, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult, ShareTasteRuleResult, SyncDevices, SyncStatus, DraftOrgPlaybookParams, UsageDraftOrgPlaybookResult } from "./protocol/generated/protocol";
@@ -404,6 +406,8 @@ export function parseStateChangeScope(payload: unknown): StateChangeScope | unde
 const stateListeners = new Set<(scope?: StateChangeScope) => void>();
 const memoryListeners = new Set<(payload: MemoryChangedPayload) => void>();
 const mockThemes = createMockThemes();
+// The mock person runs one organization, so they are an admin of its lists.
+const mockThemeLists = createMockLists(list => listsOf(mockListCloudOwners().owners).some(({ id, admin }) => id === list && admin));
 // Mock app preferences: the core's record, held in memory for browser mode.
 let mockAppPreferences: AppPreferences = { revision: 0, values: {} };
 const appPreferenceListeners = new Set<() => void>();
@@ -2858,6 +2862,21 @@ export const bridgeApi = {
     if (!theme) throw new Error("That theme is not saved.");
     return mockShareTheme(theme);
   },
+  /** One page of a list of themes. The public one, without `listId`, needs no account. */
+  browseThemeList: async (params: Partial<BrowseThemeListParams>): Promise<ThemeListPage> => hasBackend() ? call("config/browse_theme_list", { sort: "new", ...params }) : mockThemeLists.browse(params),
+  /** The listed version with this hash, checked, to add it. */
+  takeListedTheme: async (params: TakeListedThemeParams): Promise<ThemeFile> => hasBackend() ? call("config/take_listed_theme", params) : mockThemeLists.take(params),
+  /** Put a saved theme on a list. */
+  publishTheme: async (params: PublishThemeParams): Promise<ThemeListing> => {
+    if (hasBackend()) return call("config/publish_theme", params);
+    const theme = mockThemes.list().themes.find(({ id }) => id === params.themeId);
+    if (!theme) throw new Error("That theme is not saved.");
+    return mockThemeLists.publish(theme, params);
+  },
+  listMyListedThemes: async (): Promise<ThemeListings> => hasBackend() ? call("config/list_my_listed_themes") : mockThemeLists.mine(),
+  /** What an admin of the list has to decide about. */
+  listWaitingThemes: async (listId: string): Promise<WaitingThemes> => hasBackend() ? call("config/list_waiting_themes", { listId }) : mockThemeLists.waiting(listId),
+  actOnListedTheme: async (params: ActOnListedThemeParams): Promise<void> => { if (hasBackend()) await call("config/act_on_listed_theme", params); else mockThemeLists.act(params); },
   /** Refetch hint: a theme was saved, removed or chosen. Carries nothing. */
   onThemesChanged: async (handler: () => void): Promise<UnlistenFn> => hasBackend() ? subscribe("config/themes_changed", () => handler()) : mockThemes.onChanged(handler),
   getChatDefaults: async (projectId?: string | null): Promise<ChatDefaultsView> => hasBackend() ? call("config/get_chat_defaults", { projectId: projectId ?? null }) : Promise.resolve(mockDefaultsView(mockState, projectId)),
@@ -2920,6 +2939,20 @@ export const bridgeApi = {
       return await call("sessions/cancel_chat_prewarm", { reservedId });
     } catch {
       return { cancelled: false };
+    }
+  },
+  /**
+   * The person is typing in this chat: start its stopped agent now, so the
+   * send does not wait for it. Resolves false when the host has no such
+   * method, and never throws: a chat that was not warmed starts on send.
+   */
+  warmChat: async (sessionId: string): Promise<boolean> => {
+    if (!hasBackend()) return true;
+    try {
+      await call("sessions/warm_chat", { sessionId });
+      return true;
+    } catch (error) {
+      return !isMissingMethod(error);
     }
   },
   /** The tools of a chat, or of a draft with no chat yet. The read starts no process. */

@@ -518,6 +518,63 @@ describe("shared page copies", () => {
     expect(button("More")).toBeUndefined();
   });
 
+  describe("opened by its page id alone", () => {
+    const openById = async () => {
+      const { pageId } = await bridgeApi.syncSharedPage(ROADMAP);
+      return () => render({ openRequest: { id: pageId, nonce: 1 } });
+    };
+    const article = () => host.querySelector("main article")?.getAttribute("aria-label");
+    const ownerActions = () => [button("Publish"), button("Share"), button("More")].filter(Boolean);
+
+    it("is a copy while the list is on its way, and when the list fails", async () => {
+      const open = await openById();
+      const list = vi.spyOn(bridgeApi, "listNotes").mockReturnValue(new Promise(() => {}));
+      await open();
+      await settle(30);
+      expect(article()).toBe("Q4 roadmap");
+      expect(bar()).not.toBeNull();
+      expect(ownerActions()).toEqual([]);
+      act(() => root.unmount());
+      root = createRoot(host);
+      list.mockRejectedValue(new Error("database is locked"));
+      await open();
+      await settle(30);
+      expect(bar()).not.toBeNull();
+      expect(ownerActions()).toEqual([]);
+    });
+
+    it("closes when its first sync says the copy was removed", async () => {
+      const open = await openById();
+      vi.spyOn(bridgeApi, "syncSharedPage").mockRejectedValue(new Error("Your access to this page ended, so its copy on this Mac was removed."));
+      const given = await open();
+      await settle(30);
+      expect(article()).toBeUndefined();
+      expect(given.onError).toHaveBeenCalledWith('Your access to "Q4 roadmap" ended, so its copy on this Mac was removed.');
+    });
+
+    it("stays when its first sync fails for another reason", async () => {
+      const open = await openById();
+      vi.spyOn(bridgeApi, "syncSharedPage").mockRejectedValue(new Error("the server failed"));
+      await open();
+      await settle(30);
+      expect(article()).toBe("Q4 roadmap");
+      expect(bar()).not.toBeNull();
+    });
+
+    it("is locked when access had already ended", async () => {
+      const open = await openById();
+      const real = bridgeApi.readNotePage;
+      vi.spyOn(bridgeApi, "readNotePage").mockImplementation(async id => {
+        const page = await real(id);
+        return page.sharedCopy ? { ...page, sharedCopy: { ...page.sharedCopy, revoked: true } } : page;
+      });
+      await open();
+      await settle(30);
+      expect(host.querySelector("main .note-editor")).toBeNull();
+      expect(host.querySelector('main [role="alert"]')?.textContent).toContain("Your access to this page ended.");
+    });
+  });
+
   it("pins the copy offline, and refuses a 26th pin in the bar", async () => {
     await openRoadmap();
     await click(button("Pin offline", bar()!));

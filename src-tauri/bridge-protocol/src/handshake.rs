@@ -618,10 +618,25 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.131 adds sharing a color theme**: `config/share_theme`, which puts a
 /// theme on a page and publishes it. Additive: a 1.130 client still pairs and
 /// never calls it; a 1.130 daemon refuses a 1.131 client.
+///
+/// **1.132 starts a stopped agent while the person types**:
+/// `sessions/warm_chat`. Additive: a 1.131 client still pairs and never calls
+/// it; a 1.131 daemon refuses a 1.132 client.
+///
+/// **1.133 adds lists of themes**: `config/browse_theme_list`,
+/// `take_listed_theme`, `publish_theme`, `list_my_listed_themes`,
+/// `list_waiting_themes` and `act_on_listed_theme`. Additive: a 1.132 client
+/// still pairs and never calls them; a 1.132 daemon refuses a 1.133 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: SHARED_THEMES_MINOR,
+    minor: THEME_LISTS_MINOR,
 };
+
+/// The minor that added lists of themes.
+pub const THEME_LISTS_MINOR: u32 = 133;
+
+/// The minor that starts a stopped agent while the person types.
+pub const WARM_CHAT_MINOR: u32 = 132;
 
 /// The minor that added sharing a color theme.
 pub const SHARED_THEMES_MINOR: u32 = 131;
@@ -2316,6 +2331,17 @@ mod tests {
     }
 
     #[test]
+    fn warm_chat_is_additive_over_1_131() {
+        let before = ProtocolVersion { major: 1, minor: SHARED_THEMES_MINOR };
+        let warm = ProtocolVersion { major: 1, minor: WARM_CHAT_MINOR };
+        assert_eq!(WARM_CHAT_MINOR, SHARED_THEMES_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(warm));
+        assert!(warm.accepts(before), "a 1.131 client starts its agent on send");
+        assert!(!before.accepts(warm), "a 1.132 client calls sessions/warm_chat");
+        assert!(MethodName::parse("sessions/warm_chat").is_some());
+    }
+
+    #[test]
     fn theme_drafts_are_additive_over_1_129() {
         let before = ProtocolVersion { major: 1, minor: OPEN_VSX_MINOR };
         let drafts = ProtocolVersion { major: 1, minor: THEME_DRAFTS_MINOR };
@@ -2324,6 +2350,19 @@ mod tests {
         assert!(drafts.accepts(before), "a 1.129 client never reads a draft");
         assert!(!before.accepts(drafts), "a 1.130 client calls config/get_theme_draft");
         assert!(MethodName::parse("config/get_theme_draft").is_some());
+    }
+
+    #[test]
+    fn theme_lists_are_additive_over_1_132() {
+        let before = ProtocolVersion { major: 1, minor: WARM_CHAT_MINOR };
+        let lists = ProtocolVersion { major: 1, minor: THEME_LISTS_MINOR };
+        assert_eq!(THEME_LISTS_MINOR, WARM_CHAT_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(lists));
+        assert!(lists.accepts(before), "a 1.132 client never opens a list");
+        assert!(!before.accepts(lists), "a 1.133 client calls config/browse_theme_list");
+        for method in ["browse_theme_list", "take_listed_theme", "publish_theme", "list_my_listed_themes", "list_waiting_themes", "act_on_listed_theme"] {
+            assert!(MethodName::parse(&format!("config/{method}")).is_some(), "{method}");
+        }
     }
 
     #[test]

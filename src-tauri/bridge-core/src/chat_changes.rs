@@ -22,10 +22,10 @@
 //! another writer editing the folder *during* a turn is indistinguishable
 //! from the turn itself.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -178,6 +178,23 @@ pub fn wait_for_end(session_id: &str, timeout: Duration) -> bool {
     !waited.timed_out()
 }
 
+/// The paths one chat's finished turns changed, read from its chain once and
+/// kept current by [`record`], so a send never runs Git to learn them.
+#[derive(Default)]
+struct Touched {
+    /// End snapshots recorded since start. A read of the chain that overlaps
+    /// one is not kept.
+    ends: u64,
+    paths: Option<BTreeSet<String>>,
+}
+
+type TouchedByChat = HashMap<(PathBuf, String), Touched>;
+
+fn touched() -> std::sync::MutexGuard<'static, TouchedByChat> {
+    static TOUCHED: LazyLock<Mutex<TouchedByChat>> = LazyLock::new(Mutex::default);
+    TOUCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Snapshot a turn boundary in the background. The event handler that sees
 /// `turn.started` holds the database lock; a `git add` under it would stall
 /// every chat. One worker drains the queue in order, so a short turn's start
@@ -193,7 +210,11 @@ pub fn enqueue(job: Job) {
                     if let Err(error) = record(&job.repo, &job.session_id, job.phase, job.turn.as_deref()) {
                         eprintln!("[bridge] chat snapshot for {} failed: {error}", job.session_id);
                     }
+                    // Read here, so the next send finds them in memory.
                     if job.phase == Phase::End {
+                        if let Err(error) = touched_paths(&job.repo, &job.session_id) {
+                            eprintln!("[bridge] changed paths of {} not read: {error}", job.session_id);
+                        }
                         end_settled(&job.session_id);
                     }
                 }
@@ -263,6 +284,14 @@ pub fn record(repo: &Path, session_id: &str, phase: Phase, turn: Option<&str>) -
         update.arg(head);
     }
     output(&mut update)?;
+    if phase == Phase::End {
+        let mut touched = touched();
+        let chat = touched.entry((repo.to_path_buf(), session_id.to_owned())).or_default();
+        chat.ends += 1;
+        if let Some(paths) = &mut chat.paths {
+            paths.extend(record.paths);
+        }
+    }
     Ok(())
 }
 
@@ -308,20 +337,34 @@ pub fn session_changes(repo: &Path, session_id: &str, include_patches: bool) -> 
 
 /// The paths `session_id`'s finished turns changed in `repo`, sorted and
 /// without repeats: what the turn-start team rule reminder matches against.
-/// Read from the snapshot chain alone, so no live snapshot is taken. Empty
-/// for a folder that is not a repository and for a chat with no snapshots.
+/// Read from the snapshot chain the first time and from memory after that; no
+/// live snapshot is taken. Empty for a folder that is not a repository and for
+/// a chat with no snapshots.
 pub fn touched_paths(repo: &Path, session_id: &str) -> Result<Vec<String>, BridgeError> {
-    if !git::is_repository(repo) {
-        return Ok(Vec::new());
+    let key = (repo.to_path_buf(), session_id.to_owned());
+    let ends = {
+        let mut touched = touched();
+        let chat = touched.entry(key.clone()).or_default();
+        if let Some(paths) = &chat.paths {
+            return Ok(paths.iter().cloned().collect());
+        }
+        chat.ends
+    };
+    let paths: BTreeSet<String> = if git::is_repository(repo) {
+        read_chain(repo, session_id)?
+            .into_iter()
+            .filter(|snapshot| snapshot.record.phase == Phase::End)
+            .flat_map(|snapshot| snapshot.record.paths)
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    let mut touched = touched();
+    let chat = touched.entry(key).or_default();
+    if chat.ends == ends {
+        chat.paths = Some(paths.clone());
     }
-    let mut paths: Vec<String> = read_chain(repo, session_id)?
-        .into_iter()
-        .filter(|snapshot| snapshot.record.phase == Phase::End)
-        .flat_map(|snapshot| snapshot.record.paths)
-        .collect();
-    paths.sort_unstable();
-    paths.dedup();
-    Ok(paths)
+    Ok(paths.into_iter().collect())
 }
 
 /// The ref holding a chat's chain. Session ids are Bridge's own, but a ref

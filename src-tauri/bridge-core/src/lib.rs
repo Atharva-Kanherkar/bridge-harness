@@ -89,6 +89,7 @@ pub mod chat_search;
 pub mod chat_defaults;
 pub mod chat_layout;
 pub mod chat_prewarm;
+pub mod chat_warmup;
 pub mod check_runner;
 pub mod claude_adapter;
 pub mod claude_import;

@@ -13,7 +13,7 @@ Verification runs in GitHub Actions only (no local test runs for this branch).
 5. **Unchanged list.** A scan that finds the same paths keeps the same array, so nothing re-renders.
 6. **Dropped.** A list goes when no chat uses its folder, or when the chat that listed it moved to another folder. A reply that lands after that is ignored.
 7. **Bounded.** At most six folders are kept, least recently used first out.
-8. **Errors.** A failed scan keeps the last list and is tried again at the next use. A folder that can no longer be read is answered with an empty list by the core, and empties it.
+8. **Errors.** A failed scan keeps the last list and is tried again at the next use, or at once when a change was reported while it was out. A folder that can no longer be read is answered with an empty list by the core, and empties it.
 9. **Side chats** use their own folder's list, not the one of the chat they float over. Rule 4 holds for them too: typing `@` in a side chat scans a list over 5 s old or one whose scan failed, and a turn starting or ending there scans its folder again.
 
 ## Unit Tests

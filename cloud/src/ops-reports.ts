@@ -19,7 +19,7 @@ async function digest(text: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 }
 
-async function requireReviewer(ctx: PublicContext): Promise<void> {
+export async function requireReviewer(ctx: PublicContext): Promise<void> {
   // Trimmed, so a trailing newline from secret tooling neither breaks the
   // match nor pads a short secret past the length check.
   const secret = ctx.env.ABUSE_REVIEWER_SECRET?.trim();

@@ -16,6 +16,10 @@ on:
         type: choice
         options: [head, base]
         default: head
+      steady_only:
+        description: Run only the checks that the text stays still, both frontends on this branch's daemon
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'src/App.tsx'
@@ -32,6 +36,9 @@ on:
       - 'src/components/BridgeSidebar.tsx'
       - 'src/components/transcriptVirtual.ts'
       - 'src/transcript/blocks.ts'
+      - 'src/imageSize.ts'
+      - 'src/components/Markdown.tsx'
+      - 'src/motion.ts'
       - 'src-tauri/bridge-core/src/store.rs'
       - 'src-tauri/bridge-core/src/sessions.rs'
       - 'src-tauri/bridged/src/dispatch.rs'
@@ -108,8 +115,8 @@ jobs:
             sha256sum "$RUNNER_TEMP/bridged-$side" | tee -a "$REPORT_DIR/revisions.txt"
           }
           build head "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/src-tauri/target"
-          if [ "${{ inputs.webview_only }}" = "true" ]; then
-            if [ "${{ inputs.webview_side }}" = "base" ]; then
+          if [ "${{ inputs.webview_only || inputs.steady_only }}" = "true" ]; then
+            if [ "${{ inputs.steady_only || inputs.webview_side == 'base' }}" = "true" ]; then
               (cd "$BASE_DIR" && bun install --frozen-lockfile && bunx vite build --outDir "$RUNNER_TEMP/dist-base" --emptyOutDir)
             fi
             exit 0
@@ -123,7 +130,7 @@ jobs:
         run: node scripts/bench/chat-switch/seed.mjs --bridged "$RUNNER_TEMP/bridged-head" --out "$RUNNER_TEMP/fixture" --log "$REPORT_DIR/seed-bridged.log"
 
       - name: Measure base and head, interleaved
-        if: ${{ !inputs.webview_only }}
+        if: ${{ !inputs.webview_only && !inputs.steady_only }}
         shell: bash
         run: |
           chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
@@ -145,6 +152,7 @@ jobs:
       # Playwright's own image: its engines need an OS that release supports,
       # which the runner's can outrun. The checks drive them over its socket.
       - name: Start browser engines
+        id: engines
         run: |
           version=$(node -p "require('./node_modules/playwright/package.json').version")
           docker run -d --name engines --network host --init --ipc=host "mcr.microsoft.com/playwright:v$version-noble" \
@@ -158,6 +166,7 @@ jobs:
       # The head build only: the long transcript in Chromium and in WebKit,
       # the engine of the macOS app's webview.
       - name: Check the long transcript in real browsers
+        if: ${{ !inputs.steady_only }}
         shell: bash
         run: |
           status=0
@@ -167,6 +176,34 @@ jobs:
           node scripts/bench/chat-switch/webview.mjs --report "$REPORT_DIR/webview.json" | tee "$REPORT_DIR/webview.md"
           cat "$REPORT_DIR/webview.md" >> "$GITHUB_STEP_SUMMARY"
           exit $status
+
+      # Both frontends on this branch's daemon: what moved on the merge base,
+      # and what must not on this branch.
+      - name: Check that the text stays still
+        if: ${{ !cancelled() && steps.engines.outcome == 'success' && !inputs.webview_only }}
+        shell: bash
+        run: |
+          status=0
+          for side in base head; do
+            result=0
+            node scripts/bench/chat-switch/steady.mjs --label "$side" \
+              --bridged "$RUNNER_TEMP/bridged-head" --dist "$RUNNER_TEMP/dist-$side" \
+              --fixture "$RUNNER_TEMP/fixture" --connect ws://127.0.0.1:3123/ \
+              --artifacts "$REPORT_DIR/steady-$side" --record "$REPORT_DIR/films" \
+              --out "$REPORT_DIR/steady-$side.json" || result=$?
+            if [ "$side" = head ]; then status=$result; fi
+          done
+          node scripts/bench/chat-switch/steady.mjs --report "$REPORT_DIR/steady-base.json" "$REPORT_DIR/steady-head.json" | tee "$REPORT_DIR/steady.md"
+          cat "$REPORT_DIR/steady.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      - name: Put the films side by side
+        if: ${{ !cancelled() && steps.engines.outcome == 'success' && !inputs.webview_only }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          command -v ffmpeg || sudo apt-get install -y --no-install-recommends ffmpeg
+          node scripts/bench/chat-switch/films.mjs "$REPORT_DIR/films" "$REPORT_DIR/side-by-side"
 
       - name: Upload results
         if: always()
@@ -178,6 +215,9 @@ jobs:
             ${{ runner.temp }}/chat-switch/**/*.md
             ${{ runner.temp }}/chat-switch/**/*.txt
             ${{ runner.temp }}/chat-switch/**/*.png
+            ${{ runner.temp }}/chat-switch/**/*.webm
+            ${{ runner.temp }}/chat-switch/**/*.mp4
+            ${{ runner.temp }}/chat-switch/**/*.gif
             ${{ runner.temp }}/chat-switch/**/*.log
             ${{ runner.temp }}/dist-head/assets/index-*.js
           if-no-files-found: warn

@@ -272,7 +272,8 @@ Functional behaviour, beyond the list above:
   already tags. A publish enqueues nothing.
 - The viewer renders the bundle with Bridge's own note renderer, read-only,
   in light and dark. Drawing, diagram, Mermaid and math load only when
-  `features[]` names them. `html` and `app` blocks show a read-only notice.
+  `features[]` names them. `html` and `app` blocks show a read-only notice
+  on a site with no sandbox, and run where there is one (A9, A15).
 
 Unit and integration tests (Vitest on the Workers pool, with D1 migrated and
 R2 seeded):
@@ -2900,6 +2901,52 @@ From the review of the slice 1c PR:
 - `SharedPages` test: a page from another org pauses its block; a page
   from the reader's org runs it.
 
+### A15 slice 4 plan (locked before code)
+
+Plan note: bridge://p/01a29d55-ec50-74b0-bdda-696c5305f420.
+
+A9 and slice 1b already ship the sandbox Worker, the `html` piece and the
+viewer that runs it. This slice adds what #1582 still asks of shared links:
+
+- **Warning.** A public page (`/p/<token>`) that runs an HTML or app block,
+  toggles included, says "Made by a Bridge user. Not checked by Bridge." above
+  the page. Not on a private page, not in an embed or on a site without a
+  sandbox (nothing runs there), and not in an export or a print.
+- **Page mode everywhere.** A page whose only piece is one HTML block fills
+  the reading area on `/a/<id>`, on `/p/<token>` and in the shared-page reader,
+  at the height Notes gives it. A paused block keeps its own height.
+- **Hostile blocks.** `scripts/e2e-interactive-blocks.mjs` runs its hostile
+  block through the Worker's relay and through the srcdoc relay Bridge uses,
+  adds blocks that navigate themselves away (`location.href`, a meta refresh,
+  a link, a form) and a script, style, font and media from an unlisted host,
+  and first shows that the decoy sees such a navigation from an unguarded
+  frame. `--browser webkit` runs it in WebKit, `--webview` in a real
+  `WKWebView` (macOS).
+- **A public view is cheap.** `/p/<token>`, its bundle and its pointer reach no
+  Durable Object.
+
+Left out: the production sandbox domain and the check on staging's own
+`/p/<token>`, which wait for the owner.
+
+### A15 slice 4 test plan (locked before code)
+
+- `artifactBundle.test.ts`: `onlyHtmlBlock` is the block of a page with one
+  HTML fence and blank lines; null with any other text, a second block, an app
+  block, or the block inside a toggle.
+- Viewer `App.test.tsx`: the warning on a public page with an HTML block, with
+  one inside a toggle, and with an app block; none without a block, on a
+  private page, in an embed, or with no sandbox; a one-block page fills, a
+  mixed page does not.
+- `SharedPages.test.tsx`: a one-block page fills, a mixed page does not.
+- After review: a page that gains, moves or loses words above or below a block
+  keeps the same running frame, neither remounted nor moved (viewer, also in a
+  toggle, shared reader, Notes editor), and a paused lone
+  block takes its card's height until it runs.
+- `cloud/pages/test/public-cache.test.ts`: the public routes answer with
+  `PAGE_ROOM` and `PURGE_QUEUE` bindings that throw when touched.
+- The hostile script passes in Chromium, WebKit and a `WKWebView`, run on
+  GitHub Actions.
+
 ### A15 slice 2 plan (locked before code)
 
 Plan note: bridge://p/01a299bd-2beb-7392-b59a-c5038384b233. The gated live
@@ -2952,6 +2999,58 @@ eval is slice 2b.
 - `notes_tools` test: the guidance words are in the descriptions.
 - `notesBrief.test.ts`: the block becomes a marker.
 
+### A15 slice 2b plan (locked before code)
+
+Plan note: bridge://p/01a29d59-c312-7010-a25c-b5be49b515f8.
+
+A gated live eval, `notes::evals::html::live_html`: twelve requests, typed as a
+person would, each sent to a real chat with the notes tools, scored on what
+landed in the notes.
+
+- **The right form.** Five should leave Markdown with one or more HTML blocks
+  (one on an existing page, one a change to an existing block), two a page that
+  is one HTML block and nothing else, two a drawing and no HTML block, three
+  plain Markdown.
+- **It works.** Each block is previewed at the note's width in dark and in
+  light: no console error, and no visible text under 3:1 against what is
+  behind it. Text over an image, a gradient or a canvas is not measured.
+- **Prose stays in the Markdown.** Beside a block the page's own words number
+  at least 15, and no block of such a page shows more than 180 words.
+- What the person had on the page is still there.
+- Gate: all but one of the twelve. A chat that does not start, or a refusal
+  for the usage limit, fails the run instead of counting as a miss.
+- `BRIDGE_NOTES_HTML_EVAL=1` turns it on; `_ONLY` reruns cases by id; `_OUT`
+  keeps each page, its pictures and its verdict. It needs a built `bridged`, a
+  signed-in harness and a Chrome-family browser, so it does not run on CI.
+
+### A15 slice 2b test plan (locked before code)
+
+- `notes/evals/html.rs`, ordinary tests with made-up pages and captures: each
+  form is told apart; a one-block page with words fails, and so does a mixed
+  page with too few words outside or too many inside; a console error, a
+  contrast report and a missing report each fail; every request has its own id.
+- On a machine with a Chrome-family browser (the macOS job), the contrast
+  check passes text in the theme's colors in both themes and reports fixed
+  white text in the light one.
+- Added after review:
+  - A page asked to be one block fails with a drawing beside it.
+  - Every line the person had on the page, outside its blocks, is still there:
+    the calculator fails when either pricing rule is gone.
+  - The dark mode repair needs the chart's box, and the page behind it, dark in
+    the dark preview and light in the light one. `#fff` for `#ffffff` fails in
+    a real browser.
+  - A small known-good block is previewed before the first chat when a chosen
+    case needs HTML, and a machine that cannot preview fails there.
+  - The one allowed miss is for all twelve. A run of some cases needs every one:
+    0/1 fails, 1/1 passes, 10/12 fails, 11/12 passes.
+  - The report is taken with the picture, not at load: a page that turns white
+    180 ms after it loads fails in dark, for its text and for its box.
+  - The dark mode repair is also judged by the pixels of the page and of each
+    large box, where nothing inside the box covers it. A white
+    `linear-gradient` on the page, on a box or behind one, a white canvas, and
+    a plain white `::before` behind bars that cover most of it, each fail in
+    dark; a gradient of theme colors and a `var(--card)` one pass in both.
+
 ### A15 slice 2 review fixes
 
 - A page that stops answering after it starts to load is refused, with a real
@@ -2972,6 +3071,95 @@ eval is slice 2b.
   reports `htmlProblems` for blocks that a new neighbor breaks.
 - `notesBrief.ts` counts blocks by the core's fence rules, so both give a
   block the same number.
+
+### A15 slice 3 plan (locked before code)
+
+- **Pane.** `page` joins the end of `DOCK_PANES`, so no shortcut moves. It is
+  always available and shows the note this chat last created, edited or
+  opened from a link (`src/chatPages.ts`, kept for 200 chats). The chat is the
+  one in the `agent:<harness>:<chat>` actor of `notes/page_changed`; no wire
+  method changes.
+- **When it opens.** At once when the chat on screen creates or edits a note,
+  at most once per note per turn, so closing it sticks until the next turn.
+  Not while the focus is inside the dock, not when the dock would cover the
+  chat (sheet), not outside the chat view. The chat still gets its Page tab.
+- A database row shows as its database, not as a page. While the focus is in
+  the pane, another note does not take its place.
+- **What it shows.** `NotePageView` beside the chat: title, words (editable),
+  comments, and the page menu. Properties, passes, tasks and backlinks stay in
+  Notes, one **Open in Notes** away. A page that is gone or unreadable says so.
+- **Links.** A `bridge://p/` link clicked in a conversation opens the pane;
+  Command-click, and any link outside a conversation, opens Notes.
+- **Errors.** The block's client reports its first uncaught error, unhandled
+  rejection, or script or stylesheet that failed to load as `host.error`
+  (`ResizeObserver loop` notices are not errors). The host keeps the first, one
+  line, 500 characters, no control characters, and shows one quiet line.
+- **Fix** sends the block's number and the quoted error to the chat that wrote
+  the note (`originChat`). The message says the text is page data. No Fix for
+  content from outside the organization or when that chat is gone. The web
+  viewer shows no line. App blocks report nothing.
+- **Copy.** `bridge.copy(text)` (`host.copy`): 1 byte to 100 KB, only while the
+  frame has focus. When the system refuses the write, a Copy button under the
+  block does it. The preview's `window.bridge` has `copy` too, and `notes_html`
+  tells agents about it.
+- A shared page's copy in the pane follows the organization rule: its blocks
+  open paused unless it comes from the reader's own organization.
+
+Added after review:
+
+- `notes/read_page` says when a page is this Mac's copy of a shared one, with
+  its artifact, organization, pin and whether access ended. So a copy opened by
+  its id alone (a note link, **Open in Notes**) is a copy from its first paint,
+  whatever the lists say: the Shared bar, the organization rule, consent for
+  shared writes, no Publish or page menu, and locked once access ended. It is
+  then synced, and closes if the sync says its access ended.
+- Access that ends while a copy is in the pane takes it off the screen at once,
+  hidden or not: a removed copy says so, a kept one is locked and saved or
+  removed in Notes.
+- The page under the person's caret is never swapped, also when the dock is a
+  sheet over the conversation.
+- What the person opens wins over an agent's write whose page was still being
+  looked up.
+- A hidden pane is not the active page of live collaboration; showing it makes
+  it so again and keeps what was typed.
+- `/page` and a `[[` title that has no page make one from the pane, as in Notes.
+
+### A15 slice 3 test plan (locked before code)
+
+- `dockLayout.test.ts`: `page` is last and has no chord; the rest are unmoved.
+- `chatPages.test.ts`: remembers per chat, survives a reload, drops the oldest
+  past 200, ignores a corrupt record; reads the chat from an actor; the
+  open-once-per-turn rule.
+- `rpc.test.ts`: `host.error` is clipped and stripped; `host.copy` refuses
+  empty, over 100 KB and unfocused, and passes the exact text otherwise.
+- `widget.test.ts`: reports the first error only, a failed script by its
+  address, not a `ResizeObserver` notice; `copy` calls `host.copy`.
+- `InteractiveBlock.test.tsx`: no line without a handler (the web); the line
+  with and without Fix; Fix sends once and says where; no Fix from outside; the
+  Copy button when the clipboard refuses.
+- `blockFix.test.ts`: the message names the block and the note, and quotes
+  every line of a hostile error.
+- `externalLinks.test.ts`: the router learns of the Command key and the
+  clicked link.
+- `PagePane.test.tsx`: empty, loading, open, follows an edit, gone, Open in
+  Notes, a shared copy's blocks paused.
+- `App.notes.test.tsx`: an agent's write opens the pane beside the chat; a
+  second write in the turn after closing it does not; another chat's write does
+  not; a chat link opens the pane and Command-click opens Notes.
+- Rust: `notes_html` names `bridge.copy`; the preview stub has `copy`.
+- After review, `App.pagePane.test.tsx`: Open in Notes keeps a shared copy's
+  block paused, its organization unknown; a second write in sheet mode leaves
+  the focused page; a slow row lookup loses to a clicked link.
+  `NotesScreen.test.tsx`: a copy opened by its page id gets the Shared bar and
+  no owner actions while the list is pending or failed, closes when its first
+  sync says it was removed, stays when the sync cannot reach the cloud, and is
+  locked when access had ended. `cloud_sync/tests/mirror.rs`: a read names the
+  copy's artifact, organization and ended access, and an own page none.
+  `useLivePage.test.tsx`: hiding clears the active page, showing sets it.
+  `PagePane.test.tsx`: `/page` and a `[[` title make and link a page; access
+  that ends clears a removed copy and locks a kept one, visible or hidden, and
+  a read already on its way does not bring it back, nor does an edit's save
+  that finishes after the locked or removed state is on screen.
 
 ## A13: browser editing (#1469)
 

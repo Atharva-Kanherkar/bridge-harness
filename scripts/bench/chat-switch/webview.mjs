@@ -24,11 +24,11 @@
 //
 // Exits non-zero when a check fails.
 
-import { cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { PAGE_SCRIPT, serve, startWriter } from "./page.mjs";
-import { startDaemon, stopDaemon } from "./rpc.mjs";
+import { openApp } from "./open-app.mjs";
+import { serve, startWriter } from "./page.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (name, fallback) => {
@@ -190,24 +190,18 @@ async function checkBrowser(kind, playwright) {
     result.checks.push({ name, pass: !!pass, ...detail });
     console.log(`${kind}: ${pass ? "pass" : "FAIL"} ${name} ${JSON.stringify(detail)}`);
   };
-  const work = mkdtempSync(join(tmpdir(), "csw-"));
-  const root = join(work, "root");
-  const dataDir = join(root, "d");
-  mkdirSync(root, { recursive: true });
-  cpSync(join(fixtureDir, "data"), dataDir, { recursive: true });
-  cpSync(join(fixtureDir, "bin"), join(root, "bin"), { recursive: true, verbatimSymlinks: true });
-  for (const stale of ["bridged.sock", "daemon.token", "daemon.lock", "bridged.pid"]) rmSync(join(dataDir, stale), { force: true });
-  const daemonPort = 4600 + Math.floor(Math.random() * 200);
-  const log = openSync(join(artifacts, `${kind}-bridged.log`), "w");
-  const daemon = await startDaemon({ bridged, root, dataDir, listen: `127.0.0.1:${daemonPort}`, allowedOrigin: APP_ORIGIN, log, handshake: false });
-  const browser = CONNECT ? await playwright[kind].connect(CONNECT, { timeout: 120_000 }) : await playwright[kind].launch();
-  result.version = browser.version();
+  const app = await openApp({ kind, playwright, connect: CONNECT, bridged, fixtureDir, fixture, origin: APP_ORIGIN, logPath: join(artifacts, `${kind}-bridged.log`) })
+    .catch(error => ({ failed: String(error?.stack ?? error).slice(0, 2000) }));
+  if (app.failed) {
+    result.error = app.failed;
+    console.error(`${kind}: ${result.error}`);
+    return result;
+  }
+  const { page, dataDir } = app;
+  result.version = app.version;
+  result.errors = app.errors;
   let stopWriter = null;
   try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
-    await context.addInitScript({ content: PAGE_SCRIPT });
-    const page = await context.newPage();
-    page.on("pageerror", error => result.errors.push(String(error?.stack ?? error)));
     const shot = async (name) => {
       for (const scheme of ["light", "dark"]) {
         await page.emulateMedia({ colorScheme: scheme });
@@ -227,21 +221,6 @@ async function checkBrowser(kind, playwright) {
       }
     };
 
-    const token = readFileSync(join(dataDir, "daemon.token"), "utf8").trim();
-    await page.goto(`${APP_ORIGIN}/#bridge-daemon=${encodeURIComponent(`ws://127.0.0.1:${daemonPort}`)}&bridge-token=${encodeURIComponent(token)}`);
-    const started = Date.now();
-    let rows = [];
-    while (Date.now() - started < 60_000) {
-      rows = await page.evaluate(() => window.__bench?.rows() ?? []);
-      if (await page.evaluate(total => window.__bench?.listed(total), Object.keys(fixture.sessions).length - 1)) break;
-      await page.evaluate(() => {
-        const labels = ["Use recommended defaults", "Skip", "Not now", "Continue", "Get started", "Close"];
-        const button = [...document.querySelectorAll("button")].find(item => labels.includes((item.textContent || "").trim()));
-        if (button) button.click();
-      });
-      await sleep(500);
-    }
-    if (!rows.length) throw new Error("the sidebar never listed the fixture chats");
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (await page.evaluate(() => !!window.__bench.row("long"))) break;
       await page.evaluate(() => window.__bench.more());
@@ -631,9 +610,7 @@ async function checkBrowser(kind, playwright) {
     console.error(`${kind}: ${result.error}`);
   } finally {
     stopWriter?.();
-    await browser.close().catch(() => undefined);
-    await stopDaemon(daemon);
-    rmSync(work, { recursive: true, force: true });
+    await app.close();
   }
   return result;
 }

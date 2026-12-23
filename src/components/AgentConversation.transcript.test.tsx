@@ -314,7 +314,10 @@ describe("anonymous tool starts", () => {
     })]);
     expect(host.querySelectorAll("[data-activity-group]")).toHaveLength(1);
     act(() => buttonWith("step")!.click());
-    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Expand tool output"]')!.click());
+    const output = host.querySelector<HTMLButtonElement>('[aria-label="Expand tool output"]')!;
+    expect(output.getAttribute("aria-expanded")).toBe("false");
+    act(() => output.click());
+    expect(host.querySelector('[aria-label="Collapse tool output"]')!.getAttribute("aria-expanded")).toBe("true");
     expect(host.textContent).toContain("Context loaded");
   });
 

@@ -130,6 +130,13 @@ pub struct State {
     /// cloud's keys, in seq order. Only someone an artifact on that page
     /// gives `editor` or `owner` pushes or pulls.
     pub rooms: BTreeMap<String, (String, Vec<Value>)>,
+    /// Themes on lists, by listing id: the list (`public` or an owner id) and
+    /// the text of the version that is up. Its card is that text without `syntax`.
+    pub listed_themes: BTreeMap<String, (String, String)>,
+    /// What was sent about themes, as `(person, method and path, body)`.
+    pub theme_calls: Vec<(String, String, Value)>,
+    /// The refusal every one of those gets, when set: `(status, code)`.
+    pub theme_refusal: Option<(u16, String)>,
     /// Shared skills (#1483), as the cloud stores them, oldest first.
     pub shared_skills: Vec<Value>,
     pub skill_seq: u64,
@@ -617,8 +624,7 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
             return (*status, json!({ "error": "fake_failure" }));
         }
     }
-    // The pages host on the same server: anonymous, as `bridge-pages` is.
-    if let Some(rest) = call.url.strip_prefix("/p/") { return pages_route(state, rest) }
+    if let Some(answer) = anonymous_route(state, call) { return answer }
     let Some((person, session)) = call.token.as_ref().and_then(|token| state.tokens.get(token)).cloned() else {
         return (401, json!({ "error": "unauthorized" }));
     };
@@ -638,6 +644,7 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
         }
     }
     let (path, query) = call.url.split_once('?').unwrap_or((call.url.as_str(), ""));
+    if let Some(answer) = theme_route(state, call, &person, path) { return answer }
     if let Some(answer) = shared_route(state, call, &person, device.as_ref(), path, query) { return answer }
     if let Some(answer) = publish_route(state, call, &person, path) { return answer }
     if let Some(answer) = skill_route(state, call, &person, path) { return answer }
@@ -709,6 +716,61 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
         }
         _ => owner_route(state, call, &person, &device, path, query),
     }
+}
+
+/// What needs nobody signed in.
+fn anonymous_route(state: &mut State, call: &Call) -> Option<(u16, Value)> {
+    // The pages host on the same server, as `bridge-pages` is.
+    if let Some(rest) = call.url.strip_prefix("/p/") { return Some(pages_route(state, rest)) }
+    let listed = call.method == "GET" && (call.url.starts_with("/v1/themes?") || call.url.starts_with("/v1/themes/"));
+    listed.then(|| theme_list(state, "public", call.url.trim_start_matches("/v1/themes")))
+}
+
+pub fn theme_hash(body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(body.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A list, or with `/id` one theme of it with its text.
+fn theme_list(state: &State, list: &str, rest: &str) -> (u16, Value) {
+    let item = |id: &String, body: &String| {
+        let mut card: Value = serde_json::from_str(body).unwrap_or_default();
+        card.as_object_mut().map(|card| card.remove("syntax"));
+        json!({ "id": id, "hash": theme_hash(body), "added": 3, "listed_at": "2026-12-23T00:00:00.000Z", "card": card })
+    };
+    if let Some(id) = rest.strip_prefix('/') {
+        return match state.listed_themes.get_key_value(id) {
+            Some((id, (of, body))) if of == list => (200, json!({ "theme": item(id, body), "body": body })),
+            _ => (404, json!({ "error": "not_found" })),
+        };
+    }
+    let themes: Vec<Value> = state.listed_themes.iter().filter(|(_, (of, _))| of == list).map(|(id, (_, body))| item(id, body)).collect();
+    (200, json!({ "themes": themes, "next": null, "can_decide": list != "public" }))
+}
+
+/// Everything about lists of themes that needs an account.
+fn theme_route(state: &mut State, call: &Call, person: &str, path: &str) -> Option<(u16, Value)> {
+    let of_owner = path.strip_prefix("/v1/owners/").and_then(|rest| rest.split_once("/themes"));
+    if !path.starts_with("/v1/themes") && path != "/v1/me/themes" && of_owner.is_none() {
+        return None;
+    }
+    state.theme_calls.push((person.to_owned(), format!("{} {path}", call.method), call.body.clone()));
+    if let Some((status, code)) = &state.theme_refusal {
+        return Some((*status, json!({ "error": code })));
+    }
+    let mine = |state: &str| json!({ "id": "thl_1", "list": "public", "name": "Night", "state": state, "hash": null, "waiting_hash": null, "reason": "", "added": 0 });
+    Some(match (of_owner, path) {
+        (Some((list, "/waiting")), _) => {
+            let waiting = json!({ "id": "thl_2", "hash": "ab".repeat(32), "card": { "version": 1, "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" } }, "replaces": null, "author_name": "Ben", "submitted_at": "" });
+            let broken = json!({ "id": "thl_3", "hash": "cd".repeat(32), "card": { "version": 1, "name": "Night", "appearance": "dark", "colors": { "canvas": "red" } }, "replaces": "ab", "author_name": null, "submitted_at": "" });
+            (200, json!({ "waiting": [waiting, broken], "list": list }))
+        }
+        (Some((list, rest)), _) => theme_list(state, list, rest),
+        (None, "/v1/me/themes") => (200, json!({ "listings": [mine("hidden_by_organization")] })),
+        (None, "/v1/themes") => (201, json!({ "listing": mine("listed") })),
+        (None, _) if call.method == "PUT" => (200, json!({ "listing": mine("listed") })),
+        _ => (200, json!({})),
+    })
 }
 
 /// Shared with me, public links, readings and images (A5), or `None` for

@@ -20,7 +20,8 @@
 //   ledger.rpc.<method>            the daemon: per send-path request, plus response bytes
 //   ledger.rpc_window.<method>     the daemon: state reads and slow requests, per minute
 //   ledger.launch.<step>           start_chat: resolve, prompt, context, spawn, ...
-//   ledger.submit.<step>           submit_input: gates, resume, route, prepare, deliver
+//   ledger.submit.<step>           submit_input: gates, resume, route, prepare,
+//                                  repo_stamp, team_rules, provider_write, persist
 //   ledger.harness.<mark>          Claude Code, from the message on stdin
 //   ledger.turn.<mark>             every harness, from the input handed over
 //
