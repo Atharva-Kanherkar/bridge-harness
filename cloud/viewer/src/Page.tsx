@@ -230,6 +230,11 @@ function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pie
   );
 }
 
+/** Whether the page is one running HTML block, which gets the window instead of a column. */
+export function fillsWindow(bundle: Bundle, blocks: Blocks | null): boolean {
+  return blocks !== null && onlyHtmlBlock(splitPieces(bundle.markdown, true)) !== null;
+}
+
 /** Said on a public page that runs someone's code. */
 export const NOT_CHECKED = "Made by a Bridge user. Not checked by Bridge.";
 
@@ -245,6 +250,7 @@ interface PageProps {
 
 export function Page({ bundle, asset, blocks = null, embedded = false, publicLink = false }: PageProps) {
   const interactive = blocks !== null;
+  const fills = !embedded && fillsWindow(bundle, blocks);
   const pieces = useMemo(() => splitPieces(bundle.markdown, interactive), [bundle.markdown, interactive]);
   useEffect(() => {
     // Math's stylesheet and KaTeX itself load only for a page that has math.
@@ -256,7 +262,7 @@ export function Page({ bundle, asset, blocks = null, embedded = false, publicLin
     <>
       {/* Outside the article, which is what an export copies. */}
       {publicLink && interactive && runsBlock(pieces) && (
-        <p role="note" className="text-meta text-muted-foreground print:hidden">
+        <p role="note" className={cn("text-meta text-muted-foreground print:hidden", fills && "flex h-8 shrink-0 items-center px-4")}>
           {NOT_CHECKED}
         </p>
       )}
