@@ -95,6 +95,10 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "skill.publish": "Published a shared skill",
   "skill.update": "Changed a shared skill",
   "skill.remove": "Removed a shared skill",
+  "theme.approve": "Approved a theme for a list",
+  "theme.reject": "Refused a theme for a list",
+  "theme.remove": "Removed a theme from a list",
+  "theme.restore": "Put a theme back on a list",
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_ACTION_LABELS);

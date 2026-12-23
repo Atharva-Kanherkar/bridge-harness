@@ -338,7 +338,10 @@ export function mockSyncSharedPage(artifactId: string): SharedPage {
     return { ...live };
   }
   const page = mockCreatePage({ title: fixture.artifact.title, content: fixture.markdown });
-  mockMarkShared(page.id);
+  mockMarkShared(page.id, () => {
+    const mirror = mirrors.get(artifactId);
+    return { artifactId, orgId: fixture.artifact.orgId, pinned: !!mirror?.pinned, revoked: mirror?.state === "revoked", lastSyncedAt: mirror?.lastSyncedAt };
+  });
   // The pull brings the page's images down with it.
   for (const image of fixture.images) {
     const path = new RegExp(`assets/${image.shortHash}\\.[a-z]+`).exec(fixture.markdown)?.[0];

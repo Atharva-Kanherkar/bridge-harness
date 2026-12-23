@@ -2922,6 +2922,20 @@ export const bridgeApi = {
       return { cancelled: false };
     }
   },
+  /**
+   * The person is typing in this chat: start its stopped agent now, so the
+   * send does not wait for it. Resolves false when the host has no such
+   * method, and never throws: a chat that was not warmed starts on send.
+   */
+  warmChat: async (sessionId: string): Promise<boolean> => {
+    if (!hasBackend()) return true;
+    try {
+      await call("sessions/warm_chat", { sessionId });
+      return true;
+    } catch (error) {
+      return !isMissingMethod(error);
+    }
+  },
   /** The tools of a chat, or of a draft with no chat yet. The read starts no process. */
   chatTools: async (params: GetChatToolsParams): Promise<GetChatToolsResult> => hasBackend() ? call("sessions/get_chat_tools", params) : Promise.resolve(mockChatTools(mockState, params)),
   /** A refusal is a result, not an error: the old choice stays. A stale revision throws. */

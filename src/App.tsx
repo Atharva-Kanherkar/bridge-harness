@@ -1,5 +1,6 @@
 import { defaultsFromSettings, harnessLaunchOverrides, WORKER_EFFORTS } from "./chatDefaults";
 import { useResolvedChatDraft } from "./useChatDefaults";
+import { createChatWarmup } from "./chatWarmup";
 import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
@@ -39,7 +40,7 @@ import { type ComposerAttachment, imageFilesFromClipboard, prepareImage } from "
 import { scrollBehavior } from "./motion";
 import { ComposerDrafts, EMPTY_DRAFT, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
 import { formatReplyPrompt, parseReplyPrompt, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
-import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter } from "./externalLinks";
+import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter, type LinkClick } from "./externalLinks";
 import { parseNoteLink } from "./noteLinks";
 import { parseArtifactLink, setPagesOrigin } from "./artifactLinks";
 import { parseInsightLink } from "./insightLinks";
@@ -72,7 +73,7 @@ import { arrangeProjects, createProjectGroup, deleteProjectGroup, renameProjectG
 import { projectWorld } from "./projectLayoutRules";
 import { isMainCheckout } from "./projectTree";
 import { PersonalAppSurface } from "./components/PersonalAppSurface";
-import { splitDockPanes, useAddedPanes } from "./dockVisibility";
+import { addPaneToChat, splitDockPanes, useAddedPanes } from "./dockVisibility";
 import { SessionToolbar } from "./components/SessionToolbar";
 import { ChatModelControl, modelDisplayName } from "./components/ChatModelControl";
 import { carryEffort, supportedEffortLevelsOf } from "./components/effort/effortLevels";
@@ -214,6 +215,9 @@ import { resolveDraftHarnessModel as resolveNewChatModel } from "./newChatModel"
 import { readStorageChatHistory, rememberStorageChat, STORAGE_CHAT_PURPOSE, STORAGE_CHAT_TITLE } from "./storageChat";
 import { NOTES_CHAT_PURPOSE, NOTES_CHAT_TITLE, notesPanelChats, readAskOriginChat, readNotesChatId, writeAskOriginChat, writeNotesChatId } from "./notesChat";
 import { NotesCopilot } from "./components/notes/NotesCopilot";
+import { NotePageSkeleton } from "./components/notes/NotesSkeleton";
+import { blockFixMessage, fixChat, type NoteBlockFix } from "./blockFix";
+import { chatOfActor, pageOpenings, pageRequests, readChatPage, rememberChatPage, useChatPage } from "./chatPages";
 import { StorageCopilot, type StorageCopilotHost } from "./components/settings/StorageCopilot";
 import { repoCloneTarget, selectedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
 import { FLUSH_WINDOW_EVENT, isFlushWindowDocument, notifyLayoutFullscreen, setLayoutFullscreenDocument } from "./windowChrome";
@@ -271,6 +275,7 @@ function isAppView(view: AppView, paradigm: "single" | "grid"): boolean {
 const isDrawerWidth = () => typeof window.matchMedia === "function" && window.matchMedia("(width < 40rem)").matches;
 const SettingsScreen = lazy(() => import("./components/SettingsScreen").then(module => ({ default: module.SettingsScreen })));
 const WorkView = lazy(() => import("./components/WorkView").then(module => ({ default: module.WorkView })));
+const PagePane = lazy(() => import("./components/notes/PagePane").then(module => ({ default: module.PagePane })));
 const TerminalPane = lazy(() => import("./components/TerminalPane").then(module => ({ default: module.TerminalPane })));
 const CodePanel = lazy(() => import("./components/CodePanel").then(module => ({ default: module.CodePanel })));
 // Lazy for the same reason as CodePanel: CodeMirror is a large dependency, and
@@ -1331,6 +1336,7 @@ function AppContent() {
     // One browser: your own pages.
     { id: "browser", label: "Browser", icon: Monitor, available: true },
     { id: "device", label: "Device", icon: Smartphone, available: true },
+    { id: "page", label: "Page", icon: APP_GLYPHS.notes, available: true },
     { id: "transcript", label: "Transcript", icon: Braces, available: true },
     { id: "tasks", label: "Agents", icon: Activity, available: true, badge: dockTaskBadge.running || undefined, alert: dockTaskBadge.attention || undefined },
     { id: "github", label: "GitHub", icon: APP_GLYPHS.pulls, available: hasRepo && !!workspace, unavailableReason: "GitHub needs a repository. This chat has no worktree with a remote." },
@@ -1345,6 +1351,40 @@ function AppContent() {
   useEffect(() => {
     if (!INBOX_PANE_ENABLED && dock.open && dock.pane === "inbox") dispatchDock({ type: "open-pane", pane: "transcript" });
   }, [dock.open, dock.pane, dispatchDock]);
+  // The note this chat writes, beside it (A15). A change names the chat that
+  // made it, so the page opens for the chat on screen and waits in its tab for
+  // any other.
+  const [chatPage, setChatPage] = useChatPage(session?.id);
+  const [askForPage] = useState(pageRequests);
+  const showChatPage = useCallback((page: string) => {
+    if (session?.id) askForPage(session.id);
+    setChatPage(page);
+  }, [askForPage, session?.id, setChatPage]);
+  const chatOnScreen = !!session && view === "workspace" && paradigm !== "grid";
+  const [mayOpenPage] = useState(pageOpenings);
+  const pageHost = useLatest({ chat: chatOnScreen ? session?.id : undefined, mayOpen: !fullscreen && !dockSheet, turn: session?.activeTurnId ?? null, browsing: dock.open && dock.pane === "browser", dispatchDock });
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    void bridgeApi.onNotesPageChanged(async ({ pageId, actor }) => {
+      const chat = chatOfActor(actor);
+      if (!chat) return;
+      const newest = askForPage(chat);
+      // A row is shown in its database, not as a page of its own.
+      const page = pageId === readChatPage(chat) ? pageId : await bridgeApi.readNotePage(pageId).then(read => read.databaseId ?? pageId, () => pageId);
+      if (!alive || !newest()) return;
+      const { chat: shown, mayOpen, turn, browsing, dispatchDock: dispatch } = pageHost.current;
+      const inPane = chat === shown && !!document.activeElement?.closest("[data-page-pane]");
+      // The page the person is working in is not swapped under them.
+      if (!inPane || !readChatPage(chat)) rememberChatPage(chat, page);
+      addPaneToChat(chat, "page");
+      // A browser tab is its own webview: typing in it leaves this document
+      // with no focus rather than an element inside the dock.
+      if (chat !== shown || !mayOpen || document.activeElement?.closest("aside[aria-label='Dock']") || (browsing && !document.hasFocus())) return;
+      if (mayOpenPage(chat, turn, page)) dispatch({ type: "open-pane", pane: "page" });
+    }).then(stop => { if (alive) unlisten = stop; else stop(); });
+    return () => { alive = false; unlisten?.(); };
+  }, [pageHost, mayOpenPage, askForPage]);
   const dockExpandedVisible = dock.open && dock.expanded && !fullscreen;
   // The overview card floats over the conversation, whose scroll runs under it.
   const overviewShown = overviewPreferred && !dock.open && !dockSheet && !fullscreen;
@@ -1565,7 +1605,11 @@ function AppContent() {
     openGithubPane(choice.link.view);
   }, [githubLinkChoice, openGithubPane, resolveGithubRepository]);
 
-  const routeInternalLink = useCallback((url: string): boolean | Promise<boolean> => {
+  const openInNotes = useCallback((id: string) => {
+    setView("notes");
+    setNoteOpenRequest(current => ({ id, nonce: (current?.nonce ?? 0) + 1 }));
+  }, []);
+  const routeInternalLink = useCallback((url: string, click?: LinkClick): boolean | Promise<boolean> => {
     // A shared Bridge page opens in Notes: the page itself when this Mac
     // has it, otherwise the reader.
     if (parseArtifactLink(url)) {
@@ -1581,10 +1625,14 @@ function AppContent() {
     }
     const noteId = parseNoteLink(url);
     if (!noteId) return routeGithubLink(url);
-    setView("notes");
-    setNoteOpenRequest(current => ({ id: noteId, nonce: (current?.nonce ?? 0) + 1 }));
+    // A note named in the chat opens beside it; with Command, in Notes.
+    if (chatOnScreen && click && !click.command && click.anchor.closest("[data-conversation-content]")) {
+      showChatPage(noteId);
+      addDockPane("page");
+      dispatchDock({ type: "open-pane", pane: "page" });
+    } else openInNotes(noteId);
     return true;
-  }, [routeGithubLink]);
+  }, [routeGithubLink, chatOnScreen, showChatPage, addDockPane, dispatchDock, openInNotes]);
 
   useEffect(() => {
     setInternalLinkRouter(routeInternalLink);
@@ -1948,6 +1996,7 @@ function AppContent() {
     };
   const draftOpen = adaptersReady && !selectedSessionId && view === "workspace" && paradigm === "single";
   const chatPrewarm = useChatPrewarm(draftOpen, prewarmRequest);
+  const [chatWarmup] = useState(() => createChatWarmup());
   // The first new chat on an ACP agent asks once whether to warm it. Closing
   // the dialog saves nothing and keeps it closed until the app restarts.
   const [warmStartDismissed, setWarmStartDismissed] = useState<ReadonlySet<string>>(() => new Set());
@@ -3277,6 +3326,16 @@ function AppContent() {
         onAsk={message => (target ? deliverPrompt(target, message).then(() => true) : askNotes(message)).catch(e => { setError(errorMessage(e)); return false; })}
         renderChat={target ? (send => notesPanelChat(target, send)) : notesSession && (send => notesPanelChat(notesSession, send))}
       />;
+    },
+  };
+
+  const blockFix: NoteBlockFix = {
+    available: note => !!fixChat(note, state.sessions, notesSession?.id),
+    send: async (note, block, problem) => {
+      const chat = fixChat(note, state.sessions, notesSession?.id);
+      if (!chat) throw new Error("The chat that wrote this note is gone.");
+      await deliverPrompt(chat, blockFixMessage({ id: note.id, title: noteDisplayTitle(note), block, problem }));
+      return chatName(chat);
     },
   };
 
@@ -5011,7 +5070,7 @@ function AppContent() {
         harnesses={adapters.filter(adapter => adapter.available).map(adapter => ({ id: adapter.id, label: adapter.label }))}
         defaultHarness={resolveDraftHarnessModel().harness}
         onOpenSession={openSession}
-        onOpenNote={id => { setView("notes"); setNoteOpenRequest(current => ({ id, nonce: (current?.nonce ?? 0) + 1 })); }}
+        onOpenNote={openInNotes}
         onOpenUrl={url => void openExternalUrl(url)}
         onStart={startChatOnTrail}
       /></Suspense> : view === "notes" ? <Suspense fallback={<NotesScreenSkeleton />}><NotesScreen
@@ -5030,6 +5089,7 @@ function AppContent() {
         onAddToTrail={note => setAddToTrail({ member: { kind: "note", ref: note.id }, title: noteDisplayTitle(note), workspaceId: note.workspaceId ?? null })}
         onError={setError}
         copilot={notesCopilot}
+        blockFix={blockFix}
       /></Suspense> : view === "memory" ? <MemoryDialog
         open
         initialBody={memoryDraft}
@@ -5384,7 +5444,7 @@ function AppContent() {
                       </div> : undefined
                     }
                     value={composer}
-                    onChange={value => { setComposer(value); setHarnessShortcutFailure(undefined); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); setAgentShortcutDismissed(false); setAgentShortcutIndex(0); setHarnessShortcutDismissed(false); setHarnessShortcutIndex(0); refreshReferences(value); }}
+                    onChange={value => { setComposer(value); if (value.trim() && !session.parentSessionId) chatWarmup.typed(session.id); setHarnessShortcutFailure(undefined); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); setAgentShortcutDismissed(false); setAgentShortcutIndex(0); setHarnessShortcutDismissed(false); setHarnessShortcutIndex(0); refreshReferences(value); }}
                     onSelectionChange={(start, end) => setComposerSelection(current => current?.[0] === start && current[1] === end ? current : [start, end])}
                     onSubmit={() => void sendPrompt()}
                     onKeyDown={onComposerKeyDown}
@@ -5547,6 +5607,20 @@ function AppContent() {
               // below this line it rendered nothing in exactly the direct-chat
               // case the always-available descriptor exists to support.
               if (pane === "inbox") return <ConnectorPane key="inbox" visible focusItemKey={connectorFocus} onUnreadChange={setConnectorUnread} onClose={() => dispatchDock({ type: "toggle" })} />;
+              if (pane === "page") return <Suspense fallback={<NotePageSkeleton />}><PagePane
+                key={session.id}
+                pageId={chatPage}
+                visible={dock.open && dock.pane === "page" && !fullscreen}
+                adapters={adapters}
+                workspaces={state.workspaces}
+                sessions={visibleSessions}
+                chatTitle={terminalChatTitle}
+                blockFix={blockFix}
+                onShowPage={showChatPage}
+                onOpenInNotes={openInNotes}
+                onOpenChat={openSession}
+                onError={setError}
+              /></Suspense>;
               if (!workspace) return null;
               /* Keyed on the workspace: these panes hold open buffers, shells,
                  and relative paths, and none of that survives a change of tree.

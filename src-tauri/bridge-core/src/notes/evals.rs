@@ -20,6 +20,7 @@ use super::guards;
 use super::jobs::ProjectChoice;
 
 mod artifacts;
+mod html;
 use super::{structure, tasks};
 use crate::title_jobs::Generation;
 

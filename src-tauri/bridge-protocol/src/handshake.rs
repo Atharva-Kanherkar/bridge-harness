@@ -618,10 +618,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.131 adds sharing a color theme**: `config/share_theme`, which puts a
 /// theme on a page and publishes it. Additive: a 1.130 client still pairs and
 /// never calls it; a 1.130 daemon refuses a 1.131 client.
+///
+/// **1.132 starts a stopped agent while the person types**:
+/// `sessions/warm_chat`. Additive: a 1.131 client still pairs and never calls
+/// it; a 1.131 daemon refuses a 1.132 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: SHARED_THEMES_MINOR,
+    minor: WARM_CHAT_MINOR,
 };
+
+/// The minor that starts a stopped agent while the person types.
+pub const WARM_CHAT_MINOR: u32 = 132;
 
 /// The minor that added sharing a color theme.
 pub const SHARED_THEMES_MINOR: u32 = 131;
@@ -2313,6 +2320,17 @@ mod tests {
         for method in ["config/list_themes", "config/save_theme", "config/remove_theme", "config/select_themes"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn warm_chat_is_additive_over_1_131() {
+        let before = ProtocolVersion { major: 1, minor: SHARED_THEMES_MINOR };
+        let warm = ProtocolVersion { major: 1, minor: WARM_CHAT_MINOR };
+        assert_eq!(WARM_CHAT_MINOR, SHARED_THEMES_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(warm));
+        assert!(warm.accepts(before), "a 1.131 client starts its agent on send");
+        assert!(!before.accepts(warm), "a 1.132 client calls sessions/warm_chat");
+        assert!(MethodName::parse("sessions/warm_chat").is_some());
     }
 
     #[test]

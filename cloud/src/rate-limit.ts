@@ -5,7 +5,8 @@ import { HttpError } from "./http";
  * location and only in 10 or 60 second windows, so these are a cheap shield
  * against floods, never an exact cap: quotas live in D1 `owner_usage`, and the
  * hourly agent caps in `PageRoom`. API buckets key on the signed-in person,
- * owner or artifact, never an IP a whole office shares.
+ * owner or artifact, never an IP a whole office shares; the public list of
+ * themes has nobody signed in to key on.
  *
  * Staging and production declare these numbers in their wrangler config; the
  * local and test config raises them so suites that publish in bulk are not
@@ -20,6 +21,8 @@ export const RATE_LIMITS = {
   RL_INVITE: { limit: 20, period: 60 },
   /** Page token mint, per person. */
   RL_TOKEN_MINT: { limit: 30, period: 60 },
+  /** The public list of themes, which needs no account, per IP. */
+  RL_THEMES: { limit: 120, period: 60 },
   /** bridge-pages `/auth/*`, per IP. */
   RL_AUTH: { limit: 30, period: 60 },
   /** bridge-pages `/p/*` when the cache missed, per IP. */
