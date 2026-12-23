@@ -3969,6 +3969,7 @@ function AppContent() {
     }
     // Stop before submission means the words never left. Their bubble goes
     // and they are back in the composer, as if Send had not been pressed.
+    const latency = beginSend(target.id);
     const flight = sessionStops.beginSend(target.id, () => {
       setPending(current => current.filter(item => item.key !== key));
       restoreFailedSend(origin ?? session.id, failedDraft(promptBody));
@@ -4006,6 +4007,7 @@ function AppContent() {
       if (selectedBrowserContexts.length) await validateSelectedPage();
       if (flight.cancelled) return;
       const prepared = await bridgeApi.prepareTurn(target.id, serializeBrowserSelections(promptBody, selectedBrowserContexts, target.id));
+      markFlight(latency, "prepare_turn");
       if (flight.cancelled) return;
       const text = prepared.text;
       retryText = selectedBrowserContexts.length ? promptBody : text;
@@ -4026,6 +4028,7 @@ function AppContent() {
         startedRef.current.add(target.id);
         const started = await bridgeApi.startChatSession(target.id);
         setState(current => upsertSession(current, started.session));
+        markFlight(latency, "start_chat");
         if (flight.cancelled) { flight.stopIfCancelled(); return; }
       }
       // One call whatever the session is doing. The backend decides between
@@ -4037,7 +4040,11 @@ function AppContent() {
       if (stillSelected.length !== selectedBrowserContexts.length) throw new Error("The selected browser page changed before sending. Select the element again and retry.");
       const promptText = text;
       flight.submitted();
+      markSubmitted(latency);
       const outcome = await bridgeApi.submitInput(target.id, promptText, sentAttachments, activeTurnInput);
+      markFlight(latency, "submit_input");
+      // A local command, steered or queued input has no first output of its own.
+      if (localOnly || outcome.disposition !== "startedNewTurn") abandonFlight(latency);
       if (flight.cancelled) { flight.stopIfCancelled(); return; }
       if (stillSelected.length) {
         setBrowserSelections(current => current.filter(context => !stillSelected.some(sent => sent.id === context.id)));
@@ -4072,6 +4079,8 @@ function AppContent() {
       setError(message);
       return;
     } finally {
+      // A send that never reached submit has no first output to time.
+      if (!latency.submitted) abandonFlight(latency);
       flight.finish();
     }
     // A local command has run once it is submitted. Its refresh failing is an
