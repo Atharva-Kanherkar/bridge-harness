@@ -21,9 +21,15 @@ fn library(mac: &Install) -> wire::ThemeLibrary {
     mac.core.with_read(themes::library).unwrap().unwrap()
 }
 
+/// Saves `theme`. A picture of its own is put on this Mac first, as the editor does.
 fn save(mac: &Install, theme: &Value) {
+    let mut theme = theme.clone();
+    if let Some(name) = theme["picture"]["id"].as_str().filter(|id| id.starts_with("assets/")) {
+        let bytes = [b"\xff\xd8\xff\xe0 ", name.as_bytes()].concat();
+        theme["picture"]["id"] = mac.core.notes.store_asset("image/jpeg", &bytes).unwrap().into();
+    }
     let revision = library(mac).state.revision;
-    let saved = themes::save(&mac.core.db.lock().unwrap(), revision, theme, true).unwrap();
+    let saved = themes::save(&mac.core.db.lock().unwrap(), revision, &theme, true).unwrap();
     assert_eq!(saved.outcome, wire::ThemeWriteOutcome::Applied);
 }
 
@@ -32,8 +38,21 @@ fn remove(mac: &Install, id: &str) {
     themes::remove(&mac.core.db.lock().unwrap(), revision, id).unwrap();
 }
 
+/// CSS of a theme from before 1.137, when Bridge said it stays on this Mac.
+pub(super) fn keep_css(mac: &Install, id: &str, css: &str) {
+    let payload = json!(css).to_string();
+    mac.core.db.lock().unwrap().execute("INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES('theme_local_css_v1',?1,?2,'x','x')", [id, &payload]).unwrap();
+}
+
+fn open(mac: &Install, cloud: &FakeCloud, id: &str, update: bool, include_css: bool) -> crate::artifacts::Result<wire::SharedThemePage> {
+    share_with(&mac.core, &cloud.config, &mac.auth, &wire::ShareThemeParams { theme_id: id.into(), update, include_css })
+}
+
+/// Shares a theme as it is now, also when it has a page already.
 fn share(mac: &Install, cloud: &FakeCloud, id: &str) -> crate::artifacts::Result<wire::Artifact> {
-    share_with(&mac.core, &cloud.config, &mac.auth, &wire::ShareThemeParams { theme_id: id.into() })
+    let shared = open(mac, cloud, id, true, false)?;
+    assert!(shared.current);
+    Ok(shared.artifact)
 }
 
 fn pages(mac: &Install) -> i64 {
@@ -71,7 +90,7 @@ fn someone_else_gets_exactly_the_theme_that_was_shared() {
         let artifact = share(&ana, &cloud, &id).unwrap();
         assert!(read(&ben, &cloud, &artifact.id).is_none(), "published is not shared: nobody else reads it yet");
         grant(&cloud, "ben", &artifact.id);
-        let mut theirs = read(&ben, &cloud, &artifact.id).unwrap();
+        let mut theirs = read(&ben, &cloud, &artifact.id).unwrap_or_else(|| panic!("{index}: {mine:?}"));
         theirs.id = id.clone();
         assert_eq!(theirs, mine, "{index}");
         remove(&ana, &id);
@@ -79,7 +98,7 @@ fn someone_else_gets_exactly_the_theme_that_was_shared() {
 }
 
 #[test]
-fn sharing_again_brings_the_same_page_up_to_date() {
+fn a_page_people_read_changes_only_when_that_is_asked_for() {
     let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
     let (ana, ben) = (Install::new(Some("ana"), "tok_ana"), Install::new(Some("ben"), "tok_ben"));
     let theme = |name: &str, canvas: &str| json!({ "version": 1, "id": "night", "name": name, "appearance": "dark", "colors": { "canvas": canvas } });
@@ -89,14 +108,27 @@ fn sharing_again_brings_the_same_page_up_to_date() {
     grant(&cloud, "ben", &first.id);
     assert_eq!(pages(&ana), before + 1);
 
-    // Edited here: the page keeps the theme as it was shared until Share is pressed again.
+    // Edited here: the page keeps the theme as it was shared, also when Share is opened again.
+    let look = || open(&ana, &cloud, "night", false, false).unwrap();
+    assert_eq!(look(), wire::SharedThemePage { artifact: first.clone(), current: true });
     save(&ana, &theme("Late night", "#202020"));
+    let sent = cloud.with(|state| (state.bundles.len(), state.rooms.clone()));
+    assert_eq!(look(), wire::SharedThemePage { artifact: first.clone(), current: false });
+    assert_eq!(cloud.with(|state| (state.bundles.len(), state.rooms.clone())), sent, "looking sends nothing");
     assert_eq!(read(&ben, &cloud, &first.id).unwrap().name, "Night");
     let again = share(&ana, &cloud, "night").unwrap();
     assert_eq!((again.id.as_str(), again.page_id.as_str(), pages(&ana)), (first.id.as_str(), first.page_id.as_str(), before + 1));
     assert_eq!(ana.core.notes.read(&again.page_id).unwrap().note.title.as_deref(), Some("Late night"));
     let now = read(&ben, &cloud, &first.id).unwrap();
     assert_eq!((now.name.as_str(), now.colors["canvas"].as_str()), ("Late night", "#202020"));
+
+    assert!(look().current);
+
+    // Shared by an earlier version, which kept only the page's id.
+    ana.core.db.lock().unwrap().execute("UPDATE configuration_entries SET payload=?1 WHERE kind='theme_page_v1'", [json!(first.page_id).to_string()]).unwrap();
+    assert!(look().current);
+    save(&ana, &theme("Later", "#202020"));
+    assert!(!look().current);
 
     // Another theme under the id of a deleted one is not put on its page.
     remove(&ana, "night");
@@ -108,6 +140,36 @@ fn sharing_again_brings_the_same_page_up_to_date() {
     // Its page in the trash: it is shared on a new one.
     ana.core.notes.with_db(|db| Ok(db.execute("UPDATE pages SET deleted_at='now' WHERE id=?1", [&other.page_id])?)).unwrap();
     assert_ne!(share(&ana, &cloud, "night").unwrap().page_id, other.page_id);
+}
+
+#[test]
+fn css_kept_on_this_mac_is_shared_only_when_the_person_says_so() {
+    let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
+    let (ana, ben) = (Install::new(Some("ana"), "tok_ana"), Install::new(Some("ben"), "tok_ben"));
+    save(&ana, &json!({ "version": 1, "id": "night", "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" } }));
+    let css = ".chat-markdown { color: red; }";
+    keep_css(&ana, "night", css);
+    let artifact = open(&ana, &cloud, "night", false, false).unwrap().artifact;
+    grant(&cloud, "ben", &artifact.id);
+    assert_eq!(read(&ben, &cloud, &artifact.id).unwrap().css, None);
+    // Nothing on the page says what is missing, so it is up to date.
+    assert!(open(&ana, &cloud, "night", false, false).unwrap().current);
+    assert!(!open(&ana, &cloud, "night", false, true).unwrap().current, "looking lets nothing out");
+    assert_eq!(library(&ana).css_kept_here, ["night"]);
+    assert!(open(&ana, &cloud, "night", true, true).unwrap().current);
+    assert_eq!(read(&ben, &cloud, &artifact.id).unwrap().css.as_deref(), Some(css));
+    assert!(library(&ana).css_kept_here.is_empty());
+}
+
+#[test]
+fn a_theme_whose_picture_is_not_here_is_not_shared() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    let before = pages(&mac);
+    save(&mac, &json!({ "version": 1, "id": "night", "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" }, "picture": { "id": "assets/0123456789abcdef.jpg", "dim": 0, "blur": 0, "solid": 86, "x": 50, "y": 50 } }));
+    mac.core.notes.with_db(|db| Ok(db.execute("DELETE FROM assets", [])?)).unwrap();
+    assert!(open(&mac, &cloud, "night", false, false).unwrap_err().to_string().contains("not on this Mac any more"));
+    assert_eq!((pages(&mac), cloud.requests_matching("/v1/pages/")), (before, 0));
 }
 
 #[test]

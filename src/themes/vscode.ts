@@ -357,5 +357,5 @@ export function openAnyThemeFile(text: string): OpenedTheme {
   const given = [file.displayName, file.name].find(name => typeof name === "string" && name.trim() !== "");
   const name = shortened(spoken(typeof given === "string" ? given : "")) || "VS Code theme";
   const id = themeIdFromName(name);
-  return { theme: checkTheme({ version: 1, id: RESERVED_THEME_IDS.has(id) ? `${id}-vscode` : id, name, ...theme }), leftOutCss: false };
+  return { theme: checkTheme({ version: 1, id: RESERVED_THEME_IDS.has(id) ? `${id}-vscode` : id, name, ...theme }), leftOutCss: null };
 }

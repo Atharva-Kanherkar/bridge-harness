@@ -87,10 +87,15 @@ describe("a theme on a shared page", () => {
     const images = [{ sha256: `0123456789abcdef${"0".repeat(48)}`, shortHash: "0123456789abcdef", mime: "image/webp", size: 4 }];
     vi.mocked(bridgeApi.readArtifact).mockImplementation(async () => ({ markdown: pageOf(onPage), artifact: { links: { webUrl: LINK } }, images }) as unknown as ArtifactReading);
     const read = vi.spyOn(bridgeApi, "readArtifactImage").mockResolvedValue({ mime: "image/webp", data: btoa("RIFF") } as never);
+    vi.spyOn(bridgeApi, "readNoteAsset").mockRejectedValue(new Error("not here"));
     const kept = vi.spyOn(assets, "uploadAsset").mockResolvedValue("assets/fedcba9876543210.webp");
-    await show(onPage);
+    await act(async () => root.render(<SharedThemeBlock body={onPage} artifactId="art_1" images={images} />));
+    await settle();
+    // It is seen before anything is added.
+    expect([...host.querySelectorAll("[data-theme-half] img")].map(each => each.getAttribute("src"))).toEqual(Array(2).fill(`data:image/webp;base64,${btoa("RIFF")}`));
+    expect([read.mock.calls, saved()]).toEqual([[["art_1", images[0].sha256]], []]);
     await click("Add and use");
-    expect(read.mock.calls).toEqual([["art_1", images[0].sha256]]);
+    expect(read).toHaveBeenCalledTimes(2);
     expect([kept.mock.calls[0][0].type, saved()[0].picture]).toEqual(["image/webp", { ...picture, id: "assets/fedcba9876543210.webp" }]);
 
     await act(async () => { await themes.remove("night"); });
@@ -99,6 +104,15 @@ describe("a theme on a shared page", () => {
     await click("Add and use");
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("is not on its page any more");
     expect(saved()).toEqual([]);
+  });
+
+  it("shows its CSS to read, and brings it along", async () => {
+    const css = ".chat-markdown { color: red }";
+    onPage = bodyOf({ ...night, css });
+    await show(onPage);
+    expect(host.querySelector("[data-theme-css-text] pre")?.textContent).toBe(css);
+    await click("Add and use");
+    expect(saved()[0].css).toBe(css);
   });
 
   it("F13: adds what was shown, or shows what changed first, in 50 of 50 tries", { timeout: 60_000 }, async () => {
@@ -150,8 +164,8 @@ describe("a theme on a shared page", () => {
   });
 
   it("shows the code of a block that is no theme, with nothing to add", async () => {
-    await show('{"version":1,"name":"Night","css":"body{display:none}"}');
-    expect(host.querySelector("pre")?.textContent).toContain("display:none");
+    await show('{"version":1,"name":"Night","css":"body{background:url(x)}"}');
+    expect(host.querySelector("pre")?.textContent).toContain("url(x)");
     expect([host.querySelector("section"), button("Add and use")]).toEqual([null, undefined]);
   });
 

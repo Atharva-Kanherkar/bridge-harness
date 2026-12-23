@@ -231,6 +231,44 @@ pub fn page_blocks(markdown: &str) -> Vec<PageBlock> {
     let mut blocks = Vec::new();
     let mut used = BTreeSet::new();
     let (mut html, mut app) = (0usize, 0usize);
+    for Fence { lang, info, body } in fences(&lines) {
+        let first_word = info.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+        let kind = match (lang.as_str(), first_word.as_str()) {
+            ("html", "html") => BlockKind::Html,
+            ("app", "app") => BlockKind::App,
+            _ => continue,
+        };
+        let position = match kind {
+            BlockKind::Html => {
+                html += 1;
+                html
+            }
+            BlockKind::App => {
+                app += 1;
+                app
+            }
+        };
+        let explicit = info.split_whitespace().skip(1).find_map(|word| word.strip_prefix("id="));
+        let id = match explicit {
+            Some(id) if valid_block_id(id) && !id.starts_with("html-") && !id.starts_with("app-") && !used.contains(id) => id.to_owned(),
+            _ => format!("{}{position}", kind.prefix()),
+        };
+        used.insert(id.clone());
+        blocks.push(PageBlock { kind, id, body: lines[body].join("\n") });
+    }
+    blocks
+}
+
+/// A fenced block: the first word of its info string in small letters, the
+/// whole of it, and the lines between the fences.
+struct Fence {
+    lang: String,
+    info: String,
+    body: std::ops::Range<usize>,
+}
+
+fn fences(lines: &[&str]) -> Vec<Fence> {
+    let mut found = Vec::new();
     let mut index = 0;
     while index < lines.len() {
         let Some(open) = fence_open().captures(lines[index]) else {
@@ -238,8 +276,6 @@ pub fn page_blocks(markdown: &str) -> Vec<PageBlock> {
             continue;
         };
         let marker = &open[1];
-        let lang = open[2].to_ascii_lowercase();
-        let info = format!("{}{}", &open[2], &open[3]);
         let close_char = if marker.starts_with('`') { '`' } else { '~' };
         let closes = |line: &str| {
             let trimmed = line.strip_prefix("   ").or_else(|| line.strip_prefix("  ")).or_else(|| line.strip_prefix(' ')).unwrap_or(line);
@@ -250,35 +286,29 @@ pub fn page_blocks(markdown: &str) -> Vec<PageBlock> {
         while end < lines.len() && !closes(lines[end]) {
             end += 1;
         }
-        let first_word = info.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
-        let kind = match (lang.as_str(), first_word.as_str()) {
-            ("html", "html") => Some(BlockKind::Html),
-            ("app", "app") => Some(BlockKind::App),
-            _ => None,
-        };
-        if let Some(kind) = kind {
-            let position = match kind {
-                BlockKind::Html => {
-                    html += 1;
-                    html
-                }
-                BlockKind::App => {
-                    app += 1;
-                    app
-                }
-            };
-            let explicit = info.split_whitespace().skip(1).find_map(|word| word.strip_prefix("id="));
-            let id = match explicit {
-                Some(id) if valid_block_id(id) && !id.starts_with("html-") && !id.starts_with("app-") && !used.contains(id) => id.to_owned(),
-                _ => format!("{}{position}", kind.prefix()),
-            };
-            used.insert(id.clone());
-            let body = lines[index + 1..end.min(lines.len())].join("\n");
-            blocks.push(PageBlock { kind, id, body });
-        }
+        found.push(Fence { lang: open[2].to_ascii_lowercase(), info: format!("{}{}", &open[2], &open[3]), body: index + 1..end });
         index = end + 1;
     }
-    blocks
+    found
+}
+
+/// `markdown` as far as it may name images: of a shared theme only its picture
+/// counts. The rest of one is somebody's text, and its CSS may name anything.
+pub(crate) fn naming_images(markdown: &str) -> std::borrow::Cow<'_, str> {
+    if !markdown.to_ascii_lowercase().contains(crate::themes::share::FENCE) {
+        return markdown.into();
+    }
+    let normalized = markdown.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let mut kept = Vec::new();
+    let mut from = 0;
+    for Fence { body, .. } in fences(&lines).into_iter().filter(|fence| fence.lang == crate::themes::share::FENCE) {
+        kept.extend(lines[from..body.start].iter().map(|line| (*line).to_owned()));
+        kept.extend(crate::themes::share::picture_in(&lines[body.clone()].join("\n")));
+        from = body.end;
+    }
+    kept.extend(lines[from..].iter().map(|line| (*line).to_owned()));
+    kept.join("\n").into()
 }
 
 /// The page's HTML blocks' ids in page order (see [`page_blocks`]).

@@ -127,6 +127,7 @@ export function SessionToolbar({
 
   return (
     <div
+      data-chat-header=""
       className={cn(
         // A container, because the strip's room is the window minus the
         // sidebar: viewport breakpoints kept the trail chip on screen while

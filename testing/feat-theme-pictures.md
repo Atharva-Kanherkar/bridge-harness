@@ -28,7 +28,7 @@ share. The numbers are the acceptance criteria.
 | P3 | Trying a theme writes nothing; keeping it is one more click; a failure is said and changes nothing | `ThemesPage.test.tsx`, `App.themes.test.tsx`, `trying.test.ts` |
 | P4 | Only the picture of a scene is kept. The page gets no network, and the database is free while it is drawn | `themes/draft_tests.rs` |
 | P5 | A scene with words, an error or an endless loop is refused with what to do; without a browser the colors are drafted and the chat is told | `themes/draft_tests.rs` |
-| P6 | A person's own picture never reaches a list: refused in the dialog, in the core and in the cloud | `ShareTheme.test.tsx`, `cloud_sync/tests/theme_lists.rs`, `cloud/test/theme-lists.test.ts` |
+| P6 | A person's own picture never reaches the public list (a team's may have it: `feat-share-whole-themes.md`): refused in the dialog, in the core and in the cloud | `ShareTheme.test.tsx`, `cloud_sync/tests/theme_lists.rs`, `cloud/test/theme-lists.test.ts` |
 | P7 | A shared page's picture is copied to the reader; without it nothing is added | `SharedTheme.test.tsx` |
 | P8 | A name is shown only when it was asked for, never an address, and goes when it is no longer wanted | `cloud/test/theme-lists.test.ts`, `ShareTheme.test.tsx` |
 | P9 | Opening Share lets nobody in. A way an organization has turned off says so before anything is pressed | `ShareTheme.test.tsx` |
@@ -40,6 +40,6 @@ share. The numbers are the acceptance criteria.
 ## Not in here
 
 - Moving pictures. A still one costs nothing while Bridge is used.
-- Lists for a person's own pictures: a list keeps text, and somebody would have
-  to look at every picture first.
+- The public list for a person's own pictures: somebody would have to look at
+  every picture first.
 - A setting for organizations that allows lists but not public links.

@@ -118,6 +118,10 @@ pub struct ThemeFile {
     pub source: Option<ThemeSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<ThemePicture>,
+    /// CSS for the chat and the sidebar, at most 64 KB. It names no file and no
+    /// address, and the app leaves out what is not a look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css: Option<String>,
 }
 
 /// The theme for light and the theme for dark, by id: a saved theme or a
@@ -141,9 +145,11 @@ pub struct ThemeLibrary {
     pub themes: Vec<ThemeFile>,
     /// Ids of stored themes this version cannot read. They are kept, not used.
     pub damaged: Vec<String>,
-    /// Custom CSS stored on this Mac only, by theme id. Never shared or exported.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub local_css: BTreeMap<String, String>,
+    /// Ids of themes whose CSS was saved when CSS stayed on this Mac. It is in
+    /// `themes` like any other, and goes into no link, list or file until the
+    /// person says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub css_kept_here: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -176,9 +182,6 @@ pub struct SaveThemeParams {
     /// Overwrite the theme already saved under this id.
     #[serde(default)]
     pub replace: bool,
-    /// Custom CSS kept on this Mac only for this theme. Empty clears it; absent leaves it as is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_css: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -220,11 +223,27 @@ pub struct GetThemeDraftParams {
 }
 
 /// Puts a saved theme on its page in Notes and publishes that page. Who can
-/// open it is chosen with `artifacts/share_artifact`, as for any page.
+/// open it is chosen with `artifacts/share_artifact`, as for any page. A page
+/// that is there already is only looked at, unless `update` is set.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShareThemeParams {
     pub theme_id: String,
+    /// Bring the page up to date with the theme as it is saved now.
+    #[serde(default)]
+    pub update: bool,
+    /// Let CSS that was kept on this Mac (`cssKeptHere`) go with the theme from now on.
+    #[serde(default)]
+    pub include_css: bool,
+}
+
+/// The page a theme is shared on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedThemePage {
+    pub artifact: super::Artifact,
+    /// Whether the page shows the theme as it is saved now.
+    pub current: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -292,6 +311,16 @@ pub struct TakeListedThemeParams {
     pub hash: String,
 }
 
+/// Reads the picture of a theme on a team's or organization's list, to show it
+/// before the theme is added or approved. Nothing is kept on this Mac.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadListedPictureParams {
+    pub list_id: String,
+    /// As the theme names it, `assets/<name>.<ending>`.
+    pub picture: String,
+}
+
 /// Puts a saved theme on a list: up at once on the public one, and after an
 /// admin approved it on a team's or organization's.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -308,6 +337,9 @@ pub struct PublishThemeParams {
     /// Their listing that this is the new version of.
     #[serde(default)]
     pub listing_id: Option<String>,
+    /// Let CSS that was kept on this Mac (`cssKeptHere`) go with the theme from now on.
+    #[serde(default)]
+    pub include_css: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

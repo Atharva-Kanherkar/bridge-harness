@@ -181,7 +181,7 @@ function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pie
           case "theme":
             return (
               <Suspense key={key} fallback={<div className="skeleton-shimmer h-56 rounded-lg" aria-busy="true" />}>
-                <ThemeBlock body={piece.body} />
+                <ThemeBlock body={piece.body} image={(shortHash) => { const found = bundle.images.find((candidate) => candidate.shortHash === shortHash); return found ? asset(found.sha256) : null; }} />
               </Suspense>
             );
           case "image": {

@@ -1327,6 +1327,7 @@ export function BridgeSidebar({
         key={chat.id}
         className="relative flex flex-col gap-0.5"
         data-chat-row={chat.id}
+        data-thread-item=""
         onDragOver={dragging ? overRow(section, index) : undefined}
         onDrop={dragging ? dropHere : undefined}
       >
@@ -1421,6 +1422,7 @@ export function BridgeSidebar({
         // spread in as the plain attribute it is.
         {...(hidden ? { inert: "" } : {})}
         aria-hidden={hidden || undefined}
+        data-slot="sidebar"
         className={cn(
           "z-40 flex shrink-0 flex-col font-sans antialiased",
           "fixed inset-y-0 left-0 w-[min(84vw,20rem)] transition-transform duration-300 ease-out-bridge",
@@ -1440,7 +1442,7 @@ export function BridgeSidebar({
           rail wipes off the edge instead of reflowing every row on the way out. */}
       {/* The contents fade as the width goes, so the outgoing header does not
           sit beside the chrome row's incoming panel button for the whole wipe. */}
-      <div className={cn(
+      <div data-slot="sidebar-inner" className={cn(
         "flex w-full min-h-0 flex-1 flex-col sm:w-(--sidebar-panel-w) sm:transition-opacity sm:duration-200",
         hidden && "sm:opacity-0",
       )}>
