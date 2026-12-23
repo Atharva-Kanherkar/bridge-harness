@@ -189,7 +189,7 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
             );
             if digest.more {
                 let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Err(error) = memory_extraction::enqueue_follow_up(&db, &session_id, Utc::now()) {
+                if let Err(error) = memory_extraction::enqueue_follow_up(&db, &session_id, &digest.through_entry_id, Utc::now()) {
                     eprintln!("[memory] extraction for {session_id} could not queue the rest of its backlog: {error}");
                 }
             }

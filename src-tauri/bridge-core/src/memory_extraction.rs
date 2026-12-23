@@ -300,13 +300,50 @@ pub fn due_now(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<
     Ok(changed > 0)
 }
 
+/// A finished reading that started right after some entry.
+struct ReadOn {
+    run_id: String,
+    through: String,
+    /// It has a result to show. One that found nothing to cite has none, and
+    /// only moved the mark on.
+    learned: bool,
+}
+
+fn read_from(db: &Connection, session_id: &str, entry_id: &str) -> Result<Option<ReadOn>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT run.id, run.through_entry_id, run.learned IS NOT NULL
+             FROM memory_extraction_runs AS run
+             JOIN session_entries AS start ON start.id = run.after_entry_id
+             JOIN session_entries AS stop ON stop.id = run.through_entry_id
+             WHERE run.session_id=?1 AND run.after_entry_id=?2 AND run.status='completed' AND stop.sequence > start.sequence
+             ORDER BY run.learned IS NOT NULL DESC, run.updated_at DESC LIMIT 1",
+            params![session_id, entry_id],
+            |row| Ok(ReadOn { run_id: row.get(0)?, through: row.get(1)?, learned: row.get(2)? }),
+        )
+        .optional()?)
+}
+
+/// A reading answered with later may have more after it than when it ended.
+fn note_what_is_left(db: &Connection, session_id: &str, read: &ReadOn) -> Result<(), BridgeError> {
+    let Some(through) = sequence_of(db, &read.through)? else { return Ok(()) };
+    if digest_after(db, ACCOUNT_MEMORY_SCOPE, session_id, through)?.is_some_and(|rest| rest.has_evidence || rest.more) {
+        db.execute(
+            "UPDATE memory_extraction_runs SET learned=json_set(learned, '$.more', json('true')) WHERE id=?1",
+            params![read.run_id],
+        )?;
+    }
+    Ok(())
+}
+
 /// The run a person asked for on one chat, due now: the reading under way when
 /// there is one, or one that lost its lease in a crash, for the claim to start
 /// again; else the queued run brought forward, else a new one. Asking is
 /// allowed in every mode; with extraction off, what it finds waits for review.
 ///
 /// `rest_of` names a finished reading of this chat to go on from. Without it
-/// the latest part is read again.
+/// the latest part is read again. When the rest was read already, that reading
+/// is the answer, finished: nobody pays for the same part twice.
 pub fn ask(
     db: &Connection,
     session_id: &str,
@@ -325,14 +362,7 @@ pub fn ask(
     if !ENQUEUEABLE_SESSION_KINDS.contains(&kind.as_deref().unwrap_or("direct")) {
         return refuse("Bridge learns from your own chats, not from an agent's.");
     }
-    if memory.resolved.is_none() {
-        return refuse("No memory model is available. Choose one in Memory, under Review.");
-    }
-    if queue_full(db, ACCOUNT_MEMORY_SCOPE, session_id)? {
-        return refuse("The review queue is full. Approve or reject some memories first.");
-    }
-    let at = now.to_rfc3339();
-    let after: Option<String> = match rest_of {
+    let mut after: Option<String> = match rest_of {
         None => None,
         Some(run_id) => {
             let read_to: Option<Option<String>> = db
@@ -346,6 +376,21 @@ pub fn ask(
             Some(entry)
         }
     };
+    // Automatic goes on by itself, so the rest may be read before the click.
+    while let Some(next) = after.as_deref().map(|entry| read_from(db, session_id, entry)).transpose()?.flatten() {
+        if next.learned {
+            note_what_is_left(db, session_id, &next)?;
+            return Ok(next.run_id);
+        }
+        after = Some(next.through);
+    }
+    if memory.resolved.is_none() {
+        return refuse("No memory model is available. Choose one in Memory, under Review.");
+    }
+    if queue_full(db, ACCOUNT_MEMORY_SCOPE, session_id)? {
+        return refuse("The review queue is full. Approve or reject some memories first.");
+    }
+    let at = now.to_rfc3339();
     let current = settings(db, ACCOUNT_MEMORY_SCOPE)?.mode;
     let open: Option<(String, String)> = db
         .query_row(
@@ -364,7 +409,7 @@ pub fn ask(
                 "UPDATE memory_extraction_runs
                  SET updated_at=?2, asked=1, due_at = CASE WHEN ?3='queued' THEN ?2 ELSE due_at END,
                      mode = CASE WHEN mode=?4 AND ?5=?4 THEN ?4 ELSE ?6 END,
-                     after_entry_id = CASE WHEN status='running' AND lease_expires_at >= ?2 THEN after_entry_id ELSE ?7 END
+                     after_entry_id = CASE WHEN status='running' AND lease_expires_at >= ?2 THEN coalesce(after_entry_id, ?7) ELSE ?7 END
                  WHERE id=?1",
                 params![id, at, status, MODE_AUTO_APPLY, current, MODE_PROPOSE, after],
             )?;
@@ -999,6 +1044,13 @@ pub fn digest_for_run(
 ) -> Result<Option<ExtractionDigest>, BridgeError> {
     let asked = asked_for(db, run_id)?;
     let mut after = if asked { asked_after_sequence(db, session_id, run_id)? } else { read_after_sequence(db, session_id)? };
+    // Where this reading starts, so that a later click can find it.
+    db.execute(
+        "UPDATE memory_extraction_runs
+         SET after_entry_id=(SELECT id FROM session_entries WHERE session_id=?2 AND sequence=?3)
+         WHERE id=?1 AND lease_owner=?4 AND status='running'",
+        params![run_id, session_id, after, lease_owner],
+    )?;
     let mut digest = digest_after(db, scope_key, session_id, after)?;
     // The person is waiting for this answer, and no run may follow it: pass
     // over what holds no evidence until there is some, or the chat ends.
@@ -1018,7 +1070,7 @@ pub fn digest_for_run(
             record_coverage(db, run_id, lease_owner, &digest.through_entry_id, 0)?;
             settle(db, run_id, lease_owner, "completed", Some(NOTHING_NEW), None, None, None, 0, 0, 0)?;
             if digest.more {
-                enqueue_follow_up(db, session_id, Utc::now())?;
+                enqueue_follow_up(db, session_id, &digest.through_entry_id, Utc::now())?;
             }
             Ok(None)
         }
@@ -1030,8 +1082,9 @@ pub fn digest_for_run(
 }
 
 /// After a completed run that left entries behind, the next chunk is due at
-/// once. A run already queued for this chat (a newer turn) covers it.
-pub fn enqueue_follow_up(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+/// once, right after `through`. A run already queued for this chat (a newer
+/// turn) covers it.
+pub fn enqueue_follow_up(db: &Connection, session_id: &str, through: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let queued: Option<i64> = db
         .query_row(
             "SELECT 1 FROM memory_extraction_runs WHERE session_id=?1 AND status='queued' LIMIT 1",
@@ -1049,9 +1102,9 @@ pub fn enqueue_follow_up(db: &Connection, session_id: &str, now: DateTime<Utc>) 
     let at = now.to_rfc3339();
     db.execute(
         "INSERT INTO memory_extraction_runs(
-            id, scope_key, session_id, mode, status, due_at, created_at, updated_at
-         ) VALUES(?1,?2,?3,?4,'queued',?5,?5,?5)",
-        params![Uuid::new_v4().to_string(), ACCOUNT_MEMORY_SCOPE, session_id, mode, at],
+            id, scope_key, session_id, mode, status, due_at, created_at, updated_at, after_entry_id
+         ) VALUES(?1,?2,?3,?4,'queued',?5,?5,?5,?6)",
+        params![Uuid::new_v4().to_string(), ACCOUNT_MEMORY_SCOPE, session_id, mode, at, through],
     )?;
     Ok(true)
 }
@@ -3074,8 +3127,8 @@ mod tests {
         assert!(first.more && first.text.len() <= MAX_DIGEST_CHARS + 2_000, "{}", first.text.len());
         assert_eq!(conversation_ids(&first).first().map(String::as_str), Some("e2"));
         let now = Utc::now();
-        assert!(enqueue_follow_up(&db, "s1", now).unwrap(), "the rest is due at once");
-        assert!(!enqueue_follow_up(&db, "s1", now).unwrap(), "one queued run per chat");
+        assert!(enqueue_follow_up(&db, "s1", &first.through_entry_id, now).unwrap(), "the rest is due at once");
+        assert!(!enqueue_follow_up(&db, "s1", &first.through_entry_id, now).unwrap(), "one queued run per chat");
         assert_eq!(claim_due(&db, now, &memory(&db)).unwrap().unwrap().session_id, "s1");
         complete_through(&db, "s1", &first.through_entry_id);
         let second = build_digest(&db, ACCOUNT_MEMORY_SCOPE, "s1").unwrap().unwrap();

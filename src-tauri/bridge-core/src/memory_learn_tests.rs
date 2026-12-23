@@ -367,6 +367,103 @@ fn reading_the_rest_always_gets_further() {
     }
 }
 
+/// Finish `run` as maintenance does, with its follow-up queued when more is left.
+fn finish_in_background(db: &Connection, rules: serde_json::Value) -> (String, wire::ChatLearning) {
+    let run = memory_extraction::claim_due(db, Utc::now(), &model(db)).unwrap().expect("a run is due");
+    let read = finish(db, &run, rules);
+    follow_up(db, &read.1);
+    read
+}
+
+fn follow_up(db: &Connection, read: &wire::ChatLearning) {
+    if read.more {
+        let through: String = db.query_row("SELECT through_entry_id FROM memory_extraction_runs WHERE id=?1", params![read.run_id], |row| row.get(0)).unwrap();
+        memory_extraction::enqueue_follow_up(db, "chat", &through, Utc::now()).unwrap();
+    }
+}
+
+#[test]
+fn the_rest_read_in_the_background_is_not_read_again() {
+    let (_dir, db) = open(MODE_AUTO_APPLY);
+    app_events(&db, 28);
+    entry(&db, "e3", "assistant.message", "Sent them all.");
+    entry(&db, "last", "user.message", "always sign off with my first name");
+    let (_, first) = read(&db, serde_json::json!([]));
+    assert!(first.more);
+    follow_up(&db, &first);
+    let sign_off = serde_json::json!([{ "entry": "last", "quote": "always sign off with my first name", "rule": "Sign off with the first name." }]);
+    let (rest, _) = finish_in_background(&db, sign_off);
+    assert!(rest.contains("always sign off"));
+    let paid = runs(&db, "completed");
+    for click in 0..2 {
+        let run_id = memory_extraction::ask(&db, "chat", Some(&first.run_id), &model(&db), Utc::now()).unwrap();
+        assert!(memory_extraction::claim(&db, Utc::now(), &model(&db), Some(&run_id)).unwrap().is_none(), "click {click}: no turn to pay for");
+        let shown = learning(&db, &run_id).unwrap();
+        assert_eq!((shown.status, shown.rules.len(), shown.more), (wire::ChatLearningStatus::Done, 1, false), "click {click}: what it learned is shown");
+        assert_eq!((runs(&db, "completed"), runs(&db, "queued")), (paid, 0), "click {click}");
+    }
+
+    // The chat went on: the same answer, and a way to go on from it.
+    entry(&db, "later", "user.message", "and never use exclamation marks");
+    let run_id = memory_extraction::ask(&db, "chat", Some(&first.run_id), &model(&db), Utc::now()).unwrap();
+    assert!(learning(&db, &run_id).unwrap().more);
+    let (digest, _) = read_on(&db, Some(&run_id), serde_json::json!([]));
+    assert!(digest.contains("exclamation marks") && !digest.contains("always sign off"));
+}
+
+#[test]
+fn clicks_and_the_background_together_read_every_part_once() {
+    for clicks_first in [true, false] {
+        let (_dir, db) = open(MODE_AUTO_APPLY);
+        app_events(&db, 90);
+        entry(&db, "last", "user.message", "always sign off with my first name");
+        let (digest, mut result) = read(&db, serde_json::json!([]));
+        follow_up(&db, &result);
+        let mut seen = vec![digest];
+        let mut background = !clicks_first;
+        while result.more {
+            if background {
+                seen.push(finish_in_background(&db, serde_json::json!([])).0);
+            }
+            let run_id = memory_extraction::ask(&db, "chat", Some(&result.run_id), &model(&db), Utc::now()).unwrap();
+            result = match memory_extraction::claim(&db, Utc::now(), &model(&db), Some(&run_id)).unwrap() {
+                Some(run) => {
+                    let (digest, next) = finish(&db, &run, serde_json::json!([]));
+                    follow_up(&db, &next);
+                    seen.push(digest);
+                    next
+                }
+                None => learning(&db, &run_id).unwrap(),
+            };
+            background = !background;
+            assert!(seen.len() < 12);
+        }
+        for (index, digest) in seen.iter().enumerate() {
+            assert!(!seen[..index].contains(digest), "clicks first {clicks_first}: part {index} was paid for twice");
+        }
+        assert!(seen.last().unwrap().contains("always sign off"));
+    }
+}
+
+#[test]
+fn a_part_without_you_in_it_does_not_hide_the_reading_after_it() {
+    let (_dir, db) = open(MODE_AUTO_APPLY);
+    let (_, first) = read(&db, serde_json::json!([]));
+    for index in 0..130 {
+        entry(&db, &format!("agent{index}"), "assistant.message", &format!("step {index} {}", "word ".repeat(400)));
+    }
+    entry(&db, "last", "user.message", "never touch the lock file by hand");
+    follow_up(&db, &wire::ChatLearning { more: true, ..first.clone() });
+    // Parts with nothing to cite settle without a turn, each queueing the next.
+    let found = loop {
+        let run = memory_extraction::claim_due(&db, Utc::now(), &model(&db)).unwrap().expect("a run is due");
+        if memory_extraction::digest_for_run(&db, &run.scope_key, "chat", &run.run_id, &run.lease_owner).unwrap().is_some() {
+            break finish(&db, &run, serde_json::json!([])).1;
+        }
+    };
+    assert_eq!(memory_extraction::ask(&db, "chat", Some(&first.run_id), &model(&db), Utc::now()).unwrap(), found.run_id);
+}
+
 #[test]
 fn asking_again_without_going_on_reads_the_latest_part() {
     let (_dir, db) = open(MODE_REMEMBER);
