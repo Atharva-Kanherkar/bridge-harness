@@ -399,6 +399,8 @@ typed_methods![
     (GetTopics, _, MemoryTopics),
     (ListMemoryProjects, _, ListMemoryProjectsResult),
     (MoveMemoryRecord, MoveMemoryRecordParams, MemoryRecord),
+    (LearnFromChat, LearnFromChatParams, ChatLearning),
+    (GetChatLearning, GetChatLearningParams, ChatLearning),
     // taste
     (ListTasteRules, ListTasteRulesParams, ListTasteRulesResult),
     (GetTasteEvidence, GetTasteEvidenceParams, TasteEvidence),

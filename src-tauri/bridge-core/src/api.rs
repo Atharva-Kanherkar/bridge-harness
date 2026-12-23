@@ -4538,6 +4538,15 @@ pub fn move_memory_record(
     Ok(record)
 }
 
+/// Read one chat for memory and taste now. Answers as the reading starts.
+pub fn learn_from_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<wire::ChatLearning, BridgeError> {
+    crate::memory_learn::start(core, session_id.trim())
+}
+
+pub fn get_chat_learning(core: &Arc<BridgeCore>, run_id: &str) -> Result<wire::ChatLearning, BridgeError> {
+    core.with_read(|db| crate::memory_learn::learning(db, run_id.trim()))
+}
+
 pub fn get_memory_model(core: &Arc<BridgeCore>) -> Result<wire::MemoryModelSettings, BridgeError> {
     let db = lock_db(core);
     crate::memory_model::resolve(&db, &core.adapter_registry)

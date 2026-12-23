@@ -166,6 +166,9 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
                 // The watermark lands with the completion, under one lock, so
                 // a failed run is read again and a completed one never is.
                 let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Err(error) = crate::memory_learn::record(&db, &run_id, &lease_owner, &report, &taste, digest.more) {
+                    eprintln!("[memory] extraction run {run_id} could not record what it learned: {error}");
+                }
                 if let Err(error) = memory_extraction::record_coverage(&db, &run_id, &lease_owner, &digest.through_entry_id, report.known as i64) {
                     eprintln!("[memory] extraction run {run_id} could not record its watermark: {error}");
                 }

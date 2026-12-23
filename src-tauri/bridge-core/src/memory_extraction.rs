@@ -43,6 +43,8 @@ const FIRST_RUN_ENTRIES: i64 = 60;
 const MAX_ASSISTANT_CHARS: usize = 600;
 /// One pasted user message cannot take the whole digest.
 const MAX_USER_CHARS: usize = 4_000;
+/// An entry's id and speaker in the digest, at most.
+const DIGEST_LINE_OVERHEAD: usize = 64;
 /// Existing memories shown to the model as possible duplicates or targets.
 pub const MAX_KNOWN_MEMORIES: usize = 8;
 /// How many records the similarity ranking reads; the scope's budgets keep the
@@ -133,6 +135,14 @@ pub(crate) fn install_idle_schedule(transaction: &Transaction<'_>) -> Result<(),
          CREATE INDEX IF NOT EXISTS idx_memory_extraction_runs_due
              ON memory_extraction_runs(status, due_at);",
     )?;
+    Ok(())
+}
+
+/// Migration 150: whether a person asked for the run, and what it learned, for
+/// the window that shows it.
+pub(crate) fn install_asked_runs(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    crate::store::add_column_if_missing(transaction, "memory_extraction_runs", "asked", "INTEGER NOT NULL DEFAULT 0")?;
+    crate::store::add_column_if_missing(transaction, "memory_extraction_runs", "learned", "TEXT")?;
     Ok(())
 }
 
@@ -288,6 +298,58 @@ pub fn due_now(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<
     Ok(changed > 0)
 }
 
+/// The run a person asked for on one chat, due now: the reading under way when
+/// there is one, else the queued run brought forward, else a new one. Asking is
+/// allowed in every mode; with extraction off, what it finds waits for review.
+pub fn ask(db: &Connection, session_id: &str, memory: &MemoryModelSettings, now: DateTime<Utc>) -> Result<String, BridgeError> {
+    let refuse = |reason: &str| Err(BridgeError::Invalid(reason.into()));
+    let chat: Option<(Option<String>, bool)> = db
+        .query_row("SELECT kind, incognito FROM sessions WHERE id=?1", params![session_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let Some((kind, incognito)) = chat else { return refuse("This chat no longer exists.") };
+    if incognito {
+        return refuse("Bridge never reads a private chat.");
+    }
+    if !ENQUEUEABLE_SESSION_KINDS.contains(&kind.as_deref().unwrap_or("direct")) {
+        return refuse("Bridge learns from your own chats, not from an agent's.");
+    }
+    if memory.resolved.is_none() {
+        return refuse("No memory model is available. Choose one in Memory, under Review.");
+    }
+    if queue_full(db, ACCOUNT_MEMORY_SCOPE, session_id)? {
+        return refuse("The review queue is full. Approve or reject some memories first.");
+    }
+    let at = now.to_rfc3339();
+    let open: Option<(String, String)> = db
+        .query_row(
+            "SELECT id, status FROM memory_extraction_runs
+             WHERE session_id=?1 AND (status='queued' OR (status='running' AND lease_expires_at >= ?2))
+             ORDER BY status='running' DESC LIMIT 1",
+            params![session_id, at],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match open {
+        Some((id, status)) if status == "running" => Ok(id),
+        Some((id, _)) => {
+            db.execute("UPDATE memory_extraction_runs SET due_at=?2, updated_at=?2, asked=1 WHERE id=?1", params![id, at])?;
+            Ok(id)
+        }
+        None => {
+            let mode = settings(db, ACCOUNT_MEMORY_SCOPE)?.mode;
+            let mode = if extraction_enabled(&mode) { mode } else { MODE_PROPOSE.to_string() };
+            let id = Uuid::new_v4().to_string();
+            db.execute(
+                "INSERT INTO memory_extraction_runs(
+                    id, scope_key, session_id, mode, status, due_at, created_at, updated_at, asked
+                 ) VALUES(?1,?2,?3,?4,'queued',?5,?5,?5,1)",
+                params![id, ACCOUNT_MEMORY_SCOPE, session_id, mode, at],
+            )?;
+            Ok(id)
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ClaimedExtraction {
     pub run_id: String,
@@ -312,29 +374,41 @@ pub fn claim_due(
     now: DateTime<Utc>,
     memory: &MemoryModelSettings,
 ) -> Result<Option<ClaimedExtraction>, BridgeError> {
+    claim(db, now, memory, None)
+}
+
+/// As [`claim_due`], for `only` that run when one is named.
+pub fn claim(
+    db: &Connection,
+    now: DateTime<Utc>,
+    memory: &MemoryModelSettings,
+    only: Option<&str>,
+) -> Result<Option<ClaimedExtraction>, BridgeError> {
     loop {
         // A queued run waits for its chat to go quiet, and never starts beside
         // a run of the same chat that still holds its lease: two runs reading
         // one chat at once would read the same entries twice.
-        let candidate: Option<(String, String, String, String)> = db
+        let candidate: Option<(String, String, String, String, bool)> = db
             .query_row(
-                "SELECT id, scope_key, session_id, mode FROM memory_extraction_runs AS run
-                 WHERE (status='queued' AND COALESCE(due_at, created_at) <= ?1
+                "SELECT id, scope_key, session_id, mode, asked FROM memory_extraction_runs AS run
+                 WHERE (?2 IS NULL OR id=?2) AND ((status='queued' AND COALESCE(due_at, created_at) <= ?1
                         AND NOT EXISTS (
                             SELECT 1 FROM memory_extraction_runs AS other
                             WHERE other.session_id = run.session_id AND other.status='running'
                               AND other.lease_expires_at >= ?1))
-                    OR (status='running' AND (lease_expires_at IS NULL OR lease_expires_at < ?1))
+                    OR (status='running' AND (lease_expires_at IS NULL OR lease_expires_at < ?1)))
                  ORDER BY COALESCE(due_at, created_at), created_at LIMIT 1",
-                params![now.to_rfc3339()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                params![now.to_rfc3339(), only],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()?;
-        let Some((run_id, scope_key, session_id, queued_mode)) = candidate else {
+        let Some((run_id, scope_key, session_id, queued_mode, asked)) = candidate else {
             return Ok(None);
         };
-        let current = settings(db, &scope_key)?;
-        let profile = if extraction_enabled(&current.mode) {
+        // A person who asks for a chat to be read has said so, whatever the
+        // setting for reading on its own.
+        let allowed = asked || extraction_enabled(&settings(db, &scope_key)?.mode);
+        let profile = if allowed {
             crate::memory_model::profile(memory)
         } else {
             None
@@ -346,7 +420,7 @@ pub fn claim_due(
         let Some((harness, model)) = profile else {
             let detail = if full {
                 "scope_full"
-            } else if extraction_enabled(&current.mode) {
+            } else if allowed {
                 "no_memory_model"
             } else {
                 "extraction_disabled"
@@ -630,7 +704,39 @@ pub fn build_digest(
     scope_key: &str,
     session_id: &str,
 ) -> Result<Option<ExtractionDigest>, BridgeError> {
-    let after = read_after_sequence(db, session_id)?;
+    digest_after(db, scope_key, session_id, read_after_sequence(db, session_id)?)
+}
+
+/// Where a reading a person asked for starts: at the oldest of the latest
+/// entries that fit in one digest, read before or not, or further back when
+/// unread entries are.
+fn asked_after_sequence(db: &Connection, session_id: &str) -> Result<i64, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT sequence, kind, coalesce(json_extract(payload,'$.text'), json_extract(payload,'$.summary'), '')
+         FROM session_entries
+         WHERE session_id=?1 AND (
+             (kind IN ('user.message','assistant.message') AND context_visibility IN ('eligible','visible'))
+             OR kind=?2)
+         ORDER BY sequence DESC LIMIT ?3",
+    )?;
+    let rows = statement.query_map(params![session_id, crate::apps::events::APP_EVENT_KIND, MAX_DIGEST_ENTRIES as i64], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+    })?;
+    let (mut used, mut oldest) = (0usize, None);
+    for row in rows {
+        let (sequence, kind, text) = row?;
+        let cap = if kind == "assistant.message" { MAX_ASSISTANT_CHARS } else { MAX_USER_CHARS };
+        used += clip(text.trim(), cap).len() + DIGEST_LINE_OVERHEAD;
+        if used > MAX_DIGEST_CHARS && oldest.is_some() {
+            break;
+        }
+        oldest = Some(sequence);
+    }
+    let latest = oldest.map_or(i64::MIN, |sequence| sequence - 1);
+    Ok(latest.min(read_after_sequence(db, session_id)?))
+}
+
+fn digest_after(db: &Connection, scope_key: &str, session_id: &str, after: i64) -> Result<Option<ExtractionDigest>, BridgeError> {
     let shelves = shelves(db, scope_key, session_id)?;
     let mut statement = db.prepare(
         "SELECT id, kind, coalesce(json_extract(payload,'$.text'), ''),
@@ -808,7 +914,9 @@ pub fn digest_for_run(
     run_id: &str,
     lease_owner: &str,
 ) -> Result<Option<ExtractionDigest>, BridgeError> {
-    match build_digest(db, scope_key, session_id)? {
+    let asked = db.query_row("SELECT asked FROM memory_extraction_runs WHERE id=?1", params![run_id], |row| row.get(0)).optional()?.unwrap_or(false);
+    let after = if asked { asked_after_sequence(db, session_id)? } else { read_after_sequence(db, session_id)? };
+    match digest_after(db, scope_key, session_id, after)? {
         Some(digest) if digest.has_evidence => Ok(Some(digest)),
         Some(digest) => {
             record_coverage(db, run_id, lease_owner, &digest.through_entry_id, 0)?;
@@ -1857,6 +1965,8 @@ pub struct ExtractionReport {
     pub updates: usize,
     /// How many of `written` went on the chat's project shelf.
     pub project: usize,
+    /// The ids of what was written.
+    pub records: Vec<String>,
 }
 
 struct GatedCandidate {
@@ -2035,6 +2145,7 @@ pub fn gate_and_insert(
         ) {
             Ok(proposal) => {
                 report.written += 1;
+                report.records.push(proposal.id.clone());
                 report.project += usize::from(shelf != scope_key);
                 // A full active budget leaves an eligible candidate in the
                 // queue for review rather than failing the run.
@@ -2153,8 +2264,9 @@ fn gate_update(
         rationale.as_deref(),
         session_id,
     ) {
-        Ok(_) => {
+        Ok(proposal) => {
             report.written += 1;
+            report.records.push(proposal.id);
             report.updates += 1;
             report.project += usize::from(on_project);
             report.queued_for_review += 1;
