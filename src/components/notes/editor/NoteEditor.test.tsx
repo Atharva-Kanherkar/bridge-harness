@@ -545,10 +545,14 @@ describe("rich fences", () => {
     const only = await mount("```html\n<p>dashboard</p>\n```\n");
     await only.rerender({ pages: { ...only.props.pages, ...blocks } });
     expect(host.querySelector("[data-page-mode] [data-interactive-block]")?.hasAttribute("data-fill")).toBe(true);
+    const frame = host.querySelector("[data-interactive-block] iframe");
     await act(async () => { editor().chain().insertContentAt(0, { type: "paragraph", content: [{ type: "text", text: "Intro" }] }).run(); });
     await settle();
     expect(host.querySelector("[data-page-mode]")).toBeNull();
     expect(host.querySelector("[data-interactive-block]")?.hasAttribute("data-fill")).toBe(false);
+    // Typing around it does not restart it.
+    expect(frame).not.toBeNull();
+    expect(host.querySelector("[data-interactive-block] iframe")).toBe(frame);
   });
 
   it("round-trips a mermaid fence unchanged", async () => {

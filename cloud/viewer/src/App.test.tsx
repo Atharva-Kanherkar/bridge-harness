@@ -165,6 +165,24 @@ describe("reading a page", () => {
     expect(host.querySelector("[data-page-mode], [data-fill]")).toBeNull();
   });
 
+  it("keeps the running block when a republish puts words after it, or takes them away", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const lone = "\n```html id=calc\n<input>\n```\n";
+    const texts = [lone, `${lone}\nA caption\n`, lone];
+    let at = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => (String(input).endsWith("/pointer") ? Response.json({ current_version: String(at).repeat(64) }) : Response.json(bundle(texts[at]!))));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, sandboxOrigin: "https://sandbox.example" });
+    const frame = host.querySelector("[data-page-mode] iframe");
+    expect(frame).not.toBeNull();
+    for (at = 1; at < texts.length; at += 1) {
+      await act(async () => window.dispatchEvent(new Event("pageshow")));
+      for (let i = 0; i < 6; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(host.textContent?.includes("A caption")).toBe(at === 1);
+      expect(host.querySelector("[data-page-mode]") !== null).toBe(at !== 1);
+      expect(host.querySelector("iframe")).toBe(frame);
+    }
+  });
+
   it("moves to a newer version once when an image misses after a republish", async () => {
     window.history.replaceState(null, "", "/p/pub_token");
     const v2 = "c".repeat(64);

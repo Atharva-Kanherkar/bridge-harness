@@ -119,7 +119,7 @@ function HtmlBlock({ blockId, html, blocks, page }: { blockId: string; html: str
   const block = <InteractiveBlock html={html} blockId={blockId} frame={blocks.frame} storage={blocks.storage(blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} fill={page} />;
   return (
     <div data-comment-skip="" data-export-block={blockId}>
-      {page ? <PageMode>{block}</PageMode> : block}
+      <PageMode on={page}>{block}</PageMode>
     </div>
   );
 }

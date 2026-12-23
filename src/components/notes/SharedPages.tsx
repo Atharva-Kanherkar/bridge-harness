@@ -467,7 +467,7 @@ function ReadingHtml({ html, blockId, blocks, page }: { html: string; blockId: s
   const dark = useDarkTheme();
   if (blocks.outside === null) return <BlockWaiting />;
   const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} fill={page} outside={blocks.outside} />;
-  return <div className="font-sans">{page ? <PageMode>{block}</PageMode> : block}</div>;
+  return <div className="font-sans"><PageMode on={page}>{block}</PageMode></div>;
 }
 
 /** Someone else's app block: the published copy, run only through this reader's own approved connection. */
