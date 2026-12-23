@@ -629,6 +629,12 @@ typed_methods![
     (DownloadOpenVsxPack, DownloadOpenVsxPackParams, OpenVsxPack),
     (GetThemeDraft, GetThemeDraftParams, ThemeDraft),
     (ShareTheme, ShareThemeParams, Artifact),
+    (BrowseThemeList, BrowseThemeListParams, ThemeListPage),
+    (TakeListedTheme, TakeListedThemeParams, ThemeFile),
+    (PublishTheme, PublishThemeParams, ThemeListing),
+    (ListMyListedThemes, _, ThemeListings),
+    (ListWaitingThemes, ListWaitingThemesParams, WaitingThemes),
+    (ActOnListedTheme, ActOnListedThemeParams, UnitResult),
     (ResolveChatSettings, ResolveChatSettingsParams, ResolvedChatSettings),
     (CreateConfiguredChat, CreateConfiguredChatParams, ConfiguredChatResult),
     (

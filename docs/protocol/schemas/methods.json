@@ -996,6 +996,48 @@
       "resultSchema": "artifact.json"
     },
     {
+      "command": "browse_theme_list",
+      "domain": "config",
+      "method": "config/browse_theme_list",
+      "paramsSchema": "browse-theme-list-params.json",
+      "resultSchema": "theme-list-page.json"
+    },
+    {
+      "command": "take_listed_theme",
+      "domain": "config",
+      "method": "config/take_listed_theme",
+      "paramsSchema": "take-listed-theme-params.json",
+      "resultSchema": "theme-file.json"
+    },
+    {
+      "command": "publish_theme",
+      "domain": "config",
+      "method": "config/publish_theme",
+      "paramsSchema": "publish-theme-params.json",
+      "resultSchema": "theme-listing.json"
+    },
+    {
+      "command": "list_my_listed_themes",
+      "domain": "config",
+      "method": "config/list_my_listed_themes",
+      "paramsSchema": null,
+      "resultSchema": "theme-listings.json"
+    },
+    {
+      "command": "list_waiting_themes",
+      "domain": "config",
+      "method": "config/list_waiting_themes",
+      "paramsSchema": "list-waiting-themes-params.json",
+      "resultSchema": "waiting-themes.json"
+    },
+    {
+      "command": "act_on_listed_theme",
+      "domain": "config",
+      "method": "config/act_on_listed_theme",
+      "paramsSchema": "act-on-listed-theme-params.json",
+      "resultSchema": "unit-result.json"
+    },
+    {
       "command": "resolve_chat_settings",
       "domain": "sessions",
       "method": "sessions/resolve_chat_settings",
@@ -3987,7 +4029,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 132
+    "minor": 133
   },
   "reserved": {
     "cancel": "$/cancel",

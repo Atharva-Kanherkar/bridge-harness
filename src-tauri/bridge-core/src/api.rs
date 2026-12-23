@@ -12719,6 +12719,24 @@ pub fn get_theme_draft(core: &Arc<BridgeCore>, params: &wire::GetThemeDraftParam
 pub fn share_theme(core: &Arc<BridgeCore>, params: &wire::ShareThemeParams) -> crate::artifacts::Result<wire::Artifact> {
     crate::themes::share::share(core, params)
 }
+pub fn browse_theme_list(core: &Arc<BridgeCore>, params: &wire::BrowseThemeListParams) -> crate::artifacts::Result<wire::ThemeListPage> {
+    crate::themes::lists::browse(core, params)
+}
+pub fn take_listed_theme(core: &Arc<BridgeCore>, params: &wire::TakeListedThemeParams) -> crate::artifacts::Result<wire::ThemeFile> {
+    crate::themes::lists::take(core, params)
+}
+pub fn publish_theme(core: &Arc<BridgeCore>, params: &wire::PublishThemeParams) -> crate::artifacts::Result<wire::ThemeListing> {
+    crate::themes::lists::publish(core, params)
+}
+pub fn list_my_listed_themes(core: &Arc<BridgeCore>) -> crate::artifacts::Result<wire::ThemeListings> {
+    crate::themes::lists::mine(core)
+}
+pub fn list_waiting_themes(core: &Arc<BridgeCore>, params: &wire::ListWaitingThemesParams) -> crate::artifacts::Result<wire::WaitingThemes> {
+    crate::themes::lists::waiting(core, params)
+}
+pub fn act_on_listed_theme(core: &Arc<BridgeCore>, params: &wire::ActOnListedThemeParams) -> crate::artifacts::Result<()> {
+    crate::themes::lists::act(core, params)
+}
 fn write_themes(core: &Arc<BridgeCore>, write: impl FnOnce(&Connection) -> Result<wire::ThemeWriteResult, BridgeError>) -> Result<wire::ThemeWriteResult, BridgeError> {
     let result = write(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
     if result.outcome == wire::ThemeWriteOutcome::Applied {

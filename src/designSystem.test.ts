@@ -28,6 +28,7 @@ const COLOR_LITERAL_ALLOWLIST = new Set([
   // themes for a browser without the daemon: data, like palettes.json.
   "themes/vscode.ts",
   "themes/mockThemes.ts",
+  "themes/mockLists.ts",
 ]);
 
 const BANNED_PALETTES = [

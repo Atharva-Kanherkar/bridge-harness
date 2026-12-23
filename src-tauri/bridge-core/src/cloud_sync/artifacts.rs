@@ -39,7 +39,7 @@ pub(super) fn invalid(message: impl Into<String>) -> ArtifactError {
     ArtifactError::Runtime(BridgeError::Invalid(message.into()))
 }
 
-pub(super) fn call_error(error: CallError) -> ArtifactError {
+pub(crate) fn call_error(error: CallError) -> ArtifactError {
     match PassError::from(error) {
         PassError::PersonChanged => invalid("Someone else signed in to Bridge, so nothing was changed."),
         other => invalid(other.message()),
@@ -186,7 +186,7 @@ impl Cloud<'_> {
     }
 }
 
-fn segment(id: &str) -> Result<&str> {
+pub(crate) fn segment(id: &str) -> Result<&str> {
     if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
         Ok(id)
     } else {
@@ -211,6 +211,16 @@ pub(super) fn session<'a>(core: &'a BridgeCore, config: &Config, auth: &'a dyn s
 pub(crate) fn with_account<T>(core: &Arc<BridgeCore>, work: impl FnOnce(&Config, &dyn super::engine::Auth) -> Result<T>) -> Result<T> {
     let (config, auth) = open(core)?;
     work(&config, &auth)
+}
+
+/// One JSON call with that account.
+pub(crate) fn account_json(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, method: Method, path: &str, body: Option<Value>) -> Result<std::result::Result<Value, Refusal>> {
+    session(core, config, auth)?.json(method, path, body)
+}
+
+/// The error for an answer that is not the contract.
+pub(crate) fn malformed() -> ArtifactError {
+    call_error(CallError::Malformed)
 }
 
 /// Refuse what needs an account while nobody is signed in.

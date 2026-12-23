@@ -23,7 +23,9 @@ first, the screen after it. The numbers are the acceptance criteria.
 
 ## Criteria
 
-Server tests are in `cloud/test/theme-lists.test.ts`.
+Server tests are in `cloud/test/theme-lists.test.ts`, those of the core in
+`cloud_sync/tests/theme_lists.rs`, and those of the screens in
+`src/components/themes/ListedThemes.test.tsx`.
 
 | | What must hold | Where it is checked |
 |---|---|---|
@@ -36,7 +38,7 @@ Server tests are in `cloud/test/theme-lists.test.ts`.
 | H7 | Wrong license or no source refused; the same colors refused, also at the same moment; five a day, exactly, with 50 at once | the three "H7" tests |
 | H8 | One record for each approve, reject, remove and restore | "H8", and the decisions in the team and report tests |
 | H9 | Publish, approve, find and add with only the app, 10 of 10 | on staging, by hand, with the screen |
-| H10 | What is saved has the hash that was listed, 1,000 of 1,000 | the server's half: "shows what anyone with an account publishes"; the app's half comes with the screen |
+| H10 | What is saved has the hash that was listed, 1,000 of 1,000 while authors change their themes | `a_thousand_themes_are_handed_on_as_listed_or_not_at_all`; the server's half: "shows what anyone with an account publishes" |
 
 ## Decisions that protect people, each with its own test
 
@@ -45,3 +47,6 @@ Server tests are in `cloud/test/theme-lists.test.ts`.
 - A removed theme cannot come back as a new listing.
 - Who reported a theme, and who added it, is told to nobody.
 - A team's list looks like a missing one to everybody outside it.
+- The public list is asked for without a token or a device id.
+- A listed theme the core's checker refuses is not drawn and not added.
+- Publishing sends no id, no pack name and nothing about other themes.

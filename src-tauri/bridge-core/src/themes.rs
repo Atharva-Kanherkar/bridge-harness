@@ -11,6 +11,7 @@
 pub mod check;
 pub mod draft;
 pub mod open_vsx;
+pub mod lists;
 pub mod share;
 
 use bridge_protocol::messages::{ThemeAppearance, ThemeFile, ThemeLibrary, ThemeState, ThemeWriteOutcome, ThemeWriteResult};
