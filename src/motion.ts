@@ -12,7 +12,8 @@ import { useReducedMotion, type Transition } from "framer-motion";
  * Reduced motion is handled by collapsing the *duration*, not by branching to a
  * second set of variants: the same enter/exit code path runs and simply lands on
  * its final frame. That is what keeps the reduced-motion rendering from becoming
- * an untested parallel universe.
+ * an untested parallel universe. The one exception is where an entrance starts:
+ * see `useEntrance`.
  */
 
 /** The entrance curve `index.css` already uses, so JS and CSS motion agree. */
@@ -64,6 +65,16 @@ export function useMotionTransition(duration: number = MOTION_DURATION.reveal, d
   // The delay goes too: under reduced motion "instant" has to mean instant, not
   // instant-after-a-pause.
   return reduced ? { duration: 0 } : { duration, delay, ease: BRIDGE_EASE };
+}
+
+/**
+ * Where an element enters from, or nowhere when the user prefers reduced
+ * motion: an entrance that takes no time still paints one frame at its start,
+ * so a new row was invisible for a frame before it appeared.
+ */
+export function useEntrance(): <Start>(from: Start) => Start | false {
+  const reduced = useReducedMotion();
+  return from => reduced ? false : from;
 }
 
 /** A stagger for a list revealed as a unit; flat under reduced motion. */

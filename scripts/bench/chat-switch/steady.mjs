@@ -42,7 +42,6 @@ const round = value => value === null || value === undefined ? null : Math.round
 /** How far the row being read may move, in pixels. */
 const STILL = 2;
 
-// ---------------------------------------------------------------------------
 // Report: each check on both sides.
 
 function report(paths) {
@@ -88,7 +87,6 @@ const fixture = JSON.parse(readFileSync(join(fixtureDir, "fixture.json"), "utf8"
 const APP_PORT = 5800 + Math.floor(Math.random() * 200);
 const APP_ORIGIN = `http://127.0.0.1:${APP_PORT}`;
 
-// ---------------------------------------------------------------------------
 // In the page: what each frame painted.
 
 const STEADY_SCRIPT = `
@@ -184,7 +182,7 @@ window.__steady = {
     const middle = box.top + box.height / 2;
     const found = [...el.querySelectorAll('[data-activity-group] > button')].filter(item => {
       const rect = item.getBoundingClientRect();
-      return rect.top > box.top + 40 && rect.bottom < box.bottom - 40;
+      return rect.top > box.top + 40 && rect.bottom < box.bottom - 120;
     });
     const toggle = where === 'last' ? found.at(-1) : found.sort((a, b) => Math.abs(a.getBoundingClientRect().top - middle) - Math.abs(b.getBoundingClientRect().top - middle))[0];
     toggle?.setAttribute('data-steady-toggle', '');
@@ -205,7 +203,9 @@ const farthest = (samples, from) => samples.reduce((most, [, value]) => value ==
 /** Every change of a watched value, for a failed check. */
 const changes = samples => samples.filter(([, value], index) => index === 0 || JSON.stringify(value) !== JSON.stringify(samples[index - 1][1])).slice(0, 24).map(([at, value]) => [at, typeof value === "number" ? round(value) : value]);
 
-async function openChat(page, name, marker = `[[bench:${name}:last]]`) {
+/** Open a chat and wait until some of it is on screen: its newest message, or
+ *  the row it was left on. */
+async function openChat(page, name, marker = `[[bench:${name}:`) {
   for (let folds = 0; folds < 6 && !await page.evaluate(chat => !!window.__bench.row(chat), name); folds += 1) {
     await page.evaluate(() => window.__bench.more());
     await sleep(300);
@@ -213,6 +213,16 @@ async function openChat(page, name, marker = `[[bench:${name}:last]]`) {
   if (!await page.evaluate(chat => window.__bench.click(chat), name)) throw new Error(`no sidebar row for ${name}`);
   await page.waitForFunction(text => document.body.textContent.includes(text), marker, { timeout: 30_000 });
   await sleep(1800);
+}
+
+/** Click the marked toggle where it is: `page.click` would first scroll it
+ *  clear of the message box. */
+async function clickToggle(page) {
+  const point = await page.evaluate(() => {
+    const box = document.querySelector("[data-steady-toggle]").getBoundingClientRect();
+    return [box.left + Math.min(60, box.width / 2), box.top + box.height / 2];
+  });
+  await page.mouse.click(...point);
 }
 
 async function overTranscript(page) {
@@ -223,7 +233,6 @@ async function overTranscript(page) {
   await page.mouse.move(...point);
 }
 
-// ---------------------------------------------------------------------------
 
 async function checkBrowser(kind, playwright) {
   const result = { browser: kind, label, checks: [], errors: [] };
@@ -270,7 +279,10 @@ async function checkBrowser(kind, playwright) {
       const pass = async () => {
         const seen = { moved: 0, images: 0, imageRows: 0, grew: 0, rows: 0, worst: null };
         for (const fraction of [0.95, 0.85, 0.75, 0.65, 0.55, 0.45, 0.35, 0.25]) {
-          await page.evaluate(() => window.__steady.startRows("rows"));
+          await page.evaluate(() => {
+            window.__steady.startRows("rows");
+            window.__steady.start("where", () => [Math.round(window.__bench.scroller().scrollTop), window.__steady.reading()?.key ?? null]);
+          });
           const reading = await page.evaluate(async at => {
             const el = window.__bench.scroller();
             window.__bench.to(el, Math.round((el.scrollHeight - el.clientHeight) * at));
@@ -278,8 +290,9 @@ async function checkBrowser(kind, playwright) {
             return window.__steady.reading();
           }, fraction);
           await sleep(1400);
-          const samples = await page.evaluate(() => window.__steady.stop("rows"));
+          const [samples, where] = await page.evaluate(() => [window.__steady.stop("rows"), window.__steady.stop("where")]);
           const heights = new Map();
+          const before = seen.moved;
           let from = null;
           for (const [at, rows] of samples) {
             for (const row of rows) {
@@ -292,6 +305,10 @@ async function checkBrowser(kind, playwright) {
                 if (moved > seen.moved) { seen.moved = moved; seen.worst = { fraction, at, key: row.key }; }
               }
             }
+          }
+          if (seen.moved > STILL && seen.moved > before) {
+            seen.worst.tops = changes(samples.map(([at, rows]) => { const row = rows.find(item => item.key === reading.key); return [at, row ? [round(row.top), round(row.height)] : null]; }));
+            seen.worst.where = changes(where);
           }
           for (const [, row] of heights) {
             const change = Math.abs(row.last - row.first);
@@ -308,7 +325,7 @@ async function checkBrowser(kind, playwright) {
       const second = await pass();
       check("media", first.moved <= STILL && second.moved <= STILL && first.imageRows > 0 && first.images <= 1 && second.grew <= 1, {
         rowMovedPx: round(first.moved), rowMovedAgainPx: round(second.moved), imageRows: first.imageRows, imageGrewPx: round(first.images), grewFirstPx: round(first.grew), grewAgainPx: round(second.grew),
-        ...(first.moved > STILL ? { worst: first.worst } : second.moved > STILL ? { worst: second.worst } : {}),
+        ...(first.moved > STILL ? { trace: first.worst } : second.moved > STILL ? { trace: second.worst } : {}),
       });
       await page.evaluate(() => window.__steady.park(0.6));
       for (const scheme of ["light", "dark"]) {
@@ -356,7 +373,7 @@ async function checkBrowser(kind, playwright) {
       const heights = [];
       for (let click = 0; click < 2; click += 1) {
         await page.evaluate(() => window.__steady.startToggle("toggle"));
-        await page.click("[data-steady-toggle]");
+        await clickToggle(page);
         await sleep(900);
         const samples = await page.evaluate(() => window.__steady.stop("toggle"));
         moves.push(farthest(samples.map(([at, value]) => [at, value?.top ?? null]), picked.top));
@@ -434,7 +451,7 @@ async function checkBrowser(kind, playwright) {
       const picked = await page.evaluate(() => window.__steady.pickToggle("last"));
       if (!picked) throw new Error("no group on screen at the bottom");
       await page.evaluate(() => window.__steady.startToggle("toggle"));
-      await page.click("[data-steady-toggle]");
+      await clickToggle(page);
       await sleep(100);
       stopWriter = startWriter(app.dataDir, fixture.sessions.media, 4);
       await sleep(3000);
@@ -478,7 +495,7 @@ async function checkBrowser(kind, playwright) {
       const picked = await page.evaluate(() => window.__steady.pickToggle("last"));
       if (!picked) throw new Error("no group on screen at the bottom");
       await page.evaluate(() => window.__steady.startToggle("toggle"));
-      await page.click("[data-steady-toggle]");
+      await clickToggle(page);
       await sleep(600);
       const opened = await page.evaluate(() => window.__steady.stop("toggle"));
       const heights = [...new Set(opened.map(([, value]) => round(value?.height)))];
@@ -503,7 +520,6 @@ async function checkBrowser(kind, playwright) {
   return result;
 }
 
-// ---------------------------------------------------------------------------
 // Films: the same moves at a person's pace, with a pointer and a caption.
 
 const FILM_SCRIPT = `
@@ -513,18 +529,12 @@ window.__film = {
     if (!el) {
       el = document.createElement('div');
       el.id = 'film-caption';
-      el.style.cssText = 'position:fixed;left:50%;bottom:150px;transform:translateX(-50%);z-index:2147483647;padding:8px 14px;border-radius:8px;background:#111;color:#fff;font:600 15px system-ui;pointer-events:none;box-shadow:0 2px 12px #0006';
+      el.style.cssText = 'position:fixed;left:524px;top:56px;transform:translateX(-50%);z-index:2147483647;padding:8px 14px;border-radius:8px;background:#111;color:#fff;font:600 15px system-ui;pointer-events:none;box-shadow:0 2px 12px #0006';
       document.body.append(el);
     }
-    el.textContent = text;
+    el.textContent = window.__film.side + ' \\u00b7 ' + text;
+    el.style.background = window.__film.color;
     el.style.display = text ? '' : 'none';
-  },
-  /** Which side this is, for films shown next to each other. */
-  badge(text, color) {
-    const el = document.createElement('div');
-    el.style.cssText = 'position:fixed;right:14px;top:52px;z-index:2147483647;padding:6px 12px;border-radius:6px;color:#fff;font:600 16px system-ui;pointer-events:none;background:' + color;
-    el.textContent = text;
-    document.body.append(el);
   },
   pointer() {
     if (document.getElementById('film-pointer')) return;
@@ -562,9 +572,10 @@ const FILMS = {
     await page.evaluate(() => window.__steady.pickToggle("last"));
     const from = Date.now();
     await page.evaluate(() => window.__film.caption("Open the group while replies arrive"));
-    await page.hover("[data-steady-toggle]");
-    await sleep(1000);
-    await page.click("[data-steady-toggle]");
+    const point = await page.evaluate(() => { const box = document.querySelector("[data-steady-toggle]").getBoundingClientRect(); return [box.left + 60, box.top + box.height / 2]; });
+    await page.mouse.move(...point, { steps: 12 });
+    await sleep(900);
+    await clickToggle(page);
     const stop = startWriter(app.dataDir, fixture.sessions.media, 3);
     await sleep(4500);
     stop();
@@ -613,7 +624,11 @@ async function film(kind, playwright) {
       app = await openApp({ kind, playwright, connect, bridged, fixtureDir, fixture, origin: APP_ORIGIN, logPath: join(artifacts, `${kind}-film-${name}-bridged.log`), context: { viewport: size, recordVideo: { dir: join(recordDir, "raw"), size } }, scripts: [STEADY_SCRIPT, FILM_SCRIPT] });
       const video = app.page.video();
       const born = await app.page.evaluate(() => performance.timeOrigin);
-      await app.page.evaluate(([text, color]) => { window.__film.pointer(); window.__film.badge(text, color); }, label === "base" ? ["Before", "#8a3030"] : ["After", "#2a6b43"]);
+      await app.page.evaluate(([side, color]) => {
+        Object.assign(window.__film, { side, color });
+        window.__film.pointer();
+        document.querySelector('nav[aria-label="Overview"] button[aria-label^="Close"], nav[aria-label="Overview"] button[aria-label^="Hide"]')?.click();
+      }, label === "base" ? ["Before", "#8a3030"] : ["After", "#2a6b43"]);
       const from = await play(app);
       const until = Date.now();
       await app.page.screenshot({ path: join(recordDir, `${label}-${kind}-${name}.png`) });

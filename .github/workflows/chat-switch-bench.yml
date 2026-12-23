@@ -196,6 +196,14 @@ jobs:
           cat "$REPORT_DIR/steady.md" >> "$GITHUB_STEP_SUMMARY"
           exit $status
 
+      - name: Put the films side by side
+        if: ${{ !cancelled() && !inputs.webview_only }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          command -v ffmpeg || sudo apt-get install -y --no-install-recommends ffmpeg
+          node scripts/bench/chat-switch/films.mjs "$REPORT_DIR/films" "$REPORT_DIR/side-by-side"
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
@@ -207,6 +215,8 @@ jobs:
             ${{ runner.temp }}/chat-switch/**/*.txt
             ${{ runner.temp }}/chat-switch/**/*.png
             ${{ runner.temp }}/chat-switch/**/*.webm
+            ${{ runner.temp }}/chat-switch/**/*.mp4
+            ${{ runner.temp }}/chat-switch/**/*.gif
             ${{ runner.temp }}/chat-switch/**/*.log
             ${{ runner.temp }}/dist-head/assets/index-*.js
           if-no-files-found: warn

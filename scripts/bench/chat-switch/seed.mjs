@@ -161,8 +161,8 @@ const lateVisual = turn => `<!doctype html><html><body style="margin:0;font:14px
 const lateDiagram = turn => `\`\`\`mermaid\nflowchart TD\n${Array.from({ length: 4 + turn % 4 }, (_, index) => `  s${index}["${VOCAB[(turn * 5 + index) % VOCAB.length]} ${turn}"] --> s${index + 1}["${VOCAB[(turn * 5 + index + 1) % VOCAB.length]} ${turn}"]`).join("\n")}\n\`\`\``;
 
 /** One turn whose content takes its height late: an attached image, then a
- *  diagram, a visual or code. The last turn is short, so its group of tool
- *  calls is on screen with the newest message. */
+ *  diagram, a visual or code. The last turn is a group of plain commands and a
+ *  short reply, so the group is folded and on screen with the newest message. */
 function mediaTurnEntries(name, turn, last) {
   const turnId = `${name}-turn-${turn}`;
   const sizes = [[640, 360], [300, 520], [1200, 500], [420, 420]];
@@ -174,7 +174,8 @@ function mediaTurnEntries(name, turn, last) {
   ];
   for (let index = 0; index < (last ? 8 : 2); index += 1) {
     const callId = `${turnId}-cmd-${index}`;
-    const command = `bun run check --filter ${VOCAB[(turn + index) % VOCAB.length]}`;
+    const name = VOCAB[(turn + index) % VOCAB.length];
+    const command = last ? `./scripts/${name}.sh --all` : `bun run check --filter ${name}`;
     entries.push(["command.started", { itemId: callId, status: "inProgress", title: command, data: { type: "tool_use", id: callId, name: "Bash", input: { command }, phase: "running", command } }]);
     entries.push(["command.completed", { itemId: callId, status: "completed", text: "", data: { tool_use_id: callId, type: "tool_result", content: "", is_error: false, durationMs: 800, command, aggregatedOutput: output(20) } }]);
   }
@@ -185,7 +186,7 @@ function mediaTurnEntries(name, turn, last) {
     entries.push(["tool.completed", { itemId: callId, status: "completed", text: "", data: { ...call, tool_use_id: callId, content: "Shown.", is_error: false } }]);
   }
   const middle = last ? "" : turn % 3 === 0 ? `\n\n${lateDiagram(turn)}` : turn % 3 === 2 ? `\n\n${codeBlock(12)}` : "";
-  entries.push(["assistant.message", { itemId: `${turnId}-reply`, role: "assistant", status: "completed", text: `${prose(last ? 1 : 3)}${middle}${last ? "" : `\n\n${prose(2)}`} [[bench:${name}:t${turn}]]${last ? ` [[bench:${name}:last]]` : ""}`, data: {} }]);
+  entries.push(["assistant.message", { itemId: `${turnId}-reply`, role: "assistant", status: "completed", text: `${prose(last ? 5 : 3)}${middle}${last ? "" : `\n\n${prose(2)}`} [[bench:${name}:t${turn}]]${last ? ` [[bench:${name}:last]]` : ""}`, data: {} }]);
   entries.push(["turn.completed", { status: "completed", data: { result: "success" } }]);
   return entries;
 }

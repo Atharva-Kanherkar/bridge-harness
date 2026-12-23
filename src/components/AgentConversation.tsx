@@ -48,7 +48,7 @@ import { RowButton } from "@/components/ui/row";
 import { Skeleton, SkeletonRegion, SkeletonDot } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { Tip } from "@/components/ui/tooltip";
-import { MOTION_DURATION, useMotionStagger, useMotionTransition } from "../motion";
+import { MOTION_DURATION, useEntrance, useMotionStagger, useMotionTransition } from "../motion";
 import { bridgeApi } from "../api";
 import { SelectionActions } from "./SelectionActions";
 import { computeTurnLiveState, type TurnLiveView } from "../startupNarration";
@@ -166,6 +166,7 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, 
   // slightly longer settle are what make it read as an interruption without
   // resorting to a shake, which this design system would wear badly.
   const alert = tone === "alert";
+  const enter = useEntrance();
   const transition = useMotionTransition(alert ? MOTION_DURATION.reveal * 1.5 : MOTION_DURATION.reveal);
   return (
     <motion.div
@@ -174,7 +175,7 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, 
       data-anchor-entry={anchorEntryId}
       data-row-key={rowKey}
       className={className}
-      initial={instant ? false : { opacity: 0, y: alert ? 12 : 6 }}
+      initial={instant ? false : enter({ opacity: 0, y: alert ? 12 : 6 })}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -4 }}
       transition={transition}
@@ -189,13 +190,14 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, 
 /// The one thing CSS genuinely cannot do here: `height: auto` is not an
 /// animatable value, so tool output and activity groups used to snap.
 function Disclosure({ open, className, children }: { open: boolean; className?: string; children: ReactNode }) {
+  const enter = useEntrance();
   const transition = useMotionTransition();
   return (
     <AnimatePresence initial={false}>
       {open && (
         <motion.div
           className={cn("overflow-hidden", className)}
-          initial={{ height: 0, opacity: 0 }}
+          initial={enter({ height: 0, opacity: 0 })}
           animate={{ height: "auto", opacity: 1 }}
           exit={{ height: 0, opacity: 0 }}
           transition={transition}
@@ -213,6 +215,7 @@ function Disclosure({ open, className, children }: { open: boolean; className?: 
 /// spinner giving way to the tick, rather than one glyph being overwritten by
 /// another between two frames.
 function StatusGlyph({ live, failed, succeeded }: { live: boolean; failed: boolean; succeeded: boolean }) {
+  const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick);
   const state = live ? "live" : failed ? "failed" : succeeded ? "ok" : "idle";
   return (
@@ -221,7 +224,7 @@ function StatusGlyph({ live, failed, succeeded }: { live: boolean; failed: boole
         <motion.span
           key={state}
           className="flex shrink-0 items-center"
-          initial={{ opacity: 0, scale: 0.7 }}
+          initial={enter({ opacity: 0, scale: 0.7 })}
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.7 }}
           transition={transition}
@@ -387,9 +390,10 @@ const CHECK_STATE: Record<CheckState, { word: string; tone: string }> = {
 };
 
 function CheckGlyph({ state }: { state: CheckState }) {
+  const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick);
   return <AnimatePresence mode="wait" initial={false}>
-    <motion.span key={state} className="flex size-3 shrink-0 items-center justify-center" initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.7 }} transition={transition} aria-hidden="true">
+    <motion.span key={state} className="flex size-3 shrink-0 items-center justify-center" initial={enter({ opacity: 0, scale: 0.7 })} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.7 }} transition={transition} aria-hidden="true">
       {state === "running" && <SkeletonDot />}
       {state === "passed" && <Check size={12} className="text-success"/>}
       {state === "failed" && <X size={12} className="text-destructive"/>}
@@ -580,6 +584,7 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, openRun =
     setToggled(true);
     setFailuresOnly(!active && needsAgent);
   };
+  const enter = useEntrance();
   // Rows revealed together arrive one after another at the same 40ms cadence the
   // CSS entrance used, so an expanding group unfolds instead of appearing whole.
   const stagger = useMotionStagger();
@@ -653,7 +658,7 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, openRun =
       <Disclosure open={expanded}>
         <motion.div
           className="grid min-w-0 gap-px pb-1"
-          initial="hidden"
+          initial={enter("hidden")}
           animate="shown"
           variants={{ hidden: {}, shown: {} }}
           transition={stagger}
@@ -1788,6 +1793,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
   // button can render. The ref stays the source of truth: placement reads it
   // synchronously, mid-commit.
   const [away, setAway] = useState(false);
+  const enter = useEntrance();
   const jumpTransition = useMotionTransition(MOTION_DURATION.tick);
 
   // Read at scroll time without re-binding the handler on every change.
@@ -2123,7 +2129,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
       type="button"
       aria-label="Jump to latest message"
       title="Jump to latest"
-      initial={{ opacity: 0, y: 6 }}
+      initial={enter({ opacity: 0, y: 6 })}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 6 }}
       transition={jumpTransition}
@@ -2957,6 +2963,7 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
   const described = failure ? describeFailure(failure, item.text, describeOptions) : describeError(item.text, describeOptions);
   const degraded = item.status === "degraded";
   const tone = degraded ? "fault" : described.tone;
+  const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick, MOTION_DURATION.reveal);
   // A resend can wait on a shortcut lookup before its bubble lands; a second
   // click in that gap must not send the message twice.
@@ -2974,7 +2981,7 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
   return <div role="alert" data-failure-kind={degraded ? undefined : described.kind} className={`my-4 flex min-w-0 select-text gap-2.5 rounded-panel border p-3 ${ERROR_TONE_CLASS[tone]}`}>
     <motion.span
       className="mt-0.5 flex shrink-0"
-      initial={{ opacity: 0, scale: 0.6 }}
+      initial={enter({ opacity: 0, scale: 0.6 })}
       animate={{ opacity: 1, scale: 1 }}
       transition={transition}
     >
@@ -3385,6 +3392,7 @@ function approvalWriteMode(value: unknown): string {
 }
 
 function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: ResolvePermission }) {
+  const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick);
   const [busy, setBusy] = useState<ApprovalDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -3433,7 +3441,7 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
         ? <motion.div
             key="actions"
             className="flex flex-wrap justify-end gap-1.75 px-3.5 py-3 sm:px-4"
-            initial={{ opacity: 0 }}
+            initial={enter({ opacity: 0 })}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={transition}
@@ -3445,7 +3453,7 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
         : <motion.div
             key="resolved"
             className="flex items-center gap-1.5 px-3.5 pb-3 pt-2.5 text-muted-foreground text-meta sm:px-4"
-            initial={{ opacity: 0, y: 4 }}
+            initial={enter({ opacity: 0, y: 4 })}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
             transition={transition}
