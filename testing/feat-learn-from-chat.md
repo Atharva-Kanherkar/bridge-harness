@@ -21,8 +21,14 @@ waiting for it to go quiet, and sees what it learned in the same window.
       its last entry, so each click reads further until nothing is left.
    b. A part with nothing to cite in it is passed over without a model turn. The
       reading goes on to the next user message, in every mode.
+   c. When that rest was read already, by an automatic run or an earlier click,
+      the answer is what that reading learned, without another model turn. It
+      still says when more is left, messages sent since included.
 4. **Nothing twice.** What is known already is counted, not saved again. A rule
-   or memory the person removed does not come back, not even to wait for review.
+   or memory the person removed does not come back, not even to wait for review,
+   whether it was removed while active or rejected while waiting. The opposite of
+   a removed memory is another claim: the same words in another order, or one
+   word swapped, are not dropped, only kept from being active at once.
    Automatic runs keep their own rule: there a removed memory may be suggested,
    never active.
 5. **Setting.** In Automatic, what is learned is active as it would be from an
