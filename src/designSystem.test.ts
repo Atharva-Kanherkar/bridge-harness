@@ -133,6 +133,14 @@ describe("design system", () => {
     expect(offenders(/\btext-\[(?:[0-9]|1[0-5])(?:\.\d+)?px\]/g)).toEqual([]);
   });
 
+  it("never asks CSS whether an element holds a button", () => {
+    // Buttons come and go with every message. For a rule like
+    // `not-has-[button]:**:…`, WebKit then checks every element on the page
+    // again: in a long chat that held up the page for up to 230 ms.
+    // Ask from the child's side instead: `svg:not(button_svg)`.
+    expect(offenders(/\bhas-\[button\]/g)).toEqual([]);
+  });
+
   it("writes labels in sentence case, without all-caps or letter-spaced type", () => {
     expect(offenders(/(?<![\w-])uppercase\b|\btracking-(?:wide|wider|widest|\[0\.\d+em\])/g)).toEqual([]);
   });
