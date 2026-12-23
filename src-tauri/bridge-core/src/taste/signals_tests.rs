@@ -388,3 +388,27 @@ fn every_instant_in_the_log_has_one_format() {
     record_permission(&db, "direct", 1, "claude", &request, "accept", "2026-11-23T15:30:00+05:30").unwrap();
     assert_eq!(live(&db, ACCOUNT_SCOPE, 1).unwrap()[0].at, "2026-11-23T10:00:00.000Z");
 }
+
+#[test]
+fn the_log_takes_corrections_and_keeps_the_rows_it_had() {
+    let (_scratch, mut db) = open();
+    // The table as it was before corrections, with a decision in it.
+    db.execute_batch("DROP TABLE taste_signals").unwrap();
+    let transaction = db.transaction().unwrap();
+    install(&transaction).unwrap();
+    transaction
+        .execute(
+            "INSERT INTO taste_signals(id,at,scope_key,source,verdict,subject_id,title) VALUES('old','2026-11-23T10:00:00.000Z','project:octo/repo','review_decision','dropped','f1','A nit')",
+            [],
+        )
+        .unwrap();
+    install_corrections(&transaction).unwrap();
+    transaction.commit().unwrap();
+    db.execute("INSERT INTO sessions(id,harness,label,status,metric_source,kind) VALUES('chat','codex','chat','idle','reported','direct')", []).unwrap();
+    let id = record_correction(&db, "project:octo/repo", "chat", "e1:abc", "no em dashes", "2026-11-23T11:00:00Z").unwrap().unwrap();
+    assert_eq!(record_correction(&db, "project:octo/repo", "chat", "e1:abc", "no em dashes", "2026-11-23T12:00:00Z").unwrap(), None, "said once");
+    let rows = live_in(&db, "project:octo/repo").unwrap();
+    assert_eq!(rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["old", id.as_str()]);
+    assert!(rows[0].is_review() && !rows[1].is_review());
+    assert_eq!((rows[1].verdict.as_str(), rows[1].harness.as_deref(), rows[1].title.as_deref()), ("corrected", Some("codex"), Some("no em dashes")));
+}

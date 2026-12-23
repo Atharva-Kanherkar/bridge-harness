@@ -165,6 +165,7 @@ import { activeTurnAction, queuedFollowUps } from "./sessionInput";
 import { OrchestratorCreateDialog } from "./components/OrchestratorCreateDialog";
 import { ForkDialog } from "./components/ForkDialog";
 import { RouterSettingsDialog } from "./components/RouterSettingsDialog";
+import { LearnFromChatDialog, learnableChats, type LearnChat } from "./components/LearnFromChat";
 import { MemoryDialog } from "./components/MemoryDialog";
 import { MemoryUsedChip } from "./components/MemoryUsedChip";
 import { ModelSetupWizard } from "./components/ModelSetupWizard";
@@ -699,6 +700,9 @@ function AppContent() {
       setError(friendlyError(reason, "Couldn't turn this chat into a workflow."));
     }
   };
+
+  // Sidebar "Learn from this chat": the window reads it and shows what it taught.
+  const [learnFrom, setLearnFrom] = useState<LearnChat | null>(null);
 
   // Sidebar "Fork chat…": the dialog needs an entry to fork at, so resolve the
   // chat's head first. A chat with no messages has nothing to fork.
@@ -4995,6 +4999,7 @@ function AppContent() {
       onMentionChat={session ? mentionChat : undefined}
       onForkChat={chat => void forkChatFromSidebar(chat)}
       onSaveChatAsWorkflow={chat => void saveChatAsWorkflow(chat)}
+      onLearnFromChat={chat => setLearnFrom({ id: chat.id, title: chatName(chat) })}
       pinnedChatIds={chatLayout.pinned}
       chatOrder={chatLayout.order}
       onArrangeChats={arrangeSidebarChats}
@@ -5097,6 +5102,7 @@ function AppContent() {
         open
         initialBody={memoryDraft}
         adapters={adapters}
+        chats={learnableChats(state.sessions)}
         onClose={() => {
           setMemoryDraft(null);
           if (navPlaces.index > 0) goBack();
@@ -5829,6 +5835,7 @@ function AppContent() {
       onUseCurrentFolder={() => void newWorkspaceSession(false)}
       onClose={() => { if (!busy) { closeModal(); setPendingWorkspaceId(undefined); } }}
     />
+    {learnFrom && <LearnFromChatDialog key={learnFrom.id} chat={learnFrom} onClose={() => setLearnFrom(null)} />}
     {addToTrail && <AddToTrailDialog
       member={addToTrail.member}
       title={addToTrail.title}

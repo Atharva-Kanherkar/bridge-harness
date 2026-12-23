@@ -1465,6 +1465,20 @@
       "resultSchema": "memory-record.json"
     },
     {
+      "command": "learn_from_chat",
+      "domain": "memory",
+      "method": "memory/learn_from_chat",
+      "paramsSchema": "learn-from-chat-params.json",
+      "resultSchema": "chat-learning.json"
+    },
+    {
+      "command": "get_chat_learning",
+      "domain": "memory",
+      "method": "memory/get_chat_learning",
+      "paramsSchema": "get-chat-learning-params.json",
+      "resultSchema": "chat-learning.json"
+    },
+    {
       "command": "list_taste_rules",
       "domain": "taste",
       "method": "taste/list_taste_rules",
@@ -4050,7 +4064,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 136
+    "minor": 137
   },
   "reserved": {
     "cancel": "$/cancel",

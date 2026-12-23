@@ -38,7 +38,7 @@ fn remove(mac: &Install, id: &str) {
     themes::remove(&mac.core.db.lock().unwrap(), revision, id).unwrap();
 }
 
-/// CSS of a theme from before 1.136, when Bridge said it stays on this Mac.
+/// CSS of a theme from before 1.137, when Bridge said it stays on this Mac.
 pub(super) fn keep_css(mac: &Install, id: &str, css: &str) {
     let payload = json!(css).to_string();
     mac.core.db.lock().unwrap().execute("INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES('theme_local_css_v1',?1,?2,'x','x')", [id, &payload]).unwrap();

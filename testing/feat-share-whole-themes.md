@@ -45,7 +45,7 @@ picture and its CSS. The list for everyone takes neither, for now.
 | R7 | A day's pictures are counted before anything is stored, also when they come at once. A picture sent again is not kept longer. Unused pictures have a limit of their own | `cloud/test/theme-lists.test.ts` |
 | R8 | Bytes without a row are always collected, and a picture with a row never is. The sweep runs again after it failed | `cloud/test/theme-lists.test.ts` |
 | R9 | The picture is there in the same step that lists the theme | `cloud/test/theme-lists.test.ts` |
-| R10 | An app older than 1.136 does not pair, so it cannot save a theme without its CSS | `handshake.rs` |
+| R10 | An app older than 1.137 does not pair, so it cannot save a theme without its CSS | `handshake.rs` |
 | R11 | A theme with 64 KB of CSS can be shared and listed | `themes/share_tests.rs`, `cloud/test/theme-lists.test.ts`, `src/themes/shared.test.ts` |
 | R12 | A picture from a list is read up to 10 MB, on a Mac that never synced too, and is what its name says | `cloud_sync/tests/theme_lists.rs` |
 | R13 | A trial of a waiting theme is its own, and ends when the theme is decided about. The CSS field starts fresh for each theme. Pictures looked at do not pile up, and one that could not be read is asked for again | `ThemesPage.test.tsx`, `ThemeEditor.test.tsx`, `src/themes/pictures.test.ts` |

@@ -28,7 +28,7 @@ use crate::BridgeError;
 
 /// The first word of the block's fence. `src/artifactBundle.ts` reads it.
 pub const FENCE: &str = "bridge-theme";
-/// The page each theme was shared on, by theme id: a [`Page`], or before 1.136 only its id.
+/// The page each theme was shared on, by theme id: a [`Page`], or before 1.137 only its id.
 pub(crate) const PAGE: &str = "theme_page_v1";
 /// Room for 64 KB of CSS, which JSON writes longer, and all the colors.
 pub const MAX_SHARED_BYTES: usize = 192 * 1024;

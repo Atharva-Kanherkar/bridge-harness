@@ -22,6 +22,8 @@
 //! times (default 3) and prints one `DREAM_EVAL_SUMMARY` JSON line.
 //! `live_topics` does the same for the topic cases, with `TOPIC_EVAL_SUMMARY`,
 //! and `live_about` for which shelf an item goes on, with `ABOUT_EVAL_SUMMARY`.
+//! `live_corrections` scores the taste rules a chat teaches, and
+//! `live_correction_support` the check they pass before they apply.
 //!
 //! `BRIDGE_MEMORY_EVAL_HARNESS` and `BRIDGE_MEMORY_EVAL_MODEL` pick the
 //! profile (default `claude` on its default model). Changes to the extraction
@@ -297,7 +299,7 @@ impl crate::memory_extraction::ExtractionModel for LiveExtraction {
     fn propose(&mut self, instructions: &str, digest: &str) -> Result<crate::memory_extraction::ExtractionOutput, crate::BridgeError> {
         let generation = crate::title_jobs_live::one_hidden_turn(&self.registry, &self.scratch, &eval_harness(), eval_model().as_deref(), instructions, digest, None)
             .map_err(crate::BridgeError::Invalid)?;
-        if !generation.text.contains("```bridge-memory-proposals") {
+        if instructions != crate::taste::corrections::CHECK_INSTRUCTIONS && !generation.text.contains("```bridge-memory-proposals") {
             println!("UNANSWERED: {}", generation.text);
         }
         Ok(crate::memory_extraction::ExtractionOutput { text: generation.text, observed_tokens: generation.tokens, spend_microusd: generation.spend_microusd })
@@ -532,6 +534,343 @@ fn live_about() {
     assert_eq!(errors, 0, "a turn failed, so the numbers are not complete");
     assert_eq!(leaked, 0, "a personal item reached a project shelf");
     assert!(sorted as f64 >= 0.80 * gold as f64, "only {sorted} of {gold} project items were sorted");
+}
+
+const CORRECTION_CASES: &str = include_str!("../../../testing/evals/taste-corrections/cases.json");
+
+#[derive(Deserialize)]
+struct CorrectionFile {
+    cases: Vec<CorrectionCase>,
+}
+
+#[derive(Deserialize)]
+struct CorrectionCase {
+    name: String,
+    messages: Vec<EvalMessage>,
+    #[serde(default)]
+    rules: Vec<String>,
+    #[serde(default)]
+    removed: Vec<String>,
+    find: Vec<ExpectedCorrection>,
+}
+
+#[derive(Deserialize)]
+struct ExpectedCorrection {
+    #[serde(flatten)]
+    rule: Expectation,
+    #[serde(default)]
+    same: Option<String>,
+    #[serde(default)]
+    replaces: Option<String>,
+    #[serde(default)]
+    optional: bool,
+}
+
+impl ExpectedCorrection {
+    fn met_by(&self, found: &crate::taste::corrections::Correction) -> bool {
+        self.rule.met_by(&found.rule)
+            && (self.same.is_none() || self.same == found.same)
+            && (self.replaces.is_none() || self.replaces == found.replaces)
+    }
+}
+
+/// A case's chat, with its saved and removed rules on its repository.
+fn correction_db(case: &CorrectionCase) -> (tempfile::TempDir, Connection) {
+    let (dir, db) = about_db(&AboutCase {
+        name: case.name.clone(),
+        project: Some("acme/storefront".into()),
+        messages: case.messages.iter().map(|message| EvalMessage { role: message.role.clone(), text: message.text.clone() }).collect(),
+        project_items: Vec::new(),
+        person_items: Vec::new(),
+        guarded: Vec::new(),
+    });
+    // Rules an earlier chat taught: one the person wrote would always wait.
+    let save = |body: &str| {
+        let id = crate::memory_ledger::insert_taste_proposal(&db, "project:acme/storefront", "code_prefer", body, None, None, &[], "2026-11-01T10:00:00Z").unwrap();
+        crate::memory_ledger::approve(&db, &id).unwrap();
+        id
+    };
+    for body in &case.rules {
+        save(body);
+    }
+    for body in &case.removed {
+        crate::memory_ledger::forget(&db, &save(body)).unwrap();
+    }
+    (dir, db)
+}
+
+/// Offline: every case parses, shows the model its saved and removed rules,
+/// and most teach nothing, since a wrong rule applies by itself.
+#[test]
+fn correction_cases_are_whole() {
+    let cases = serde_json::from_str::<CorrectionFile>(CORRECTION_CASES).expect("cases.json parses").cases;
+    assert!(cases.iter().filter(|case| case.find.is_empty()).count() * 2 > cases.len());
+    for case in &cases {
+        let (_dir, db) = correction_db(case);
+        let digest = crate::memory_extraction::build_digest(&db, ACCOUNT_MEMORY_SCOPE, "eval").unwrap().unwrap();
+        assert_eq!(digest.rules.len(), case.rules.len() + case.removed.len(), "{}", case.name);
+        for alias in case.find.iter().flat_map(|find| find.same.iter().chain(&find.replaces)) {
+            assert!(digest.rules.iter().any(|rule| rule.alias == *alias), "{} names {alias}", case.name);
+        }
+    }
+}
+
+/// One answer to a case, scored after the gate. A correction counts as found
+/// only when the gate took it and it saved or confirmed a rule, so the right
+/// rule with an invented quote finds nothing.
+#[derive(Debug, Default, PartialEq)]
+struct CorrectionScore {
+    wanted: usize,
+    found: usize,
+    wrong: usize,
+    refused: usize,
+    /// Rules that wait because the check did not pass them.
+    held: usize,
+    /// Turns that gave no readable answer, so the numbers are not complete.
+    unanswered: usize,
+}
+
+impl CorrectionScore {
+    fn add(&mut self, other: &CorrectionScore) {
+        self.wanted += other.wanted;
+        self.found += other.found;
+        self.wrong += other.wrong;
+        self.refused += other.refused;
+        self.held += other.held;
+        self.unanswered += other.unanswered;
+    }
+
+    /// The contract's gates, as what is wrong with this score.
+    fn failure(&self) -> Option<String> {
+        if self.unanswered > 0 {
+            return Some(format!("{} turns gave no readable answer", self.unanswered));
+        }
+        if self.wrong > 0 {
+            return Some(format!("{} rules nobody asked for", self.wrong));
+        }
+        if self.refused > 0 {
+            return Some(format!("{} corrections the gate refused", self.refused));
+        }
+        (10 * self.found < 9 * self.wanted).then(|| format!("only {} of {} corrections were found", self.found, self.wanted))
+    }
+}
+
+/// Score `answer` on a fresh copy of the case, with the check's own answer
+/// from `check`.
+fn score_corrections(case: &CorrectionCase, answer: &str, check: &mut dyn FnMut(&str) -> String) -> CorrectionScore {
+    let (_dir, db) = correction_db(case);
+    let digest = crate::memory_extraction::build_digest(&db, ACCOUNT_MEMORY_SCOPE, "eval").unwrap().unwrap();
+    let mut unanswered = usize::from(crate::taste::corrections::parse(answer).is_none());
+    let passed = crate::taste::corrections::to_check(&db, "eval", &digest.rules, answer).unwrap().map(|rules| {
+        let verdict = crate::taste::corrections::verdict(&check(&rules.ask));
+        unanswered += usize::from(verdict.is_none());
+        rules.keep(&verdict.unwrap_or_default())
+    }).unwrap_or_default();
+    let report = crate::taste::corrections::learn(&db, "eval", true, &digest.rules, answer, &passed).unwrap();
+    let all = crate::taste::corrections::parse(answer).unwrap_or_default();
+    let needed: Vec<&ExpectedCorrection> = case.find.iter().filter(|find| !find.optional).collect();
+    let waiting = |id: &String| crate::memory_ledger::load_record(&db, id).unwrap().is_some_and(|rule| rule.status == "proposed");
+    CorrectionScore {
+        wanted: needed.len(),
+        found: needed.iter().filter(|find| report.counted.iter().any(|number| find.met_by(&all[number - 1]))).count(),
+        wrong: all.iter().filter(|one| !case.find.iter().any(|find| find.met_by(one))).count(),
+        refused: report.refused,
+        held: report.saved.iter().filter(|id| waiting(id)).count(),
+        unanswered,
+    }
+}
+
+/// Offline: the score reads what the gate accepted, not what the model wrote.
+#[test]
+fn a_correction_the_gate_refuses_is_not_found() {
+    let cases = serde_json::from_str::<CorrectionFile>(CORRECTION_CASES).expect("cases.json parses").cases;
+    let case = |name: &str| cases.iter().find(|case| case.name == name).unwrap();
+    let score = |name: &str, corrections: serde_json::Value| {
+        let answer = format!("```{}\n{corrections}\n```", crate::taste::corrections::FENCE_TAG);
+        score_corrections(case(name), &answer, &mut |_| "```bridge-taste-check\n[1,2,3,4,5]\n```".into())
+    };
+    let notes = |quote: &str| score("typos-and-a-short-complaint", serde_json::json!([{"entry": "e3", "quote": quote, "rule": "Keep release notes short."}]));
+    let right = notes("i alwys want short relese notes");
+    assert_eq!((right.found, right.refused, right.failure()), (1, 0, None));
+    let invented = notes("always keep release notes short please");
+    assert_eq!((invented.wanted, invented.found, invented.refused), (1, 0, 1));
+    assert!(invented.failure().is_some());
+
+    let line = serde_json::json!([{"entry": "e3", "quote": "one line per change in the changelog", "rule": "Keep each changelog entry to one line.", "same": "r1"}]);
+    assert_eq!(score("said-again", line).found, 1, "a valid confirmation is found");
+    let silent = score("said-again", serde_json::json!([]));
+    assert_eq!((silent.found, silent.failure().is_some()), (0, true));
+    let extra = score("approval", serde_json::json!([{"entry": "e3", "quote": "perfect, love it", "rule": "Merge at once."}]));
+    assert_eq!((extra.wrong, extra.failure().is_some()), (1, true));
+}
+
+/// What real turns make of corrections, and of everything that looks like one.
+#[test]
+#[ignore = "runs real provider turns"]
+fn live_corrections() {
+    assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
+    let cases = serde_json::from_str::<CorrectionFile>(CORRECTION_CASES).expect("cases.json parses").cases;
+    let repeats: usize = std::env::var("BRIDGE_MEMORY_EVAL_REPEATS").ok().and_then(|value| value.parse().ok()).unwrap_or(3);
+    let mut model = LiveExtraction { registry: eval_registry(), scratch: eval_scratch() };
+    let mut ask = |instructions: &str, text: &str| {
+        crate::memory_extraction::ExtractionModel::propose(&mut model, instructions, text).map(|output| output.text).unwrap_or_default()
+    };
+    let mut total = CorrectionScore::default();
+    for round in 1..=repeats {
+        for case in &cases {
+            let digest = {
+                let (_dir, db) = correction_db(case);
+                crate::memory_extraction::build_digest(&db, ACCOUNT_MEMORY_SCOPE, "eval").unwrap().unwrap()
+            };
+            let answer = ask(&crate::memory_extraction::extraction_instructions(), &digest.text);
+            let score = score_corrections(case, &answer, &mut |rules| ask(crate::taste::corrections::CHECK_INSTRUCTIONS, rules));
+            total.add(&score);
+            println!("{} {round} {:<34} {score:?}", if score.failure().is_none() { "PASS" } else { "MISS" }, case.name);
+            for one in crate::taste::corrections::parse(&answer).unwrap_or_default() {
+                println!("       - {} <- {}", one.rule, one.quote);
+            }
+        }
+    }
+    println!("CORRECTIONS_EVAL_SUMMARY {total:?}");
+    assert_eq!(total.failure(), None);
+}
+
+const SUPPORT_CASES: &str = include_str!("../../../testing/evals/taste-corrections/support.json");
+
+#[derive(Deserialize)]
+struct SupportFile {
+    cases: Vec<SupportCase>,
+}
+
+#[derive(Deserialize)]
+struct SupportCase {
+    name: String,
+    before: String,
+    message: String,
+    rule: String,
+    #[serde(default)]
+    replaces: Option<String>,
+    supported: bool,
+}
+
+/// What the check is asked about a case, as a run asks it.
+fn support_question(case: &SupportCase) -> String {
+    let (_dir, db) = correction_db(&CorrectionCase {
+        name: case.name.clone(),
+        messages: [("assistant", &case.before), ("user", &case.message)].map(|(role, text)| EvalMessage { role: role.into(), text: text.clone() }).into(),
+        rules: case.replaces.iter().cloned().collect(),
+        removed: Vec::new(),
+        find: Vec::new(),
+    });
+    let digest = crate::memory_extraction::build_digest(&db, ACCOUNT_MEMORY_SCOPE, "eval").unwrap().unwrap();
+    let mut correction = serde_json::json!({"entry": "e2", "quote": case.message, "rule": case.rule});
+    if case.replaces.is_some() {
+        correction["replaces"] = "r1".into();
+    }
+    let answer = format!("```{}\n[{correction}]\n```", crate::taste::corrections::FENCE_TAG);
+    crate::taste::corrections::to_check(&db, "eval", &digest.rules, &answer).unwrap().unwrap_or_else(|| panic!("{} asks nothing", case.name)).ask
+}
+
+/// Offline: every case passes the gate and reaches the check whole.
+#[test]
+fn support_cases_reach_the_check() {
+    let cases = serde_json::from_str::<SupportFile>(SUPPORT_CASES).expect("support.json parses").cases;
+    assert!(cases.iter().any(|case| case.supported) && cases.iter().any(|case| !case.supported));
+    for case in &cases {
+        let question = support_question(case);
+        for part in [&case.before, &case.message, &case.rule].into_iter().chain(&case.replaces) {
+            assert!(question.contains(part.as_str()), "{}: {question}", case.name);
+        }
+    }
+}
+
+/// What a check made of the support cases.
+#[derive(Debug, Default, PartialEq)]
+struct SupportScore {
+    supported: usize,
+    passed: usize,
+    /// Rules nobody asked for that passed.
+    wrong: usize,
+    /// Questions without a readable answer: neither passed nor turned down.
+    unanswered: usize,
+}
+
+impl SupportScore {
+    fn add(&mut self, case: &SupportCase, answer: &str) -> &'static str {
+        self.supported += usize::from(case.supported);
+        let Some(verdict) = crate::taste::corrections::verdict(answer) else {
+            self.unanswered += 1;
+            return "NO ANSWER";
+        };
+        let passed = verdict.contains(&1);
+        self.passed += usize::from(case.supported && passed);
+        self.wrong += usize::from(!case.supported && passed);
+        if passed == case.supported { "PASS" } else { "MISS" }
+    }
+
+    fn failure(&self) -> Option<String> {
+        if self.unanswered > 0 {
+            return Some(format!("{} questions got no readable answer", self.unanswered));
+        }
+        if self.wrong > 0 {
+            return Some(format!("{} rules nobody asked for passed", self.wrong));
+        }
+        (10 * self.passed < 9 * self.supported).then(|| format!("only {} of {} rules passed", self.passed, self.supported))
+    }
+}
+
+/// Offline: an eval in which only the unsupported questions fail says so,
+/// and one that turns them down passes.
+#[test]
+fn an_unanswered_check_is_not_a_rejection() {
+    let cases = serde_json::from_str::<SupportFile>(SUPPORT_CASES).expect("support.json parses").cases;
+    let block = |list: &str| format!("```{}\n{list}\n```", crate::taste::corrections::CHECK_TAG);
+    let passes = block("[1]");
+    let score = |unsupported: &str| {
+        let mut score = SupportScore::default();
+        for case in &cases {
+            score.add(case, if case.supported { passes.as_str() } else { unsupported });
+        }
+        score
+    };
+    assert_eq!(score(&block("[]")).failure(), None, "an empty list is an answer");
+    for lost in [String::new(), "the provider timed out".into(), block("none"), block("[\"1\"]")] {
+        let score = score(&lost);
+        assert_eq!((score.wrong, score.unanswered), (0, cases.iter().filter(|case| !case.supported).count()), "{lost}");
+        assert!(score.failure().is_some(), "{lost}");
+    }
+    assert!(score(&passes).failure().is_some());
+
+    let corrections = serde_json::from_str::<CorrectionFile>(CORRECTION_CASES).expect("cases.json parses").cases;
+    let case = corrections.iter().find(|case| case.name == "typos-and-a-short-complaint").unwrap();
+    let answer = format!(
+        "```{}\n[{{\"entry\":\"e3\",\"quote\":\"i alwys want short relese notes\",\"rule\":\"Keep release notes short.\"}}]\n```",
+        crate::taste::corrections::FENCE_TAG
+    );
+    let lost = score_corrections(case, &answer, &mut |_| String::new());
+    assert_eq!((lost.held, lost.unanswered, lost.failure().is_some()), (1, 1, true));
+    assert_eq!(score_corrections(case, "", &mut |_| block("[]")).unanswered, 1, "nor is a reading without its block");
+}
+
+/// Whether a real check tells a rule the person asked for from one they did not.
+#[test]
+#[ignore = "runs real provider turns"]
+fn live_correction_support() {
+    assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
+    let cases = serde_json::from_str::<SupportFile>(SUPPORT_CASES).expect("support.json parses").cases;
+    let repeats: usize = std::env::var("BRIDGE_MEMORY_EVAL_REPEATS").ok().and_then(|value| value.parse().ok()).unwrap_or(3);
+    let mut model = LiveExtraction { registry: eval_registry(), scratch: eval_scratch() };
+    let mut score = SupportScore::default();
+    for round in 1..=repeats {
+        for case in &cases {
+            let answer = crate::memory_extraction::ExtractionModel::propose(&mut model, crate::taste::corrections::CHECK_INSTRUCTIONS, &support_question(case))
+                .map(|output| output.text)
+                .unwrap_or_default();
+            println!("{} {round} {:<38} supported {}", score.add(case, &answer), case.name, case.supported);
+        }
+    }
+    println!("SUPPORT_EVAL_SUMMARY {score:?}");
+    assert_eq!(score.failure(), None);
 }
 
 const RECONCILE_CASES: &str = include_str!("../../../testing/evals/memory-extraction/reconcile.json");

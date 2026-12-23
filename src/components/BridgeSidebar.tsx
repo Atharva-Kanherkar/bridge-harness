@@ -35,6 +35,7 @@ import { SidebarFilterMenu } from "./SidebarFilterMenu";
 import { CHAT_SEARCH_LIST_ID, ChatSearchResults, chatSearchOptionId } from "./ChatSearchResults";
 import { CHAT_SEARCH_MIN_CHARS, useChatSearch, type ChatSearchRequest, type ChatSearchSnapshot, type OpenSearchHit } from "../chatSearch";
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
+import { canLearnFrom } from "./LearnFromChat";
 import { SidebarRunning } from "./SidebarRunning";
 import { backgroundLabel, rememberRunning, runningChats } from "../sidebarRunning";
 import {
@@ -143,6 +144,7 @@ type ChatRowActions = {
   mention?: (chat: Session) => void;
   fork?: (chat: Session) => void;
   saveAsWorkflow?: (chat: Session) => void;
+  learnFrom?: (chat: Session) => void;
   openTrail?: (trailId: string) => void;
   /** Pin the chat, or unpin it. */
   togglePin?: (chatId: string) => void;
@@ -215,6 +217,7 @@ const ChatRow = memo(function ChatRow({
   const onMention = actions.mention && !chat.incognito ? () => actions.mention?.(chat) : undefined;
   const onFork = actions.fork && forkable ? () => actions.fork?.(chat) : undefined;
   const onSaveAsWorkflow = actions.saveAsWorkflow && forkable ? () => actions.saveAsWorkflow?.(chat) : undefined;
+  const onLearnFrom = actions.learnFrom && canLearnFrom(chat) ? () => actions.learnFrom?.(chat) : undefined;
   const onJumpToParent = forkedFrom ? () => actions.open(forkedFrom) : undefined;
   const onMarkRead = actions.markRead && (() => actions.markRead?.(chat.id));
   const onMarkUnread = actions.markUnread && (() => actions.markUnread?.(chat.id));
@@ -323,6 +326,7 @@ const ChatRow = memo(function ChatRow({
       onMention={onMention}
       onFork={onFork}
       onSaveAsWorkflow={onSaveAsWorkflow}
+      onLearnFrom={onLearnFrom}
       onArchive={onArchive}
       forkLabel={forkLabel}
       onJumpToParent={onJumpToParent}
@@ -399,6 +403,7 @@ function ChatRowMenu({
   onMention,
   onFork,
   onSaveAsWorkflow,
+  onLearnFrom,
   onArchive,
   forkLabel,
   onJumpToParent,
@@ -414,6 +419,8 @@ function ChatRowMenu({
   onMention?: () => void;
   onFork?: () => void;
   onSaveAsWorkflow?: () => void;
+  /** Read this chat for rules and memories now. */
+  onLearnFrom?: () => void;
   onArchive?: () => void;
   forkLabel?: string;
   onJumpToParent?: () => void;
@@ -477,6 +484,9 @@ function ChatRowMenu({
         )}
         {onSaveAsWorkflow && (
           <MenuItem label="Save as workflow…" onClick={run(onSaveAsWorkflow)} leading={<APP_GLYPHS.workflows size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+        )}
+        {onLearnFrom && (
+          <MenuItem label="Learn from this chat" onClick={run(onLearnFrom)} leading={<APP_GLYPHS.memory size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
         )}
         {onJumpToParent && forkLabel && (
           <MenuItem label={`Open parent: ${forkLabel}`} onClick={run(onJumpToParent)} leading={<GitFork size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
@@ -783,6 +793,7 @@ export type BridgeSidebarProps = {
   onForkChat?: (chat: Session) => void;
   /** Draft a workflow from this chat and open it in the Workflows page. */
   onSaveChatAsWorkflow?: (chat: Session) => void;
+  onLearnFromChat?: (chat: Session) => void;
   /** Chats the person pinned, in pin order (`sessions/get_chat_layout`). */
   pinnedChatIds?: readonly string[];
   /** The order the person arranged chats in, first to last. */
@@ -853,6 +864,7 @@ export function BridgeSidebar({
   onMentionChat,
   onForkChat,
   onSaveChatAsWorkflow,
+  onLearnFromChat,
   pinnedChatIds = NO_IDS,
   chatOrder = NO_IDS,
   onArrangeChats,
@@ -1095,10 +1107,10 @@ export function BridgeSidebar({
   const chatsById = useMemo(() => new Map(chats.map(chat => [chat.id, chat])), [chats]);
   const trailBySession = useMemo(() => trailsBySession(trails ?? []), [trails]);
   // One actions object for every chat row; see `ChatRowActions`.
-  const rowHandlers = useLatest({ onOpenSession, onPrefetchSession, onArchiveChat, onMarkChatRead, onMarkChatUnread, onMentionChat, onForkChat, onSaveChatAsWorkflow, onOpenTrail });
+  const rowHandlers = useLatest({ onOpenSession, onPrefetchSession, onArchiveChat, onMarkChatRead, onMarkChatUnread, onMentionChat, onForkChat, onSaveChatAsWorkflow, onLearnFromChat, onOpenTrail });
   const canArrange = !!onArrangeChats;
   const canPrefetch = !!onPrefetchSession, canArchive = !!onArchiveChat, canMarkRead = !!onMarkChatRead, canMarkUnread = !!onMarkChatUnread;
-  const canMention = !!onMentionChat, canFork = !!onForkChat, canSaveAsWorkflow = !!onSaveChatAsWorkflow, canOpenTrail = !!onOpenTrail;
+  const canMention = !!onMentionChat, canFork = !!onForkChat, canSaveAsWorkflow = !!onSaveChatAsWorkflow, canLearn = !!onLearnFromChat, canOpenTrail = !!onOpenTrail;
   // The project tree, built from every chat so a filter never reorders it:
   // what was never arranged sits by its newest chat.
   const projectTree = useMemo(() => {
@@ -1276,13 +1288,14 @@ export function BridgeSidebar({
     mention: canMention ? chat => rowHandlers.current.onMentionChat?.(chat) : undefined,
     fork: canFork ? chat => rowHandlers.current.onForkChat?.(chat) : undefined,
     saveAsWorkflow: canSaveAsWorkflow ? chat => rowHandlers.current.onSaveChatAsWorkflow?.(chat) : undefined,
+    learnFrom: canLearn ? chat => rowHandlers.current.onLearnFromChat?.(chat) : undefined,
     openTrail: canOpenTrail ? id => rowHandlers.current.onOpenTrail?.(id) : undefined,
     togglePin: canArrange ? id => arrangement.current.togglePin(id) : undefined,
     moveToTop: canArrange ? id => arrangement.current.moveToTop(id) : undefined,
     moveBy: canArrange ? (id, delta) => arrangement.current.moveBy(id, delta) : undefined,
     dragStart: canArrange ? id => arrangement.current.dragStart(id) : undefined,
     dragEnd: canArrange ? () => arrangement.current.dragEnd() : undefined,
-  }), [rowHandlers, arrangement, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canOpenTrail, canArrange]);
+  }), [rowHandlers, arrangement, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canLearn, canOpenTrail, canArrange]);
   // Every chat with a turn or a worker in flight, whatever the filters say.
   // The clocks carry from pass to pass, so a run whose start the live buffer
   // has since dropped keeps the time it had rather than starting over.

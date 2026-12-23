@@ -673,6 +673,59 @@ pub struct MoveMemoryRecordParams {
     pub scope_key: String,
 }
 
+/// Read one chat for memory and taste now, instead of when it goes quiet. The
+/// answer comes at once; `memory/get_chat_learning` tells what it learned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LearnFromChatParams {
+    pub session_id: String,
+    /// A finished reading of this chat to go on from, by its `runId`. Without
+    /// it the latest part of the chat is read, again if it was read before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_of: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetChatLearningParams {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatLearningStatus {
+    Reading,
+    Done,
+    Failed,
+}
+
+/// One reading of one chat, and what it learned that is still kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatLearning {
+    pub run_id: String,
+    pub session_id: String,
+    pub status: ChatLearningStatus,
+    /// Why a failed reading failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    pub rules: Vec<LearnedRule>,
+    pub memories: Vec<MemoryRecord>,
+    /// Found in the chat, and known before.
+    pub already_known: i64,
+    /// The chat goes on past what this reading reached.
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LearnedRule {
+    pub record: MemoryRecord,
+    /// What the person said that taught it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+}
+
 /// Everything one dream did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

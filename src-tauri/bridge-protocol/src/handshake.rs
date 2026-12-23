@@ -637,19 +637,26 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// theme draft. Additive: a 1.134 client still pairs and shows the colors; a
 /// 1.134 daemon refuses a 1.135 client, as it would drop the picture.
 ///
-/// **1.136 adds CSS to color themes**: `css` on a theme file, and
+/// **1.136 adds learning from one chat on request**: `memory/learn_from_chat`
+/// and `memory/get_chat_learning`. Additive: a 1.135 client still pairs and
+/// never calls them; a 1.135 daemon refuses a 1.136 client.
+///
+/// **1.137 adds CSS to color themes**: `css` on a theme file, and
 /// `config/read_listed_picture` for the picture of a theme on a team's list.
 /// `config/share_theme` answers whether the page is up to date and changes one
-/// that is there only when asked. **A 1.136 daemon refuses older clients**:
-/// they would save a theme without the CSS it has. A 1.135 daemon refuses a
-/// 1.136 client, as it would refuse a theme with CSS.
+/// that is there only when asked. **A 1.137 daemon refuses older clients**:
+/// they would save a theme without the CSS it has. A 1.136 daemon refuses a
+/// 1.137 client, as it would refuse a theme with CSS.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: THEME_CSS_MINOR,
 };
 
 /// The minor that added CSS to color themes, and pictures to lists of them.
-pub const THEME_CSS_MINOR: u32 = 136;
+pub const THEME_CSS_MINOR: u32 = 137;
+
+/// The minor that added learning from one chat on request.
+pub const LEARN_FROM_CHAT_MINOR: u32 = 136;
 
 /// The minor that added pictures to color themes.
 pub const THEME_PICTURES_MINOR: u32 = 135;
@@ -2365,6 +2372,18 @@ mod tests {
     }
 
     #[test]
+    fn learning_from_a_chat_is_additive_over_1_135() {
+        let before = ProtocolVersion { major: 1, minor: THEME_PICTURES_MINOR };
+        let learning = ProtocolVersion { major: 1, minor: LEARN_FROM_CHAT_MINOR };
+        assert_eq!(LEARN_FROM_CHAT_MINOR, THEME_PICTURES_MINOR + 1);
+        assert!(learning.accepts(before), "a 1.135 client never asks for a chat to be read");
+        assert!(!before.accepts(learning), "a 1.136 client calls memory/learn_from_chat");
+        for method in ["memory/learn_from_chat", "memory/get_chat_learning"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn project_knowledge_is_additive_over_1_133() {
         let before = ProtocolVersion { major: 1, minor: THEME_LISTS_MINOR };
         let knowledge = ProtocolVersion { major: 1, minor: PROJECT_KNOWLEDGE_MINOR };
@@ -2387,12 +2406,12 @@ mod tests {
 
     #[test]
     fn theme_css_pairs_only_with_a_client_that_keeps_it() {
-        let before = ProtocolVersion { major: 1, minor: THEME_PICTURES_MINOR };
+        let before = ProtocolVersion { major: 1, minor: LEARN_FROM_CHAT_MINOR };
         let css = ProtocolVersion { major: 1, minor: THEME_CSS_MINOR };
-        assert_eq!(THEME_CSS_MINOR, THEME_PICTURES_MINOR + 1);
+        assert_eq!(THEME_CSS_MINOR, LEARN_FROM_CHAT_MINOR + 1);
         assert!(PROTOCOL_VERSION.accepts(css));
-        assert!(!css.accepts(before) && !PROTOCOL_VERSION.accepts(before), "a 1.135 client would save a theme without its CSS");
-        assert!(!before.accepts(css), "a 1.135 daemon refuses a theme with CSS");
+        assert!(!css.accepts(before) && !PROTOCOL_VERSION.accepts(before), "a 1.136 client would save a theme without its CSS");
+        assert!(!before.accepts(css), "a 1.136 daemon refuses a theme with CSS");
         assert!(MethodName::parse("config/read_listed_picture").is_some());
     }
 }

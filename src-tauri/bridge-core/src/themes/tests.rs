@@ -450,7 +450,7 @@ fn keep_apart(db: &Connection, id: &str, css: &str) {
     db.execute("INSERT OR REPLACE INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES(?1,?2,?3,'2026-12-23T00:00:00Z','2026-12-23T00:00:00Z')", params![CSS_APART, id, json!(css).to_string()]).unwrap();
 }
 
-/// Before 1.136 Bridge said the CSS of a theme stays on this Mac, and kept it in a record of its own.
+/// Before 1.137 Bridge said the CSS of a theme stays on this Mac, and kept it in a record of its own.
 #[test]
 fn css_kept_on_this_mac_is_worn_and_stays_here_until_it_changes() {
     let db = memory();

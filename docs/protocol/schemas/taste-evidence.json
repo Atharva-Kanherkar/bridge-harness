@@ -38,7 +38,7 @@
           ]
         },
         "source": {
-          "description": "`review_decision`, `review_fixed`, `review_thread` or `permission`.",
+          "description": "`review_decision`, `review_fixed`, `review_thread`, `permission` or `chat_correction`, whose title is what the person said.",
           "type": "string"
         },
         "title": {
@@ -48,7 +48,7 @@
           ]
         },
         "verdict": {
-          "description": "`kept`, `edited`, `dropped`, `fixed`, `resolved`, `ignored`, `allowed` or `declined`.",
+          "description": "`kept`, `edited`, `dropped`, `fixed`, `resolved`, `ignored`, `allowed`, `declined` or `corrected`.",
           "type": "string"
         },
         "weight": {

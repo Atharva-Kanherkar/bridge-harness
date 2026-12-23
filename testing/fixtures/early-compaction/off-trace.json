@@ -3200,7 +3200,10 @@
         "mode": "propose",
         "due_at": "<time>",
         "through_entry_id": null,
-        "known_count": 0
+        "known_count": 0,
+        "asked": 0,
+        "learned": null,
+        "after_entry_id": null
       },
       {
         "id": "<id-19>",
@@ -3221,7 +3224,10 @@
         "mode": "propose",
         "due_at": "<time>",
         "through_entry_id": null,
-        "known_count": 0
+        "known_count": 0,
+        "asked": 0,
+        "learned": null,
+        "after_entry_id": null
       }
     ],
     "queued_session_input": [
