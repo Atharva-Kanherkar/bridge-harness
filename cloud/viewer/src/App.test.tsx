@@ -724,6 +724,35 @@ describe("comments on a shared page", () => {
     expect(posts).toEqual([{ url: `/api/a/${ART}/comments`, body: { body: "Too soon?", anchor: { exact: "Friday", prefix: "We ship on ", suffix: " after the docs land. Another li", start_utf16: 11, end_utf16: 17, version_hash: HASH } } }]);
   });
 
+  it("gives a page that is one HTML block the window, with its title in the bar and Comments beside it", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    const { fetch } = serve(list("commenter", [thread("c1")]));
+    const answer = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) => (String(input).includes("/bundle/") ? Response.json(bundle("```html id=calc\n<b>x</b>\n```\n")) : answer(input, init)));
+    await render({ ...reading("commenter"), sandboxOrigin: "https://sandbox.example" } as Boot);
+    const block = host.querySelector("[data-interactive-block=calc]")!;
+    expect(block.closest("[class*='max-w-']")).toBeNull();
+    expect(host.querySelector("header")?.textContent).toContain("Launch plan");
+    expect(host.querySelector("article h1")?.textContent).toBe("Launch plan");
+    const frame = host.querySelector("iframe");
+    await press("Comments");
+    // In the window wherever the page is scrolled, and the block is not remounted to make room.
+    expect(host.querySelector("aside[aria-label='Comments']")?.classList.contains("fixed")).toBe(true);
+    expect(host.querySelector("iframe")).toBe(frame);
+  });
+
+  it("closes Comments on Escape, but not while a comment is being written", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    serve(list("commenter", [thread("c1")]));
+    await render(reading("commenter"));
+    await press("Comments");
+    const escape = (target: EventTarget) => act(async () => void target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await escape(host.querySelector("aside textarea")!);
+    expect(host.querySelector("aside[aria-label='Comments']")).not.toBeNull();
+    await escape(document.body);
+    expect(host.querySelector("aside[aria-label='Comments']")).toBeNull();
+  });
+
   it("prints the page only: the Export menu, Comments and the quote popover hide", async () => {
     window.history.replaceState(null, "", `/a/${ART}`);
     serve(list("commenter", [thread("c1")]));

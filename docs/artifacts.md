@@ -381,7 +381,9 @@ criterion.
 - A15 slice 4: a public page that runs an HTML or app block says "Made by a
   Bridge user. Not checked by Bridge." above the page. A page that is one HTML
   block fills the reading area in Notes, in the shared-page reader and on the
-  web (`src/components/interactive/PageMode.tsx`). The hostile checks
+  web (`src/components/interactive/PageMode.tsx`). On the web that is the whole
+  window under the bar, not the text column (`cloud/viewer/src/ReaderFrame.tsx`).
+  The hostile checks
   (`scripts/e2e-interactive-blocks.mjs`) run through both relays, in Chromium,
   WebKit and a `WKWebView`.
 - A15 slice 3: a note opens beside the chat that writes it, in the dock's Page

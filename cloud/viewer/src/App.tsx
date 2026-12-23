@@ -6,12 +6,14 @@ import { ExportTooLarge } from "@/artifactExport";
 import { Button } from "@/components/ui/button";
 import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
 import { Skeleton, SkeletonText } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 import { atVersion, followsLatest, historyRevoked, pointerVersion, routesFor, versionOf, type Boot, type Reading, type Refusal } from "./boot";
 import { blocksFor } from "./blocks";
 import { isBundle, sharedSnapshotOf, type Bundle } from "./bundle";
 import { exportAsHtml, exportAsMarkdown, exportAsPdf } from "./exportPage";
-import { Page } from "./Page";
+import { fillsWindow, Page } from "./Page";
 import { PageComments } from "./PageComments";
+import { ReaderFrame } from "./ReaderFrame";
 import { Report } from "./Report";
 
 const REFUSALS: Record<Refusal | "missing", { title: string; detail: string }> = {
@@ -52,6 +54,9 @@ function PageSkeleton({ title }: { title: string }) {
   );
 }
 
+/** Hung under the bar, which has no room for a sentence on a phone. */
+const EXPORT_ERROR = "absolute top-full right-4 mt-2 rounded-lg border border-border bg-popover px-3 py-2 text-meta text-destructive shadow-lg";
+
 /** The reader's Export menu: files made in this browser, sent nowhere. */
 export function ExportMenu({ bundle, article, asset }: { bundle: Bundle; article: () => HTMLElement | null; asset: (sha256: string) => string }) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: 200, height: 12 + 3 * 36 });
@@ -73,8 +78,8 @@ export function ExportMenu({ bundle, article, asset }: { bundle: Bundle; article
   };
   return (
     <div className="flex items-center justify-end gap-3 print:hidden">
-      {state === "too_large" && <p role="alert" className="text-meta text-destructive">This page is too large to export as one HTML file.</p>}
-      {state === "failed" && <p role="alert" className="text-meta text-destructive">Couldn't export the page. Try again.</p>}
+      {state === "too_large" && <p role="alert" className={EXPORT_ERROR}>This page is too large to export as one HTML file.</p>}
+      {state === "failed" && <p role="alert" className={EXPORT_ERROR}>Couldn't export the page. Try again.</p>}
       <Button ref={menu.triggerRef} variant="ghost" size="compact" aria-haspopup="menu" aria-expanded={menu.open} loading={state === "working"} onClick={menu.toggle}>
         <Download aria-hidden="true" />
         Export
@@ -266,44 +271,54 @@ function Reader({ boot: opened }: { boot: Reading }) {
     );
   }
   const older = boot.mode === "private" && boot.version !== boot.currentVersion;
-  const embedded = boot.mode === "public" && boot.embed === true;
   const pagePath = /^\/p\/[^/]+/.exec(window.location.pathname)?.[0] ?? "/";
-  return (
-    <div ref={content} className={embedded ? "mx-auto flex min-h-dvh max-w-3xl flex-col gap-4 px-5 py-6" : "mx-auto flex min-h-dvh max-w-3xl flex-col gap-6 px-6 py-10 has-[aside[aria-label=Comments]]:lg:max-w-6xl"}>
-      {!embedded && bundle !== null && <ExportMenu bundle={bundle} asset={routes.asset} article={() => content.current?.querySelector("article") ?? null} />}
-      {older && (
-        <p role="status" className="rounded-lg border border-border px-3 py-2 text-ui text-muted-foreground">
-          You're reading an earlier version.{" "}
-          <a className="text-foreground underline" href={`/a/${boot.artifactId}`}>
-            Open the latest
-          </a>
-        </p>
-      )}
-      {bundle === null ? (
-        <PageSkeleton title={boot.title} />
-      ) : boot.mode === "private" && followsLatest(boot) ? (
-        // Comments are on the latest version only: an older one's text may not have the quotes.
-        <PageComments artifactId={boot.artifactId} version={boot.version}>
-          <Page bundle={bundle} asset={routes.asset} blocks={blocks} />
-        </PageComments>
-      ) : (
-        <Page bundle={bundle} asset={routes.asset} blocks={blocks} embedded={embedded} publicLink={boot.mode === "public"} />
-      )}
-      {embedded ? (
+  if (boot.mode === "public" && boot.embed === true) {
+    return (
+      <div ref={content} className="mx-auto flex min-h-dvh max-w-3xl flex-col gap-4 px-5 py-6">
+        {bundle === null ? <PageSkeleton title={boot.title} /> : <Page bundle={bundle} asset={routes.asset} blocks={blocks} embedded publicLink />}
         <footer className="mt-auto flex justify-end border-t border-border pt-3 text-meta text-muted-foreground">
           <a href={pagePath} target="_blank" rel="noopener noreferrer" className="hover:text-foreground">
             Open in Bridge
           </a>
         </footer>
+      </div>
+    );
+  }
+  const fills = bundle !== null && fillsWindow(bundle, blocks);
+  const exportMenu = bundle !== null && <ExportMenu bundle={bundle} asset={routes.asset} article={() => content.current?.querySelector("article") ?? null} />;
+  const report = boot.mode === "public" && (
+    <a className="px-2 text-meta text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" href={`${pagePath === "/" ? "" : pagePath}/report`}>
+      Report
+    </a>
+  );
+  // A page that fills the window has no foot to scroll to: Report moves to the bar.
+  const footer = !fills && (
+    <footer data-comment-skip="" className="mt-auto flex items-center justify-between border-t border-border pt-4 text-meta text-muted-foreground print:hidden">
+      <span>Shared from Bridge</span>
+      {report}
+    </footer>
+  );
+  // What stands above a filling block, for its height: the bar, then a line on a public page or an earlier version.
+  const chrome = older ? "[--page-chrome:6rem]" : boot.mode === "public" ? "[--page-chrome:5rem]" : "[--page-chrome:3rem]";
+  return (
+    <div ref={content} className={cn("flex min-h-dvh flex-col", chrome)}>
+      {bundle !== null && boot.mode === "private" && followsLatest(boot) ? (
+        // Comments are on the latest version only: an older one's text may not have the quotes.
+        <PageComments artifactId={boot.artifactId} version={boot.version} title={bundle.title} fills={fills} actions={exportMenu} footer={footer}>
+          <Page bundle={bundle} asset={routes.asset} blocks={blocks} />
+        </PageComments>
       ) : (
-        <footer className="mt-auto flex items-center justify-between border-t border-border pt-4 text-meta text-muted-foreground print:hidden">
-          <span>Shared from Bridge</span>
-          {boot.mode === "public" && (
-            <a className="underline-offset-2 hover:text-foreground hover:underline" href={`${/^\/p\/[^/]+/.exec(window.location.pathname)?.[0] ?? ""}/report`}>
-              Report
-            </a>
+        <ReaderFrame title={bundle?.title ?? ""} fills={fills} actions={<>{fills && report}{exportMenu}</>} footer={footer}>
+          {older && (
+            <p role="status" className={cn("text-ui text-muted-foreground", fills ? "flex h-12 shrink-0 items-center gap-1 border-b border-border px-4" : "rounded-lg border border-border px-3 py-2")}>
+              You're reading an earlier version.{" "}
+              <a className="text-foreground underline" href={`/a/${boot.artifactId}`}>
+                Open the latest
+              </a>
+            </p>
           )}
-        </footer>
+          {bundle === null ? <PageSkeleton title={boot.title} /> : <Page bundle={bundle} asset={routes.asset} blocks={blocks} publicLink={boot.mode === "public"} />}
+        </ReaderFrame>
       )}
     </div>
   );
