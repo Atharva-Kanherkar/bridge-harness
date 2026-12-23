@@ -224,7 +224,11 @@ fn launch_context_parts(
         capabilities.push_str("\n\n");
         capabilities.push_str(delegation::prompt_change_protocol(true));
     }
-    if let Some(guidance) = crate::memory_tools::session_guidance(&state.db.lock().unwrap(), session_id) {
+    let guidance = {
+        let db = state.db.lock().unwrap();
+        [crate::memory_tools::session_guidance(&db, session_id), crate::themes::draft::session_guidance(&db, session_id)]
+    };
+    for guidance in guidance.into_iter().flatten() {
         capabilities.push_str("\n\n");
         capabilities.push_str(guidance);
     }
