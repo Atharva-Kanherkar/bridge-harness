@@ -23,6 +23,10 @@ moves by itself only while the reader follows the newest message.
   When its content still fits, following goes on; when it pushes the newest
   message off screen, following ends and the jump button shows.
 
+- The browser cutting the scroll offset is not the reader scrolling. It does so
+  when the transcript gets shorter, and WebKit also in the middle of a commit
+  that swaps rows. Following goes on, and a reader further up keeps their row.
+
 ### Reading further up
 - The first row on screen and its offset stay within 2 px, on every painted
   frame, while: an earlier page lands, an image decodes, a diagram draws, a
@@ -37,6 +41,9 @@ moves by itself only while the reader follows the newest message.
   not read falls back to today's behavior.
 - A diagram drawn before comes back drawn, at its full height, with no
   placeholder in between. The cache is bounded and keyed by source and colors.
+
+- A visual seen before keeps its height while its page draws itself again. A
+  page that is really shorter now takes its new height a moment later.
 
 ### Entrances and reduced motion
 - Rows restored by a switch, an earlier page or the mounted window appear at
@@ -73,6 +80,10 @@ on the merge base and on the branch; only the branch must pass.
 - A click on a toggle pauses following; content that fits resumes it.
 - A remembered row that was joined to an earlier one reopens at the same place.
 - Sending from further up follows the new message.
+
+- With rows swapped and the offset cut in between, a reader at the bottom stays
+  there, and one near the bottom keeps their row and is not made to follow.
+- A visual that mounts again holds its height through a shorter first report.
 
 ### Unit (Vitest)
 - Image size from PNG, JPEG (with metadata first, and rotated by EXIF), GIF
