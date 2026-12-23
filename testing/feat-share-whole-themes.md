@@ -23,7 +23,7 @@ picture and its CSS. The list for everyone takes neither, for now.
 | --- | --- | --- |
 | W1 | Both checkers give the same answer for CSS: no address, no import, no other spelling of one, 64 KB | `src/themes/check.test.ts`, `themes/check_tests.rs` |
 | W2 | What reaches the page is a look, inside the chat and the sidebar only; what the check refuses reaches nothing | `src/themes/wornCss.test.ts`, and by hand in Chromium and WebKit |
-| W3 | CSS an earlier version kept apart from its theme is read into it, and goes with the next change | `themes/tests.rs` |
+| W3 | CSS an earlier version kept apart from its theme is worn and edited as part of it (what leaves this Mac: R1) | `themes/tests.rs` |
 | W4 | A shared page shows the picture and the CSS before the theme is added, and adding brings both | `SharedTheme.test.tsx`, `cloud/viewer/src/App.test.tsx` |
 | W5 | The public list refuses a picture or CSS of one's own: in the dialog, in the core and in the cloud, for a new theme and a new version | `ShareTheme.test.tsx`, `cloud_sync/tests/theme_lists.rs`, `cloud/test/theme-lists.test.ts` |
 | W6 | A team's picture is open to its admins only until the theme is approved, then to its members, never to anybody else | `cloud/test/theme-lists.test.ts` |
@@ -31,6 +31,24 @@ picture and its CSS. The list for everyone takes neither, for now.
 | W8 | A theme never gets on a list without its picture | `cloud/test/theme-lists.test.ts`, `cloud_sync/tests/theme_lists.rs` |
 | W9 | A picture counts once toward the owner's space. One no theme used for a day goes, with its bytes; one that waits, is listed or was removed stays | `cloud/test/theme-lists.test.ts` |
 | W10 | Two accounts, for real: one shares a theme with a picture and CSS by link and to a team, the other gets the same theme | by hand, on a preview of the cloud |
+
+## Added after review
+
+| | What must hold | Where it is checked |
+| --- | --- | --- |
+| R1 | CSS that was saved while it stayed on this Mac stays there until the person says otherwise: no link, list, exported file or copy carries it unasked. Changing the CSS in the editor, or ticking the box in the Share dialog, says otherwise | `themes/tests.rs`, `cloud_sync/tests/theme_lists.rs`, `ShareTheme.test.tsx`, `ThemesPage.test.tsx` |
+| R2 | Opening the Share dialog changes nothing of a page that is there. It says when the page has an older version, and a press updates it. The CSS can be read in the dialog | `cloud_sync/tests/artifacts.rs`, `ShareTheme.test.tsx` |
+| R3 | Of the text of a theme only its checked picture is ever taken for an image to send. CSS that names `assets/...` sends nothing | `notes/publish_tests.rs` or beside `asset_refs` |
+| R4 | A theme's own picture comes from the person's own notes only, with the ending its type has. Nothing is sent before everything here was checked, and an update goes to the list its listing is on | `notes/assets.rs`, `cloud_sync/tests/theme_lists.rs` |
+| R5 | A theme's CSS sets no variable Bridge uses, set or not; nothing is `!important`; sizes are at most 32px; no border image and no lines through text; only known kinds of rules pass, declarations nested after a rule and the roots themselves included | `src/themes/wornCss.test.ts`, and by hand in Chromium and WebKit with hostile CSS |
+| R6 | Every card that asks or warns inside the chat keeps its own look, and a message on its way looks like one that arrived | `src/components/AgentConversation.test.tsx` |
+| R7 | A day's pictures are counted before anything is stored, also when they come at once. A picture sent again is not kept longer. Unused pictures have a limit of their own | `cloud/test/theme-lists.test.ts` |
+| R8 | Bytes without a row are always collected, and a picture with a row never is. The sweep runs again after it failed | `cloud/test/theme-lists.test.ts` |
+| R9 | The picture is there in the same step that lists the theme | `cloud/test/theme-lists.test.ts` |
+| R10 | An app older than 1.136 does not pair, so it cannot save a theme without its CSS | `handshake.rs` |
+| R11 | A theme with 64 KB of CSS can be shared and listed | `themes/share_tests.rs`, `cloud/test/theme-lists.test.ts`, `src/themes/shared.test.ts` |
+| R12 | A picture from a list is read up to 10 MB, on a Mac that never synced too, and is what its name says | `cloud_sync/tests/theme_lists.rs` |
+| R13 | A trial of a waiting theme is its own, and ends when the theme is decided about. The CSS field starts fresh for each theme. Pictures looked at do not pile up, and one that could not be read is asked for again | `ThemesPage.test.tsx`, `ThemeEditor.test.tsx`, `src/themes/pictures.test.ts` |
 
 ## Not in here
 
