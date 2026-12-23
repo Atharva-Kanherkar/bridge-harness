@@ -3059,7 +3059,8 @@ Added after review:
   `useLivePage.test.tsx`: hiding clears the active page, showing sets it.
   `PagePane.test.tsx`: `/page` and a `[[` title make and link a page; access
   that ends clears a removed copy and locks a kept one, visible or hidden, and
-  a read already on its way does not bring it back.
+  a read already on its way does not bring it back, nor does an edit's save
+  that finishes after the locked or removed state is on screen.
 
 ## A13: browser editing (#1469)
 
