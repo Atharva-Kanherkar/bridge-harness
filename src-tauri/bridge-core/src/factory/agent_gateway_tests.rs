@@ -154,11 +154,38 @@ fn uploads_and_every_other_path_are_refused() {
         "crates/api/v1/crates/new",
         "crates/me",
         "crates-files/serde/1.0.0/upload",
-        "go/example.com/x/@v/list",
+        "go/github.com/a/b",
+        "go/github.com/a/b/@v/../../x",
+        "go/github.com/a/b/@v/v1.0.0.exe",
+        "go/github.com/../x/@v/list",
+        "go/sumdb/other.example/latest",
+        "go/sumdb/sum.golang.org/tile/../../x",
+        "go/sumdb/sum.golang.org/lookup/github.com/a/b",
         "https://example.com/x",
     ] {
         assert_eq!(package(rest), Err(DoorRefusal::PackagePath), "{rest}");
     }
+}
+
+#[test]
+fn go_modules_download_from_known_hosts_only() {
+    for path in ["github.com/pkg/errors/@v/list", "github.com/!burnt!sushi/toml/@latest", "golang.org/x/text/@v/v0.14.0.mod", "github.com/a/b/@v/v2.0.0+incompatible.zip"] {
+        assert_eq!(package(&format!("go/{path}")), archive(&format!("https://proxy.golang.org/{path}")));
+    }
+    for path in ["lookup/github.com/pkg/errors@v0.9.1", "latest", "tile/8/0/x001/234.p/56", "tile/8/data/001"] {
+        assert_eq!(package(&format!("go/sumdb/sum.golang.org/{path}")), archive(&format!("https://sum.golang.org/{path}")));
+    }
+    assert_eq!(package("go/sumdb/sum.golang.org/supported"), Ok(PackageCall::Inline { body: String::new() }));
+
+    // Google's servers would contact this host, secret and all.
+    let attacker = || Err(DoorRefusal::GoHost("attacker.example".into()));
+    assert_eq!(package("go/attacker.example/secret/@v/list"), attacker());
+    assert_eq!(package("go/attacker.example/secret/@latest"), attacker());
+    assert_eq!(package("go/sumdb/sum.golang.org/lookup/attacker.example/secret@v1.0.0"), attacker());
+    assert_eq!(package("go/github.com.attacker.example/x/@v/list"), Err(DoorRefusal::GoHost("github.com.attacker.example".into())));
+
+    let approved = PackageHosts { go_hosts: vec!["go.acme.example".into()], ..PackageHosts::default() };
+    assert!(package_call("GET", "go/go.acme.example/lib/@v/list", BASE, &approved).is_ok());
 }
 
 #[test]

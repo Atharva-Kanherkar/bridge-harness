@@ -515,7 +515,7 @@ fn door_upstream() -> (String, Arc<Mutex<Vec<DoorCall>>>) {
 
 fn closed_sandbox(proxy: &EgressProxy, upstream: &str) {
     let credential = agent_gateway::ModelCredential::Bearer(Zeroizing::new("host-only-token".into()));
-    let packages = PackageHosts { npm: upstream.into(), pypi: upstream.into(), pypi_files: upstream.into(), crates_index: upstream.into(), crates_files: upstream.into() };
+    let packages = PackageHosts { npm: upstream.into(), pypi: upstream.into(), pypi_files: upstream.into(), crates_index: upstream.into(), crates_files: upstream.into(), go: upstream.into(), go_sums: upstream.into(), go_hosts: Vec::new() };
     proxy.register(SandboxGrant {
         sandbox_id: "sbx-closed".into(),
         pass: Zeroizing::new(PASS.into()),

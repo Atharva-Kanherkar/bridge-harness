@@ -8,10 +8,11 @@
 //!   needs. Tools and sources that make the provider's servers fetch an
 //!   address are taken out: they would carry data past any network rule.
 //! - **The download door**, `/pkg/<sandbox>/<pass>/<registry>/...`. Reads of
-//!   npm, PyPI and crates.io packages, so an agent can add a dependency
+//!   npm, PyPI, crates.io and Go packages, so an agent can add a dependency
 //!   without stopping to ask. No uploads, no query strings, no other paths.
-//!   The Go proxy is left out on purpose: it fetches any module address it
-//!   is given.
+//!   Go module names start with a host, and Google's proxy contacts it, so
+//!   only known code hosts pass ([`GO_HOSTS`]): `attacker.example/<secret>`
+//!   would otherwise reach the attacker.
 //!
 //! This module holds the rules and does no I/O; `egress_proxy` serves them.
 //! Every input comes from the sandbox and is treated as hostile.
@@ -40,8 +41,10 @@ pub enum DoorRefusal {
     RemoteSource,
     #[error("Bridge does not pass `{0}` content from this sandbox.")]
     ContentType(String),
-    #[error("Bridge only downloads npm, PyPI and crates.io packages for this sandbox.")]
+    #[error("Bridge only downloads npm, PyPI, crates.io and Go packages for this sandbox.")]
     PackagePath,
+    #[error("Bridge does not download Go modules from `{0}` for this sandbox. Approve the host for this repository to allow it.")]
+    GoHost(String),
     #[error("Bridge does not upload or publish from this sandbox.")]
     PackageWrite,
 }
@@ -54,6 +57,7 @@ impl DoorRefusal {
             Self::RemoteSource => "model_remote_source",
             Self::ContentType(_) => "model_content_type",
             Self::PackagePath => "package_path_refused",
+            Self::GoHost(_) => "go_host_refused",
             Self::PackageWrite => "package_write_refused",
         }
     }
@@ -192,6 +196,15 @@ fn check_content(content: &Value, depth: usize) -> Result<(), DoorRefusal> {
 // ---------------------------------------------------------------------------
 // The download door
 
+/// Hosts a Go module may live on without anyone approving them: code hosts,
+/// and vanity domains of large projects. Exact names, and none that serves a
+/// stranger's subdomain or shows a stranger who asked.
+pub const GO_HOSTS: [&str; 18] = [
+    "github.com", "gitlab.com", "bitbucket.org", "golang.org", "google.golang.org", "cloud.google.com", "gopkg.in",
+    "go.uber.org", "go.opentelemetry.io", "go.etcd.io", "go.mongodb.org", "k8s.io", "sigs.k8s.io", "gorm.io",
+    "gotest.tools", "honnef.co", "modernc.org", "rsc.io",
+];
+
 /// Where packages come from. The defaults are the public registries.
 #[derive(Debug, Clone)]
 pub struct PackageHosts {
@@ -200,6 +213,11 @@ pub struct PackageHosts {
     pub pypi_files: String,
     pub crates_index: String,
     pub crates_files: String,
+    pub go: String,
+    pub go_sums: String,
+    /// Module hosts the person approved for this repository, besides
+    /// [`GO_HOSTS`].
+    pub go_hosts: Vec<String>,
 }
 
 impl Default for PackageHosts {
@@ -210,6 +228,9 @@ impl Default for PackageHosts {
             pypi_files: "https://files.pythonhosted.org".into(),
             crates_index: "https://index.crates.io".into(),
             crates_files: "https://static.crates.io".into(),
+            go: "https://proxy.golang.org".into(),
+            go_sums: "https://sum.golang.org".into(),
+            go_hosts: Vec::new(),
         }
     }
 }
@@ -250,6 +271,7 @@ pub fn package_call(method: &str, rest: &str, base: &str, hosts: &PackageHosts) 
     let parts: Vec<&str> = path.split('/').collect();
     let call = match registry {
         "npm" => npm_call(path, base, hosts),
+        "go" => return go_call(path, hosts),
         "pypi" => match parts.as_slice() {
             ["simple", name] | ["simple", name, ""] if is_name(name) => Some(PackageCall::Index {
                 url: format!("{}/simple/{name}/", hosts.pypi),
@@ -277,6 +299,54 @@ pub fn package_call(method: &str, rest: &str, base: &str, hosts: &PackageHosts) 
         _ => None,
     };
     call.ok_or(DoorRefusal::PackagePath)
+}
+
+/// The module proxy protocol, and the checksum database behind it, which `go`
+/// asks for through the proxy.
+fn go_call(path: &str, hosts: &PackageHosts) -> Result<PackageCall, DoorRefusal> {
+    if let Some(sums) = path.strip_prefix("sumdb/sum.golang.org/") {
+        if sums == "supported" {
+            return Ok(PackageCall::Inline { body: String::new() });
+        }
+        if let Some((module, version)) = sums.strip_prefix("lookup/").and_then(|lookup| lookup.split_once('@')) {
+            check_go_module(module, hosts)?;
+            if !is_name(version) {
+                return Err(DoorRefusal::PackagePath);
+            }
+        } else if sums != "latest" && !(sums.starts_with("tile/") && sums.split('/').all(is_name)) {
+            return Err(DoorRefusal::PackagePath);
+        }
+        return Ok(PackageCall::Archive { url: format!("{}/{sums}", hosts.go_sums) });
+    }
+    let module = if let Some(module) = path.strip_suffix("/@latest") {
+        module
+    } else {
+        let (module, file) = path.split_once("/@v/").ok_or(DoorRefusal::PackagePath)?;
+        let known = file == "list" || [".info", ".mod", ".zip"].iter().any(|kind| file.ends_with(kind));
+        if !known || !is_go_part(file) {
+            return Err(DoorRefusal::PackagePath);
+        }
+        module
+    };
+    check_go_module(module, hosts)?;
+    Ok(PackageCall::Archive { url: format!("{}/{path}", hosts.go) })
+}
+
+/// Go writes a capital letter as `!` and its lowercase form.
+fn is_go_part(text: &str) -> bool {
+    is_name(&text.replace('!', "-"))
+}
+
+fn check_go_module(module: &str, hosts: &PackageHosts) -> Result<(), DoorRefusal> {
+    if !module.split('/').all(is_go_part) {
+        return Err(DoorRefusal::PackagePath);
+    }
+    let host = module.split('/').next().unwrap_or_default();
+    if GO_HOSTS.contains(&host) || hosts.go_hosts.iter().any(|allowed| allowed == host) {
+        Ok(())
+    } else {
+        Err(DoorRefusal::GoHost(host.to_string()))
+    }
 }
 
 /// `name`, `@scope/name` (its slash may be encoded), and `.../-/file.tgz`.
