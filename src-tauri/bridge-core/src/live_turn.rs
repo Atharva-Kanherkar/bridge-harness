@@ -1905,8 +1905,14 @@ pub fn launch_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Bridg
 /// and a first launch wait for the send, which is consent to more than this.
 /// Returns whether it started one.
 pub(crate) fn resume_while_typing(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
+    let running = || core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(session_id);
+    // Asked before the claim too: typing during a turn must never hold the
+    // claim that its Stop or its queued follow-up needs.
+    if running() {
+        return Ok(false);
+    }
     let _lifecycle = core.claim_session_lifecycle(session_id, crate::chat_warmup::OPERATION)?;
-    if core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(session_id) {
+    if running() {
         return Ok(false);
     }
     let row = core.with_read(|db| {
@@ -14380,8 +14386,6 @@ fn submit_input_internal(
         )
         .map_err(|refusal| BridgeError::Invalid(refusal.message().into()))?;
     } else if core.wait_for_warmup(&session_id) | needs_a_launch_for_send(core, &session_id) {
-        // Typing already started the agent: this send waited for the rest of
-        // that start, and launches only if it failed.
         // A send into a session whose adapter is gone — the app restarted, or the
         // provider process died — is explicit consent to bring it back. Resume
         // through the same seam the UI uses before routing; without this the
@@ -14390,6 +14394,8 @@ fn submit_input_internal(
         // already refused a worker with no live runtime, because launching one is
         // the pool's decision, not a side effect of typing. A warm runtime with
         // an old tool choice relaunches too, so it never takes the turn.
+        // When typing had already begun the start, the wait above was the
+        // rest of it, and this launches only if that failed.
         if needs_a_launch_for_send(core, &session_id) {
             resume_for_send(core, &session_id)?;
         }
