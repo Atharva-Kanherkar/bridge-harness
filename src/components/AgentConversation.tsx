@@ -80,6 +80,7 @@ import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
 import { READING_FROM, chatViewState } from "../chatViewState";
+import { fitHeight, imageSize } from "../imageSize";
 
 /** What the transcript needs to page in history past the snapshot window. */
 export type EarlierHistoryControl = Pick<EarlierHistory, "available" | "loading" | "failed" | "load">;
@@ -1460,7 +1461,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   heldPlacement.current = cut.placed;
   const blocks = keepStableBlocks(heldBlocks, cut.blocks);
   /* oxlint-enable react/refs */
-  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><ViewStateChat.Provider value={session?.id}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} live={turnActive} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
+  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><ViewStateChat.Provider value={session?.id}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} live={turnActive} sending={optimisticBubbles.length} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
     // a tile is narrow at any viewport width, so compact padding cannot key off `sm:`.
     density === "compact" ? "overflow-x-hidden px-3 pb-6 pt-3" : "px-4 py-5 pb-16 sm:px-8 sm:py-6", besideOverview && OVERVIEW_INSET)}>
     {/* `data-rows` and `data-head-key` say what the transcript holds whether or
@@ -1512,7 +1513,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
         <div className={BUBBLE}>
           {bubble.text ? <UserText text={bubble.text} onRevealEntry={onRevealEntry}/> : null}
           {bubble.attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
-            {bubble.attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Image you attached, still sending ${index + 1}`} className="max-h-40 rounded-panel"/>)}
+            {bubble.attachments.map((dataUri, index) => <AttachedImage key={index} src={dataUri} alt={`Image you attached, still sending ${index + 1}`}/>)}
           </div>}
         </div>
       </TranscriptRow>)}
@@ -1622,8 +1623,11 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
 /// whatever has arrived since rather than at a stale offset. `anchor` is the
 /// row the reader was on and how far its top sat from the viewport's: rows
 /// that arrive above it while the chat is away (a turn finishing, an earlier
-/// page) move every pixel offset, but not that row.
-interface ReadPosition { top: number; pinned: boolean; anchor?: { key: string; offset: number; entryId?: string } }
+/// page) move every pixel offset, but not that row. `next` is the row under it,
+/// for when that one is gone: an earlier page can complete the group of tool
+/// calls at the top of the chat, which then goes by its new first call.
+interface RowPlace { key: string; offset: number }
+interface ReadPosition { top: number; pinned: boolean; anchor?: RowPlace & { entryId?: string; next?: RowPlace } }
 const readPositions = new Map<string, ReadPosition>();
 const READ_POSITION_LIMIT = 64;
 
@@ -1662,19 +1666,27 @@ function readingAnchor(el: HTMLElement): ReadPosition["anchor"] {
   const named = (item: HTMLElement) => item.dataset.entryId ?? item.dataset.anchorEntry;
   let entryId = named(row) ?? row.querySelector<HTMLElement>("[data-entry-id]")?.dataset.entryId;
   for (let next = low + 1; !entryId && next < rows.length; next += 1) entryId = named(rows[next]!);
-  return key ? { key, offset: rect.top - top, entryId } : undefined;
+  if (!key) return undefined;
+  const under = rows[low + 1];
+  const next = under?.dataset.rowKey ? { key: under.dataset.rowKey, offset: under.getBoundingClientRect().top - top } : undefined;
+  return { key, offset: rect.top - top, entryId, next };
 }
 
 /// Where a remembered anchor row now sits, as a scroll offset; undefined when
-/// the row is not drawn (an unloaded page, another branch).
+/// neither it nor the row under it is drawn (an unloaded page, another branch).
 function anchorTop(el: HTMLElement, anchor: NonNullable<ReadPosition["anchor"]>): number | undefined {
+  let under: HTMLElement | undefined;
   for (const row of el.querySelectorAll<HTMLElement>("[data-row-key]")) {
-    if (row.dataset.rowKey !== anchor.key) continue;
-    const rect = row.getBoundingClientRect();
-    if (!rect.height) return undefined;
-    return el.scrollTop + rect.top - el.getBoundingClientRect().top - anchor.offset;
+    if (anchor.next && row.dataset.rowKey === anchor.next.key) under = row;
+    if (row.dataset.rowKey === anchor.key) return offsetHolding(el, row, anchor.offset);
   }
-  return undefined;
+  return anchor.next && under ? offsetHolding(el, under, anchor.next.offset) : undefined;
+}
+
+/// The scroll offset that puts `row` at `offset` below the top of the viewport.
+function offsetHolding(el: HTMLElement, row: HTMLElement, offset: number): number | undefined {
+  const rect = row.getBoundingClientRect();
+  return rect.height ? el.scrollTop + rect.top - el.getBoundingClientRect().top - offset : undefined;
 }
 
 function rememberReadPosition(key: string, position: ReadPosition) {
@@ -1686,11 +1698,14 @@ function rememberReadPosition(key: string, position: ReadPosition) {
   }
 }
 
-/// How close to the bottom still counts as following along.
+/// How close to the bottom a jump to a row still lands on the newest message.
 const PIN_SLACK = 80;
-/// How long after a scroll of ours the layout still counts as settling. Long
-/// enough for an image to decode or a code block to be highlighted, short
-/// enough that expanding a group an hour later is the reader's move, not ours.
+/// How close to the bottom a reader scrolling down starts following again. A
+/// line or two, for a reply that grows as they come down; more would pull back
+/// someone who is only lining up what they read.
+const FOLLOW_SLACK = 32;
+/// How long after a click a row that grows is one the reader opened, and how
+/// long rows trimmed above the reader may take to leave.
 const SETTLE_MS = 1200;
 /// How many screens above the reader the next earlier page is asked for. Far
 /// enough that it usually lands before they reach the top.
@@ -1705,6 +1720,15 @@ function scrollInstantly(el: HTMLElement, top: number): number {
   if (typeof el.scrollTo === "function") el.scrollTo({ top: target, behavior: "instant" });
   else el.scrollTop = target;
   return target;
+}
+
+/// Whether a wheel turned up over `target` scrolls something inside the
+/// transcript (a tool's output, a long code block) and not the transcript.
+function scrollsInside(target: EventTarget | null, el: HTMLElement): boolean {
+  for (let node = target instanceof Element ? target : null; node && node !== el; node = node.parentElement) {
+    if (node.scrollTop > 0 && /auto|scroll/.test(getComputedStyle(node).overflowY)) return true;
+  }
+  return false;
 }
 
 /// What the transcript's scroller lets the rows inside it do: the window of
@@ -1729,7 +1753,7 @@ interface ScrollerHandle {
 }
 const ScrollerContext = createContext<ScrollerHandle | null>(null);
 
-function ScrollFollow({ sessionKey, populated, signature, live = false, windowStart, total, headKey, compensate, onNearTop, className, children }: { sessionKey: string; populated: boolean; signature: string; /** True while a turn is actively running so ResizeObserver keeps re-pinning past SETTLE_MS. */ live?: boolean; windowStart: number; total: number; /** The first row's key, mounted or not: when it changes while rows only grew, history arrived above. */ headKey?: string; compensate: boolean; /** The reader is within a few screens of the top: fetch what is above. */ onNearTop?: () => void; className?: string; children: React.ReactNode }) {
+function ScrollFollow({ sessionKey, populated, signature, live = false, sending = 0, windowStart, total, headKey, compensate, onNearTop, className, children }: { sessionKey: string; populated: boolean; signature: string; /** A turn is running: rows grow by themselves. */ live?: boolean; /** The reader's own messages still on their way: one more, and they follow it. */ sending?: number; windowStart: number; total: number; /** The first row's key, mounted or not: when it changes while rows only grew, history arrived above. */ headKey?: string; compensate: boolean; /** The reader is within a few screens of the top: fetch what is above. */ onNearTop?: () => void; className?: string; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const pinned = useRef(true);
   // The first row on screen and where its top sat, read at the last scroll,
@@ -1746,8 +1770,11 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   // The offset the last programmatic scroll asked for. The `scroll` event it
   // produces is the app moving the viewport, not the reader leaving the bottom.
   const placedTop = useRef<number | null>(null);
-  // How long a scroll counts as still settling, and so as still ours to finish.
-  const settleUntil = useRef(0);
+  // The offset last placed or scrolled to: which way the next scroll goes.
+  const lastTop = useRef(0);
+  // The row the reader last clicked in, and its height then. Growing right
+  // after the click means they opened something there.
+  const clicked = useRef<{ row: HTMLElement; height: number; until: number } | null>(null);
   // The previous commit's head window and height. Hydration adds rows above
   // the reader; scroll anchoring is off (WebKit does not implement it), so the
   // height that arrived is added to `scrollTop` before paint.
@@ -1757,8 +1784,9 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   // or the reader scrolls, the row they are on is put back in place whenever
   // the transcript's height moves.
   const heldAnchor = useRef<{ anchor: NonNullable<ReadPosition["anchor"]>; until: number } | null>(null);
-  // `pinned`, mirrored into state so the jump button can render. The ref stays
-  // the source of truth: placement reads it synchronously, mid-commit.
+  // `pinned`, following the newest message, mirrored into state so the jump
+  // button can render. The ref stays the source of truth: placement reads it
+  // synchronously, mid-commit.
   const [away, setAway] = useState(false);
   const jumpTransition = useMotionTransition(MOTION_DURATION.tick);
 
@@ -1773,9 +1801,9 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   const place = useCallback((el: HTMLDivElement, top: number, pin: boolean) => {
     pinned.current = pin;
     setAway(!pin);
-    settleUntil.current = Date.now() + SETTLE_MS;
     const target = scrollInstantly(el, top);
     placedTop.current = target;
+    lastTop.current = target;
     // Following the newest message again: no row up the chat needs keeping.
     if (pin && chatViewState.get(sessionKey, READING_FROM) !== undefined) chatViewState.set(sessionKey, READING_FROM, undefined);
     viewAnchor.current = readView(el);
@@ -1816,6 +1844,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     if (Math.abs(top - el.scrollTop) <= 1) return true;
     const target = scrollInstantly(el, top);
     placedTop.current = target;
+    lastTop.current = target;
     // Clamped at an end: the row could not go back all the way, so the view
     // is held from where it now is.
     viewAnchor.current = Math.abs(target - top) > 1 ? readView(el) : { anchor: view.anchor, top: target };
@@ -1833,6 +1862,26 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   }, [sessionKey]);
 
   const release = useCallback(() => { viewAnchor.current = null; }, []);
+
+  /// Stop following the newest message: the view stays on what is on screen.
+  const stay = useCallback((el: HTMLDivElement) => {
+    pinned.current = false;
+    setAway(true);
+    reread(el);
+  }, [reread]);
+
+  /// Keep the newest message on screen, unless the reader just opened something
+  /// that pushed it off: then what they opened stays where they clicked it.
+  const follow = useCallback((el: HTMLDivElement) => {
+    const at = clicked.current;
+    if (at && (Date.now() > at.until || !at.row.isConnected)) clicked.current = null;
+    else if (at && at.row.getBoundingClientRect().height - at.height > 1 && el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+      clicked.current = null;
+      stay(el);
+      return;
+    }
+    place(el, el.scrollHeight, true);
+  }, [place, stay]);
 
   /// The opening placement: the last-read position when this chat has one, the
   /// latest message otherwise.
@@ -1876,6 +1925,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
       placedTop.current = null;
       previousFrame.current = null;
       viewAnchor.current = null;
+      clicked.current = null;
       setAway(false);
     }
     if (populated && !landed.current) land(el);
@@ -1929,47 +1979,71 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   // The opening placement's second chance, and live follow after it: while the
   // reader is at the bottom, every new item and every streamed character pins
   // before the browser paints so new lines do not flash un-scrolled for a frame.
+  // Sending a message follows it from wherever they were reading.
+  const sent = useRef({ key: sessionKey, sending });
   useIsomorphicLayoutEffect(() => {
     const el = ref.current;
     if (!el || trackedFor.current !== sessionKey) return;
+    const more = sent.current.key === sessionKey && sending > sent.current.sending;
+    sent.current = { key: sessionKey, sending };
     if (!landed.current) { if (populated) land(el); return; }
-    if (pinned.current) place(el, el.scrollHeight, true);
-  }, [land, place, sessionKey, populated, signature]);
+    if (more) {
+      clicked.current = null;
+      heldAnchor.current = null;
+      rememberReadPosition(sessionKey, { top: place(el, el.scrollHeight, true), pinned: true });
+    } else if (pinned.current) follow(el);
+  }, [land, place, follow, sessionKey, populated, signature, sending]);
 
-  const liveRef = useRef(live);
-  useEffect(() => { liveRef.current = live; }, [live]);
-  // Rows can grow after they commit: an image decodes, a code block is
-  // highlighted, or a live tool card expands after a multi-second thinking
-  // gap. Re-pin while the reader is still at the bottom so the landing holds
-  // instead of drifting up by the height that arrived late. When idle, bounded
-  // to the settle window so growth the reader caused themselves, like
-  // expanding a group, is left exactly where they put it.
+  // The layout can change with no commit here: an image decodes, a diagram
+  // draws, a tool card expands, the window or the message box takes another
+  // size. A reader at the bottom stays there; anyone else keeps their row.
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (trackedFor.current !== sessionKey) return;
-      if (!pinned.current) {
-        // Rows above the reader finished leaving: hold their row again.
-        const held = heldAnchor.current;
-        if (held && Date.now() <= held.until) {
-          const top = anchorTop(el, held.anchor);
-          if (top !== undefined && Math.abs(top - el.scrollTop) > 1) place(el, top, false);
-          return;
-        }
-        // Anything else that moved above the reader: an image decoding, a
-        // block of rows mounting at its real height, a narrower window.
-        holdView();
+      if (pinned.current) { follow(el); return; }
+      // Rows above the reader finished leaving: hold their row again.
+      const held = heldAnchor.current;
+      if (held && Date.now() <= held.until) {
+        const top = anchorTop(el, held.anchor);
+        if (top !== undefined && Math.abs(top - el.scrollTop) > 1) place(el, top, false);
         return;
       }
-      // Growth the reader caused at the bottom stays where they put it; growth
-      // above them still must not push them off the bottom.
-      if (!liveRef.current && Date.now() > settleUntil.current) { holdView(); return; }
-      place(el, el.scrollHeight, true);
+      holdView();
     });
     observer.observe(el.firstElementChild ?? el);
+    observer.observe(el);
     return () => observer.disconnect();
-  }, [place, holdView, sessionKey]);
+  }, [place, follow, holdView, sessionKey]);
+
+  // A wheel turned up stops following at once, before the scroll it makes
+  // reaches the page: a line streaming in between would undo it. And a click
+  // is where the reader opens things, by mouse or keyboard. While a turn runs
+  // only a control that opens something counts, because rows grow by
+  // themselves then.
+  const liveRef = useRef(live);
+  useEffect(() => { liveRef.current = live; }, [live]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!pinned.current || event.ctrlKey || event.deltaY > -1 || Math.abs(event.deltaX) > -event.deltaY) return;
+      if (el.scrollTop > 0 && !scrollsInside(event.target, el)) stay(el);
+    };
+    const onClick = (event: MouseEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const row = target && [...el.firstElementChild?.children ?? []].find(child => child.contains(target));
+      const opens = liveRef.current ? target?.closest("[aria-expanded], summary") : target;
+      clicked.current = opens && row instanceof HTMLElement ? { row, height: row.getBoundingClientRect().height, until: Date.now() + SETTLE_MS } : null;
+    };
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("click", onClick, true);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("click", onClick, true);
+    };
+  }, [stay]);
 
   // The reader may already be up there when the next page becomes askable:
   // parked on the placeholder while rows hydrated, or in a chat too short to
@@ -1984,6 +2058,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   const jump = useCallback(() => {
     const el = ref.current;
     if (!el) return;
+    clicked.current = null;
     const top = place(el, el.scrollHeight, true);
     // Our own move never reaches the scroll handler, so forget the row the
     // reader left here: a return lands on the newest message, and history
@@ -2003,6 +2078,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     const top = el.scrollTop + rect.top - el.getBoundingClientRect().top - Math.max(0, (el.clientHeight - rect.height) / 2);
     const pin = top >= el.scrollHeight - el.clientHeight - PIN_SLACK;
     heldAnchor.current = null;
+    clicked.current = null;
     const target = place(el, top, pin);
     const anchor = pin ? undefined : viewAnchor.current?.anchor;
     rememberReadPosition(sessionKey, { top: target, pinned: pin, anchor });
@@ -2021,9 +2097,16 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     placedTop.current = null;
     // Our own move, arriving back as an event. Leave `pinned` alone: this is
     // what used to disarm live follow halfway through its own animation.
-    if (placed !== null && Math.abs(el.scrollTop - placed) <= 2) return;
+    if (placed !== null && Math.abs(el.scrollTop - placed) <= 1) return;
     heldAnchor.current = null;
-    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < PIN_SLACK;
+    clicked.current = null;
+    // Any move up stops following, unless it is the browser keeping a chat that
+    // got shorter at its bottom. Coming back down to the bottom starts it.
+    const moved = el.scrollTop - lastTop.current;
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+    lastTop.current = el.scrollTop;
+    if (moved < 0) pinned.current = below <= 1;
+    else if (moved > 0) pinned.current ||= below < FOLLOW_SLACK;
     setAway(!pinned.current);
     const reading = readingAnchor(el);
     viewAnchor.current = reading ? { anchor: reading, top: el.scrollTop } : null;
@@ -2226,7 +2309,7 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
         <UserText text={item.text} onRevealEntry={onRevealEntry}/>
         {actions && <div data-reply-actions className="absolute bottom-0 right-full mr-1 flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">{actions}</div>}
         {attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
-          {attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Attached image ${index + 1}`} className="max-h-40 rounded-panel"/>)}
+          {attachments.map((dataUri, index) => <AttachedImage key={index} src={dataUri} alt={`Attached image ${index + 1}`}/>)}
         </div>}
       </div>
     </>;
@@ -2259,6 +2342,22 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
     >{actions}</div>}
   </div>;
 }, (previous, next) => previous.latest === next.latest && previous.delivery === next.delivery && previous.onRemember === next.onRemember && previous.onReply === next.onReply && previous.onRevealEntry === next.onRevealEntry && previous.onForkSession === next.onForkSession && previous.onRewind === next.onRewind && previous.rewindable === next.rewindable && previous.turnEnd === next.turnEnd && previous.onReviewChanges === next.onReviewChanges && sameItem(previous.item, next.item));
+
+/** The tallest an attached picture is drawn, in pixels. */
+const ATTACHED_IMAGE_HEIGHT = 160;
+
+/// A picture on a message, at its final size before it has decoded, so it
+/// never pushes the text under it down. One whose header does not give a size
+/// is only held to the same height.
+function AttachedImage({ src, alt }: { src: string; alt: string }) {
+  const box = useMemo(() => {
+    const size = imageSize(src);
+    return size && fitHeight(size, ATTACHED_IMAGE_HEIGHT);
+  }, [src]);
+  return box
+    ? <img src={src} alt={alt} width={box.width} height={box.height} className="h-auto max-w-full self-start rounded-panel"/>
+    : <img src={src} alt={alt} className="max-h-40 self-start rounded-panel"/>;
+}
 
 /// What the user wrote. A reply draws the message it answers as a card on
 /// top, not the raw quote the agent received; anything else is the text as is.
@@ -2471,7 +2570,7 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     if (first >= 0) range = { first, last };
     else {
       const remembered = readPositions.get(chatKey);
-      const around = remembered && !remembered.pinned && remembered.anchor ? rowBlock.get(remembered.anchor.key) : undefined;
+      const around = remembered && !remembered.pinned && remembered.anchor ? rowBlock.get(remembered.anchor.key) ?? rowBlock.get(remembered.anchor.next?.key ?? "") : undefined;
       range = initialWindow(extents, lastTranscriptViewport(), around);
     }
   }

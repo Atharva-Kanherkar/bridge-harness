@@ -11,7 +11,10 @@ moves by itself only while the reader follows the newest message.
 - Any upward scroll by the reader ends following at once, however small. The
   next streamed line does not pull them back.
 - Following resumes when the reader comes back to the bottom, by scrolling or
-  with the jump button. Coming back down through the last 80 px counts.
+  with the jump button. Scrolling down to within a line or two (32 px) counts,
+  so a growing reply can be caught; a small adjustment further up does not.
+- Sending a message follows it, from wherever the reader was. Following now
+  ends on small scrolls too, and one's own message must not land off screen.
 - A scroll Bridge makes itself never ends or starts following.
 - The bottom is kept when the scroller changes size (the window, a side pane,
   the message box growing as the reader types), whether or not a turn runs.
@@ -25,8 +28,8 @@ moves by itself only while the reader follows the newest message.
   frame, while: an earlier page lands, an image decodes, a diagram draws, a
   visual reports its height, the window is resized, a group above opens.
 - Leaving a chat and coming back puts the same row at the same offset, on the
-  first painted frame that shows it, when the layout still allows it. A row
-  whose key changed while the chat was away is found by its entry.
+  first painted frame that shows it, when the layout still allows it. When the
+  row itself was joined to an earlier one meanwhile, the row under it is held.
 
 ### Space for content that arrives late
 - An attached image takes its final height from the first frame: its size is
@@ -68,7 +71,8 @@ on the merge base and on the branch; only the branch must pass.
 - Following resumes at the bottom.
 - A scroller resize at the bottom of an idle chat pins again.
 - A click on a toggle pauses following; content that fits resumes it.
-- A remembered row whose key changed is found by its entry.
+- A remembered row that was joined to an earlier one reopens at the same place.
+- Sending from further up follows the new message.
 
 ### Unit (Vitest)
 - Image size from PNG, JPEG (with metadata first, and rotated by EXIF), GIF

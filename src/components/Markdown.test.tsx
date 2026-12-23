@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
 import { FileLinkContext, Markdown, MentionText, renderMathToHtml, RichFence, richFenceKind, splitBlocks, type FileLinks, loadMath } from "./Markdown";
 import * as highlight from "./highlight";
+import { drawnDiagrams } from "../drawnDiagrams";
 import { withNotesContext } from "../notesBrief";
 
 const mermaidMock = vi.hoisted(() => ({
@@ -168,6 +170,7 @@ describe("Mermaid rendering", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    drawnDiagrams.clear();
     mermaidMock.parse.mockResolvedValue(true);
     mermaidMock.render.mockResolvedValue({ svg: '<svg data-testid="mermaid-svg"></svg>' });
     container = document.createElement("div");
@@ -251,6 +254,20 @@ describe("Mermaid rendering", () => {
     } finally {
       if (clientWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", clientWidth);
     }
+  });
+
+  it("comes back drawn, with no placeholder and no second drawing", async () => {
+    const chart = <Markdown text={"```mermaid\ngraph TD; Back-->Again;\n```"} />;
+    await act(async () => { root.render(chart); });
+    await act(async () => { root.render(null); });
+    let firstFrame: string | undefined;
+    await act(async () => {
+      flushSync(() => root.render(chart));
+      firstFrame = container.innerHTML;
+    });
+    expect(firstFrame).toContain("mermaid-svg");
+    expect(container.querySelector('[data-testid="mermaid-svg"]')).toBeTruthy();
+    expect(mermaidMock.render).toHaveBeenCalledTimes(1);
   });
 
   it("re-renders when the active theme changes", async () => {

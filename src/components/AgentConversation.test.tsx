@@ -16,6 +16,18 @@ const event = (id: number, kind: string, overrides: Partial<AgentEvent> = {}): A
 const completion = (verdict: CompletionSummary["verdict"]): CompletionSummary => ({ attemptId:"a",contractId:"c",verdict,repository:{head:"abcdef1234567890",dirtyDigest:"clean"},passedRequired:0,totalRequired:1,markdownCommitted:false,waiverReason:verdict === "waived" ? "Accepted risk" : null,checks:[{checkId:"gate",kind:"deterministic",required:true,status:verdict === "verified" ? "passed" : verdict === "changes_requested" ? "failed" : verdict === "superseded" ? "stale" : verdict === "waived" ? "skipped" : "pending",executor:"bridge.shell",command:"bun test",verifierFamily:null,detail:null,outputDigest:verdict === "verified" ? "digest" : null,artifactRefs:[]}] });
 
 describe("AgentConversation", () => {
+  it("gives an attached picture its final size before it has decoded", () => {
+    const size = (value: number) => [value >>> 24, value >>> 16, value >>> 8, value].map(byte => byte & 255);
+    const head = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...size(13), 0x49, 0x48, 0x44, 0x52, ...size(640), ...size(360), 8, 2, 0, 0, 0];
+    const attachments = [
+      { dataUri: `data:image/png;base64,${btoa(String.fromCharCode(...head))}` },
+      { dataUri: "data:image/svg+xml;utf8,<svg/>" },
+    ];
+    const html = renderToStaticMarkup(<AgentConversation session={session} events={[event(1, "user.message", { role: "user", status: "completed", text: "Look", data: { attachments } })]} onResolve={() => undefined} />);
+    expect(html).toMatch(/<img[^>]*alt="Attached image 1"[^>]*width="284.44" height="160"/);
+    expect(html).toMatch(/<img[^>]*alt="Attached image 2"[^>]*class="[^"]*max-h-40/);
+  });
+
   it("offers a banked reset on the user's Codex limit wall, never on a worker or read-only transcript", async () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const now = Math.floor(Date.now() / 1000);

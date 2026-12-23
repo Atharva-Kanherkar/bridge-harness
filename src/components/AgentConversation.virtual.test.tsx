@@ -228,6 +228,30 @@ describe("AgentConversation with layout: only the blocks near the reader mount",
     expect(document.getSelection()!.toString()).toContain("Message 398");
   });
 
+  // An earlier page can complete the group of tool calls the chat began with.
+  // The group then goes by its new first call, and the row read is gone by name.
+  it("reopens at the same place when the row read was joined to an earlier one", async () => {
+    const calls = (from: number, count: number): SessionEntry[] => history("joined", 400).slice(from, from + count).map((entry, index) => ({
+      ...entry,
+      kind: "command.completed",
+      payload: { itemId: `call-${from + index}`, title: "ls", status: "completed", text: "", data: { type: "tool_use", id: `call-${from + index}`, name: "Bash", input: { command: "ls" } } },
+    }));
+    const rest = history("joined", 400).slice(100);
+    const tail = [...calls(96, 4), ...rest];
+    const { el, rerender } = await open("joined", { forestEntries: tail, activeLeafId: tail.at(-1)!.id });
+    await scrollTo(el, 0);
+    await scrollTo(el, 30);
+    const under = () => entryRow("joined-e100")!.getBoundingClientRect().top;
+    const before = under();
+
+    const other = history("elsewhere", 40);
+    await rerender({ session: chat("elsewhere"), forestEntries: other, activeLeafId: other.at(-1)!.id });
+    const whole = [...history("joined", 400).slice(0, 92), ...calls(92, 8), ...rest];
+    await rerender({ forestEntries: whole, activeLeafId: whole.at(-1)!.id });
+    expect(entryRow("joined-e100")).not.toBeNull();
+    expect(under()).toBe(before);
+  });
+
   it("mounts an entry a jump goes to and centres it at once", async () => {
     const { rerender } = await open("jump");
     expect(entryRow("jump-e150")).toBeNull();
