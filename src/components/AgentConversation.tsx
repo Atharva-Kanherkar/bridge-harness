@@ -1738,10 +1738,14 @@ function readerLeft(el: HTMLElement, top: number): boolean {
 }
 
 /// Whether a wheel turned up over `target` scrolls something inside the
-/// transcript (a tool's output, a long code block) and not the transcript.
+/// transcript (a tool's output, a long code block) and not the transcript. At
+/// its top, a block that contains its scrolling still keeps the wheel.
 function scrollsInside(target: EventTarget | null, el: HTMLElement): boolean {
   for (let node = target instanceof Element ? target : null; node && node !== el; node = node.parentElement) {
-    if (node.scrollTop > 0 && /auto|scroll/.test(getComputedStyle(node).overflowY)) return true;
+    const { overflowY, overscrollBehaviorY } = getComputedStyle(node);
+    if (!/auto|scroll/.test(overflowY)) continue;
+    if (node.scrollTop > 0) return true;
+    if (node.scrollHeight > node.clientHeight && /contain|none/.test(overscrollBehaviorY)) return true;
   }
   return false;
 }
@@ -2088,7 +2092,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     const el = ref.current;
     if (!el) return;
     const onWheel = (event: WheelEvent) => {
-      if (!pinned.current || event.ctrlKey || event.deltaY > -1 || Math.abs(event.deltaX) > -event.deltaY) return;
+      if (!pinned.current || event.defaultPrevented || event.ctrlKey || event.deltaY > -1 || Math.abs(event.deltaX) > -event.deltaY) return;
       if (el.scrollTop > 0 && !scrollsInside(event.target, el)) stay(el);
     };
     const onClick = (event: MouseEvent) => {

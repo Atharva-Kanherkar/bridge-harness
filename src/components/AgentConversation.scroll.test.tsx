@@ -380,6 +380,35 @@ describe("AgentConversation scroll placement", () => {
       expect(el.scrollTop).toBe(bottom());
     });
 
+    it.each([["contain", true], ["auto", false]])("with a wheel up at the top of a block whose overscroll is %s, goes on: %s", async (overscrollBehaviorY, goesOn) => {
+      const id = `wheel-top-${overscrollBehaviorY}`;
+      const session = chat(id);
+      const el = await longer(session, id, 20);
+      const at = el.scrollTop;
+      const thought = document.createElement("div");
+      el.querySelector("[data-row-key]")!.append(thought);
+      const computed = window.getComputedStyle.bind(window);
+      const styles = vi.spyOn(window, "getComputedStyle").mockImplementation((node, pseudo) =>
+        node === thought ? { overflowY: "auto", overscrollBehaviorY } as CSSStyleDeclaration : computed(node, pseudo));
+      await wheel(thought, -12);
+      styles.mockRestore();
+      thought.remove();
+      await longer(session, id, 24);
+      expect(el.scrollTop).toBe(goesOn ? bottom() : at);
+    });
+
+    it("goes on after a wheel something in the row has handled", async () => {
+      const session = chat("wheel-handled");
+      const el = await longer(session, "wheel-handled", 20);
+      const map = document.createElement("div");
+      map.addEventListener("wheel", event => event.preventDefault());
+      el.querySelector("[data-row-key]")!.append(map);
+      await act(async () => { map.dispatchEvent(new WheelEvent("wheel", { deltaY: -12, bubbles: true, cancelable: true })); });
+      map.remove();
+      await longer(session, "wheel-handled", 24);
+      expect(el.scrollTop).toBe(bottom());
+    });
+
     it("follows a message the reader sends from further up", async () => {
       const session = chat("send");
       const el = await longer(session, "send", 40);
