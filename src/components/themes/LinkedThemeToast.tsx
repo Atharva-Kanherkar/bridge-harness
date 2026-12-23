@@ -22,7 +22,7 @@ export function LinkedThemeToast({ added, onUndo, onOpen, onDismiss }: { added: 
       </>}
       footer={<div className="mt-2 flex items-center gap-3 text-meta font-medium">
         <Button variant="link" size="inline" onClick={onOpen}>Open Themes</Button>
-        <Button variant="text" size="xs" onClick={onUndo}>Undo</Button>
+        <Button variant="link" size="inline" onClick={onUndo}>Undo</Button>
       </div>}
     />
   </ToastGroup>;
