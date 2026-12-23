@@ -1218,6 +1218,8 @@ describe("AgentConversation", () => {
   it("keeps a running worker to one quiet row, never a live worker card", () => {
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[spawned]} onOpenSession={() => undefined} onOpenAgent={() => undefined}/>);
     expect(html).toContain("Delegated");
+    const row = [...new DOMParser().parseFromString(html, "text/html").querySelectorAll("button")].find(button => button.textContent?.includes("Delegated"));
+    expect(row?.getAttribute("aria-expanded")).toBe("false");
     expect(html).toContain("Fable · high");
     // The worker is watched in the Agents pane: its row carries no status,
     // feed or Stop. Counting the delegation's workers is the fan-out card's

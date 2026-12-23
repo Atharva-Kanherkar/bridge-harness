@@ -481,6 +481,7 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
           <Button variant="quiet" size="sm" className="ml-auto shrink-0"
             disabled={!body}
             aria-label={open ? "Collapse tool output" : "Expand tool output"}
+            aria-expanded={body ? open : undefined}
             onClick={() => body && setToggled(!open)}
           >
             {call.verb === "edit" && call.additions !== undefined && (
@@ -2093,7 +2094,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     const onClick = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
       const row = target && [...el.firstElementChild?.children ?? []].find(child => child.contains(target));
-      const opens = liveRef.current ? target?.closest("[aria-expanded], summary") : target;
+      const opens = liveRef.current ? target?.closest("[aria-expanded], [data-show-all-steps], summary") : target;
       clicked.current = opens && row instanceof HTMLElement ? { row, height: row.getBoundingClientRect().height, until: Date.now() + SETTLE_MS } : null;
     };
     el.addEventListener("wheel", onWheel, { passive: true });
@@ -3701,7 +3702,7 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
   // back to that agent; its delegation's fan-out card is what counts them.
   return <div className={nested ? "min-w-0" : "my-3 min-w-0"}>
     <div className="flex min-w-0 items-center gap-1 -ml-2">
-      <RowButton tone="muted" className="@container flex-1" onClick={() => item.text && setOpen(value => !value)}>
+      <RowButton tone="muted" className="@container flex-1" aria-expanded={item.text ? open : undefined} onClick={() => item.text && setOpen(value => !value)}>
         {isResult ? <CornerDownRight size={13} className="shrink-0" aria-hidden="true" /> : <GitFork size={13} className="shrink-0" aria-hidden="true" />}
         <span className={facts ? "min-w-0 shrink truncate" : "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis"}>{item.data.harnessSubagent === true ? "Subagent" : isResult ? "Worker finished" : "Delegated"}{titleAddsInfo(item, isResult) && <b className="text-muted-foreground font-medium"> · {rowTitle(item, isResult)}</b>}</span>
         {facts && <Tip label={nodeText(facts)}><span data-worker-result-facts className="min-w-[3ch] flex-1 truncate text-caption text-muted-foreground">{facts}</span></Tip>}

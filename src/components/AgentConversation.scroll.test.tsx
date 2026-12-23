@@ -473,6 +473,26 @@ describe("AgentConversation scroll placement", () => {
         expect(el.scrollTop).toBe(bottom());
       });
 
+      it.each(["<button aria-expanded=\"false\">Expand</button>", "<button data-show-all-steps>Show all 3 steps</button>", "<details><summary>More</summary></details>"])("leaves what the reader opened with %s in place while a turn runs", async control => {
+        const id = `open-live-${control.length}`;
+        const session = { ...chat(id), status: "working", activeTurnId: "turn" } as Session;
+        const entries = history(id, 20);
+        const el = await show({ session, working: true, forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 20);
+        const at = el.scrollTop;
+        const row = [...el.querySelectorAll("[data-row-key]")].at(-1)!;
+        const holder = document.createElement("div");
+        holder.innerHTML = control;
+        row.append(holder);
+        tall(row, 100);
+        await click(holder.querySelector("button, summary")!);
+        tall(row, 340);
+        contentHeight += 240;
+        await changed();
+        holder.remove();
+        expect(el.scrollTop).toBe(at);
+        expect(jumpButton()).not.toBeNull();
+      });
+
       it("goes on while a running reply grows under a click that opens nothing", async () => {
         const session = { ...chat("click-live"), status: "working", activeTurnId: "turn" } as Session;
         const entries = history("click-live", 20);
