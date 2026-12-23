@@ -228,26 +228,74 @@ fn named(db: &Connection, known: &[KnownRule], alias: Option<&str>) -> Result<Op
     }
 }
 
-/// A rule in this scope or for every repository that says `rule` in nearly the
-/// same words, without saying the opposite. Never `reversed`, the one the
-/// correction goes against: a reversal may share most of its words.
-fn worded_alike(db: &Connection, scope: &str, rule: &str, reversed: Option<&str>) -> Result<Option<MemoryRecord>, BridgeError> {
-    use crate::memory_extraction::has_negative_polarity as negative;
+/// A rule's meaningful words in order, every negation spelled `not`.
+fn rule_words(rule: &str) -> Vec<String> {
+    let plain = rule.to_lowercase().replace('\u{2019}', "'").replace("can't", "not").replace("cannot", "not").replace("n't", " not");
+    crate::reviews::merge::words_in_order(&plain)
+        .into_iter()
+        .map(|word| if word == "never" { "not".to_string() } else { word })
+        .filter(|word| !matches!(word.as_str(), "always" | "do" | "does" | "please" | "should"))
+        .collect()
+}
+
+/// How alike two rules are worded. A rule and its reversal share most words,
+/// so the same rule keeps them in the same order and swaps none for another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Wording {
+    Different,
+    /// Most of the words: a paraphrase, or its opposite.
+    Close,
+    Same,
+}
+
+fn wording(a: &str, b: &str) -> Wording {
+    let (a, b) = (rule_words(a), rule_words(b));
+    let (first, second): (BTreeSet<_>, BTreeSet<_>) = (a.iter().collect(), b.iter().collect());
+    let shared = first.intersection(&second).count();
+    let denies = |words: &[String]| words.iter().any(|word| word == "not");
+    let overlap = shared as f64 / first.union(&second).count().max(1) as f64;
+    if overlap < REPEAT_OVERLAP || denies(&a) != denies(&b) {
+        return Wording::Different;
+    }
+    let swapped = shared < first.len() && shared < second.len();
+    let kept = |words: &[String], other: &BTreeSet<&String>| words.iter().filter(|word| other.contains(word)).cloned().collect::<Vec<_>>();
+    if !swapped && kept(&a, &second) == kept(&b, &first) {
+        Wording::Same
+    } else {
+        Wording::Close
+    }
+}
+
+/// The rules of this scope and those for every repository, newest first:
+/// `(id, body, removed)`.
+fn rules_here(db: &Connection, scope: &str) -> Result<Vec<(String, String, bool)>, BridgeError> {
     let mut statement = db.prepare(
-        "SELECT id, body FROM memory_records
+        "SELECT id, body, status IN ('rejected','deleted') FROM memory_records
          WHERE layer='taste' AND visibility='private' AND scope_key IN (?1,?2)
            AND status IN ('active','proposed','paused','rejected','deleted')
-         ORDER BY status IN ('rejected','deleted') DESC, updated_at DESC, id",
+         ORDER BY updated_at DESC, id",
     )?;
-    let rows = statement.query_map(params![scope, ACCOUNT_MEMORY_SCOPE], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
-    for row in rows {
-        let (id, body) = row?;
-        let alike = crate::reviews::merge::title_overlap(rule, &body) >= REPEAT_OVERLAP && negative(rule) == negative(&body);
-        if alike && reversed != Some(id.as_str()) {
-            return memory_ledger::load_record(db, &id);
-        }
+    let rows = statement.query_map(params![scope, ACCOUNT_MEMORY_SCOPE], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// A saved rule that says `rule` in the same words, but never `reversed`, the
+/// one the correction goes against.
+fn worded_alike(db: &Connection, scope: &str, rule: &str, reversed: Option<&str>) -> Result<Option<MemoryRecord>, BridgeError> {
+    let found = rules_here(db, scope)?
+        .into_iter()
+        .find(|(id, body, removed)| !removed && reversed != Some(id.as_str()) && wording(rule, body) == Wording::Same);
+    found.map_or(Ok(None), |(id, ..)| memory_ledger::load_record(db, &id))
+}
+
+/// How close `rule` comes to one the person removed. Not at all when they
+/// have the same rule again: they put it back themselves.
+fn removed(db: &Connection, scope: &str, rule: &str) -> Result<Wording, BridgeError> {
+    let rules = rules_here(db, scope)?;
+    if rules.iter().any(|(_, body, removed)| !removed && rule_words(body) == rule_words(rule)) {
+        return Ok(Wording::Different);
     }
-    Ok(None)
+    Ok(rules.iter().filter(|(.., removed)| *removed).map(|(_, body, _)| wording(rule, body)).max().unwrap_or(Wording::Different))
 }
 
 /// Save the corrections in `answer`, made in `session_id`. `automatic` makes a
@@ -270,10 +318,15 @@ pub fn learn(db: &Connection, session_id: &str, automatic: bool, known: &[KnownR
         // A chat speaks for its own scope: another repository keeps its rule,
         // and a rule for every repository still holds in the others.
         let replaced = reversed.filter(|old| old.scope_key == scope);
-        if repeat.as_ref().is_some_and(|rule| matches!(rule.status.as_str(), "deleted" | "rejected")) {
+        // What the person removed is settled on the words themselves, before
+        // anything is recorded or ended and whatever the correction names.
+        let becomes = repeat.as_ref().map_or(accepted.rule.as_str(), |rule| rule.body.as_str());
+        let taken_out = removed(db, &scope, &accepted.rule)?.max(removed(db, &scope, becomes)?);
+        if taken_out == Wording::Same || repeat.as_ref().is_some_and(|rule| matches!(rule.status.as_str(), "deleted" | "rejected")) {
             report.known += 1;
             continue;
         }
+        let at_once = automatic && taken_out == Wording::Different;
         memory_ledger::with_savepoint(db, || {
             let Some(signal) = signals::record_correction(db, &scope, session_id, &subject(&accepted), &accepted.quote, &accepted.at)? else {
                 report.known += 1;
@@ -286,7 +339,7 @@ pub fn learn(db: &Connection, session_id: &str, automatic: bool, known: &[KnownR
                 }
                 // Said in a second repository: now one rule for all of them.
                 Some(rule) => {
-                    let id = save(db, ACCOUNT_MEMORY_SCOPE, &rule.body, &signal, &accepted.at, Some(&rule), automatic)?;
+                    let id = save(db, ACCOUNT_MEMORY_SCOPE, &rule.body, &signal, &accepted.at, Some(&rule), at_once)?;
                     db.execute(
                         "INSERT OR IGNORE INTO memory_evidence(record_id, signal_id, weight, added_at)
                          SELECT ?1, signal_id, weight, added_at FROM memory_evidence WHERE record_id=?2",
@@ -294,7 +347,7 @@ pub fn learn(db: &Connection, session_id: &str, automatic: bool, known: &[KnownR
                     )?;
                     report.saved.push(id);
                 }
-                None => report.saved.push(save(db, &scope, &accepted.rule, &signal, &accepted.at, replaced.as_ref(), automatic)?),
+                None => report.saved.push(save(db, &scope, &accepted.rule, &signal, &accepted.at, replaced.as_ref(), at_once)?),
             }
             Ok(())
         })?;
@@ -314,8 +367,8 @@ fn subject(accepted: &Accepted) -> String {
     format!("{}:{}", accepted.entry, &digest[..12])
 }
 
-/// Write a rule with its evidence, and make it active unless it must wait: in
-/// Review first, or when it would end a rule the person wrote or pinned.
+/// Write a rule with its evidence. `at_once` makes it active, unless it would
+/// end a rule the person wrote or pinned.
 fn save(
     db: &Connection,
     scope: &str,
@@ -323,14 +376,14 @@ fn save(
     signal: &str,
     at: &str,
     replaces: Option<&MemoryRecord>,
-    automatic: bool,
+    at_once: bool,
 ) -> Result<String, BridgeError> {
     let id = memory_ledger::insert_taste_proposal(db, scope, KIND_CODE_PREFER, rule, None, None, &[(signal.to_string(), 1.0)], at)?;
     if let Some(old) = replaces {
         db.execute("UPDATE memory_records SET supersedes=?2 WHERE id=?1", params![id, old.id])?;
     }
     let protected = replaces.is_some_and(|old| old.pinned || old.provenance == "user_explicit");
-    if automatic && !protected && !crate::memory_consolidation::scope_full(db, scope)? {
+    if at_once && !protected && !crate::memory_consolidation::scope_full(db, scope)? {
         memory_ledger::approve(db, &id)?;
     }
     Ok(id)

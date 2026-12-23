@@ -213,6 +213,62 @@ fn a_rule_you_removed_does_not_come_back() {
 }
 
 #[test]
+fn a_removed_rule_cannot_return_as_a_replacement() {
+    let (_dir, db) = open();
+    let tabs = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Use tabs for indentation."})).saved.remove(0);
+    memory_ledger::forget(&db, &tabs).unwrap();
+    let spaces = step_in(&db, "shop", "u2", "use spaces for indentation", serde_json::json!({"rule": "Use spaces for indentation."})).saved.remove(0);
+    let signals = || db.query_row("SELECT count(*) FROM taste_signals", [], |row| row.get::<_, i64>(0)).unwrap();
+    let before = signals();
+    let named = alias(&db, SHOP, &spaces);
+    for (entry, rule, same) in [("u3", "Use tabs for indentation", None), ("u4", "always use tabs for indentation!", None), ("u5", "Use tabs for indentation.", Some(&named))] {
+        let report = step_in(&db, "shop", entry, "no, tabs for indentation", serde_json::json!({"rule": rule, "replaces": named, "same": same}));
+        assert_eq!((report.saved.len(), report.known), (0, 1), "{rule}");
+    }
+    assert_eq!(rules(&db, SHOP, "active"), ["Use spaces for indentation."]);
+    assert_eq!(signals(), before, "nothing was recorded either");
+}
+
+#[test]
+fn one_word_away_from_a_removed_rule_waits() {
+    let (_dir, db) = open();
+    let long = |what: &str| format!("Indent every new source file in this repository with {what}, four columns wide.");
+    let tabs = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": long("tabs")})).saved.remove(0);
+    memory_ledger::forget(&db, &tabs).unwrap();
+    step_in(&db, "shop", "u2", "use spaces for indentation", serde_json::json!({"rule": long("spaces")}));
+    assert_eq!((rules(&db, SHOP, "active").len(), rules(&db, SHOP, "proposed").len()), (0, 1), "neither lost nor active");
+}
+
+#[test]
+fn a_removed_rule_you_wrote_again_can_be_confirmed() {
+    let (_dir, db) = open();
+    let first = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Use tabs for indentation."})).saved.remove(0);
+    memory_ledger::forget(&db, &first).unwrap();
+    memory_ledger::save_taste_rule(&db, SHOP, KIND_CODE_PREFER, "Use tabs for indentation.", None).unwrap();
+    assert_eq!(step_in(&db, "shop", "u2", "tabs please, again", serde_json::json!({"rule": "Use tabs for indentation."})).confirmed, 1);
+}
+
+#[test]
+fn a_reversal_is_not_the_same_rule() {
+    for (a, b) in [
+        ("Keep PR descriptions short.", "Keep the PR descriptions short"),
+        ("Don't use em dashes.", "Never use em dashes"),
+        ("Do not run mutation tests unless asked.", "Don\u{2019}t run mutation tests unless asked"),
+    ] {
+        assert_eq!(wording(a, b), Wording::Same, "{a} / {b}");
+    }
+    for (a, b) in [
+        ("Draw diagrams in Mermaid, not Excalidraw.", "Draw diagrams in Excalidraw, not Mermaid."),
+        ("Always use tabs for indentation in every file here.", "Never use tabs for indentation in every file here."),
+        ("Use tabs, not spaces, in code.", "Do not use tabs, use spaces, in code."),
+        ("Run all the slow end to end tests before each push.", "Run all the slow end to end tests after each push."),
+        ("Keep replies short.", "Name branches after the ticket."),
+    ] {
+        assert_ne!(wording(a, b), Wording::Same, "{a} / {b}");
+    }
+}
+
+#[test]
 fn review_first_leaves_the_rule_waiting() {
     let (_dir, db) = open();
     entry(&db, "shop", "u1", "user.message", "no em dashes please");
