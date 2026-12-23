@@ -1224,7 +1224,8 @@ production are separate Workers that share nothing:
 | Deploys | every merge to `main` touching `cloud/` | a manual run of **Cloud deploy** from `main` |
 
 Both accept the app's one WorkOS client for now. `workers.dev` and preview
-URLs are off.
+URLs are off, except for `bridge-sandbox-<env>`, whose whole point is a site
+apart from `agentclash.dev`.
 
 `.github/workflows/cloud-deploy.yml` runs lint, typecheck and tests, builds
 the console (`bun run admin:build`), then
@@ -1243,6 +1244,16 @@ gh workflow run "Cloud deploy" -f environment=production   # then approve it in 
 node scripts/smoke.mjs https://bridge-cloud-staging.agentclash.dev
 node scripts/console-smoke.mjs https://bridge-admin-staging.agentclash.dev https://bridge-cloud-staging.agentclash.dev
 npx wrangler rollback --env staging                        # code only; data stays
+```
+
+The web viewer is two Workers that must match: `bridge-pages` names files that
+only one build of `bridge-viewer` has. When a deploy fails between the two, the
+job puts the previous files back. By hand, always name the version, because a
+bare rollback picks the last upload, which may be a broken one:
+
+```bash
+bash scripts/live-version.sh viewer/wrangler.jsonc staging      # before a deploy
+npx wrangler rollback <version> --config viewer/wrangler.jsonc --env staging
 ```
 
 Migrations are additive only: they run before the new code is live and the
