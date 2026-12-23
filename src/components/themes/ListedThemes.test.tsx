@@ -184,11 +184,17 @@ describe("publishing", () => {
     await until(() => page().includes("Tide is on the list now."));
     expect(sent.mock.calls[0][0]).toEqual({ themeId: "tide", listId: null, mine: true, listingId: null });
     expect(page()).toContain("Everyone in Bridge. On the list. Nobody added it yet");
+    expect(named("Publish").hasAttribute("disabled"), "the list has this very version").toBe(true);
+    await click("Close");
+    await click("More for Tide");
+    await click("Publish to a list");
+    await until(() => named("Publish the new version"));
+    await act(async () => document.querySelector<HTMLElement>('[role="checkbox"]')!.click());
     await click("Publish the new version");
     expect(sent.mock.calls[1][0].listingId).toMatch(/^thl_/);
     await click("Take Tide off the list");
     await until(() => page().includes("Tide is off the list. People who added it keep their copy."));
-    expect(named("Publish")).toBeTruthy();
+    expect(named("Publish").hasAttribute("disabled"), "it can go up again").toBe(false);
   });
 
   it("says when an admin has to approve it first", async () => {

@@ -20,6 +20,8 @@ export function PublishTheme({ theme, onClose }: { theme: ThemeFile; onClose: ()
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
+  // Lists that have this very version, sent from here. Nothing is left to publish on them.
+  const [sentTo, setSentTo] = useState<string[]>([]);
 
   const load = useCallback(() => Promise.all([bridgeApi.listCloudOwners(), bridgeApi.listMyListedThemes()]).then(
     ([{ owners }, { listings: own }]) => { setLists(listsOf(owners)); setListings(own); },
@@ -45,10 +47,12 @@ export function PublishTheme({ theme, onClose }: { theme: ThemeFile; onClose: ()
   };
   const publish = () => act("publish", async () => {
     const { state, waiting } = await bridgeApi.publishTheme({ themeId: theme.id, listId: list.id || null, mine, listingId: known?.listingId ?? null });
+    setSentTo(before => [...before, list.id]);
     return waiting || state === "waiting" ? `An admin of ${list.name} has to approve it first.` : `${theme.name} is on the list now.`;
   }, "Couldn't publish this theme.");
-  const withdraw = ({ listingId, name }: ThemeListing) => act(listingId, async () => {
+  const withdraw = ({ listingId, listId: from, name }: ThemeListing) => act(listingId, async () => {
     await bridgeApi.actOnListedTheme({ listingId, action: "withdraw" });
+    setSentTo(before => before.filter(id => id !== (from ?? PUBLIC_LIST)));
     return `${name} is off the list. People who added it keep their copy.`;
   }, "Couldn't take it off the list.");
   const shown = listings?.filter(each => each.state !== "withdrawn") ?? [];
@@ -79,7 +83,7 @@ export function PublishTheme({ theme, onClose }: { theme: ThemeFile; onClose: ()
       </div></DialogPanel>
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>Close</Button>
-        <Button loading={busy === "publish"} disabled={busy !== null || !listings || noLicense || (!source && !mine)} onClick={() => void publish()}>{known ? "Publish the new version" : "Publish"}</Button>
+        <Button loading={busy === "publish"} disabled={busy !== null || !listings || sentTo.includes(list.id) || noLicense || (!source && !mine)} onClick={() => void publish()}>{known && !sentTo.includes(list.id) ? "Publish the new version" : "Publish"}</Button>
       </DialogFooter>
     </DialogPopup>
   </Dialog>;
