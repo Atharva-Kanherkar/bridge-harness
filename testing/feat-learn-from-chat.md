@@ -10,16 +10,26 @@ waiting for it to go quiet, and sees what it learned in the same window.
    going, and what it learned.
 2. **Same reading.** It uses the automatic run's prompt, model, gate and spend
    record. A chat being read already is not read twice at the same time: asking
-   again answers with the reading under way.
+   again answers with the reading under way. After a crash the reading that lost
+   its lease is the one that starts again. No run, queued or interrupted, starts
+   beside another reading of its chat that holds its lease.
 3. **Read again.** It covers the latest part of the chat that fits in one
    reading, even when an automatic run has read it. Messages no run has read
    come first when they reach further back, and the answer says when more is
    left.
+   a. "Read the rest" names the reading it goes on from and starts right after
+      its last entry, so each click reads further until nothing is left.
+   b. A part with nothing to cite in it is passed over without a model turn. The
+      reading goes on to the next user message, in every mode.
 4. **Nothing twice.** What is known already is counted, not saved again. A rule
-   or memory the person removed does not come back.
+   or memory the person removed does not come back, not even to wait for review.
+   Automatic runs keep their own rule: there a removed memory may be suggested,
+   never active.
 5. **Setting.** In Automatic, what is learned is active as it would be from an
    automatic run. In Review first and Manual only it waits. Manual only still
-   runs nothing by itself, a follow-up of an asked reading included.
+   runs nothing by itself, a follow-up of an asked reading included. A reading
+   asked for keeps the strictest setting it met: from when it was queued, from
+   the click, also on a reading under way, and from when its answer arrives.
 6. **Refusals.** A private chat, a worker's chat, a missing chat, no memory
    model, and a full review queue are each refused with a reason to show.
 7. **Automatic runs** are unchanged: same wait, same start, same claim order.
@@ -27,7 +37,9 @@ waiting for it to go quiet, and sees what it learned in the same window.
    and worker chats. Memory > Taste has "Learn from a chat", which lists recent
    chats. The window shows progress, then each rule with what the person said,
    and each memory. Each can be removed, and approved when it waits. Closing the
-   window does not stop the reading.
+   window does not stop the reading. When the window cannot ask how a reading is
+   going, it says so and keeps asking about that reading; it never starts
+   another.
 
 ## Unit Tests
 
