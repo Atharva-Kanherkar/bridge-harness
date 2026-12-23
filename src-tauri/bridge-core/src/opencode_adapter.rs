@@ -372,6 +372,381 @@ fn commit_plugin(
     crate::taste::commit_hook::opencode_plugin(request.session_id)
 }
 
+/// The server launch of one session, settled before it spawns.
+struct Launcher<'a> {
+    request: StartRequest<'a>,
+    kind: SessionKind<'a>,
+    tools: Option<&'a ToolLaunch>,
+    binary: PathBuf,
+    api: ServerApi,
+    sandbox_homes: Option<SandboxHomes>,
+    /// The team-rule commit plugin and its rules file ([`commit_plugin`]).
+    commit_rules: Option<(String, crate::taste::commit_hook::RulesFile)>,
+}
+
+impl<'a> Launcher<'a> {
+    fn new(
+        request: StartRequest<'a>,
+        settings: &OpenCodeSettings,
+        kind: SessionKind<'a>,
+        tools: Option<&'a ToolLaunch>,
+    ) -> Result<Self, BridgeError> {
+        ensure_read_only_transport_supported(request.read_only_sandbox)?;
+        // OpenCode's permission rules are coarse families, so admitting one reviewed
+        // connector read would admit its neighbours. Refused at the boundary with the
+        // reason, never accepted-and-ignored.
+        if request.briefing.is_some() {
+            return Err(BridgeError::Invalid(
+                crate::briefing_policy::adapter_may_brief("opencode")
+                    .err()
+                    .map(|error| error.reason())
+                    .unwrap_or_else(|| "OpenCode cannot enforce briefing authority".into()),
+            ));
+        }
+        let binary = resolve_executable(settings)?;
+        let api = ServerApi::of(&ensure_supported_version(&binary)?);
+        ensure_kind_supported(kind, api)?;
+        let sandbox_homes = request
+            .read_only_sandbox
+            .map(|sandbox| SandboxHomes::under(sandbox.output_dir()));
+        let commit_rules = commit_plugin(&request, &kind, api);
+        Ok(Self { request, kind, tools, binary, api, sandbox_homes, commit_rules })
+    }
+
+    /// The `opencode serve` command on `port`.
+    fn command(&self, port: u16, server_password: &str) -> Result<Command, BridgeError> {
+        let request = &self.request;
+        // A read-only worker's server runs inside the platform sandbox, the same
+        // boundary Claude and Codex workers get; without one this is the plain
+        // supervised command.
+        let mut command = crate::worker_sandbox::command(&self.binary, request.read_only_sandbox)?;
+        command.args(["serve", "--hostname", "127.0.0.1", "--port", &port.to_string()]);
+        binary::hydrate_command_path(&mut command);
+        // An interactive chat gets Bridge's `bridge` server, merged into
+        // whatever inline config the user already passes OpenCode.
+        let bridge_server = matches!(self.kind, SessionKind::Chat)
+            .then(|| crate::mcp_apps::server_for(request.session_id, request.interactive, request.write_mode, request.read_only_sandbox, request.briefing))
+            .flatten();
+        let existing = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
+        apply_chat_config(
+            &mut command,
+            bridge_server.as_ref(),
+            existing.as_deref(),
+            self.tools,
+            self.commit_rules.as_ref().map(|(plugin, _)| plugin.as_str()),
+        );
+        if let Some((_, file)) = &self.commit_rules {
+            command.env(crate::taste::commit_hook::RULES_ENV, file.path());
+        }
+        if matches!(self.kind, SessionKind::Reviewer) {
+            apply_reviewer_isolation(&mut command, existing.as_deref());
+        }
+        command
+            .current_dir(request.cwd)
+            .env("OPENCODE_SERVER_USERNAME", "bridge")
+            .env(SERVER_PASSWORD_ENV, server_password)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            // Piped and tail-captured so a dead server reports its own error
+            // instead of a generic exit.
+            .stderr(Stdio::piped());
+        // Shared per-repository build output is skipped for a read-only worker:
+        // its sandbox writes only under its own output folder (see `codex_adapter`).
+        if self.sandbox_homes.is_none() {
+            crate::build_cache::apply(&mut command, std::path::Path::new(request.cwd));
+        }
+        // An extra account runs its own server on its own data folder. A read-only
+        // sandbox below moves every writable home into the sandbox instead, seeded
+        // from that account's logins.
+        crate::provider_accounts::apply_account(&mut command, request.account);
+        if let (Some(homes), Some(sandbox)) = (&self.sandbox_homes, request.read_only_sandbox) {
+            for (name, value) in homes.environment() {
+                command.env(name, value);
+            }
+            // The sandbox cannot reach the keychain; a networked worker (e.g. a PR
+            // review) needs the host token or every `gh` call returns 401.
+            if sandbox.network_allowed() {
+                if let Some(token) = crate::worker_sandbox::github_cli_token() {
+                    command.env("GH_TOKEN", token);
+                }
+            }
+        }
+        if !request.read_only_sandbox.is_some_and(|sandbox| sandbox.is_replay()) {
+            crate::credential_broker::apply_proxy_pass(&mut command);
+        }
+        crate::adapters::configure_process_group(&mut command);
+        Ok(command)
+    }
+
+    /// Start the server and wait until it answers.
+    fn start(self) -> Result<Server, BridgeError> {
+        let Self { request, api, .. } = self;
+        let host_data = host_opencode_data(request.account);
+        if let Some(homes) = &self.sandbox_homes {
+            homes.create()?;
+            // 1.x reads its logins from a file at startup; 2.x's live in the
+            // database its server creates, seeded once it is up (below).
+            if api == ServerApi::V1 {
+                if let Some(host) = &host_data {
+                    seed_legacy_auth(host, &homes.opencode_data(), now_ms())?;
+                }
+            }
+        }
+        let port = reserve_port()?;
+        let server_password = uuid::Uuid::new_v4().to_string();
+        let mut command = self.command(port, &server_password)?;
+        let client = build_authenticated_client(api, &server_password, request.cwd)?;
+        if let Some(on_progress) = request.on_progress {
+            on_progress(crate::adapters::StartupPhase::Spawning);
+        }
+        let spawned_at = std::time::Instant::now();
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                drop_client_safely(client);
+                return Err(error.into());
+            }
+        };
+        let ledger = crate::process_ledger::record_launch("opencode.session", request.cwd, child.id());
+        let stderr_tail = crate::adapters::StderrTail::capture(&mut child);
+        let mut server = Server {
+            running: Some(Running { child, client, ledger, stderr_tail }),
+            api,
+            base_url: format!("http://127.0.0.1:{port}"),
+            directory: request.cwd.to_owned(),
+            commit_rules: self.commit_rules.map(|(_, file)| file),
+        };
+        if let Some(on_progress) = request.on_progress {
+            on_progress(crate::adapters::StartupPhase::Handshake);
+        }
+        // A sandboxed server starts on an empty database and runs every OpenCode
+        // migration first, so it gets longer than a server on the user's own.
+        let deadline = if self.sandbox_homes.is_some() { SANDBOXED_STARTUP_DEADLINE } else { STARTUP_DEADLINE };
+        if let Some(running) = &mut server.running {
+            wait_until_ready(&running.client, &server.base_url, &mut running.child, api, deadline)?;
+        }
+        crate::process_ledger::log_spawn_to_ready("opencode", "server_ready", spawned_at);
+        if let (Some(homes), Some(host), ServerApi::V2) = (&self.sandbox_homes, &host_data, api) {
+            seed_stored_credentials(&host.join("opencode.db"), &homes.opencode_data().join("opencode.db"), now_ms())?;
+        }
+        if request.interactive && matches!(self.kind, SessionKind::Chat) {
+            server.load_ahead();
+        }
+        Ok(server)
+    }
+}
+
+const SERVER_PASSWORD_ENV: &str = "OPENCODE_SERVER_PASSWORD";
+
+/// An OpenCode server that answers. Dropping it stops the server.
+pub struct Server {
+    /// `None` once a session owns it.
+    running: Option<Running>,
+    api: ServerApi,
+    base_url: String,
+    directory: String,
+    /// Stays when this drops: a chat that starts cold instead reads the same one.
+    commit_rules: Option<crate::taste::commit_hook::RulesFile>,
+}
+
+struct Running {
+    child: Child,
+    client: Client,
+    ledger: crate::process_ledger::LaunchGuard,
+    stderr_tail: crate::adapters::StderrTail,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(Running { mut child, client, ledger, .. }) = self.running.take() {
+            stop_child(&mut child);
+            drop_client_safely(client);
+            drop(ledger);
+        }
+    }
+}
+
+/// What a 1.x server otherwise loads for its folder between a first prompt and
+/// the model: its providers, the services behind its files and its system
+/// prompt, and its MCP servers, which it connects. Nothing goes to a model.
+const LOADED_AHEAD: [&str; 3] = ["/config/providers", "/file?path=.", "/mcp"];
+
+/// Above the 30 s OpenCode gives an MCP server to connect.
+const LOAD_AHEAD_LIMIT: Duration = Duration::from_secs(60);
+
+impl Server {
+    /// Have the server load [`LOADED_AHEAD`] now, in the background. A prompt
+    /// that comes first waits for the same load instead of a second one.
+    fn load_ahead(&self) {
+        let Some(running) = self.running.as_ref().filter(|_| self.api == ServerApi::V1) else { return };
+        let client = running.client.clone();
+        let urls = LOADED_AHEAD.map(|path| self.api.url(&self.base_url, path, &self.directory));
+        drop(thread::Builder::new().name("opencode-load-ahead".into()).spawn(move || {
+            for url in urls {
+                // A failure costs nothing: the first prompt loads it then.
+                drop(client.get(url).timeout(LOAD_AHEAD_LIMIT).send().and_then(Response::bytes));
+            }
+        }));
+    }
+
+    /// Open the session of `request` in the server, or `resume_session_id`.
+    fn open_session(
+        mut self,
+        request: &StartRequest<'_>,
+        resume_session_id: Option<&str>,
+        kind: SessionKind<'_>,
+    ) -> Result<StartedOpenCode, BridgeError> {
+        let client = match &self.running {
+            Some(running) => running.client.clone(),
+            None => return Err(BridgeError::Adapter("OpenCode server is gone".into())),
+        };
+        let (api, base_url, directory) = (self.api, self.base_url.clone(), self.directory.clone());
+        let (model, variant) = model_and_variant(request);
+        prepare_session(kind, &client, api, &base_url, &directory)?;
+        let session = create_or_load_session(&client, api, &base_url, &directory, resume_session_id, || {
+            session_body(kind, model.as_ref(), variant.as_deref(), request.write_mode)
+        })?;
+        let session_id = session
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BridgeError::Adapter(format!("OpenCode returned no session id: {session}")))?
+            .to_owned();
+        validate_path_id("session id", &session_id)?;
+        if api == ServerApi::V2 {
+            attach_instructions(&client, &base_url, &session_id, request.instructions, resume_session_id.is_some())?;
+        }
+
+        let pending = opencode_v2::PendingRequests::default();
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let (sender, receiver, queue_metrics) =
+            crate::frame_queue::bounded_frame_queue(crate::frame_queue::QueueBudget::default());
+        spawn_event_stream(
+            client.clone(),
+            base_url.clone(),
+            directory.clone(),
+            session_id.clone(),
+            sender,
+            shutting_down.clone(),
+            EventStreamPolicy::default(),
+            api,
+            pending.clone(),
+        )?;
+        if let Some(on_progress) = request.on_progress {
+            on_progress(crate::adapters::StartupPhase::SessionOpen);
+        }
+        let startup_messages = vec![json!({
+            "type": "session.created",
+            "properties": { "sessionID": session_id, "info": session }
+        })];
+        let lifecycle_phase =
+            if resume_session_id.is_some() { ContextLifecyclePhase::Resume } else { ContextLifecyclePhase::Start };
+        let context_inventory = Mutex::new(opencode_context_inventory(lifecycle_phase)?);
+        let Some(Running { child, client, ledger, stderr_tail }) = self.running.take() else {
+            return Err(BridgeError::Adapter("OpenCode server is gone".into()));
+        };
+        Ok(StartedOpenCode {
+            runtime: OpenCodeRuntime {
+                child,
+                _ledger: ledger,
+                stderr_tail,
+                client: Some(client),
+                api,
+                pending,
+                base_url,
+                directory,
+                session_id,
+                model,
+                variant,
+                instructions: request.instructions.map(str::to_owned),
+                context_inventory,
+                current_turn: Arc::new(Mutex::new(None)),
+                shutting_down,
+                stopped: false,
+                queue_metrics,
+                discard_on_stop: crate::incognito::launch_is_incognito(request.session_id),
+                commit_rules: self.commit_rules.take(),
+            },
+            reader: ChannelReader::new(receiver),
+            startup_messages,
+        })
+    }
+}
+
+fn model_and_variant(request: &StartRequest<'_>) -> (Option<ModelRef>, Option<String>) {
+    let variant = request.effort.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned);
+    (request.model.and_then(parse_model), variant)
+}
+
+/// The body that creates a session of `kind`, in 1.x terms.
+fn session_body(kind: SessionKind<'_>, model: Option<&ModelRef>, variant: Option<&str>, write_mode: Option<WriteMode>) -> Value {
+    match kind {
+        SessionKind::Completion => completion_session_body(model, variant),
+        SessionKind::Courier { permission, .. } => courier_session_body(model, variant, permission),
+        SessionKind::Reviewer => reviewer_session_body(model, variant),
+        SessionKind::Chat => session_create_body(model, variant, write_mode),
+    }
+}
+
+/// The session `resume_session_id`, or a new one from `new_session`.
+fn create_or_load_session(
+    client: &Client,
+    api: ServerApi,
+    base_url: &str,
+    directory: &str,
+    resume_session_id: Option<&str>,
+    new_session: impl FnOnce() -> Value,
+) -> Result<Value, BridgeError> {
+    let prefix = match api {
+        ServerApi::V1 => "/session",
+        ServerApi::V2 => "/api/session",
+    };
+    let (request, action) = match resume_session_id {
+        Some(session_id) => {
+            (client.get(api.url(base_url, &format!("{prefix}/{session_id}"), directory)), "resume OpenCode session")
+        }
+        None => {
+            let body = if api == ServerApi::V2 { v2_session_body(new_session()) } else { new_session() };
+            (client.post(api.url(base_url, prefix, directory)).json(&body), "create OpenCode session")
+        }
+    };
+    let response = request.timeout(Duration::from_secs(10)).send().map_err(http_error(action))?;
+    let session = checked_json(response, action)?;
+    // 2.x wraps every result in `{data}`.
+    Ok(match api {
+        ServerApi::V1 => session,
+        ServerApi::V2 => session.get("data").cloned().unwrap_or(Value::Null),
+    })
+}
+
+/// 2.x has no per-message `system` value. Bridge's instructions become a
+/// durable entry on the session instead, rewritten on every launch so a
+/// resumed session carries this launch's authority and not a stale one.
+fn attach_instructions(
+    client: &Client,
+    base_url: &str,
+    session_id: &str,
+    instructions: Option<&str>,
+    resumed: bool,
+) -> Result<(), BridgeError> {
+    let entry = format!("{base_url}/api/experimental/session/{session_id}/instructions/entries/bridge");
+    match instructions.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(instructions) => client
+            .put(entry)
+            .timeout(Duration::from_secs(10))
+            .json(&json!({"value": instructions}))
+            .send()
+            .map_err(http_error("attach Bridge instructions to the OpenCode session"))
+            .and_then(|response| checked_status(response, "attach Bridge instructions to the OpenCode session")),
+        // A resumed session may still hold an earlier launch's entry.
+        // Absent is the goal, so a missing entry is not an error.
+        None if resumed => {
+            let _ = client.delete(entry).timeout(Duration::from_secs(10)).send();
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
 fn launch(
     request: StartRequest<'_>,
     resume_session_id: Option<&str>,
@@ -379,294 +754,10 @@ fn launch(
     kind: SessionKind<'_>,
     tools: Option<&ToolLaunch>,
 ) -> Result<StartedOpenCode, BridgeError> {
-    ensure_read_only_transport_supported(request.read_only_sandbox)?;
-    // OpenCode's permission rules are coarse families, so admitting one reviewed
-    // connector read would admit its neighbours. Refused at the boundary with the
-    // reason, never accepted-and-ignored.
-    if request.briefing.is_some() {
-        return Err(BridgeError::Invalid(
-            crate::briefing_policy::adapter_may_brief("opencode")
-                .err()
-                .map(|error| error.reason())
-                .unwrap_or_else(|| "OpenCode cannot enforce briefing authority".into()),
-        ));
-    }
     if let Some(session_id) = resume_session_id {
         validate_path_id("session id", session_id)?;
     }
-    let binary = resolve_executable(settings)?;
-    let api = ServerApi::of(&ensure_supported_version(&binary)?);
-    ensure_kind_supported(kind, api)?;
-    let port = reserve_port()?;
-    let base_url = format!("http://127.0.0.1:{port}");
-    let server_password = uuid::Uuid::new_v4().to_string();
-    let port_argument = port.to_string();
-    // A read-only worker's server runs inside the platform sandbox, the same
-    // boundary Claude and Codex workers get; without one this is the plain
-    // supervised command.
-    let mut command = crate::worker_sandbox::command(&binary, request.read_only_sandbox)?;
-    command.args(["serve", "--hostname", "127.0.0.1", "--port", &port_argument]);
-    binary::hydrate_command_path(&mut command);
-    let sandbox_homes = request
-        .read_only_sandbox
-        .map(|sandbox| SandboxHomes::under(sandbox.output_dir()));
-    let host_data = host_opencode_data(request.account);
-    if let Some(homes) = &sandbox_homes {
-        homes.create()?;
-        // 1.x reads its logins from a file at startup; 2.x's live in the
-        // database its server creates, seeded once it is up (below).
-        if api == ServerApi::V1 {
-            if let Some(host) = &host_data {
-                seed_legacy_auth(host, &homes.opencode_data(), now_ms())?;
-            }
-        }
-    }
-    // An interactive chat gets Bridge's `bridge` server, merged into
-    // whatever inline config the user already passes OpenCode.
-    let bridge_server = matches!(kind, SessionKind::Chat)
-        .then(|| crate::mcp_apps::server_for(request.session_id, request.interactive, request.write_mode, request.read_only_sandbox, request.briefing))
-        .flatten();
-    let commit_rules = commit_plugin(&request, &kind, api);
-    apply_chat_config(
-        &mut command,
-        bridge_server.as_ref(),
-        std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref(),
-        tools,
-        commit_rules.as_ref().map(|(plugin, _)| plugin.as_str()),
-    );
-    if let Some((_, file)) = &commit_rules {
-        command.env(crate::taste::commit_hook::RULES_ENV, file.path());
-    }
-    if matches!(kind, SessionKind::Reviewer) {
-        apply_reviewer_isolation(&mut command, std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref());
-    }
-    command
-        .current_dir(request.cwd)
-        .env("OPENCODE_SERVER_USERNAME", "bridge")
-        .env("OPENCODE_SERVER_PASSWORD", &server_password)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        // Piped and tail-captured so a dead server reports its own error
-        // instead of a generic exit.
-        .stderr(Stdio::piped());
-    // Shared per-repository build output is skipped for a read-only worker:
-    // its sandbox writes only under its own output folder (see `codex_adapter`).
-    if sandbox_homes.is_none() {
-        crate::build_cache::apply(&mut command, std::path::Path::new(request.cwd));
-    }
-    // An extra account runs its own server on its own data folder. A read-only
-    // sandbox below moves every writable home into the sandbox instead, seeded
-    // from that account's logins.
-    crate::provider_accounts::apply_account(&mut command, request.account);
-    if let (Some(homes), Some(sandbox)) = (&sandbox_homes, request.read_only_sandbox) {
-        for (name, value) in homes.environment() {
-            command.env(name, value);
-        }
-        // The sandbox cannot reach the keychain; a networked worker (e.g. a PR
-        // review) needs the host token or every `gh` call returns 401.
-        if sandbox.network_allowed() {
-            if let Some(token) = crate::worker_sandbox::github_cli_token() {
-                command.env("GH_TOKEN", token);
-            }
-        }
-    }
-    if !request.read_only_sandbox.is_some_and(|sandbox| sandbox.is_replay()) {
-        crate::credential_broker::apply_proxy_pass(&mut command);
-    }
-    crate::adapters::configure_process_group(&mut command);
-    if let Some(on_progress) = request.on_progress {
-        on_progress(crate::adapters::StartupPhase::Spawning);
-    }
-    let spawned_at = std::time::Instant::now();
-    let mut child = command.spawn()?;
-    let ledger = crate::process_ledger::record_launch("opencode.session", request.cwd, child.id());
-    let stderr_tail = crate::adapters::StderrTail::capture(&mut child);
-    let client = match build_authenticated_client(api, &server_password, request.cwd) {
-        Ok(client) => client,
-        Err(error) => {
-            stop_child(&mut child);
-            return Err(error);
-        }
-    };
-    if let Some(on_progress) = request.on_progress {
-        on_progress(crate::adapters::StartupPhase::Handshake);
-    }
-    // A sandboxed server starts on an empty database and runs every OpenCode
-    // migration first, so it gets longer than a server on the user's own.
-    let deadline = if sandbox_homes.is_some() { SANDBOXED_STARTUP_DEADLINE } else { STARTUP_DEADLINE };
-    if let Err(error) = wait_until_ready(&client, &base_url, &mut child, api, deadline) {
-        stop_child(&mut child);
-        drop_client_safely(client);
-        return Err(error);
-    }
-    crate::process_ledger::log_spawn_to_ready("opencode", "server_ready", spawned_at);
-    if let (Some(homes), Some(host), ServerApi::V2) = (&sandbox_homes, &host_data, api) {
-        let seeded = seed_stored_credentials(
-            &host.join("opencode.db"),
-            &homes.opencode_data().join("opencode.db"),
-            now_ms(),
-        );
-        if let Err(error) = seeded {
-            stop_child(&mut child);
-            drop_client_safely(client);
-            return Err(error);
-        }
-    }
-
-    let model = request.model.and_then(parse_model);
-    let variant = request
-        .effort
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-    let directory = request.cwd.to_owned();
-
-    let session_prefix = match api {
-        ServerApi::V1 => "/session",
-        ServerApi::V2 => "/api/session",
-    };
-    let session_result = prepare_session(kind, &client, api, &base_url, &directory).and_then(|()| match resume_session_id {
-        Some(session_id) => client
-            .get(api.url(&base_url, &format!("{session_prefix}/{session_id}"), &directory))
-            .timeout(Duration::from_secs(10))
-            .send()
-            .map_err(http_error("resume OpenCode session"))
-            .and_then(|response| checked_json(response, "resume OpenCode session")),
-        None => {
-            let mut body = match kind {
-                SessionKind::Completion => completion_session_body(model.as_ref(), variant.as_deref()),
-                SessionKind::Courier { permission, .. } => courier_session_body(model.as_ref(), variant.as_deref(), permission),
-                SessionKind::Reviewer => reviewer_session_body(model.as_ref(), variant.as_deref()),
-                SessionKind::Chat => session_create_body(model.as_ref(), variant.as_deref(), request.write_mode),
-            };
-            if api == ServerApi::V2 {
-                body = v2_session_body(body);
-            }
-            client
-                .post(api.url(&base_url, session_prefix, &directory))
-                .timeout(Duration::from_secs(10))
-                .json(&body)
-                .send()
-                .map_err(http_error("create OpenCode session"))
-                .and_then(|response| checked_json(response, "create OpenCode session"))
-        }
-    });
-    // 2.x wraps every result in `{data}`.
-    let session_result = session_result.map(|session| match api {
-        ServerApi::V1 => session,
-        ServerApi::V2 => session.get("data").cloned().unwrap_or(Value::Null),
-    });
-    let session = match session_result {
-        Ok(session) => session,
-        Err(error) => {
-            stop_child(&mut child);
-            drop_client_safely(client);
-            return Err(error);
-        }
-    };
-    let session_id = session.get("id").and_then(Value::as_str).map(str::to_owned);
-    let Some(session_id) = session_id else {
-        stop_child(&mut child);
-        drop_client_safely(client);
-        return Err(BridgeError::Adapter(format!(
-            "OpenCode returned no session id: {session}"
-        )));
-    };
-    if let Err(error) = validate_path_id("session id", &session_id) {
-        stop_child(&mut child);
-        drop_client_safely(client);
-        return Err(error);
-    }
-    // 2.x has no per-message `system` value. Bridge's instructions become a
-    // durable entry on the session instead, rewritten on every launch so a
-    // resumed session carries this launch's authority and not a stale one.
-    if api == ServerApi::V2 {
-        let entry = api.url(
-            &base_url,
-            &format!("/api/experimental/session/{session_id}/instructions/entries/bridge"),
-            &directory,
-        );
-        match request.instructions.map(str::trim).filter(|value| !value.is_empty()) {
-            Some(instructions) => {
-                let attached = client
-                    .put(entry)
-                    .timeout(Duration::from_secs(10))
-                    .json(&json!({"value": instructions}))
-                    .send()
-                    .map_err(http_error("attach Bridge instructions to the OpenCode session"))
-                    .and_then(|response| checked_status(response, "attach Bridge instructions to the OpenCode session"));
-                if let Err(error) = attached {
-                    stop_child(&mut child);
-                    drop_client_safely(client);
-                    return Err(error);
-                }
-            }
-            // A resumed session may still hold an earlier launch's entry.
-            // Absent is the goal, so a missing entry is not an error.
-            None if resume_session_id.is_some() => {
-                let _ = client.delete(entry).timeout(Duration::from_secs(10)).send();
-            }
-            None => {}
-        }
-    }
-
-    let pending = opencode_v2::PendingRequests::default();
-    let shutting_down = Arc::new(AtomicBool::new(false));
-    let (sender, receiver, queue_metrics) =
-        crate::frame_queue::bounded_frame_queue(crate::frame_queue::QueueBudget::default());
-    if let Err(error) = spawn_event_stream(
-        client.clone(),
-        base_url.clone(),
-        directory.clone(),
-        session_id.clone(),
-        sender,
-        shutting_down.clone(),
-        EventStreamPolicy::default(),
-        api,
-        pending.clone(),
-    ) {
-        stop_child(&mut child);
-        drop_client_safely(client);
-        return Err(error);
-    }
-    if let Some(on_progress) = request.on_progress {
-        on_progress(crate::adapters::StartupPhase::SessionOpen);
-    }
-    let startup_messages = vec![json!({
-        "type": "session.created",
-        "properties": { "sessionID": session_id, "info": session }
-    })];
-    Ok(StartedOpenCode {
-        runtime: OpenCodeRuntime {
-            child,
-            _ledger: ledger,
-            stderr_tail,
-            client: Some(client),
-            api,
-            pending,
-            base_url,
-            directory,
-            session_id,
-            model,
-            variant,
-            instructions: request.instructions.map(str::to_owned),
-            context_inventory: Mutex::new(opencode_context_inventory(
-                if resume_session_id.is_some() {
-                    ContextLifecyclePhase::Resume
-                } else {
-                    ContextLifecyclePhase::Start
-                },
-            )?),
-            current_turn: Arc::new(Mutex::new(None)),
-            shutting_down,
-            stopped: false,
-            queue_metrics,
-            discard_on_stop: crate::incognito::launch_is_incognito(request.session_id),
-            commit_rules: commit_rules.map(|(_, file)| file),
-        },
-        reader: ChannelReader::new(receiver),
-        startup_messages,
-    })
+    Launcher::new(request, settings, kind, tools)?.start()?.open_session(&request, resume_session_id, kind)
 }
 
 /// The sandbox modes OpenCode can start in. A read-only worker runs its
@@ -3048,6 +3139,68 @@ fn auth_state_from_data_dir(dir: Option<PathBuf>) -> AuthState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server on `base_url` whose process only sleeps.
+    fn sleeping_server(api: ServerApi, base_url: String) -> Server {
+        let mut child = Command::new("sleep").arg("60").stderr(Stdio::piped()).spawn().unwrap();
+        let pid = child.id();
+        let stderr_tail = crate::adapters::StderrTail::capture(&mut child);
+        let client = build_authenticated_client(api, "not-a-real-password", "/work").unwrap();
+        let ledger = crate::process_ledger::record_launch("opencode.session", "/work", pid);
+        Server {
+            running: Some(Running { child, client, ledger, stderr_tail }),
+            api,
+            base_url,
+            directory: "/work".into(),
+            commit_rules: None,
+        }
+    }
+
+    #[test]
+    fn a_new_server_loads_its_folder_before_a_prompt_and_asks_for_nothing_else() {
+        use std::io::Write;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let (sender, asked) = mpsc::channel();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                let mut reader = std::io::BufReader::new(stream);
+                reader.read_line(&mut line).unwrap();
+                let mut header = String::new();
+                while reader.read_line(&mut header).is_ok_and(|read| read > 2) {
+                    header.clear();
+                }
+                reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").unwrap();
+                if sender.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        let newer = sleeping_server(ServerApi::V2, base_url.clone());
+        newer.load_ahead();
+        let server = sleeping_server(ServerApi::V1, base_url);
+        server.load_ahead();
+        let lines: Vec<String> = (0..3).map(|_| asked.recv_timeout(Duration::from_secs(10)).unwrap()).collect();
+        assert_eq!(
+            lines,
+            [
+                "GET /config/providers?directory=%2Fwork HTTP/1.1\r\n",
+                "GET /file?path=.&directory=%2Fwork HTTP/1.1\r\n",
+                "GET /mcp?directory=%2Fwork HTTP/1.1\r\n",
+            ]
+        );
+        assert!(asked.recv_timeout(Duration::from_millis(300)).is_err(), "and nothing more");
+    }
+
+    #[test]
+    fn a_dropped_server_stops_its_process() {
+        let server = sleeping_server(ServerApi::V1, "http://127.0.0.1:9".into());
+        let pid = server.running.as_ref().unwrap().child.id();
+        drop(server);
+        // SAFETY: signal 0 only asks whether the process exists.
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1, "stopped and reaped");
+    }
 
     #[test]
     fn an_incognito_session_is_deleted_where_each_server_deletes_one() {
