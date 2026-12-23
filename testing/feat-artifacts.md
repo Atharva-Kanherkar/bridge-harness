@@ -3006,6 +3006,21 @@ eval is slice 2b.
 - A shared page's copy in the pane opens its blocks paused: the pane does not
   know which organization it came from.
 
+Added after review:
+
+- A page from another space opened in Notes by its id alone (a note link,
+  **Open in Notes**) shows as a shared page from its first paint: its blocks are
+  paused, writes to shared state ask, and Share and the page menu hide. Once
+  the shared lists name its artifact it opens as that copy, with the Shared bar
+  and the organization rule. One no list names stays as it opened.
+- The page under the person's caret is never swapped, also when the dock is a
+  sheet over the conversation.
+- What the person opens wins over an agent's write whose page was still being
+  looked up.
+- A hidden pane is not the active page of live collaboration; showing it makes
+  it so again and keeps what was typed.
+- `/page` and a `[[` title that has no page make one from the pane, as in Notes.
+
 ### A15 slice 3 test plan (locked before code)
 
 - `dockLayout.test.ts`: `page` is last and has no chord; the rest are unmoved.
@@ -3029,6 +3044,12 @@ eval is slice 2b.
   second write in the turn after closing it does not; another chat's write does
   not; a chat link opens the pane and Command-click opens Notes.
 - Rust: `notes_html` names `bridge.copy`; the preview stub has `copy`.
+- After review, `App.pagePane.test.tsx`: Open in Notes keeps a shared copy's
+  block paused, its organization unknown; a second write in sheet mode leaves
+  the focused page; a slow row lookup loses to a clicked link.
+  `NotesScreen.test.tsx`: a copy opened by its page id gets the Shared bar.
+  `useLivePage.test.tsx`: hiding clears the active page, showing sets it.
+  `PagePane.test.tsx`: `/page` and a `[[` title make and link a page.
 
 ## A13: browser editing (#1469)
 
