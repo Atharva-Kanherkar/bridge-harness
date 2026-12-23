@@ -848,3 +848,31 @@ fn another_repositorys_rule_does_not_keep_this_ones_opposite() {
     step_in(&db, "docs", "u3", "no, spaces here too", both);
     assert_eq!((rules(&db, DOCS, "active"), rules(&db, SHOP, "active")), (vec!["Indent with spaces.".to_string()], vec!["Indent with spaces.".to_string()]));
 }
+
+#[test]
+fn only_an_active_rule_spreads_by_itself() {
+    let stop = |db: &Connection, id: &str| crate::taste::score::set_state(db, id, Some("paused"), None).unwrap();
+    for during in [true, false] {
+        let (_dir, db) = open();
+        let tabs = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Indent with tabs."})).saved.remove(0);
+        let same = serde_json::json!({"entry": "u2", "quote": "tabs here too please", "rule": "Indent with tabs.", "same": alias(&db, DOCS, &tabs)});
+        entry(&db, "docs", "u2", "user.message", "tabs here too please");
+        let report = if during {
+            checked_then(&db, "docs", serde_json::json!([same]), || stop(&db, &tabs))
+        } else {
+            stop(&db, &tabs);
+            reread(&db, "docs", "u2", same)
+        };
+        assert_eq!(record(&db, &tabs).status, "paused", "during {during}");
+        assert!(rules(&db, ACCOUNT_MEMORY_SCOPE, "active").is_empty(), "during {during}");
+        assert_eq!((report.saved.len(), rules(&db, ACCOUNT_MEMORY_SCOPE, "proposed").len()), (1, 1), "the person decides");
+    }
+
+    let (_dir, db) = open();
+    let suggestion = waiting(&db, "Indent with tabs.", None);
+    let signal = signals::record_correction(&db, SHOP, "shop", "u0:abc", "tabs please", "2026-11-01T10:00:00Z").unwrap().unwrap();
+    memory_ledger::add_evidence(&db, &suggestion, &signal, 1.0, "2026-11-01T10:00:00Z").unwrap();
+    step_in(&db, "docs", "u3", "tabs here too please", serde_json::json!({"rule": "Indent with tabs.", "same": alias(&db, DOCS, &suggestion)}));
+    assert_eq!(record(&db, &suggestion).status, "proposed");
+    assert!(rules(&db, ACCOUNT_MEMORY_SCOPE, "active").is_empty(), "a suggestion nobody approved does not hold anywhere");
+}

@@ -485,8 +485,9 @@ enum Outcome {
     Again(MemoryRecord),
     /// A rule to save. `waits` when it comes too close to a removed one, goes
     /// against one the person wrote, pinned or taught later, would end more
-    /// than the rule it replaces, names one that is no longer there, or comes
-    /// from a sentence an earlier reading used.
+    /// than the rule it replaces, names one that is no longer there, would
+    /// spread one that is not active, or comes from a sentence an earlier
+    /// reading used.
     Rule { scope: String, body: String, replaces: Option<MemoryRecord>, waits: bool },
 }
 
@@ -573,6 +574,9 @@ fn outcome(
         // Ending a waiting rule also ends the one it would have replaced. The
         // correction did not name that one, so the person decides.
         waits |= guarded(old) || !memory_ledger::ended_by(db, &old.id)?.is_empty();
+        // Only what holds in one repository spreads to the others by itself: a
+        // paused rule was stopped by the person, a waiting one never started.
+        waits |= old.scope_key != scope && old.status != "active";
     }
     Ok(Outcome::Rule { scope: scope.to_string(), body, replaces, waits })
 }
