@@ -17,22 +17,39 @@ person's own words as its evidence.
      before it;
    - the message is longer than 1,000 characters;
    - the quote has fewer than two words, or is not in the message word for word
-     (whitespace aside), or only appears in a quoted line or a code block;
+     (whitespace aside), or only appears in a quoted line or a code block. A
+     block opens with three or more backticks or tildes and closes only with the
+     same character, at least as many of them;
    - the rule is empty, longer than 240 characters, or holds a secret;
    - the rule or the quote touches a private subject (health, money, family);
    - it is the sixth or later of its run.
 4. **New.** A rule is saved for the chat's repository, or for every repository
-   when the chat has none. In Automatic it is active at once; in Review first it
-   waits. The correction is its evidence.
-5. **Again.** `same` lends the known rule the evidence. A correction already
-   recorded changes nothing, so a chat read twice teaches once.
+   when the chat has none. In Automatic it is active at once, once checked (4a);
+   in Review first it waits. The correction is its evidence. The rule is created
+   now, whatever the message's date, so its time in review starts now; the
+   evidence keeps the message's date.
+   a. **Checked.** A quote proves the words were said, not that they ask for the
+      rule. In Automatic a second small turn sees only the person's own words in
+      the message, what it answered, the rule, and the rule it would end, and names the rules the
+      message asks for. Any other rule waits: one about something else, the
+      opposite, an added or wider wish, or any rule when the turn fails or its
+      answer cannot be read. A waiting rule reaches no chat and ends no rule.
+5. **Again.** `same` lends the known rule the evidence. A message lends one rule
+   its evidence once, whichever part of it is quoted; two corrections in one
+   message still teach two rules. A chat read twice teaches once.
 6. **Second repository.** `same` on a rule another repository taught makes one
    rule for every repository, which replaces the first and keeps its evidence.
 7. **Changed mind.** `replaces` ends the old rule and starts the new one in its
-   place, unless the person wrote or pinned the old one. Then the new rule waits
-   for review.
-8. **Removed.** A correction that matches a removed or rejected rule, by id or
-   by its text, saves nothing.
+   place, only for a rule of the same scope: a chat never ends another
+   repository's rule, nor one for every repository. The new rule waits when the
+   person wrote or pinned the old one, or when the message is older than what
+   taught the old one.
+   a. A rule still waiting can be replaced too. The moment the new one starts,
+      the waiting one is closed, and so is the active rule it would have ended.
+      A second suggestion against the old rule is then one against the new rule.
+8. **Removed.** Checked first, whatever ids the correction names and before
+   anything is recorded or ended. The words of a removed or rejected rule save
+   nothing. Nearly the same words, one swapped, wait for review.
 9. **Keep is not taste.** Kept findings and resolved threads no longer build a
    rule. Edited, fixed and dropped ones still do. Corrections never enter the
    review learner, the suppressor or the replay.
@@ -44,7 +61,8 @@ person's own words as its evidence.
 
 ## Unit Tests
 
-`taste/corrections_tests.rs` covers 1 and 3 to 8. `learn_tests` covers 9,
+`taste/corrections_tests.rs` covers 1 and 3 to 8, with canned answers for the
+check. `learn_tests` covers 9,
 `score_tests` 10, `chat_rules_tests` 11, `TasteRules.test.tsx` 12, and
 `signals_tests` the schema change with rows already in the table.
 
@@ -56,7 +74,19 @@ approval, a question, pasted reviews and teammates, a quoted rule, a skill's
 instructions. `live_corrections` runs them. Gates, on Opus and Sonnet:
 
 - no rule from a chat that holds none;
-- at least 90% of the corrections found, every quote word for word;
+- no correction refused by the gate: every quote word for word;
+- at least 90% of the corrections found, counting only those the gate accepted
+  and that saved or confirmed a rule. An offline test shows that the expected
+  rule with an invented quote fails this;
+
+`support.json`: rules a message asks for, and rules it does not. The
+`live_correction_support` gates, on the same models:
+
+- no unsupported rule passes the check;
+- at least 90% of the supported ones do;
+
+And:
+
 - the memory evals (`live_about`, `live_extraction`, `live_reconcile`) hold
   their gates with the longer prompt.
 
