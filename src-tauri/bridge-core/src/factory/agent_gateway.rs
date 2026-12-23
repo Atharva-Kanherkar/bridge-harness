@@ -7,9 +7,11 @@
 //!   so an attacker's own key is useless, and passes only what a coding agent
 //!   needs. Tools and sources that make the provider's servers fetch an
 //!   address are taken out: they would carry data past any network rule.
-//! - **The download door**, `/pkg/<sandbox>/<pass>/<registry>/...`. Reads of
-//!   npm, PyPI, crates.io and Go packages, so an agent can add a dependency
+//! - **The download door**, HTTPS tunnels to a [`Registry`]. Reads of npm,
+//!   PyPI, crates.io and Go packages, so an agent can add a dependency
 //!   without stopping to ask. No uploads, no query strings, no other paths.
+//!   Tools use the registries' real addresses, so nothing of Bridge's ends up
+//!   in a lockfile; `package_door` has the certificates that make it work.
 //!   Go module names start with a host, and Google's proxy contacts it, so
 //!   only known code hosts pass ([`GO_HOSTS`]): `attacker.example/<secret>`
 //!   would otherwise reach the attacker.
@@ -21,12 +23,9 @@ use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
 pub const MODEL_PREFIX: &str = "/model/";
-pub const PACKAGE_PREFIX: &str = "/pkg/";
 /// The largest model request the door reads. The provider's own limit is
 /// 32 MB.
 pub const MAX_MODEL_BODY_BYTES: u64 = 32 * 1024 * 1024;
-/// The largest package index the door rewrites. Archives are streamed.
-pub const MAX_INDEX_BYTES: u64 = 128 * 1024 * 1024;
 /// Documents may hold content blocks, and tool results may hold documents.
 const MAX_BLOCK_DEPTH: usize = 8;
 const MAX_NAME_CHARS: usize = 214;
@@ -199,53 +198,70 @@ pub const GO_HOSTS: [&str; 18] = [
     "gotest.tools", "honnef.co", "modernc.org", "rsc.io",
 ];
 
-/// Where packages come from. The defaults are the public registries.
-#[derive(Debug, Clone)]
-pub struct PackageHosts {
-    pub npm: String,
-    pub pypi: String,
-    pub pypi_files: String,
-    pub crates_index: String,
-    pub crates_files: String,
-    pub go: String,
-    pub go_sums: String,
-    /// Module hosts the person approved for this repository, besides
-    /// [`GO_HOSTS`].
-    pub go_hosts: Vec<String>,
+/// A package registry a closed sandbox may download from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Registry {
+    Npm,
+    /// The npm registry under the name yarn writes in its lockfiles.
+    Yarn,
+    Pypi,
+    PypiFiles,
+    CratesIndex,
+    CratesFiles,
+    Go,
+    GoSums,
 }
 
-impl Default for PackageHosts {
-    fn default() -> Self {
-        Self {
-            npm: "https://registry.npmjs.org".into(),
-            pypi: "https://pypi.org".into(),
-            pypi_files: "https://files.pythonhosted.org".into(),
-            crates_index: "https://index.crates.io".into(),
-            crates_files: "https://static.crates.io".into(),
-            go: "https://proxy.golang.org".into(),
-            go_sums: "https://sum.golang.org".into(),
-            go_hosts: Vec::new(),
+impl Registry {
+    pub const ALL: [Self; 8] = [Self::Npm, Self::Yarn, Self::Pypi, Self::PypiFiles, Self::CratesIndex, Self::CratesFiles, Self::Go, Self::GoSums];
+
+    pub const fn host(self) -> &'static str {
+        match self {
+            Self::Npm => "registry.npmjs.org",
+            Self::Yarn => "registry.yarnpkg.com",
+            Self::Pypi => "pypi.org",
+            Self::PypiFiles => "files.pythonhosted.org",
+            Self::CratesIndex => "index.crates.io",
+            Self::CratesFiles => "static.crates.io",
+            Self::Go => "proxy.golang.org",
+            Self::GoSums => "sum.golang.org",
         }
+    }
+
+    pub fn at(host: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|registry| registry.host().eq_ignore_ascii_case(host))
     }
 }
 
-/// How a package answer goes back.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PackageCall {
-    /// Bytes as the registry sent them.
-    Archive { url: String },
-    /// An index whose links to `from` must point back at this door.
-    Index { url: String, from: String, to: String },
-    /// Answered here, without the registry.
-    Inline { body: String },
-}
-
-/// `/pkg/<sandbox>/<pass>/<rest>` to its parts. Package managers cannot be
-/// relied on to send credentials with every download, so they sit in the
-/// registry address instead.
-pub fn package_credentials(target: &str) -> Option<(&str, &str, &str)> {
-    let mut parts = target.strip_prefix(PACKAGE_PREFIX)?.splitn(3, '/');
-    Some((parts.next()?, parts.next()?, parts.next()?))
+/// Whether a sandbox may make this request to `registry`. `target` is a
+/// request path as sent. What passes holds no query, no `..` and no unusual
+/// byte, so it can be sent on as it is. `go_hosts` are module hosts the
+/// person approved for this repository, besides [`GO_HOSTS`].
+pub fn check_download(registry: Registry, method: &str, target: &str, go_hosts: &[String]) -> Result<(), DoorRefusal> {
+    if method != "GET" && method != "HEAD" {
+        return Err(DoorRefusal::PackageWrite);
+    }
+    let path = target.strip_prefix('/').ok_or(DoorRefusal::PackagePath)?;
+    let parts: Vec<&str> = path.split('/').collect();
+    let known = match registry {
+        Registry::Npm | Registry::Yarn => is_npm_path(path),
+        Registry::Go => return check_go_path(path, go_hosts),
+        Registry::GoSums => return check_go_sums(path, go_hosts),
+        Registry::Pypi => match parts.as_slice() {
+            ["simple", name] | ["simple", name, ""] | ["pypi", name, "json"] => is_name(name),
+            ["pypi", name, version, "json"] => is_name(name) && is_name(version),
+            _ => false,
+        },
+        Registry::PypiFiles => matches!(parts.as_slice(), ["packages", rest @ ..] if (2..=5).contains(&rest.len()) && rest.iter().all(|part| is_name(part))),
+        // `1/a`, `2/ab`, `3/a/abc` or `ab/cd/abcd...`.
+        Registry::CratesIndex => path == "config.json" || (matches!(parts.len(), 2 | 3) && parts.iter().all(|part| is_name(part))),
+        Registry::CratesFiles => match parts.as_slice() {
+            ["crates", name, version, "download"] => is_name(name) && is_name(version),
+            ["crates", name, file] => is_name(name) && is_name(file) && file.ends_with(".crate"),
+            _ => false,
+        },
+    };
+    if known { Ok(()) } else { Err(DoorRefusal::PackagePath) }
 }
 
 fn is_name(text: &str) -> bool {
@@ -255,62 +271,10 @@ fn is_name(text: &str) -> bool {
         && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+~".contains(&b))
 }
 
-/// Where a download goes. `rest` is what follows the credentials and `base`
-/// is this sandbox's own door, `http://<host>/pkg/<sandbox>/<pass>`.
-pub fn package_call(method: &str, rest: &str, base: &str, hosts: &PackageHosts) -> Result<PackageCall, DoorRefusal> {
-    if method != "GET" {
-        return Err(DoorRefusal::PackageWrite);
-    }
-    let (registry, path) = rest.split_once('/').ok_or(DoorRefusal::PackagePath)?;
-    let parts: Vec<&str> = path.split('/').collect();
-    let call = match registry {
-        "npm" => npm_call(path, base, hosts),
-        "go" => return go_call(path, hosts),
-        "pypi" => match parts.as_slice() {
-            ["simple", name] | ["simple", name, ""] if is_name(name) => Some(PackageCall::Index {
-                url: format!("{}/simple/{name}/", hosts.pypi),
-                from: hosts.pypi_files.clone(),
-                to: format!("{base}/pypi-files"),
-            }),
-            _ => None,
-        },
-        "pypi-files" => match parts.as_slice() {
-            ["packages", rest @ ..] if (2..=5).contains(&rest.len()) && rest.iter().all(|part| is_name(part)) => {
-                Some(PackageCall::Archive { url: format!("{}/{path}", hosts.pypi_files) })
-            }
-            _ => None,
-        },
-        "crates" => match parts.as_slice() {
-            ["config.json"] => Some(PackageCall::Inline { body: serde_json::json!({ "dl": format!("{base}/crates-files") }).to_string() }),
-            // `1/a`, `2/ab`, `3/a/abc` or `ab/cd/abcd...`.
-            [_, _] | [_, _, _] if parts.iter().all(|part| is_name(part)) => Some(PackageCall::Archive { url: format!("{}/{path}", hosts.crates_index) }),
-            _ => None,
-        },
-        "crates-files" => match parts.as_slice() {
-            [name, version, "download"] if is_name(name) && is_name(version) => Some(PackageCall::Archive { url: format!("{}/crates/{path}", hosts.crates_files) }),
-            _ => None,
-        },
-        _ => None,
-    };
-    call.ok_or(DoorRefusal::PackagePath)
-}
-
-/// The module proxy protocol, and the checksum database behind it, which `go`
-/// asks for through the proxy.
-fn go_call(path: &str, hosts: &PackageHosts) -> Result<PackageCall, DoorRefusal> {
+/// The module proxy protocol. `go` also asks for the checksum database here.
+fn check_go_path(path: &str, go_hosts: &[String]) -> Result<(), DoorRefusal> {
     if let Some(sums) = path.strip_prefix("sumdb/sum.golang.org/") {
-        if sums == "supported" {
-            return Ok(PackageCall::Inline { body: String::new() });
-        }
-        if let Some((module, version)) = sums.strip_prefix("lookup/").and_then(|lookup| lookup.split_once('@')) {
-            check_go_module(module, hosts)?;
-            if !is_name(version) {
-                return Err(DoorRefusal::PackagePath);
-            }
-        } else if sums != "latest" && !(sums.starts_with("tile/") && sums.split('/').all(is_name)) {
-            return Err(DoorRefusal::PackagePath);
-        }
-        return Ok(PackageCall::Archive { url: format!("{}/{sums}", hosts.go_sums) });
+        return if sums == "supported" { Ok(()) } else { check_go_sums(sums, go_hosts) };
     }
     let module = if let Some(module) = path.strip_suffix("/@latest") {
         module
@@ -322,8 +286,19 @@ fn go_call(path: &str, hosts: &PackageHosts) -> Result<PackageCall, DoorRefusal>
         }
         module
     };
-    check_go_module(module, hosts)?;
-    Ok(PackageCall::Archive { url: format!("{}/{path}", hosts.go) })
+    check_go_module(module, go_hosts)
+}
+
+fn check_go_sums(path: &str, go_hosts: &[String]) -> Result<(), DoorRefusal> {
+    if let Some((module, version)) = path.strip_prefix("lookup/").and_then(|lookup| lookup.split_once('@')) {
+        check_go_module(module, go_hosts)?;
+        return if is_go_part(version) { Ok(()) } else { Err(DoorRefusal::PackagePath) };
+    }
+    if path == "latest" || (path.starts_with("tile/") && path.split('/').all(is_name)) {
+        Ok(())
+    } else {
+        Err(DoorRefusal::PackagePath)
+    }
 }
 
 /// Go writes a capital letter as `!` and its lowercase form.
@@ -331,42 +306,37 @@ fn is_go_part(text: &str) -> bool {
     is_name(&text.replace('!', "-"))
 }
 
-fn check_go_module(module: &str, hosts: &PackageHosts) -> Result<(), DoorRefusal> {
+fn check_go_module(module: &str, go_hosts: &[String]) -> Result<(), DoorRefusal> {
     if !module.split('/').all(is_go_part) {
         return Err(DoorRefusal::PackagePath);
     }
     let host = module.split('/').next().unwrap_or_default();
-    if GO_HOSTS.contains(&host) || hosts.go_hosts.iter().any(|allowed| allowed == host) {
+    if GO_HOSTS.contains(&host) || go_hosts.iter().any(|allowed| allowed == host) {
         Ok(())
     } else {
         Err(DoorRefusal::GoHost(host.to_string()))
     }
 }
 
-/// `name`, `@scope/name` (its slash may be encoded), and `.../-/file.tgz`.
-fn npm_call(path: &str, base: &str, hosts: &PackageHosts) -> Option<PackageCall> {
-    let (scope, rest) = match path.strip_prefix('@') {
+/// `name`, `name/version`, `name/-/file.tgz`, each also under `@scope/`,
+/// whose slash may be encoded. A leading `-` is npm's own API, not a package.
+fn is_npm_path(path: &str) -> bool {
+    let rest = match path.strip_prefix('@') {
         Some(scoped) => {
-            let (scope, rest) = scoped.split_once('/').or_else(|| scoped.split_once("%2f")).or_else(|| scoped.split_once("%2F"))?;
-            (Some(scope), rest)
+            let Some((scope, rest)) = scoped.split_once('/').or_else(|| scoped.split_once("%2f")).or_else(|| scoped.split_once("%2F")) else { return false };
+            if !is_name(scope) {
+                return false;
+            }
+            rest
         }
-        None => (None, path),
+        None => path,
     };
-    if scope.is_some_and(|scope| !is_name(scope)) {
-        return None;
-    }
-    let package = |name: &str| scope.map_or_else(|| name.to_string(), |scope| format!("@{scope}/{name}"));
-    let parts: Vec<&str> = rest.split('/').collect();
-    match parts.as_slice() {
-        [name] if is_name(name) => Some(PackageCall::Index {
-            url: format!("{}/{}", hosts.npm, scope.map_or_else(|| (*name).to_string(), |scope| format!("@{scope}%2f{name}"))),
-            from: hosts.npm.clone(),
-            to: format!("{base}/npm"),
-        }),
-        [name, "-", file] if is_name(name) && is_name(file) && file.ends_with(".tgz") => {
-            Some(PackageCall::Archive { url: format!("{}/{}/-/{file}", hosts.npm, package(name)) })
-        }
-        _ => None,
+    let package = |name: &str| is_name(name) && !name.starts_with('-');
+    match rest.split('/').collect::<Vec<_>>().as_slice() {
+        [name] => package(name),
+        [name, version] => package(name) && package(version),
+        [name, "-", file] => package(name) && is_name(file) && file.ends_with(".tgz"),
+        _ => false,
     }
 }
 

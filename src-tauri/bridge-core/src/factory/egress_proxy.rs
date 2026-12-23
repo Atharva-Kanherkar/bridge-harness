@@ -10,8 +10,9 @@
 //!   route must name the sandbox's repository, a push may only update its
 //!   branch, and the call is forwarded to GitHub with the ephemeral token,
 //!   which never enters the sandbox.
-//! - `/model/...` and `/pkg/...`: the doors of a sandbox whose network is
-//!   closed. [`super::agent_gateway`] holds their rules.
+//! - `/model/...`, and a `CONNECT` to a package registry, from a sandbox whose
+//!   network is closed. [`super::agent_gateway`] holds the rules. The proxy
+//!   ends a registry's TLS connection itself to see what is asked for.
 //!
 //! Anything else is refused. Every kind authenticates with the sandbox's id
 //! and pass, compared in constant time. Every input here comes from the
@@ -31,11 +32,12 @@ use chrono::{DateTime, Utc};
 use zeroize::Zeroizing;
 
 use super::agent_gateway::{
-    self, DoorRefusal, ModelRoute, PackageCall, PackageHosts, MAX_INDEX_BYTES, MAX_MODEL_BODY_BYTES, MODEL_PREFIX, PACKAGE_PREFIX,
+    self, DoorRefusal, ModelRoute, Registry, MAX_MODEL_BODY_BYTES, MODEL_PREFIX,
 };
 use super::egress::{Denial, Destination, EgressPolicy};
 use super::git_gateway::{self, GatewayRefusal, GitCall, GitService, GATEWAY_PREFIX, MAX_COMMAND_BYTES, MAX_PKT_LEN};
 use super::git_tokens::{EphemeralToken, RepoSlug, TaskBranch};
+use super::package_door::PackageDoor;
 
 /// The largest request head the proxy reads.
 pub const MAX_HEAD_BYTES: usize = 16 * 1024;
@@ -112,7 +114,7 @@ pub struct GitRoute {
 #[derive(Default)]
 pub struct AgentDoors {
     pub model: Option<ModelRoute>,
-    pub packages: Option<PackageHosts>,
+    pub packages: Option<PackageDoor>,
 }
 
 /// What one sandbox may do through the proxy.
@@ -507,7 +509,7 @@ fn spool(head: &RequestHead, leftover: Vec<u8>, stream: &TcpStream, limit: u64) 
 // ---------------------------------------------------------------------------
 // Responses and auth
 
-fn respond(stream: &mut TcpStream, status: u16, reason: &str, extra: &[(&str, &str)], body: &str) -> io::Result<()> {
+fn respond(stream: &mut impl Write, status: u16, reason: &str, extra: &[(&str, &str)], body: &str) -> io::Result<()> {
     let mut head = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
     for (name, value) in extra {
         head.push_str(&format!("{name}: {value}\r\n"));
@@ -554,7 +556,7 @@ impl Inner {
         log.total += 1;
     }
 
-    fn deny(&self, stream: &mut TcpStream, grant: &SandboxGrant, host: &str, port: u16, code: &'static str, message: &str) {
+    fn deny(&self, stream: &mut impl Write, grant: &SandboxGrant, host: &str, port: u16, code: &'static str, message: &str) {
         self.record(&grant.sandbox_id, host, port, code);
         respond(stream, 403, "Forbidden", &[("X-Bridge-Egress-Denied", code)], &format!("{message}\n")).ok();
     }
@@ -581,8 +583,6 @@ fn handle(inner: &Inner, mut client: TcpStream) {
         gateway(inner, client, &head, leftover);
     } else if head.target.starts_with(MODEL_PREFIX) {
         model_door(inner, client, &head, leftover);
-    } else if head.target.starts_with(PACKAGE_PREFIX) {
-        package_door(inner, client, &head);
     } else if head.target.contains("://") {
         match inner.authenticate(head.header("proxy-authorization")) {
             Some(grant) => inner.deny(&mut client, &grant, &head.target, 0, "plain_http_refused", "Plain HTTP is refused; use HTTPS."),
@@ -610,6 +610,11 @@ fn connect(inner: &Inner, mut client: TcpStream, head: &RequestHead, leftover: V
         inner.deny(&mut client, &grant, &head.target, 0, Denial::InvalidHost.code(), "CONNECT needs host:port.");
         return;
     };
+    let packages = grant.doors.as_ref().and_then(|doors| doors.packages.as_ref()).filter(|_| port == 443);
+    if let Some((door, registry)) = packages.and_then(|door| Some((door, Registry::at(host)?))) {
+        package_tunnel(inner, client, &grant, door, registry, leftover);
+        return;
+    }
     let addresses = match grant.policy.check_destination(host, port) {
         Err(denial) => {
             inner.deny(&mut client, &grant, host, port, denial.code(), &format!("{host}:{port} is not allowed ({denial})."));
@@ -798,7 +803,13 @@ fn forward(inner: &Inner, mut client: TcpStream, head: &RequestHead, route: &Git
 }
 
 /// Send an upstream answer back as it arrives, with only the named headers.
-fn relay(inner: &Inner, mut client: TcpStream, mut response: reqwest::blocking::Response, returned: &[&str]) {
+fn relay(inner: &Inner, mut client: TcpStream, response: reqwest::blocking::Response, returned: &[&str]) {
+    client.set_write_timeout(Some(inner.config.upstream_timeout)).ok();
+    send_back(&mut client, response, returned);
+    client.shutdown(Shutdown::Both).ok();
+}
+
+fn send_back(client: &mut impl Write, mut response: reqwest::blocking::Response, returned: &[&str]) {
     let status = response.status();
     let mut out = format!("HTTP/1.1 {} {}\r\nConnection: close\r\n", status.as_u16(), status.canonical_reason().unwrap_or("Status"));
     for name in returned {
@@ -807,16 +818,16 @@ fn relay(inner: &Inner, mut client: TcpStream, mut response: reqwest::blocking::
         }
     }
     out.push_str("\r\n");
-    client.set_write_timeout(Some(inner.config.upstream_timeout)).ok();
     if client.write_all(out.as_bytes()).is_ok() {
-        io::copy(&mut response, &mut client).ok();
+        io::copy(&mut response, client).ok();
     }
-    client.shutdown(Shutdown::Both).ok();
 }
 
 const MODEL_FORWARDED: [&str; 2] = ["anthropic-version", "anthropic-beta"];
 const MODEL_RETURNED: [&str; 5] = ["content-type", "request-id", "retry-after", "x-should-retry", "anthropic-ratelimit-unified-status"];
-const PACKAGE_RETURNED: [&str; 4] = ["content-type", "content-length", "content-encoding", "etag"];
+/// npm asks for its shorter index this way, and PyPI for JSON.
+const PACKAGE_FORWARDED: [&str; 1] = ["accept"];
+const PACKAGE_RETURNED: [&str; 7] = ["content-type", "content-length", "content-encoding", "etag", "last-modified", "cache-control", "location"];
 
 /// `<sandbox>.<pass>`, as the agent's own CLI sends its token or API key.
 fn model_credentials(head: &RequestHead) -> Option<(&str, &str)> {
@@ -888,58 +899,78 @@ fn model_door(inner: &Inner, mut client: TcpStream, head: &RequestHead, leftover
     }
 }
 
-fn package_door(inner: &Inner, mut client: TcpStream, head: &RequestHead) {
-    let credentials = agent_gateway::package_credentials(&head.target);
-    let Some((grant, (id, pass, rest))) = credentials.and_then(|parts| Some((inner.authenticate_pair(parts.0, parts.1)?, parts))) else {
-        respond(&mut client, 401, "Unauthorized", &[], "This door only serves Bridge sandboxes.\n").ok();
+/// A connection whose first bytes were already read.
+struct Resumed {
+    first: io::Cursor<Vec<u8>>,
+    stream: TcpStream,
+}
+
+impl Read for Resumed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.first.read(buf)? {
+            0 => self.stream.read(buf),
+            read => Ok(read),
+        }
+    }
+}
+
+impl Write for Resumed {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+/// Answers one request to `registry` inside a tunnel. The registry is the
+/// one the tunnel was opened to; a `Host` header inside changes nothing.
+fn package_tunnel(inner: &Inner, mut client: TcpStream, grant: &SandboxGrant, door: &PackageDoor, registry: Registry, leftover: Vec<u8>) {
+    let connection = door.server_config(registry).map_err(io::Error::other).and_then(|config| rustls::ServerConnection::new(config).map_err(io::Error::other));
+    let Ok(connection) = connection else {
+        respond(&mut client, 502, "Bad Gateway", &[], "Bridge could not make a certificate for this registry.\n").ok();
         return;
     };
-    // Never the whole target: it holds the pass.
-    let label = format!("packages:{rest}");
-    let host = head.header("host").filter(|host| host.bytes().all(|b| b.is_ascii_alphanumeric() || b".:-[]".contains(&b)));
-    let call = match (grant.doors.as_ref().and_then(|doors| doors.packages.as_ref()), host) {
-        (Some(hosts), Some(host)) => agent_gateway::package_call(&head.method, rest, &format!("http://{host}{PACKAGE_PREFIX}{id}/{pass}"), hosts),
-        _ => Err(DoorRefusal::PackagePath),
-    };
-    let (url, rewrite) = match call {
-        Ok(PackageCall::Archive { url }) => (url, None),
-        Ok(PackageCall::Index { url, from, to }) => (url, Some((from, to))),
-        Ok(PackageCall::Inline { body }) => {
-            respond(&mut client, 200, "OK", &[], &body).ok();
-            return;
-        }
-        Err(refusal) => return inner.deny(&mut client, &grant, &label, 0, refusal.code(), &refusal.to_string()),
-    };
-    let mut request = inner.http.get(url).header("User-Agent", "bridge-factory-downloads");
-    if let Some(accept) = head.header("accept") {
-        request = request.header("Accept", accept);
+    let Ok(stream) = client.try_clone() else { return };
+    if client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").is_err() {
+        return;
     }
-    let unreachable = "The package registry could not be reached.\n";
-    let response = match request.send() {
-        Ok(response) => response,
+    let mut tls = rustls::StreamOwned::new(connection, Resumed { first: io::Cursor::new(leftover), stream });
+    match read_head(&mut tls) {
+        Ok((head, _)) => {
+            client.set_write_timeout(Some(inner.config.upstream_timeout)).ok();
+            package_request(inner, &mut tls, grant, door, registry, &head);
+        }
+        Err(HeadError::Closed) => {}
         Err(_) => {
-            respond(&mut client, 502, "Bad Gateway", &[], unreachable).ok();
-            return;
-        }
-    };
-    let (Some((from, to)), true) = (rewrite, response.status().is_success()) else {
-        return relay(inner, client, response, &PACKAGE_RETURNED);
-    };
-    let content_type = response.headers().get("content-type").and_then(|value| value.to_str().ok()).unwrap_or("application/json").to_string();
-    let mut index = String::new();
-    // Not UTF-8, cut short or past the limit: no index is better than half.
-    match response.take(MAX_INDEX_BYTES + 1).read_to_string(&mut index) {
-        Ok(read) if read as u64 <= MAX_INDEX_BYTES => {}
-        _ => {
-            respond(&mut client, 502, "Bad Gateway", &[], unreachable).ok();
-            return;
+            respond(&mut tls, 400, "Bad Request", &[], "The request could not be read.\n").ok();
         }
     }
-    let index = index.replace(&from, &to);
-    client.set_write_timeout(Some(inner.config.upstream_timeout)).ok();
-    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", index.len());
-    if client.write_all(head.as_bytes()).is_ok() {
-        client.write_all(index.as_bytes()).ok();
+    tls.conn.send_close_notify();
+    tls.flush().ok();
+    client.shutdown(Shutdown::Both).ok();
+}
+
+fn package_request(inner: &Inner, client: &mut impl Write, grant: &SandboxGrant, door: &PackageDoor, registry: Registry, head: &RequestHead) {
+    if let Err(refusal) = agent_gateway::check_download(registry, &head.method, &head.target, &door.go_hosts) {
+        let label = format!("{}{}", registry.host(), head.target);
+        inner.deny(client, grant, &label, 443, refusal.code(), &refusal.to_string());
+        return;
+    }
+    let method = if head.method == "HEAD" { reqwest::Method::HEAD } else { reqwest::Method::GET };
+    let origin = door.upstream.clone().unwrap_or_else(|| format!("https://{}", registry.host()));
+    let mut request = inner.http.request(method, format!("{origin}{}", head.target)).header("User-Agent", "bridge-factory-downloads");
+    for name in PACKAGE_FORWARDED {
+        if let Some(value) = head.header(name) {
+            request = request.header(name, value);
+        }
+    }
+    match request.send() {
+        Ok(response) => send_back(client, response, &PACKAGE_RETURNED),
+        Err(_) => {
+            respond(client, 502, "Bad Gateway", &[], "The package registry could not be reached.\n").ok();
+        }
     }
 }
 
