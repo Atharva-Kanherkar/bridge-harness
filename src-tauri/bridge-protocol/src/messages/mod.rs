@@ -338,6 +338,7 @@ typed_methods![
     (SendTurn, SendTurnParams, UnitResult),
     (SubmitInput, SubmitInputParams, SubmitInputResult),
     (ApproveAutoPlan, ApproveAutoPlanParams, AutoRunActionResult),
+    (GetAutoSandbox, GetAutoSandboxParams, AutoSandboxOffer),
     (ReviseAutoPlan, ReviseAutoPlanParams, AutoRunActionResult),
     (CancelAutoRun, CancelAutoRunParams, AutoRunActionResult),
     (

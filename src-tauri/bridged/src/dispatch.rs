@@ -591,6 +591,10 @@ pub fn dispatch(
             let p: wire::ApproveAutoPlanParams = decode(method, params)?;
             reply(api::approve_auto_plan(core, &p.session_id, &p.plan_id, p.sandbox))
         }
+        MethodName::GetAutoSandbox => {
+            let p: wire::GetAutoSandboxParams = decode(method, params)?;
+            reply(api::get_auto_sandbox(core, &p.session_id, &p.plan_id))
+        }
         MethodName::ReviseAutoPlan => {
             let p: wire::ReviseAutoPlanParams = decode(method, params)?;
             reply(api::revise_auto_plan_with_spec(core, &p.session_id, &p.plan_id, &p.feedback, p.goal_spec))

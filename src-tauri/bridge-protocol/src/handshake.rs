@@ -640,9 +640,12 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.136 runs an Auto plan in a closed sandbox**: `sandbox` on
 /// `sessions/approve_auto_plan`. Additive: a 1.135 client still pairs and its
 /// approvals run on this computer; a 1.135 daemon refuses a 1.136 client.
+///
+/// **1.137 proposes that sandbox's setup**: `sessions/get_auto_sandbox`.
+/// Additive: a 1.136 client still pairs; a 1.136 daemon refuses a 1.137 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: AUTO_SANDBOX_MINOR,
+    minor: AUTO_SANDBOX_SETUP_MINOR,
 };
 
 /// The minor that added pictures to color themes.
@@ -650,6 +653,9 @@ pub const THEME_PICTURES_MINOR: u32 = 135;
 
 /// The minor that let an Auto plan run in a closed sandbox.
 pub const AUTO_SANDBOX_MINOR: u32 = 136;
+
+/// The minor that proposes the sandbox of an Auto plan.
+pub const AUTO_SANDBOX_SETUP_MINOR: u32 = 137;
 
 /// The minor that added project knowledge.
 pub const PROJECT_KNOWLEDGE_MINOR: u32 = 134;
@@ -2432,6 +2438,16 @@ mod tests {
         assert!(PROTOCOL_VERSION.accepts(pictures));
         assert!(pictures.accepts(before), "a 1.134 client shows the colors of a theme with a picture");
         assert!(!before.accepts(pictures), "a 1.134 daemon would save a theme without its picture");
+    }
+
+    #[test]
+    fn auto_sandbox_setups_are_additive_over_1_136() {
+        let before = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_MINOR };
+        let setups = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_SETUP_MINOR };
+        assert_eq!(AUTO_SANDBOX_SETUP_MINOR, AUTO_SANDBOX_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(setups));
+        assert!(setups.accepts(before), "a 1.136 client writes its own setup");
+        assert!(!before.accepts(setups), "a 1.136 daemon has nothing to propose");
     }
 
     #[test]

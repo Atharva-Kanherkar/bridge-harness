@@ -697,6 +697,29 @@ pub struct AutoSandboxSetup {
     pub install: Vec<String>,
 }
 
+/// `sessions/get_auto_sandbox`: what running this plan in a closed sandbox
+/// would use. Changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetAutoSandboxParams {
+    pub session_id: String,
+    pub plan_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoSandboxOffer {
+    /// Why this chat cannot use a closed sandbox now, for the person to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+    /// Bridge's proposal from the lockfiles, or what the person made of it.
+    pub setup: AutoSandboxSetup,
+    /// `setup` is what the person approved for this repository before.
+    pub remembered: bool,
+    /// Files that are not committed, so the sandbox does not have them.
+    pub uncommitted_files: u32,
+}
+
 /// `sessions/revise_auto_plan`: request changes to the active proposed plan in
 /// an Auto mode chat, producing a new revision awaiting approval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

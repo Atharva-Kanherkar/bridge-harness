@@ -143,6 +143,7 @@ methods![
     (SendTurn, "sessions", "send_turn"),
     (SubmitInput, "sessions", "submit_input"),
     (ApproveAutoPlan, "sessions", "approve_auto_plan"),
+    (GetAutoSandbox, "sessions", "get_auto_sandbox"),
     (ReviseAutoPlan, "sessions", "revise_auto_plan"),
     (CancelAutoRun, "sessions", "cancel_auto_run"),
     (DispatchAgentShortcut, "sessions", "dispatch_agent_shortcut"),

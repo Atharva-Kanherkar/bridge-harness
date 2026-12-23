@@ -688,6 +688,13 @@
       "resultSchema": "auto-run-action-result.json"
     },
     {
+      "command": "get_auto_sandbox",
+      "domain": "sessions",
+      "method": "sessions/get_auto_sandbox",
+      "paramsSchema": "get-auto-sandbox-params.json",
+      "resultSchema": "auto-sandbox-offer.json"
+    },
+    {
       "command": "revise_auto_plan",
       "domain": "sessions",
       "method": "sessions/revise_auto_plan",
@@ -4043,7 +4050,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 136
+    "minor": 137
   },
   "reserved": {
     "cancel": "$/cancel",
