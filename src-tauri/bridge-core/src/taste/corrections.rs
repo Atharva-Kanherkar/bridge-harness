@@ -192,6 +192,8 @@ pub struct Report {
     /// Corrections already recorded, or matching a rule the person removed.
     pub known: usize,
     pub refused: usize,
+    /// The numbers of the corrections that saved or confirmed a rule.
+    pub counted: Vec<usize>,
 }
 
 impl Report {
@@ -490,6 +492,7 @@ pub fn learn(
                     report.saved.push(id);
                 }
             }
+            report.counted.push(index + 1);
             Ok(())
         })?;
     }
