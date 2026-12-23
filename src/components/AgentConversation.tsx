@@ -51,7 +51,7 @@ import { Tip } from "@/components/ui/tooltip";
 import { MOTION_DURATION, useEntrance, useMotionStagger, useMotionTransition } from "../motion";
 import { bridgeApi } from "../api";
 import { SelectionActions } from "./SelectionActions";
-import { computeTurnLiveState, type TurnLiveView } from "../startupNarration";
+import { computeTurnLiveState, turnWentQuiet, type TurnLiveView } from "../startupNarration";
 import { useAutoExpandEditActivity, useShowThinking, useToolCallsInChat } from "../transcriptSettings";
 import { drawnItems, failedCall, hasWorkSince, lastAnswer } from "../transcript/toolCallsInChat";
 import { HarnessMark } from "./harnessMarks";
@@ -864,6 +864,19 @@ function useTurnLiveState({ sessionId, switchingToLabel, compactingSince, hasPen
   });
 }
 
+/// When the open turn last fell silent, or null while it is not silent. A chat
+/// opened mid-silence counts from the opening.
+function useSilentSince(silent: boolean, sessionId?: string): number | null {
+  const [since, setSince] = useState<number | null>(null);
+  useResetOnChange([silent, sessionId], () => setSince(null));
+  // Stamping the moment reads the wall clock, which render must not.
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- records the moment the turn fell silent; the clock is read after commit
+    if (silent) setSince(Date.now());
+  }, [silent, sessionId]);
+  return since;
+}
+
 /// The last answer as of when the chat was last at rest, held through a run.
 /// Undefined for a chat opened mid-run: nothing in it was seen to settle.
 function useSettledAnswer(items: readonly ConversationItem[], turnActive: boolean): string | undefined {
@@ -1336,6 +1349,9 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     hiddenWork: hidesWork && turnActive && hasWorkSince(visibleItems, settledAnswer),
     now: liveNow,
   });
+  // A turn waiting on the reader, compacting or switching models is not silent:
+  // its card or its status row already says what it is doing.
+  const silentSince = useSilentSince(!!working && !stopping && !streaming && !waitingForUser && !modelSwitch?.label && compaction?.since == null, session?.id);
   if (!session && !preview && !readOnly) return <Empty title="No chat yet" copy="Start a chat from the sidebar, or open a workspace agent."/>;
   if (readOnly && !visibleItems.length) return <Empty title={events.length ? "No displayable transcript content" : "No recorded messages"} copy="This history segment has no renderable conversation events." />;
   // Selecting a chat commits `session` a commit before its forest snapshot
@@ -1380,8 +1396,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // while a resend of it is already on its way.
   const retryable = !readOnly && !preview && !turnActive && !optimistic.length && (onRetryTurn || onEditTurn) ? failedTurn(visibleItems) : null;
   const lastEventAt = events.length ? new Date(events[events.length - 1]?.createdAt ?? 0).getTime() : 0;
-  const clock = now ?? liveNow;
-  const stalled = !!working && !stopping && !streaming && lastEventAt > 0 && clock - lastEventAt > 45_000;
+  const stalled = turnWentQuiet({ silentSince, lastEventAt, now: now ?? liveNow });
   const tailLength = visibleItems.length ? visibleItems[visibleItems.length - 1].text.length : 0;
   // Hydration is a layout change above the reader: when they are pinned to the
   // bottom it must re-place them there, and when they scrolled up it must not.
