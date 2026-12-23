@@ -177,6 +177,29 @@ describe("WorkspaceFileCache", () => {
     expect(cache.files("/repo")).toEqual([]);
   });
 
+  it("scans once more after a failed scan when a change was reported during it", async () => {
+    cache.watch("/repo", "a");
+    cache.expire();
+    cache.expire();
+    expect(scans).toHaveLength(1);
+    await out[0].fail();
+    expect(scans).toHaveLength(2);
+    await out[1].land(["x.ts"]);
+    expect(cache.files("/repo")).toEqual(["x.ts"]);
+    // Nothing new was reported: a failure alone is not tried again and again.
+    cache.expire();
+    await out[2].fail();
+    expect(scans).toHaveLength(3);
+  });
+
+  it("does not scan a dropped folder again after a failed scan", async () => {
+    cache.watch("/repo", "a")();
+    cache.expire();
+    cache.sync([chat("b", "/other")], []);
+    await out[0].fail();
+    expect(scans).toHaveLength(1);
+  });
+
   it("keeps a bounded number of folders, the least recently used first out", async () => {
     for (let index = 0; index < MAX_FILE_LISTS; index += 1) {
       cache.watch(`/repo-${index}`, `chat-${index}`)();

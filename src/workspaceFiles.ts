@@ -130,9 +130,10 @@ export class WorkspaceFileCache {
           this.emit();
         }
       } catch {
-        // The last list stays; without a read time the next use scans again.
+        if (this.lists.get(folder) !== list) return;
+        // The last list stays; without a read time the next use scans again,
+        // and a change reported while this scan was out scans at once.
         list.readAt = undefined;
-        break;
       }
     } while (list.stale);
     list.scanning = false;
