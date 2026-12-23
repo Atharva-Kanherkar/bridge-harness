@@ -57,11 +57,16 @@ Taste tab.
 - **A quote is not enough.** It proves the words were said, not that they ask
   for the rule. Before a rule applies by itself, a second small turn sees only
   the message, what it answered and the rule, and says whether the message asks
-  for it. Any other rule waits in the Taste tab, also when that turn fails.
+  for it. Any other rule waits in the Taste tab, also when that turn fails. Its
+  pass counts only for what it saw: the wording, the scope and the rule it ends.
 - **Said again,** a correction strengthens its rule, once per message. Said in
   a second repository, the rule applies to every one. A changed mind replaces
   the rule in its own repository only, and waits when the person wrote or
-  pinned the old one, or when a newer message taught it.
+  pinned the old one, or when a newer message taught it, also when the old one
+  is for every repository.
+- **A waiting rule goes against what holds now.** When the rule it would replace
+  is edited, replaced, rejected or expires, it goes against the one that stands
+  there instead, so approving it never leaves two answers active.
 - **Removed rules stay removed.** The model sees them so it does not suggest
   them again, and the gate compares the words before anything else.
 - **Approval is not taste.** Keeping a review finding or resolving a thread
