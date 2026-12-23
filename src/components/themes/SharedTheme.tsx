@@ -70,7 +70,7 @@ function SharedTheme({ theme, artifactId, onChanged }: { theme: ThemeFile } & Pu
     }
   };
 
-  return <section aria-label={`Theme ${theme.name}`} data-shared-theme={worn ? "worn" : mine ? "added" : "new"} className="space-y-3 rounded-card border border-border bg-card p-4 font-sans text-foreground">
+  return <section aria-label={`Theme ${theme.name}`} data-shared-theme={worn ? "worn" : mine ? "added" : "new"} className="flex flex-col gap-3 rounded-card border border-border bg-card p-4 font-sans text-foreground">
     <ThemeSample theme={theme} />
     <ThemeCredit theme={theme} onOpen={url => void openExternalUrl(url)} />
     {omarchy && <p className="m-0 text-meta text-muted-foreground">Bridge follows your Omarchy theme now, so its own themes do not show.</p>}
