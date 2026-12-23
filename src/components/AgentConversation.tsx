@@ -2056,8 +2056,12 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (trackedFor.current !== sessionKey) return;
-      if (pinned.current) { follow(el); return; }
+      // Until it has landed, the rows here are still the chat being left.
+      if (trackedFor.current !== sessionKey || !landed.current) return;
+      if (pinned.current) {
+        if (!readerLeft(el, lastTop.current)) follow(el);
+        return;
+      }
       // Rows above the reader finished leaving: hold their row again.
       const held = heldAnchor.current;
       if (held && Date.now() <= held.until) {

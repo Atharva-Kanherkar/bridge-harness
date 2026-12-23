@@ -398,6 +398,27 @@ describe("AgentConversation scroll placement", () => {
         expect(jumpButton()).toBeNull();
       });
 
+      it("leaves the viewport and the row read last alone until the opened chat has its rows", async () => {
+        const el = await longer(chat("left"), "left", 40);
+        await scrollTo(el, 700);
+        chatViewState.set("opened", READING_FROM, "opened-e6");
+        const left = history("left", 40);
+        await show({ session: chat("opened"), forestEntries: left, activeLeafId: left[left.length - 1].id }, 40);
+        await changed();
+        expect(el.scrollTop).toBe(700);
+        expect(chatViewState.get("opened", READING_FROM)).toBe("opened-e6");
+      });
+
+      it("does not take back a scroll whose event is still on its way", async () => {
+        const el = await longer(chat("early"), "early", 20);
+        const reading = bottom() - 200;
+        el.scrollTop = reading;
+        await changed();
+        expect(el.scrollTop).toBe(reading);
+        await scrollTo(el, reading);
+        expect(jumpButton()).not.toBeNull();
+      });
+
       const tall = (row: Element, height: number) => {
         row.getBoundingClientRect = () => ({ top: 0, bottom: height, height, left: 0, right: 800, width: 800, x: 0, y: 0, toJSON: () => ({}) });
       };
