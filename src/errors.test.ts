@@ -294,3 +294,12 @@ describe("daemon unreachable", () => {
     }
   });
 });
+
+describe("a failure of Bridge Cloud", () => {
+  it("is named as such, never as a model provider's", () => {
+    for (const status of [500, 502, 503]) {
+      expect(friendlyError(`Bridge Cloud had a problem (error ${status}). Bridge will try again.`)).toBe(`Bridge Cloud had a problem (error ${status}). Bridge will try again.`);
+    }
+    expect(friendlyError("Bridge Cloud refused this (error 429, rate_limited).")).toBe("Bridge Cloud refused this (error 429, rate_limited).");
+  });
+});
