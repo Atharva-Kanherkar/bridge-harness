@@ -5042,7 +5042,7 @@ function AppContent() {
     {/* Over a chat, notices float on glass instead of pushing it down: in the
         title row's empty middle, or under the session's toolbar. An app screen
         and Settings give them a row of their own (NoticeTray). */}
-    {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
+    {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 traffic:top-2.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 traffic:top-15 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
     <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
       {view === "work" ? <Suspense fallback={<WorkScreenLoading />}><WorkView
         board={workBoard}

@@ -2,9 +2,9 @@
 //!
 //! AppKit owns the titlebar and traffic lights. Do not walk or resize its
 //! private titlebar container: those views change during fullscreen/layout.
-//! An empty compact NSToolbar is the public way to a taller titlebar: AppKit
-//! then centres the lights at 20pt, and the `traffic:` padding in the web
-//! layer centres each chrome row on the same line.
+//! An empty unified NSToolbar is the public way to a taller titlebar: AppKit
+//! then centres the lights in 52pt, the height the `traffic:` variant gives
+//! each chrome row in the web layer.
 //!
 //! Wallpaper tint is the same story: CSS cannot sample the desktop. The
 //! Sidebar material (`NSVisualEffectView`) sits behind a transparent webview
@@ -156,7 +156,7 @@ pub fn install_titlebar_toolbar<R: tauri::Runtime>(window: &tauri::Window<R>) {
             &objc2_foundation::NSString::from_str("bridge-titlebar"),
         );
         toolbar.setAllowsUserCustomization(false);
-        ns_window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+        ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
         ns_window.setToolbar(Some(&toolbar));
     });
 }

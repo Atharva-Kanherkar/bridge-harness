@@ -132,8 +132,8 @@ export function SessionToolbar({
         // A container, because the strip's room is the window minus the
         // sidebar: viewport breakpoints kept the trail chip on screen while
         // the title beside it had already collapsed to a single letter.
-        "@container/toolbar relative flex h-11 shrink-0 select-none items-center gap-2 u-picture-strip border-b border-border pr-4 picture:border-transparent sm:pr-6 traffic:pb-1",
-        sidebarHidden ? "u-traffic-inset pl-20" : "pl-4 sm:pl-6",
+        "@container/toolbar relative flex h-11 shrink-0 select-none items-center gap-2 u-picture-strip border-b border-border pr-4 picture:border-transparent sm:pr-6 traffic:h-13",
+        sidebarHidden ? "u-traffic-inset pl-22" : "pl-4 sm:pl-6",
       )}
       // The window has no native titlebar, so this strip is the grab handle:
       // "deep" makes the whole row draggable while buttons keep their clicks.

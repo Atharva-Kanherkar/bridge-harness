@@ -1447,7 +1447,7 @@ export function BridgeSidebar({
         hidden && "sm:opacity-0",
       )}>
       {showWindowNav && (
-        <div className="flex h-11 shrink-0 items-center gap-0.5 u-traffic-inset pl-20 pr-3 traffic:pb-1" data-tauri-drag-region="deep">
+        <div className="flex h-11 shrink-0 items-center gap-0.5 u-traffic-inset pl-22 pr-3 traffic:h-13" data-tauri-drag-region="deep">
           <WindowNavButtons
             spread
             // In the drawer this is the one visible way to put the rail
@@ -1509,11 +1509,11 @@ export function BridgeSidebar({
           <Tip label="New Chat" shortcut={chordLabel("new-chat")}>
             <Button
               variant="outline"
-              size={searchOpen ? "icon-sm" : "sm"}
+              size={searchOpen ? "icon" : "default"}
               onClick={() => { closeSearch(); onOpenNewChat(); }}
               disabled={newChatBusy}
               aria-label="New Chat"
-              className={cn(searchOpen ? "size-8 sm:size-8" : "min-w-0 flex-1 justify-start")}
+              className={cn(!searchOpen && "min-w-0 flex-1 justify-start")}
             >
               <SquarePen strokeWidth={1.6} aria-hidden="true" />
               {!searchOpen && <><span className="min-w-0 flex-1 truncate text-left">New Chat</span><span aria-hidden="true" className="text-caption font-normal text-muted-foreground">{chordLabel("new-chat")}</span></>}
@@ -1522,19 +1522,18 @@ export function BridgeSidebar({
           {!searchOpen && onOpenIncognitoChat && (
             <Button
               variant={incognitoDraftOpen ? "secondary" : "outline"}
-              size="icon-sm"
+              size="icon"
               onClick={onOpenIncognitoChat}
               disabled={newChatBusy}
               aria-label="New incognito chat"
               aria-pressed={incognitoDraftOpen}
               tooltip={incognitoDraftOpen ? "Leave incognito" : "New incognito chat"}
-              className="size-8 sm:size-8"
             >
               <EyeOff strokeWidth={1.6} aria-hidden="true" />
             </Button>
           )}
           {!searchOpen && (
-            <Button variant="outline" size="icon-sm" onClick={openSearch} aria-label="Search" tooltip="Search" className="size-8 sm:size-8">
+            <Button variant="outline" size="icon" onClick={openSearch} aria-label="Search" tooltip="Search">
               <Search strokeWidth={1.6} aria-hidden="true" />
             </Button>
           )}

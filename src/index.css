@@ -5,8 +5,8 @@
 @custom-variant dark (&:is(.dark *));
 /* A theme with a picture is worn, and the picture is there (ThemeBackdrop.tsx). */
 @custom-variant picture (html[data-picture] &);
-/* The macOS buttons are on the frame. AppKit centres them 20px down, so a row
-   beside them pads its bottom until its own centre is there too. */
+/* The macOS buttons are on the frame. AppKit centres them in a 52px title bar,
+   so every row at the top of the window is that tall (`traffic:h-13`). */
 @custom-variant traffic (html[data-tauri]:not([data-native-fullscreen]) &);
 @custom-variant reduced-transparency (@media (prefers-reduced-transparency: reduce));
 
