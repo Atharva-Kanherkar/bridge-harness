@@ -587,3 +587,27 @@ fn a_rule_paused_since_the_reading_can_still_be_removed() {
     assert!(learning(&db, &result.run_id).unwrap().rules.is_empty());
     assert!(read(&db, correction()).1.rules.is_empty(), "and it stays removed");
 }
+
+#[test]
+fn a_stricter_setting_counts_even_when_it_is_taken_back() {
+    let set = |db: &Connection, mode: &str| memory_extraction::update_settings(db, ACCOUNT_MEMORY_SCOPE, mode).unwrap();
+    for strict in [MODE_REMEMBER, MODE_PROPOSE] {
+        for running in [true, false] {
+            let (_dir, db) = open(MODE_AUTO_APPLY);
+            let run_id = ask(&db).unwrap();
+            let claim = || memory_extraction::claim(&db, Utc::now(), &model(&db), Some(&run_id)).unwrap().unwrap();
+            let claimed = running.then(claim);
+            set(&db, strict);
+            set(&db, MODE_AUTO_APPLY);
+            let run = claimed.unwrap_or_else(claim);
+            let (_, result) = finish(&db, &run, correction());
+            assert_eq!(result.rules[0].record.status, "proposed", "{strict}, running {running}");
+        }
+    }
+    let (_dir, db) = open(MODE_AUTO_APPLY);
+    let (_, before) = read(&db, serde_json::json!([]));
+    set(&db, MODE_PROPOSE);
+    set(&db, MODE_AUTO_APPLY);
+    assert_eq!(memory_extraction::mode_of(&db, &before.run_id), MODE_AUTO_APPLY, "a finished reading is history");
+    assert_eq!(read(&db, correction()).1.rules[0].record.status, "active", "and the next one follows the setting");
+}

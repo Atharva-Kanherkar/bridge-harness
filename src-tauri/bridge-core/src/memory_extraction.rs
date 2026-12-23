@@ -214,6 +214,15 @@ pub fn update_settings(
          ON CONFLICT(scope_key) DO UPDATE SET mode=?2, updated_at=?3",
         params![scope_key, mode, Utc::now().to_rfc3339()],
     )?;
+    if mode != MODE_AUTO_APPLY {
+        // A reading a person asked for keeps the strictest setting it met,
+        // also when it is changed back before the answer comes.
+        db.execute(
+            "UPDATE memory_extraction_runs SET mode=?2
+             WHERE scope_key=?1 AND asked=1 AND status IN ('queued','running') AND mode=?3",
+            params![scope_key, MODE_PROPOSE, MODE_AUTO_APPLY],
+        )?;
+    }
     settings(db, &scope_key)
 }
 
