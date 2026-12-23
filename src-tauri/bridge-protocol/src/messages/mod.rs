@@ -630,7 +630,7 @@ typed_methods![
     (SearchOpenVsx, SearchOpenVsxParams, OpenVsxSearchResult),
     (DownloadOpenVsxPack, DownloadOpenVsxPackParams, OpenVsxPack),
     (GetThemeDraft, GetThemeDraftParams, ThemeDraft),
-    (ShareTheme, ShareThemeParams, Artifact),
+    (ShareTheme, ShareThemeParams, SharedThemePage),
     (BrowseThemeList, BrowseThemeListParams, ThemeListPage),
     (TakeListedTheme, TakeListedThemeParams, ThemeFile),
     (ReadListedPicture, ReadListedPictureParams, ArtifactImage),

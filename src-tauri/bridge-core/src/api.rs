@@ -12740,7 +12740,7 @@ pub fn download_open_vsx_pack(params: &wire::DownloadOpenVsxPackParams) -> Resul
 pub fn get_theme_draft(core: &Arc<BridgeCore>, params: &wire::GetThemeDraftParams) -> Result<wire::ThemeDraft, BridgeError> {
     core.with_read(|db| crate::themes::draft::get(db, params))
 }
-pub fn share_theme(core: &Arc<BridgeCore>, params: &wire::ShareThemeParams) -> crate::artifacts::Result<wire::Artifact> {
+pub fn share_theme(core: &Arc<BridgeCore>, params: &wire::ShareThemeParams) -> crate::artifacts::Result<wire::SharedThemePage> {
     crate::themes::share::share(core, params)
 }
 pub fn browse_theme_list(core: &Arc<BridgeCore>, params: &wire::BrowseThemeListParams) -> crate::artifacts::Result<wire::ThemeListPage> {

@@ -710,8 +710,10 @@ fn push_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
 
 // ---------------------------------------------------------------- images
 
-/// The `assets/<16 hex>.<ext>` names a page's Markdown uses.
+/// The `assets/<16 hex>.<ext>` names a page's Markdown uses. What a shared
+/// theme's CSS says is none of them.
 pub(crate) fn asset_refs(body: &str) -> BTreeSet<(String, String)> {
+    let body = crate::notes::publish::naming_images(body);
     let mut found = BTreeSet::new();
     for (index, _) in body.match_indices("assets/") {
         let rest = &body[index + "assets/".len()..];

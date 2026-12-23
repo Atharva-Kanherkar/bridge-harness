@@ -379,6 +379,8 @@ export function createThemes(api: ThemesApi) {
       if (result.outcome === "applied") {
         // A read that came in meanwhile may know more already.
         if (result.state.revision >= library!.state.revision) library = { ...now, ...applied(now), state: result.state };
+        // Only the core knows whose CSS stays on this Mac after a change.
+        if (now.cssKeptHere?.length) await refresh().catch(() => {});
         return;
       }
       await refresh();

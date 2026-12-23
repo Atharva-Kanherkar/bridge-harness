@@ -311,6 +311,13 @@
     }
   },
   "properties": {
+    "cssKeptHere": {
+      "description": "Ids of themes whose CSS was saved when CSS stayed on this Mac. It is in `themes` like any other, and goes into no link, list or file until the person says so.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "damaged": {
       "description": "Ids of stored themes this version cannot read. They are kept, not used.",
       "items": {

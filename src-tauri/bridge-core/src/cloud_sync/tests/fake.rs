@@ -137,6 +137,8 @@ pub struct State {
     pub theme_calls: Vec<(String, String, Value)>,
     /// The refusal every one of those gets, when set: `(status, code)`.
     pub theme_refusal: Option<(u16, String)>,
+    /// The list the one theme of the caller's is on, when it is not the public one.
+    pub theme_listed_on: Option<String>,
     /// Pictures on lists of themes, by list and SHA-256.
     pub theme_pictures: BTreeMap<(String, String), Vec<u8>>,
     /// Who published the listed themes.
@@ -650,7 +652,7 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
         }
     }
     let (path, query) = call.url.split_once('?').unwrap_or((call.url.as_str(), ""));
-    if let Some(answer) = theme_route(state, call, &person, path) { return answer }
+    if let Some(answer) = theme_route(state, call, &person, device.is_some(), path) { return answer }
     if let Some(answer) = shared_route(state, call, &person, device.as_ref(), path, query) { return answer }
     if let Some(answer) = publish_route(state, call, &person, path) { return answer }
     if let Some(answer) = skill_route(state, call, &person, path) { return answer }
@@ -755,16 +757,20 @@ fn theme_list(state: &State, list: &str, rest: &str) -> (u16, Value) {
 }
 
 /// Everything about lists of themes that needs an account.
-fn theme_route(state: &mut State, call: &Call, person: &str, path: &str) -> Option<(u16, Value)> {
+fn theme_route(state: &mut State, call: &Call, person: &str, registered: bool, path: &str) -> Option<(u16, Value)> {
     let of_owner = path.strip_prefix("/v1/owners/").and_then(|rest| rest.split_once("/themes"));
     if !path.starts_with("/v1/themes") && path != "/v1/me/themes" && of_owner.is_none() {
         return None;
+    }
+    if !registered {
+        return Some((403, json!({ "error": "device_not_registered" })));
     }
     state.theme_calls.push((person.to_owned(), format!("{} {path}", call.method), call.body.clone()));
     if let Some((status, code)) = &state.theme_refusal {
         return Some((*status, json!({ "error": code })));
     }
-    let mine = |state: &str| json!({ "id": "thl_1", "list": "public", "name": "Night", "state": state, "hash": null, "waiting_hash": null, "reason": "", "added": 0 });
+    let listed_on = state.theme_listed_on.clone().unwrap_or_else(|| "public".into());
+    let mine = |state: &str, list: &str| json!({ "id": "thl_1", "list": list, "name": "Night", "state": state, "hash": null, "waiting_hash": null, "reason": "", "added": 0 });
     if let Some((list, picture)) = of_owner.and_then(|(list, rest)| Some((list, rest.strip_prefix("/pictures/")?))) {
         if call.method == "PUT" {
             state.theme_pictures.insert((list.into(), picture.into()), call.bytes.clone());
@@ -780,9 +786,9 @@ fn theme_route(state: &mut State, call: &Call, person: &str, path: &str) -> Opti
             (200, json!({ "waiting": [waiting, broken], "list": list }))
         }
         (Some((list, rest)), _) => theme_list(state, list, rest),
-        (None, "/v1/me/themes") => (200, json!({ "listings": [mine("hidden_by_organization")] })),
-        (None, "/v1/themes") => (201, json!({ "listing": mine("listed") })),
-        (None, _) if call.method == "PUT" => (200, json!({ "listing": mine("listed") })),
+        (None, "/v1/me/themes") => (200, json!({ "listings": [mine("hidden_by_organization", &listed_on)] })),
+        (None, "/v1/themes") => (201, json!({ "listing": mine("listed", "public") })),
+        (None, _) if call.method == "PUT" => (200, json!({ "listing": mine("listed", "public") })),
         _ => (200, json!({})),
     })
 }
@@ -907,6 +913,14 @@ fn publish_route(state: &mut State, call: &Call, person: &str, path: &str) -> Op
                 "actor": "person", "created_at": "2026-12-14T00:00:00.000Z", "is_current": false, "is_pinned": false,
             });
             (200, json!({ "created": true, "version": version }))
+        }
+        // Images are taken for stored already: an upload only ever goes to R2.
+        ("POST", _) if path.starts_with("/v1/pages/") && path.ends_with("/assets:presign") => {
+            let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/assets:presign");
+            if state.rooms.get(page).is_none_or(|(owner, _)| *owner != state.personal_owner(&person)) {
+                return Some((404, json!({ "error": "not_found" })));
+            }
+            (200, json!({ "status": "exists" }))
         }
         ("POST", _) if path.starts_with("/v1/artifacts/") && path.ends_with("/current") => {
             let id = path.trim_start_matches("/v1/artifacts/").trim_end_matches("/current").to_owned();

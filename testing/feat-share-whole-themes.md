@@ -36,10 +36,10 @@ picture and its CSS. The list for everyone takes neither, for now.
 
 | | What must hold | Where it is checked |
 | --- | --- | --- |
-| R1 | CSS that was saved while it stayed on this Mac stays there until the person says otherwise: no link, list, exported file or copy carries it unasked. Changing the CSS in the editor, or ticking the box in the Share dialog, says otherwise | `themes/tests.rs`, `cloud_sync/tests/theme_lists.rs`, `ShareTheme.test.tsx`, `ThemesPage.test.tsx` |
-| R2 | Opening the Share dialog changes nothing of a page that is there. It says when the page has an older version, and a press updates it. The CSS can be read in the dialog | `cloud_sync/tests/artifacts.rs`, `ShareTheme.test.tsx` |
-| R3 | Of the text of a theme only its checked picture is ever taken for an image to send. CSS that names `assets/...` sends nothing | `notes/publish_tests.rs` or beside `asset_refs` |
-| R4 | A theme's own picture comes from the person's own notes only, with the ending its type has. Nothing is sent before everything here was checked, and an update goes to the list its listing is on | `notes/assets.rs`, `cloud_sync/tests/theme_lists.rs` |
+| R1 | CSS that was saved while it stayed on this Mac stays there until the person says otherwise: no link, list, exported file or copy carries it unasked. Changing the CSS in the editor, or ticking the box in the Share dialog, says otherwise | `themes/tests.rs`, `cloud_sync/tests/theme_lists.rs`, `ShareTheme.test.tsx`, `ThemeEditor.test.tsx` |
+| R2 | Opening the Share dialog changes nothing of a page that is there. It says when the page has an older version, and a press updates it. The CSS can be read in the dialog | `cloud_sync/tests/shared_themes.rs`, `ShareTheme.test.tsx` |
+| R3 | Of the text of a theme only its checked picture is ever taken for an image to send. CSS that names `assets/...` sends nothing | `cloud_sync/tests/notes.rs` |
+| R4 | A theme's own picture comes from the person's own notes only, with the ending its type has. Nothing is sent before everything here was checked, and an update goes to the list its listing is on | `cloud_sync/tests/theme_lists.rs`, `cloud_sync/tests/shared_themes.rs` |
 | R5 | A theme's CSS sets no variable Bridge uses, set or not; nothing is `!important`; sizes are at most 32px; no border image and no lines through text; only known kinds of rules pass, declarations nested after a rule and the roots themselves included | `src/themes/wornCss.test.ts`, and by hand in Chromium and WebKit with hostile CSS |
 | R6 | Every card that asks or warns inside the chat keeps its own look, and a message on its way looks like one that arrived | `src/components/AgentConversation.test.tsx` |
 | R7 | A day's pictures are counted before anything is stored, also when they come at once. A picture sent again is not kept longer. Unused pictures have a limit of their own | `cloud/test/theme-lists.test.ts` |

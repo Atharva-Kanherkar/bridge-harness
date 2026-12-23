@@ -145,6 +145,11 @@ pub struct ThemeLibrary {
     pub themes: Vec<ThemeFile>,
     /// Ids of stored themes this version cannot read. They are kept, not used.
     pub damaged: Vec<String>,
+    /// Ids of themes whose CSS was saved when CSS stayed on this Mac. It is in
+    /// `themes` like any other, and goes into no link, list or file until the
+    /// person says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub css_kept_here: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -218,11 +223,27 @@ pub struct GetThemeDraftParams {
 }
 
 /// Puts a saved theme on its page in Notes and publishes that page. Who can
-/// open it is chosen with `artifacts/share_artifact`, as for any page.
+/// open it is chosen with `artifacts/share_artifact`, as for any page. A page
+/// that is there already is only looked at, unless `update` is set.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShareThemeParams {
     pub theme_id: String,
+    /// Bring the page up to date with the theme as it is saved now.
+    #[serde(default)]
+    pub update: bool,
+    /// Let CSS that was kept on this Mac (`cssKeptHere`) go with the theme from now on.
+    #[serde(default)]
+    pub include_css: bool,
+}
+
+/// The page a theme is shared on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedThemePage {
+    pub artifact: super::Artifact,
+    /// Whether the page shows the theme as it is saved now.
+    pub current: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -316,6 +337,9 @@ pub struct PublishThemeParams {
     /// Their listing that this is the new version of.
     #[serde(default)]
     pub listing_id: Option<String>,
+    /// Let CSS that was kept on this Mac (`cssKeptHere`) go with the theme from now on.
+    #[serde(default)]
+    pub include_css: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -28,7 +28,10 @@ const open = async (theme: ThemeFile = tide) => {
 /** The organization allows pages for these. */
 const allows = (audiences: string[], artifacts: "on" | "off" = "on") => {
   const real = bridgeApi.shareTheme;
-  vi.spyOn(bridgeApi, "shareTheme").mockImplementation(async id => ({ ...await real(id), sharingPolicy: { artifacts, audiences, peopleOutsideOrg: false } }) as Artifact);
+  vi.spyOn(bridgeApi, "shareTheme").mockImplementation(async params => {
+    const page = await real(params);
+    return { ...page, artifact: { ...page.artifact, sharingPolicy: { artifacts, audiences, peopleOutsideOrg: false } } as Artifact };
+  });
 };
 
 beforeEach(async () => {
@@ -69,6 +72,54 @@ describe("sharing a theme", () => {
     expect(shared.mock.lastCall![0]).toMatchObject({ publicLink: "off" });
   });
 
+  it("leaves a page people have as it is until it is told to update it", async () => {
+    const shared = vi.spyOn(bridgeApi, "shareTheme");
+    const id = "harbor";
+    const harbor = { ...tide, id, name: "Harbor" };
+    await open(harbor);
+    expect(page()).not.toContain("as you shared it before");
+    await act(async () => root.unmount());
+    await act(async () => { await themes.save({ ...harbor, colors: { canvas: "#201010" } }, harbor); });
+    const again = async () => {
+      await act(async () => { root = createRoot(container); root.render(<ShareTheme theme={{ ...harbor, colors: { canvas: "#201010" } }} onClose={() => {}} />); });
+      await until(() => named("Everyone in Bridge"));
+    };
+    await again();
+    expect(shared.mock.calls.map(([params]) => params)).toEqual([{ themeId: id }, { themeId: id }]);
+    expect(page()).toContain("Its page still shows the theme as you shared it before.");
+    await click("Update the page");
+    await until(() => page().includes("The page shows the theme as it is now."));
+    expect(shared.mock.lastCall![0]).toEqual({ themeId: id, update: true, includeCss: false });
+    expect(page()).not.toContain("as you shared it before");
+    await act(async () => root.unmount());
+    await again();
+    expect(page()).not.toContain("as you shared it before");
+  });
+
+  it("sends CSS that stayed on this Mac only once the person says so", async () => {
+    const css = ".chat-markdown { color: red }";
+    const theme = { ...tide, id: "reef", name: "Reef", css };
+    let kept = true;
+    const list = bridgeApi.listThemes;
+    vi.spyOn(bridgeApi, "listThemes").mockImplementation(async () => ({ ...await list(), cssKeptHere: kept ? ["reef"] : [] }));
+    const real = bridgeApi.shareTheme;
+    const shared = vi.spyOn(bridgeApi, "shareTheme").mockImplementation(async params => { if (params.includeCss) kept = false; return real(params); });
+    await act(async () => { await themes.save(theme, null); await themes.refresh(); });
+    await act(async () => { root = createRoot(container); root.render(<ShareTheme theme={theme} onClose={() => {}} />); });
+    await until(() => named("Everyone in Bridge"));
+    const text = () => document.querySelector("[data-theme-css-text] pre")?.textContent;
+    const box = () => document.querySelector<HTMLElement>('[aria-describedby="share-css"]');
+    const everyone = () => named("Everyone in Bridge").getAttribute("aria-disabled");
+    expect([text(), everyone(), box()?.getAttribute("aria-checked")], "without its CSS it is only colors").toEqual([undefined, null, "false"]);
+    await act(async () => box()!.click());
+    expect([text(), everyone()]).toEqual([css, "true"]);
+    await tick("I made this theme, or may share it");
+    await click("Make the link");
+    await until(() => page().includes("The link is on."));
+    expect(shared.mock.calls.map(([params]) => params)).toEqual([{ themeId: "reef" }, { themeId: "reef", update: true, includeCss: true }]);
+    expect([box(), text()], "from now on it is part of the theme").toEqual([null, css]);
+  });
+
   it("publishes for everyone, with the name only if it is wanted, then brings it up to date and takes it off", async () => {
     const sent = vi.spyOn(bridgeApi, "publishTheme");
     await open();
@@ -76,7 +127,7 @@ describe("sharing a theme", () => {
     await tick("I made this theme, or may share it");
     await click("Publish");
     await until(() => page().includes("Everyone can find it now, under Themes, Explore."));
-    expect(sent.mock.calls[0][0]).toEqual({ themeId: "tide", listId: null, mine: true, named: true, listingId: null });
+    expect(sent.mock.calls[0][0]).toEqual({ themeId: "tide", listId: null, mine: true, named: true, listingId: null, includeCss: false });
     expect((await bridgeApi.browseThemeList({})).themes.find(({ theme }) => theme.name === "Tide")?.author).toBe("You");
     expect(off("Publish"), "the list has this very version").toBe(true);
     await act(async () => root.unmount());

@@ -39,7 +39,12 @@ fn take(mac: &Install, cloud: &FakeCloud, of: Option<&str>, id: &str, hash: &str
 }
 
 fn publish(mac: &Install, cloud: &FakeCloud, theme: &str, of: Option<&str>, listing: Option<&str>) -> crate::artifacts::Result<wire::ThemeListing> {
-    publish_with(&mac.core, &cloud.config, &mac.auth, &wire::PublishThemeParams { theme_id: theme.into(), list_id: of.map(Into::into), mine: true, named: true, listing_id: listing.map(Into::into) })
+    publish_css(mac, cloud, theme, of, listing, false)
+}
+
+fn publish_css(mac: &Install, cloud: &FakeCloud, theme: &str, of: Option<&str>, listing: Option<&str>, include_css: bool) -> crate::artifacts::Result<wire::ThemeListing> {
+    let params = wire::PublishThemeParams { theme_id: theme.into(), list_id: of.map(Into::into), mine: true, named: true, listing_id: listing.map(Into::into), include_css };
+    publish_with(&mac.core, &cloud.config, &mac.auth, &params)
 }
 
 fn night() -> Value {
@@ -225,6 +230,77 @@ fn a_team_gets_the_picture_and_the_css_and_a_member_keeps_both() {
 }
 
 #[test]
+fn a_picture_is_sent_only_once_everything_else_is_known_to_be_right() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    let png = b"\x89PNG\r\n\x1a\n a picture".to_vec();
+    let store = |bytes: &[u8]| mac.core.notes.store_asset("image/png", bytes).unwrap();
+    let with = |picture: &str| {
+        let mut theme = night();
+        theme["picture"] = json!({ "id": picture, "dim": 0, "blur": 0, "solid": 86, "x": 50, "y": 50 });
+        theme
+    };
+    let calls = || cloud.with(|state| state.theme_calls.iter().map(|(_, call, _)| call.clone()).collect::<Vec<_>>());
+    let refused = |says: &str| {
+        let error = publish(&mac, &cloud, "night", Some(TEAM), None).unwrap_err().to_string();
+        assert!(error.contains(says), "{error}");
+        assert!(calls().is_empty(), "{:?}", calls());
+    };
+    let own = store(&png);
+    // The rest of the theme is wrong.
+    let mut theme = with(&own);
+    theme["syntax"] = json!({ "dark": { "my-project": {} } });
+    save(&mac, &theme);
+    refused("my-project");
+    let mut theme = with(&own);
+    theme["css"] = format!("a{}", "\u{1}".repeat(40 * 1024)).into();
+    save(&mac, &theme);
+    refused("192 KB");
+    // Not a picture, whatever it says it is.
+    save(&mac, &with(&store(b"<svg onload=alert(1)>")));
+    refused("not a JPEG, PNG or WebP");
+    // The name of a picture of the person's with another ending is another name.
+    save(&mac, &with(&own.replace(".png", ".jpg")));
+    refused("not on this Mac any more");
+    // An image of a team's page is not the person's to pass on.
+    save(&mac, &with(&own));
+    let space = |space: &str| mac.core.notes.with_db(|db| {
+        db.execute("INSERT OR IGNORE INTO spaces(id,name,kind,created_at) VALUES(?1,'Team','team','now')", [space])?;
+        Ok(db.execute("UPDATE assets SET space_id=?1 WHERE hash=?2", [space, &own["assets/".len()..][..16]])?)
+    }).unwrap();
+    let home = mac.core.notes.with_db(|db| Ok(db.query_row("SELECT space_id FROM assets WHERE hash=?1", [&own["assets/".len()..][..16]], |row| row.get::<_, String>(0))?)).unwrap();
+    space("spc_team");
+    refused("not on this Mac any more");
+    space(&home);
+
+    // A new version goes to the list the theme is on, and its picture nowhere else.
+    let update = || publish(&mac, &cloud, "night", Some(TEAM), Some("thl_1"));
+    assert!(update().unwrap_err().to_string().contains("not on that list any more"));
+    assert_eq!(calls(), ["GET /v1/me/themes"]);
+    cloud.with(|state| state.theme_listed_on = Some(TEAM.into()));
+    update().unwrap();
+    assert_eq!(calls()[1..], ["GET /v1/me/themes".to_owned(), format!("PUT /v1/owners/{TEAM}/themes/pictures/{}", theme_hash_of(&png)), "PUT /v1/themes/thl_1".into()]);
+}
+
+#[test]
+fn css_kept_on_this_mac_goes_on_a_list_only_when_the_person_says_so() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    save(&mac, &night());
+    super::shared_themes::keep_css(&mac, "night", ".chat-markdown { color: red }");
+    let sent = |at: usize| cloud.with(|state| state.theme_calls[at].2["theme"]["css"].clone());
+    let kept = || mac.core.with_read(themes::library).unwrap().unwrap().css_kept_here;
+    publish(&mac, &cloud, "night", Some(TEAM), None).unwrap();
+    // Without its CSS it is only colors, which the public list takes.
+    publish(&mac, &cloud, "night", None, None).unwrap();
+    assert_eq!((sent(0), sent(1), kept()), (Value::Null, Value::Null, vec!["night".to_owned()]));
+    assert!(publish_css(&mac, &cloud, "night", None, None, true).unwrap_err().to_string().contains("with your team instead"));
+    assert_eq!(kept(), ["night"], "a refusal lets nothing out");
+    publish_css(&mac, &cloud, "night", Some(TEAM), None, true).unwrap();
+    assert_eq!((sent(2), kept()), (".chat-markdown { color: red }".into(), Vec::new()));
+}
+
+#[test]
 fn a_listed_theme_says_who_published_it_on_one_short_line() {
     let cloud = cloud_with(&[]);
     let mac = Install::new(None, "");
@@ -271,6 +347,7 @@ fn a_refusal_says_what_to_do() {
         (400, "theme_license", "license does not allow"),
         (400, "theme_picture", "with your team instead"),
         (400, "theme_css", "with your team instead"),
+        (429, "theme_pictures_unused", "go away after a day"),
         (409, "theme_picture_missing", "Publish it again"),
         (409, "quota_exceeded", "no room left"),
         (403, "disabled_by_policy", "Your organization"),

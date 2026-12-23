@@ -993,7 +993,7 @@
       "domain": "config",
       "method": "config/share_theme",
       "paramsSchema": "share-theme-params.json",
-      "resultSchema": "artifact.json"
+      "resultSchema": "shared-theme-page.json"
     },
     {
       "command": "browse_theme_list",

@@ -2171,9 +2171,9 @@ async fn get_theme_draft(draft_id: String, content_hash: String, state: State<'_
     blocking("Theme draft", move || api::get_theme_draft(&core, &bridge_protocol::messages::GetThemeDraftParams { draft_id, content_hash })).await
 }
 #[tauri::command]
-async fn share_theme(theme_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+async fn share_theme(theme_id: String, update: Option<bool>, include_css: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SharedThemePage, bridge_core::artifacts::ArtifactError> {
     let core = core.inner().clone();
-    artifact_blocking(move || api::share_theme(&core, &bridge_protocol::messages::ShareThemeParams { theme_id })).await
+    artifact_blocking(move || api::share_theme(&core, &bridge_protocol::messages::ShareThemeParams { theme_id, update: update.unwrap_or_default(), include_css: include_css.unwrap_or_default() })).await
 }
 #[tauri::command]
 async fn browse_theme_list(list_id: Option<String>, sort: Option<bridge_protocol::messages::ThemeListSort>, mode: Option<bridge_protocol::messages::ThemeAppearance>, query: Option<String>, after: Option<String>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeListPage, bridge_core::artifacts::ArtifactError> {
@@ -2191,9 +2191,9 @@ async fn read_listed_picture(list_id: String, picture: String, core: State<'_, A
     artifact_blocking(move || api::read_listed_picture(&core, &bridge_protocol::messages::ReadListedPictureParams { list_id, picture })).await
 }
 #[tauri::command]
-async fn publish_theme(theme_id: String, list_id: Option<String>, mine: bool, named: Option<bool>, listing_id: Option<String>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeListing, bridge_core::artifacts::ArtifactError> {
+async fn publish_theme(theme_id: String, list_id: Option<String>, mine: bool, named: Option<bool>, listing_id: Option<String>, include_css: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeListing, bridge_core::artifacts::ArtifactError> {
     let core = core.inner().clone();
-    artifact_blocking(move || api::publish_theme(&core, &bridge_protocol::messages::PublishThemeParams { theme_id, list_id, mine, named: named.unwrap_or_default(), listing_id })).await
+    artifact_blocking(move || api::publish_theme(&core, &bridge_protocol::messages::PublishThemeParams { theme_id, list_id, mine, named: named.unwrap_or_default(), listing_id, include_css: include_css.unwrap_or_default() })).await
 }
 #[tauri::command]
 async fn list_my_listed_themes(core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeListings, bridge_core::artifacts::ArtifactError> {

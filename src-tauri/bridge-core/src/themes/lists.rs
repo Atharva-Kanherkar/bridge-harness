@@ -21,6 +21,7 @@ use crate::cloud_sync::artifacts::{self as cloud, malformed, segment};
 use crate::cloud_sync::client::{Client, Refusal};
 use crate::cloud_sync::config::Config;
 use crate::cloud_sync::engine::Auth;
+use crate::outgoing::attachments::sniff;
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
 
@@ -34,7 +35,7 @@ const MOST_ON_A_PAGE: usize = 100;
 /// The public list takes neither: nobody looks at a theme before it is up.
 const OWN_WORK: &str = "Themes with a picture or CSS of your own cannot go on the public list. Share it with a link or with your team instead.";
 const NO_PICTURE: &str = "The picture of this theme is not on its list any more. Ask whoever shared it to publish it again.";
-const MAX_PICTURE_BYTES: usize = 10 * 1024 * 1024;
+const TOO_LARGE: &str = "This theme is too large for a list. The limit is 192 KB.";
 const MAX_AUTHOR_CHARS: usize = 60;
 
 fn invalid(message: impl Into<String>) -> ArtifactError {
@@ -47,10 +48,11 @@ fn refused(refusal: &Refusal) -> ArtifactError {
         (_, "theme_day_limit") => "You can publish five themes a day. Try again tomorrow.",
         (_, "theme_license") => "This theme's license does not allow passing it on, so it cannot go on a list.",
         (_, "theme_source_unknown") => "Bridge does not know who made this theme or under which license, so it cannot go on a list.",
-        (_, "theme_too_large") => "This theme is too large for a list. The limit is 64 KB.",
+        (_, "theme_too_large") => TOO_LARGE,
         (_, "theme_picture" | "theme_css") => OWN_WORK,
         (_, "theme_picture_missing") => "The picture did not arrive with this theme. Publish it again.",
         (_, "theme_picture_day_limit") => "You can send twenty pictures a day. Try again tomorrow.",
+        (_, "theme_pictures_unused") => "You sent many pictures that no theme uses yet. They go away after a day. Try again then.",
         (_, "quota_exceeded") => "This list has no room left for more pictures. Ask an admin.",
         (_, "theme_refused") => "Bridge Cloud did not accept this theme file.",
         (_, "theme_moved") => "This theme changed since you opened the list. Look at it again.",
@@ -143,11 +145,7 @@ pub(crate) fn browse_with(core: &BridgeCore, config: &Config, auth: &dyn Auth, p
 /// with that name and the kind of picture.
 fn picture_path(list: &str, picture: &str) -> Result<(String, String, &'static str)> {
     let (name, ending) = picture.strip_prefix("assets/").filter(|_| check::is_picture(picture)).and_then(|name| name.split_once('.')).ok_or_else(|| invalid(NO_PICTURE))?;
-    let mime = match ending {
-        "jpg" => "image/jpeg",
-        "png" => "image/png",
-        _ => "image/webp",
-    };
+    let mime = share::ENDINGS.iter().find(|(known, _)| *known == ending).map(|(_, mime)| *mime).ok_or_else(|| invalid(NO_PICTURE))?;
     Ok((format!("{}/pictures/{name}", path_of(Some(list))?), name.to_owned(), mime))
 }
 
@@ -157,31 +155,13 @@ fn sha256(bytes: &[u8]) -> String {
 
 pub(crate) fn picture_with(core: &BridgeCore, config: &Config, auth: &dyn Auth, params: &wire::ReadListedPictureParams) -> Result<(wire::ArtifactImage, Vec<u8>)> {
     let (path, name, mime) = picture_path(&params.list_id, &params.picture)?;
-    let bytes = cloud::account_bytes(core, config, auth, &path)?.ok_or_else(|| invalid(NO_PICTURE))?;
+    let bytes = cloud::account_bytes(core, config, auth, &path, share::MAX_PICTURE_BYTES)?.ok_or_else(|| invalid(NO_PICTURE))?;
     let sha256 = sha256(&bytes);
-    // A picture is named by its own bytes, so another one cannot take its place.
-    if bytes.len() > MAX_PICTURE_BYTES || !sha256.starts_with(&name) {
+    // A picture is named by its own bytes and its type, so another one cannot take its place.
+    if !sha256.starts_with(&name) || sniff(&bytes) != Some(mime) {
         return Err(invalid("The picture of this theme did not arrive intact. Try again."));
     }
     Ok((wire::ArtifactImage { sha256, mime: mime.into(), data: base64::engine::general_purpose::STANDARD.encode(&bytes) }, bytes))
-}
-
-/// Sends the theme's own picture to the list and names it as the list does.
-fn send_picture(core: &BridgeCore, config: &Config, auth: &dyn Auth, list: &str, picture: &mut wire::ThemePicture) -> Result<()> {
-    let (_, bytes) = core.notes.asset_bytes(&picture.id)?.ok_or_else(|| invalid("The picture of this theme is not on this Mac any more. Choose it again."))?;
-    if bytes.len() > MAX_PICTURE_BYTES {
-        return Err(invalid("The picture of this theme is larger than 10 MB. Choose a smaller one."));
-    }
-    let hash = sha256(&bytes);
-    let path = format!("{}/pictures/{hash}", path_of(Some(list))?);
-    cloud::account_put(core, config, auth, &path, &bytes)?.map_err(|refusal| refused(&refusal))?;
-    let ending = picture.id.rsplit('.').next().unwrap_or_default();
-    picture.id = format!("assets/{}.{ending}", &hash[..16]);
-    Ok(())
-}
-
-fn is_own(picture: &wire::ThemePicture) -> bool {
-    !picture.id.starts_with("scene:")
 }
 
 /// The listed version, whole, to add it. It is counted for whoever is signed in.
@@ -197,7 +177,7 @@ pub(crate) fn take_with(core: &BridgeCore, config: &Config, auth: &dyn Auth, par
         return Err(invalid("This theme changed since you opened the list, so it was not added. Look at it again."));
     }
     let mut theme = serde_json::from_str(&body).ok().and_then(checked).ok_or_else(|| invalid("This is not a theme Bridge accepts, so it was not added."))?;
-    if let (Some(list_id), Some(picture)) = (&params.list_id, theme.picture.as_mut().filter(|picture| is_own(picture))) {
+    if let (Some(list_id), Some(picture)) = (&params.list_id, theme.picture.as_mut().filter(|picture| share::is_own(picture))) {
         // Kept here too: the copy stays whole when the list or its picture is gone.
         let (image, bytes) = picture_with(core, config, auth, &wire::ReadListedPictureParams { list_id: list_id.clone(), picture: picture.id.clone() })?;
         picture.id = core.notes.store_asset(&image.mime, &bytes)?;
@@ -237,15 +217,36 @@ pub(crate) fn publish_with(core: &BridgeCore, config: &Config, auth: &dyn Auth, 
     struct Answer {
         listing: Mine,
     }
-    let mut theme = core.with_read(|db| super::theme(db, &params.theme_id))?.ok_or_else(|| invalid("That theme is not saved."))?;
-    let own = theme.picture.as_mut().filter(|picture| is_own(picture));
-    match &params.list_id {
-        None if own.is_some() || theme.css.is_some() => return Err(invalid(OWN_WORK)),
-        Some(list) => own.map_or(Ok(()), |picture| send_picture(core, config, auth, list, picture))?,
-        None => {}
-    }
+    let mut theme = share::leaving(core, &params.theme_id, params.include_css)?;
+    let own = theme.picture.as_mut().filter(|picture| share::is_own(picture));
+    // Everything that can be refused here is, before anything is sent.
+    let upload = match (&params.list_id, own) {
+        (None, own) if own.is_some() || theme.css.is_some() => return Err(invalid(OWN_WORK)),
+        (Some(list), Some(picture)) => {
+            let (mime, bytes) = share::own_picture(&core.notes, picture)?;
+            let hash = sha256(&bytes);
+            let ending = share::ENDINGS.iter().find(|(_, known)| *known == mime).map(|(ending, _)| *ending).unwrap_or_default();
+            // As the list names it.
+            picture.id = format!("assets/{}.{ending}", &hash[..16]);
+            Some((list, format!("{}/pictures/{hash}", path_of(Some(list))?), bytes))
+        }
+        _ => None,
+    };
     // The same written-out fields as on a shared page, without the pack it is filed under here.
     let theme = share::fields(&ThemeFile { collection: None, ..theme })?;
+    if theme.to_string().len() > share::MAX_SHARED_BYTES {
+        return Err(invalid(TOO_LARGE));
+    }
+    if let Some((list, path, bytes)) = upload {
+        // A picture goes only to the list the theme is on.
+        if let Some(id) = &params.listing_id {
+            let listing = mine_with(core, config, auth)?.listings.into_iter().find(|each| each.listing_id == *id);
+            if listing.and_then(|listing| listing.list_id).as_ref() != Some(list) {
+                return Err(invalid("This theme is not on that list any more. Open Share again."));
+            }
+        }
+        cloud::account_put(core, config, auth, &path, &bytes)?.map_err(|refusal| refused(&refusal))?;
+    }
     let mut body = json!({ "theme": theme, "mine": params.mine, "named": params.named });
     let (method, path) = match &params.listing_id {
         Some(id) => (Method::PUT, format!("/v1/themes/{}", segment(id)?)),
@@ -255,6 +256,9 @@ pub(crate) fn publish_with(core: &BridgeCore, config: &Config, auth: &dyn Auth, 
         }
     };
     let Answer { listing } = read(call(core, config, auth, method, &path, Some(body))?)?;
+    if params.include_css {
+        share::let_css_out(core, &params.theme_id)?;
+    }
     Ok(listing.into())
 }
 

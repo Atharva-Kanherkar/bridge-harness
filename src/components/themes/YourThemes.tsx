@@ -9,7 +9,7 @@ import { stayInMode } from "../../theme";
 import { allThemes, useThemesState } from "../../themes/active";
 import { THEME_LIMITS, ThemeFault } from "../../themes/check";
 import { themeEditor } from "../../themes/editor";
-import { themeText } from "../../themes/file";
+import { goingOut, themeText } from "../../themes/file";
 import { keepPicture, PICTURE_TYPES, PictureRefused, theirPicture } from "../../themes/ownPicture";
 import { themes } from "../../themes/store";
 import { openAnyThemeFile } from "../../themes/vscode";
@@ -41,6 +41,7 @@ export function YourThemes({ half }: { half: ThemeAppearance }) {
   const saved = library?.themes ?? [];
   const file = useRef<HTMLInputElement>(null);
   const [problem, setProblem] = useState("");
+  const [note, setNote] = useState("");
   const [deleting, setDeleting] = useState<Deleting | null>(null);
   const [sharing, setSharing] = useState<ThemeFile | null>(null);
   const worn = Object.values(choice);
@@ -69,7 +70,11 @@ export function YourThemes({ half }: { half: ThemeAppearance }) {
   };
   const save = (theme: ThemeFile) => {
     setProblem("");
-    saveExportFile(theme.id, "json", themeText(theme)).catch(error => setProblem(friendlyError(error, "Couldn't save the file.")));
+    setNote("");
+    const keepsCss = !!library?.cssKeptHere?.includes(theme.id);
+    saveExportFile(theme.id, "json", themeText(goingOut(theme, keepsCss))).then(({ saved: written }) => {
+      if (written && keepsCss) setNote(`The file of ${theme.name} is without its CSS, which stays on this Mac. Share is where you let it go out.`);
+    }).catch(error => setProblem(friendlyError(error, "Couldn't save the file.")));
   };
   const remove = ({ ids, collection }: Deleting) => {
     setDeleting(null);
@@ -104,6 +109,7 @@ export function YourThemes({ half }: { half: ThemeAppearance }) {
       }} />
     </div>
     {problem && <p id="theme-file-problem" role="alert" className="mt-2 text-meta text-destructive">{problem}</p>}
+    <p role="status" className="mt-2 text-meta text-foreground/65 empty:hidden">{note}</p>
     {saved.length
       ? <ul aria-label="Your themes" className={cn("mt-4", TILES)}>{saved.map(tile)}</ul>
       : library && <p className="py-6 text-ui text-foreground/65">Nothing here yet. Describe a look above, start from a picture, or keep one you try on.</p>}

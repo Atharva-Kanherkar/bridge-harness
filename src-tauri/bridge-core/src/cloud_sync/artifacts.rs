@@ -226,9 +226,17 @@ pub(crate) fn account_put(core: &BridgeCore, config: &Config, auth: &dyn super::
     cloud.session.call(|client, token, device| client.bytes_call(Method::PUT, path, token, device, &[], bytes.to_vec())).map_err(call_error)
 }
 
-/// The bytes at `path` with that account, or `None` when there are none for this person.
-pub(crate) fn account_bytes(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, path: &str) -> Result<Option<Vec<u8>>> {
-    match session(core, config, auth)?.session.call(|client, token, device| client.get_bytes(path, token, device)) {
+/// The bytes at `path` with that account, at most `most`, or `None` when there are none for this person.
+pub(crate) fn account_bytes(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, path: &str, most: usize) -> Result<Option<Vec<u8>>> {
+    let mut cloud = session(core, config, auth)?;
+    let get = |cloud: &mut Cloud<'_>| cloud.session.call(|client, token, device| client.get_bytes(path, token, device, most));
+    let mut answer = get(&mut cloud);
+    if matches!(answer, Err(CallError::Rejected(403))) {
+        // It may be a Mac that never synced: registered once, as `Cloud::json` does.
+        cloud.session.me().map_err(|error| invalid(error.message()))?;
+        answer = get(&mut cloud);
+    }
+    match answer {
         Ok(bytes) => Ok(Some(bytes)),
         Err(CallError::NotFound) => Ok(None),
         Err(error) => Err(call_error(error)),
@@ -571,11 +579,19 @@ pub(crate) fn get_with(core: &BridgeCore, config: &Config, auth: &dyn super::eng
 /// configuration errors (unlike `list(Page)` for the Notes UI).
 pub(crate) fn page_artifact(core: &Arc<BridgeCore>, page_id: &str) -> Result<Option<wire::Artifact>> {
     let page_id = segment(page_id)?;
-    let synced: Option<Option<String>> = core.notes.with_db(|db| Ok(db.query_row("SELECT artifact_id FROM page_sync WHERE page_id=?1", params![page_id], |row| row.get(0)).optional()?))?;
-    let Some(known) = synced else { return Ok(None) };
+    // A page that never synced needs no account.
+    if !core.notes.with_db(|db| Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM page_sync WHERE page_id=?1)", params![page_id], |row| row.get::<_, bool>(0))?))? {
+        return Ok(None);
+    }
     let (config, auth) = open(core)?;
-    let mut cloud = session(core, &config, &auth)?;
-    fetch_page_artifact(core, &mut cloud, page_id, known)
+    artifact_of(core, &config, &auth, page_id)
+}
+
+/// The artifact of a page of the person's own, if it has one.
+pub(crate) fn artifact_of(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, page_id: &str) -> Result<Option<wire::Artifact>> {
+    let known: Option<Option<String>> = core.notes.with_db(|db| Ok(db.query_row("SELECT artifact_id FROM page_sync WHERE page_id=?1", params![page_id], |row| row.get(0)).optional()?))?;
+    let Some(known) = known else { return Ok(None) };
+    fetch_page_artifact(core, &mut session(core, config, auth)?, segment(page_id)?, known)
 }
 
 fn fetch_page_artifact(core: &BridgeCore, cloud: &mut Cloud<'_>, page_id: &str, known: Option<String>) -> Result<Option<wire::Artifact>> {
@@ -694,7 +710,7 @@ pub fn restore_version(core: &Arc<BridgeCore>, params: &wire::RestoreArtifactVer
         return Err(invalid("You do not have permission to restore versions of this page."));
     }
     let hash = segment(&params.hash)?.to_owned();
-    let bytes = cloud.session.call(|client, token, device| client.get_bytes(&format!("/v1/artifacts/{}/versions/{hash}", artifact.id), token, device)).map_err(call_error)?;
+    let bytes = cloud.session.call(|client, token, device| client.get_bytes(&format!("/v1/artifacts/{}/versions/{hash}", artifact.id), token, device, crate::notes::publish::MAX_BUNDLE_BYTES)).map_err(call_error)?;
     if format!("{:x}", Sha256::digest(&bytes)) != hash {
         return Err(call_error(CallError::Malformed));
     }

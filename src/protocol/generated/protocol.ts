@@ -2031,7 +2031,7 @@ export interface BridgeMethodResults {
   "config/search_open_vsx": OpenVsxSearchResult;
   "config/download_open_vsx_pack": OpenVsxPack;
   "config/get_theme_draft": ThemeDraft;
-  "config/share_theme": Artifact;
+  "config/share_theme": SharedThemePage;
   "config/browse_theme_list": ThemeListPage;
   "config/take_listed_theme": ThemeFile;
   "config/read_listed_picture": ArtifactImage;
@@ -9972,6 +9972,7 @@ export interface SaveAppPreferencesParams {
 }
 
 export interface ThemeLibrary {
+  cssKeptHere?: string[];
   damaged: string[];
   state: ThemeState;
   themes: ThemeFile[];
@@ -10040,7 +10041,14 @@ export interface ThemeDraft {
 }
 
 export interface ShareThemeParams {
+  includeCss?: boolean;
   themeId: string;
+  update?: boolean;
+}
+
+export interface SharedThemePage {
+  artifact: Artifact;
+  current: boolean;
 }
 
 export interface BrowseThemeListParams {
@@ -10069,6 +10077,7 @@ export interface ReadListedPictureParams {
 }
 
 export interface PublishThemeParams {
+  includeCss?: boolean;
   listId?: string | null;
   listingId?: string | null;
   mine: boolean;

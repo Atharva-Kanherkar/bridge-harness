@@ -33,3 +33,10 @@ export function themeText(theme: ThemeFile | null): string {
   };
   return `${JSON.stringify(file, (_, value: unknown) => value ?? undefined, 2)}\n`;
 }
+
+/** `theme` as it goes out: without CSS that Bridge said stays on this Mac, until the person lets it go. */
+export function goingOut(theme: ThemeFile, keepsCss: boolean): ThemeFile {
+  if (!keepsCss) return theme;
+  const { css: _stays, ...rest } = theme;
+  return rest;
+}

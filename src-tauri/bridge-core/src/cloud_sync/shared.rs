@@ -419,7 +419,7 @@ pub(crate) fn read_with(at: &Reach<'_>, params: &wire::ReadArtifactParams) -> Re
             Err(error) => return Err(call_error(error)),
         }
     } else {
-        cloud.session.call(|client, token, device| client.get_bytes(&format!("/v1/artifacts/{id}/versions/{version}"), token, device)).map_err(|error| match error {
+        cloud.session.call(|client, token, device| client.get_bytes(&format!("/v1/artifacts/{id}/versions/{version}"), token, device, crate::notes::publish::MAX_BUNDLE_BYTES)).map_err(|error| match error {
             CallError::NotFound => invalid(CHANGED),
             other => call_error(other),
         })?

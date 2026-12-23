@@ -18,7 +18,7 @@ import { mockArrangeProjects, mockCreateProjectGroup, mockDeleteProjectGroup, mo
 import { projectWorld } from "./projectLayoutRules";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
-import type { ActOnListedThemeParams, AppPreferences, AppPreferenceValues, BrowseThemeListParams, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, PublishThemeParams, ReadListedPictureParams, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, TakeListedThemeParams, ThemeDraft, ThemeFile, ThemeLibrary, ThemeListing, ThemeListings, ThemeListPage, ThemeWriteResult, WaitingThemes } from "./protocol/generated/protocol";
+import type { ActOnListedThemeParams, AppPreferences, AppPreferenceValues, BrowseThemeListParams, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, PublishThemeParams, ReadListedPictureParams, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, SharedThemePage, ShareThemeParams, TakeListedThemeParams, ThemeDraft, ThemeFile, ThemeLibrary, ThemeListing, ThemeListings, ThemeListPage, ThemeWriteResult, WaitingThemes } from "./protocol/generated/protocol";
 import { listsOf } from "./themes/lists";
 import { createMockLists } from "./themes/mockLists";
 import { createMockThemes, mockOpenVsx, mockThemeDrafts } from "./themes/mockThemes";
@@ -2861,12 +2861,12 @@ export const bridgeApi = {
   downloadOpenVsxPack: async (extensionId: string): Promise<OpenVsxPack> => hasBackend() ? call("config/download_open_vsx_pack", { extensionId }) : mockOpenVsx.download(extensionId),
   /** The theme behind a `themes_draft` card. It is not saved. */
   getThemeDraft: async (params: GetThemeDraftParams): Promise<ThemeDraft> => hasBackend() ? call("config/get_theme_draft", params) : mockThemeDrafts.get(params),
-  /** Put a saved theme on its page and publish that. Nobody new can open it by this. */
-  shareTheme: async (themeId: string): Promise<Artifact> => {
-    if (hasBackend()) return call("config/share_theme", { themeId });
-    const theme = mockThemes.list().themes.find(({ id }) => id === themeId);
+  /** Put a saved theme on its page and publish that. Nobody new can open it by this, and a page that is there already changes only with `update`. */
+  shareTheme: async (params: ShareThemeParams): Promise<SharedThemePage> => {
+    if (hasBackend()) return call("config/share_theme", params);
+    const theme = mockThemes.list().themes.find(({ id }) => id === params.themeId);
     if (!theme) throw new Error("That theme is not saved.");
-    return mockShareTheme(theme);
+    return mockShareTheme(theme, params.update);
   },
   /** One page of a list of themes. The public one, without `listId`, needs no account. */
   browseThemeList: async (params: Partial<BrowseThemeListParams>): Promise<ThemeListPage> => hasBackend() ? call("config/browse_theme_list", { sort: "new", ...params }) : mockThemeLists.browse(params),
