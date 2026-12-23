@@ -12719,7 +12719,7 @@ pub fn list_themes(core: &Arc<BridgeCore>) -> Result<wire::ThemeLibrary, BridgeE
     Ok(crate::themes::library(&db)?.unwrap_or_default())
 }
 pub fn save_theme(core: &Arc<BridgeCore>, params: &wire::SaveThemeParams) -> Result<wire::ThemeWriteResult, BridgeError> {
-    write_themes(core, |db| crate::themes::save(db, params.expected_revision, &params.theme, params.replace))
+    write_themes(core, |db| crate::themes::save_with_css(db, params.expected_revision, &params.theme, params.replace, params.local_css.as_deref()))
 }
 pub fn remove_theme(core: &Arc<BridgeCore>, params: &wire::RemoveThemeParams) -> Result<wire::ThemeWriteResult, BridgeError> {
     write_themes(core, |db| crate::themes::remove(db, params.expected_revision, &params.theme_id))

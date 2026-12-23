@@ -207,6 +207,24 @@ export function followThemeAcrossWindows(): () => void {
   return () => window.removeEventListener("storage", onStorage);
 }
 
+/** Choose a mode from outside React. Every mounted consumer hears it. */
+export function chooseThemePreference(next: ThemePreference): void {
+  writeThemePreference(next);
+  applyTheme(next);
+  window.dispatchEvent(new Event(THEME_EVENT));
+}
+
+/**
+ * Stay in `mode` after a theme was kept in it. Somebody who follows the system keeps doing so.
+ * Answers how to undo it, for when the theme could not be kept after all.
+ */
+export function stayInMode(mode: ResolvedTheme): () => void {
+  const before = readThemePreference();
+  if (before === "system" || before === mode) return () => {};
+  chooseThemePreference(mode);
+  return () => chooseThemePreference(before);
+}
+
 /**
  * Reads the stored preference, keeps the document in sync with it, and follows
  * macOS appearance while the preference is "system".

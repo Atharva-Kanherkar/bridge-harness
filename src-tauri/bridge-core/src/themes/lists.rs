@@ -30,6 +30,10 @@ const NO_ID: &str = "shared";
 /// More than a page ever holds.
 const MOST_ON_A_PAGE: usize = 100;
 
+/// A list keeps text, so a person's own picture stays with them.
+const OWN_PICTURE: &str = "This theme has a picture of your own, so it cannot go on a list. Share it with a link instead.";
+const MAX_AUTHOR_CHARS: usize = 60;
+
 fn invalid(message: impl Into<String>) -> ArtifactError {
     ArtifactError::Runtime(BridgeError::Invalid(message.into()))
 }
@@ -41,6 +45,7 @@ fn refused(refusal: &Refusal) -> ArtifactError {
         (_, "theme_license") => "This theme's license does not allow passing it on, so it cannot go on a list.",
         (_, "theme_source_unknown") => "Bridge does not know who made this theme or under which license, so it cannot go on a list.",
         (_, "theme_too_large") => "This theme is too large for a list. The limit is 64 KB.",
+        (_, "theme_picture") => OWN_PICTURE,
         (_, "theme_refused") => "Bridge Cloud did not accept this theme file.",
         (_, "theme_moved") => "This theme changed since you opened the list. Look at it again.",
         (_, "list_moved") => "The list changed since you opened it. Open it again.",
@@ -82,7 +87,15 @@ struct Item {
     id: String,
     hash: String,
     added: u64,
+    #[serde(default)]
+    author: Option<String>,
     card: Value,
+}
+
+/// A name as the server sent it, on one short line.
+fn author(name: Option<String>) -> Option<String> {
+    let name: String = name?.chars().filter(|c| !c.is_control()).take(MAX_AUTHOR_CHARS).collect();
+    Some(name.trim().to_owned()).filter(|name| !name.is_empty())
 }
 
 /// A theme as the cloud sent it, if it is one.
@@ -113,7 +126,10 @@ pub(crate) fn browse_with(core: &BridgeCore, config: &Config, auth: &dyn Auth, p
     let mut url = reqwest::Url::parse("https://list.invalid").map_err(|_| malformed())?;
     url.query_pairs_mut().extend_pairs(asked.into_iter().filter_map(|(name, value)| Some((name, value?))));
     let page: Page = read(get(core, config, auth, list, &format!("{}?{}", path_of(list)?, url.query().unwrap_or_default()))?)?;
-    let themes = page.themes.into_iter().take(MOST_ON_A_PAGE).filter_map(|Item { id, hash, added, card }| Some(wire::ListedTheme { listing_id: id, hash, added, theme: checked(card)? }));
+    let themes = page.themes.into_iter().take(MOST_ON_A_PAGE).filter_map(|item| {
+        let theme = checked(item.card)?;
+        Some(wire::ListedTheme { listing_id: item.id, hash: item.hash, added: item.added, author: author(item.author), theme })
+    });
     Ok(wire::ThemeListPage { themes: themes.collect(), next: page.next, can_decide: page.can_decide })
 }
 
@@ -167,9 +183,12 @@ pub(crate) fn publish_with(core: &BridgeCore, config: &Config, auth: &dyn Auth, 
         listing: Mine,
     }
     let theme = core.with_read(|db| super::theme(db, &params.theme_id))?.ok_or_else(|| invalid("That theme is not saved."))?;
+    if theme.picture.as_ref().is_some_and(|picture| !picture.id.starts_with("scene:")) {
+        return Err(invalid(OWN_PICTURE));
+    }
     // The same written-out fields as on a shared page, without the pack it is filed under here.
     let theme = share::fields(&ThemeFile { collection: None, ..theme })?;
-    let mut body = json!({ "theme": theme, "mine": params.mine });
+    let mut body = json!({ "theme": theme, "mine": params.mine, "named": params.named });
     let (method, path) = match &params.listing_id {
         Some(id) => (Method::PUT, format!("/v1/themes/{}", segment(id)?)),
         None => {

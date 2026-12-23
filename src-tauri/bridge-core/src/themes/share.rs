@@ -70,13 +70,13 @@ fn invalid(message: impl Into<String>) -> BridgeError {
 /// What leaves this Mac of a theme that is shared or put on a list.
 pub(super) fn fields(theme: &ThemeFile) -> std::result::Result<Value, BridgeError> {
     // Written out, so a field added to a theme later is not shared unasked.
-    let ThemeFile { version, id: _, name, appearance, canvas, accent, colors, variants, collection, syntax, source } = theme;
+    let ThemeFile { version, id: _, name, appearance, canvas, accent, colors, variants, collection, syntax, source, picture } = theme;
     let halves = syntax.iter().flat_map(|syntax| [&syntax.light, &syntax.dark]).flatten();
     if let Some(name) = halves.flat_map(|tokens| tokens.keys()).find(|name| !TOKENS.contains(&name.as_str())) {
         return Err(invalid(format!("This theme colors a kind of code Bridge does not know, \"{name}\", so it cannot be shared. Take it out of the file and open the file again.")));
     }
     let mut shared = json!({ "version": version, "name": name, "appearance": appearance, "colors": colors });
-    let more = [("canvas", json!(canvas)), ("accent", json!(accent)), ("variants", json!(variants)), ("collection", json!(collection)), ("syntax", json!(syntax)), ("source", json!(source))];
+    let more = [("canvas", json!(canvas)), ("accent", json!(accent)), ("variants", json!(variants)), ("collection", json!(collection)), ("syntax", json!(syntax)), ("source", json!(source)), ("picture", json!(picture))];
     for (field, value) in more {
         if !value.is_null() {
             shared[field] = value;

@@ -298,7 +298,7 @@ describe("what each step changes, and nothing else", () => {
     const stop = editor.subscribe(heard);
     return { editor, themes, show, heard, stop };
   }
-  const fresh = { typed: {}, leftOutCss: false, changed: false, leaving: false, saving: false, nameError: null, error: null };
+  const fresh = { typed: {}, leftOutCss: false, localCss: "", changed: false, leaving: false, saving: false, nameError: null, error: null };
   const both: ThemeFile = { ...ocean };
 
   it("opening", () => {

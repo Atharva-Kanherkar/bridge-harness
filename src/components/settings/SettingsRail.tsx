@@ -15,7 +15,7 @@
 import { useEffect, useState } from "react";
 import {
   Archive, ArrowDown, ArrowLeft, ArrowUp, Bell, Box, ChevronRight, CircleUser, Code, CornerDownLeft, Cpu, Database, Download, Globe, HardDrive, KeyRound, Keyboard, MessagesSquare, Mic,
-  Newspaper, PanelTopDashed, RefreshCw, ScrollText, Search, Settings2, ShieldCheck, SlidersHorizontal, Smartphone, Sparkles, type LucideIcon,
+  Newspaper, Palette, PanelTopDashed, RefreshCw, ScrollText, Search, Settings2, ShieldCheck, SlidersHorizontal, Smartphone, Sparkles, type LucideIcon,
 } from "lucide-react";
 import { APP_GLYPHS } from "../../apps/registry";
 import { ALL_PAGES, PAGES, RAIL_GROUPS, type PageId, type RailGroupId } from "./sections";
@@ -36,6 +36,7 @@ const resultId = (index: number) => `settings-search-result-${index}`;
 const PAGE_ICONS: Record<PageId, LucideIcon> = {
   account: CircleUser,
   general: SlidersHorizontal,
+  themes: Palette,
   notifications: Bell,
   voice: Mic,
   composer: Keyboard,

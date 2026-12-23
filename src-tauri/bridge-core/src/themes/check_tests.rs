@@ -49,12 +49,15 @@ fn every_shared_example_gets_its_verdict_and_the_field_at_fault() {
 
 #[test]
 fn a_good_theme_comes_back_as_given_less_the_fields_bridge_does_not_know() {
-    const KNOWN: &[&str] = &["version", "id", "name", "appearance", "canvas", "accent", "colors", "variants", "collection", "syntax", "source"];
-    for case in cases().into_iter().filter(|case| case["ok"] == true && case["id"] != "good-collection-extra-field") {
+    const KNOWN: &[&str] = &["version", "id", "name", "appearance", "canvas", "accent", "colors", "variants", "collection", "syntax", "source", "picture"];
+    for case in cases().into_iter().filter(|case| case["ok"] == true && !["good-collection-extra-field", "good-picture-extra-field"].iter().any(|id| case["id"] == *id)) {
         let theme = check_text(&text_of(&case)).unwrap();
         let mut given: Value = serde_json::from_str(case["text"].as_str().unwrap()).unwrap();
         given.as_object_mut().unwrap().retain(|key, _| KNOWN.contains(&key.as_str()));
         given["version"] = 1.into();
+        if let Some(dim) = given.pointer_mut("/picture/dim").filter(|dim| dim.as_f64() == Some(30.0)) {
+            *dim = 30.into();
+        }
         for half in ["light", "dark"] {
             if let Some(weight) = given.pointer_mut(&format!("/syntax/{half}/keyword/font_weight")) {
                 *weight = 700.into();
@@ -77,6 +80,8 @@ fn the_rules_are_the_shared_ones() {
         ("maxCollectionIdLength", MAX_COLLECTION_ID),
         ("maxSyntaxTokens", MAX_SYNTAX_TOKENS),
         ("maxSyntaxTokenLength", MAX_SYNTAX_TOKEN),
+        ("maxSceneLength", MAX_SCENE),
+        ("maxBlur", MAX_BLUR as usize),
         ("maxPublisherLength", MAX_PUBLISHER),
         ("maxLicenseLength", MAX_LICENSE),
         ("maxCopyrightLength", MAX_COPYRIGHT),

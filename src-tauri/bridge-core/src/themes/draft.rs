@@ -12,13 +12,15 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-use bridge_protocol::messages::{GetThemeDraftParams, ThemeAppearance, ThemeDraft, ThemeDraftStep, ThemeFile, ThemePreference};
+use base64::Engine;
+use bridge_protocol::messages::{GetThemeDraftParams, ThemeAppearance, ThemeDraft, ThemeDraftStep, ThemeFile, ThemePicture, ThemePreference};
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::check;
+use crate::html_render::preview::{self, Scene};
 use crate::notes::tool::{bad, ToolError};
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
@@ -85,7 +87,11 @@ const MAX_STEPS: usize = 40;
 const SHADES: [&str; 2] = ["darker", "lighter"];
 const NAME_LENGTH: usize = 48;
 
-const FIELDS: [&str; 6] = ["name", "base", "appearance", "background", "accent", "colors"];
+const FIELDS: [&str; 8] = ["name", "base", "appearance", "background", "accent", "colors", "scene", "picture"];
+
+/// How to draw a scene, for `themes_read`: the taste, the tools and an example.
+const SCENE_GUIDE: &str = include_str!("scene-guide.md");
+const MAX_SCENE_BYTES: usize = 64 * 1024;
 
 /// What a draft is, without its names. The content hash is over this.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,6 +102,9 @@ struct Content {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<ThemeFile>,
     steps: Vec<ThemeDraftStep>,
+    /// The scene the chat drew. Without it the picture it started from stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    picture: Option<ThemePicture>,
 }
 
 impl Content {
@@ -121,7 +130,7 @@ pub fn get(db: &Connection, wanted: &GetThemeDraftParams) -> Result<ThemeDraft, 
     if content_hash != wanted.content_hash {
         return Err(BridgeError::Invalid("This card does not match its draft. Ask for it again.".into()));
     }
-    Ok(ThemeDraft { draft_id: wanted.draft_id.clone(), content_hash, name: content.name, built_in: content.built_in, base: content.base, steps: content.steps })
+    Ok(ThemeDraft { draft_id: wanted.draft_id.clone(), content_hash, name: content.name, built_in: content.built_in, base: content.base, steps: content.steps, picture: content.picture })
 }
 
 /// One step, after the same check a theme file gets.
@@ -170,7 +179,7 @@ fn started(db: &Connection, base: Option<&str>, appearance: ThemeAppearance) -> 
         ThemeAppearance::Light => state.light,
         ThemeAppearance::Dark => state.dark,
     };
-    let empty = Content { name: String::new(), built_in: None, base: None, steps: Vec::new() };
+    let empty = Content { name: String::new(), built_in: None, base: None, steps: Vec::new(), picture: None };
     let id = match base {
         Some("current") => match chosen {
             Some(id) => id,
@@ -198,17 +207,113 @@ fn built_in() -> &'static [ThemeFile] {
     #[serde(rename_all = "camelCase")]
     struct Palettes {
         built_in: Vec<ThemeFile>,
+        scenes: Vec<ThemeFile>,
     }
     static BUILT_IN: std::sync::LazyLock<Vec<ThemeFile>> =
-        std::sync::LazyLock::new(|| serde_json::from_str::<Palettes>(include_str!("../../../../src/themes/palettes.json")).map(|palettes| palettes.built_in).unwrap_or_default());
+        std::sync::LazyLock::new(|| serde_json::from_str::<Palettes>(include_str!("../../../../src/themes/palettes.json")).map(|palettes| [palettes.built_in, palettes.scenes].concat()).unwrap_or_default());
     &BUILT_IN
 }
 
-fn make(db: &Connection, args: &Value) -> Result<Value, ToolError> {
+/// The arguments, if each of them is one a draft has.
+fn fields(args: &Value) -> Result<&Map<String, Value>, ToolError> {
     let args = args.as_object().ok_or_else(|| bad("Pass an object with the colors to change."))?;
-    if let Some(field) = args.keys().find(|field| !FIELDS.contains(&field.as_str())) {
-        return Err(bad(format!("{field}: a draft has {}", FIELDS.join(", "))));
+    match args.keys().find(|field| !FIELDS.contains(&field.as_str())) {
+        Some(field) => Err(bad(format!("{field}: a draft has {}", FIELDS.join(", ")))),
+        None => Ok(args),
     }
+}
+
+/// Pictures a scene. Tests pass their own: they start no browser.
+type Draw<'a> = &'a dyn Fn(&str) -> Result<Scene, String>;
+
+/// A scene that was asked for: drawn and kept, or why this Mac cannot draw one.
+enum Drawn {
+    Kept { picture: ThemePicture, look: Scene },
+    Not(String),
+}
+
+/// Pictures the scene in `args`, if there is one. What is wrong with the scene
+/// goes back to the chat; without a browser the theme is drafted without it.
+fn drawn(core: &BridgeCore, args: &Map<String, Value>, draw: Draw) -> Result<Option<Drawn>, ToolError> {
+    let html = match args.get("scene") {
+        None => return Ok(None),
+        Some(Value::String(html)) if html.contains('<') => html,
+        Some(_) => return Err(bad(format!("scene: this must be HTML that draws it. Call {READ_TOOL} with scene_guide true first"))),
+    };
+    if html.len() > MAX_SCENE_BYTES {
+        return Err(bad("scene: the limit is 64 KB. Draw it with a function, not with data"));
+    }
+    let look = match draw(&crate::html_render::scene_document(html)) {
+        Ok(look) => look,
+        Err(reason) if reason == preview::TOO_LONG => return Err(bad("scene: drawing it takes too long. Use fewer noise calls for each point, and no endless loop")),
+        Err(reason) => return Ok(Some(Drawn::Not(reason))),
+    };
+    if look.words {
+        return Err(bad("scene: it has words on it. A scene is only a picture"));
+    }
+    if let Some((_, line)) = look.console.iter().find(|(level, _)| level == "error") {
+        return Err(bad(format!("scene: the page has an error, so it was not kept: {line}")));
+    }
+    let id = core.notes.store_asset("image/webp", &look.webp).map_err(internal)?;
+    Ok(Some(Drawn::Kept { picture: ThemePicture { id, ..AS_DRAWN }, look }))
+}
+
+/// As the scenes that ship with Bridge are shown.
+const AS_DRAWN: ThemePicture = ThemePicture { id: String::new(), dim: 0, blur: 0, solid: 30, x: 50, y: 50 };
+
+/// An image the person attached in this chat, stored as an asset for the theme.
+fn attached_picture(core: &BridgeCore, db: &Connection, session_id: &str, args: &Map<String, Value>) -> Result<Option<ThemePicture>, ToolError> {
+    let spec = match args.get("picture") {
+        None => return Ok(None),
+        Some(Value::String(spec)) => spec.trim(),
+        Some(_) => return Err(bad("picture: use \"attached\" for an image attached in this chat")),
+    };
+    if args.contains_key("scene") {
+        return Err(bad("picture: pass either picture or scene, not both"));
+    }
+    let index: usize = if spec == "attached" {
+        1
+    } else if let Some(rest) = spec.strip_prefix("attached:") {
+        rest.parse::<usize>().ok().filter(|&n| n >= 1).ok_or_else(|| bad("picture: use \"attached\" or \"attached:2\""))?
+    } else {
+        return Err(bad("picture: use \"attached\" for the image the person sent in this chat (or \"attached:2\" for the second one)"));
+    };
+    let mut statement = db
+        .prepare("SELECT payload FROM session_entries WHERE session_id=?1 AND kind='user.message' ORDER BY sequence DESC LIMIT 40")
+        .map_err(internal)?;
+    let mut rows = statement.query(params![session_id]).map_err(internal)?;
+    while let Some(row) = rows.next().map_err(internal)? {
+        let raw: String = row.get(0).map_err(internal)?;
+        let Ok(payload) = serde_json::from_str::<Value>(&raw) else { continue };
+        let Some(attachments) = payload.pointer("/data/attachments").and_then(Value::as_array) else { continue };
+        let images: Vec<(&str, &str)> = attachments
+            .iter()
+            .filter_map(|item| {
+                let data_uri = item.get("dataUri").and_then(Value::as_str)?;
+                let (header, encoded) = data_uri.split_once(";base64,")?;
+                let mime = item
+                    .get("mediaType")
+                    .and_then(Value::as_str)
+                    .or_else(|| header.strip_prefix("data:"))?;
+                matches!(mime, "image/png" | "image/jpeg" | "image/webp").then_some((mime, encoded))
+            })
+            .collect();
+        if images.is_empty() {
+            continue;
+        }
+        let Some(&(mime, encoded)) = images.get(index - 1) else {
+            return Err(bad(format!("picture: the latest message only has {} image(s)", images.len())));
+        };
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded.trim())
+            .map_err(|_| bad("picture: the attached image could not be decoded"))?;
+        let id = core.notes.store_asset(mime, &bytes).map_err(internal)?;
+        return Ok(Some(ThemePicture { id, ..AS_DRAWN }));
+    }
+    Err(bad("picture: there is no PNG, JPEG or WebP image attached in this chat. Ask the person to attach one, or draw one with scene."))
+}
+
+fn make(db: &Connection, args: &Map<String, Value>, scene: Option<&Drawn>, attached: Option<&ThemePicture>) -> Result<Value, ToolError> {
     let base = match args.get("base") {
         None => None,
         Some(Value::String(id)) => Some(id.as_str()),
@@ -249,8 +354,12 @@ fn make(db: &Connection, args: &Value) -> Result<Value, ToolError> {
             return Err(bad("darker and lighter need a base: pass the draftId, a theme id or current"));
         }
     }
-    if !changes && !args.contains_key("name") {
-        return Err(bad("Pass at least one color to change."));
+    match (scene, attached) {
+        (Some(Drawn::Kept { picture, .. }), _) => content.picture = Some(picture.clone()),
+        (_, Some(picture)) => content.picture = Some(picture.clone()),
+        (Some(Drawn::Not(reason)), None) if !changes && !args.contains_key("name") => return Err(bad(format!("scene: Bridge cannot draw one here: {reason}. Tell the person"))),
+        (None, None) if !changes && !args.contains_key("name") => return Err(bad("Pass at least one color to change, or a scene.")),
+        _ => {}
     }
     if changes {
         content.steps.push(step);
@@ -261,7 +370,16 @@ fn make(db: &Connection, args: &Value) -> Result<Value, ToolError> {
     let id = format!("draft-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let content_hash = content.hash().map_err(internal)?;
     keep(db, &id, &content).map_err(internal)?;
-    Ok(json!({"draftId": id, "contentHash": content_hash, "name": content.name, "note": "Shown as a card with Try it and Save. Nothing in Bridge has changed: only the person can apply it. To change this draft pass its draftId as base and only the colors asked for. For a darker or lighter one pass the word darker or lighter: Bridge knows the color it has now, you do not."}))
+    let mut answer = json!({"draftId": id, "contentHash": content_hash, "name": content.name, "note": "Shown as a card with Try it on and Save. Nothing in Bridge has changed: only the person can apply it. To change this draft pass its draftId as base and only the colors asked for. For a darker or lighter one pass the word darker or lighter: Bridge knows the color it has now, you do not."});
+    match scene {
+        Some(Drawn::Kept { look, .. }) => {
+            answer["scene"] = json!("The picture is your scene as it is kept. Look at it as a designer would: one subject, mostly empty and dark, no hard bands, no clutter, nothing that looks like clip art. If it is not beautiful yet, call again with this draftId as base and only a better scene, twice at most. Then tell the person in one sentence.");
+            answer["image"] = json!({"mimeType": "image/jpeg", "data": look.jpeg_base64});
+        }
+        Some(Drawn::Not(reason)) => answer["scene"] = json!(format!("Not drawn: {reason}. The draft has the colors only; tell the person.")),
+        None => {}
+    }
+    Ok(answer)
 }
 
 fn keep(db: &Connection, id: &str, content: &Content) -> Result<(), BridgeError> {
@@ -276,6 +394,9 @@ fn keep(db: &Connection, id: &str, content: &Content) -> Result<(), BridgeError>
 }
 
 fn read(db: &Connection, args: &Value) -> Result<Value, ToolError> {
+    if args.get("scene_guide") == Some(&json!(true)) {
+        return Ok(json!({ "guide": SCENE_GUIDE }));
+    }
     let library = super::library(db).map_err(internal)?.unwrap_or_default();
     let all = || built_in().iter().chain(&library.themes);
     if let Some(id) = args.get("theme").and_then(Value::as_str) {
@@ -303,14 +424,38 @@ fn read(db: &Connection, args: &Value) -> Result<Value, ToolError> {
 
 /// Run one theme tool. Only a chat the person talks to may: a worker reports to
 /// its orchestrator.
-pub fn run(core: &Arc<BridgeCore>, top_level: bool, tool: &str, args: &Value) -> Result<Value, ToolError> {
+pub fn run(core: &Arc<BridgeCore>, session_id: &str, top_level: bool, tool: &str, args: &Value) -> Result<Value, ToolError> {
     if !top_level {
         return Err(ToolError { status: 403, message: "Only a top-level chat proposes themes; tell your orchestrator instead.".into() });
     }
-    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    run_with(core, session_id, tool, args, &picture)
+}
+
+#[cfg(not(test))]
+fn picture(document: &str) -> Result<Scene, String> {
+    preview::scene(document)
+}
+
+#[cfg(test)]
+fn picture(_document: &str) -> Result<Scene, String> {
+    Err("no browser in tests".into())
+}
+
+fn run_with(core: &Arc<BridgeCore>, session_id: &str, tool: &str, args: &Value, draw: Draw) -> Result<Value, ToolError> {
+    let db = || core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match tool {
-        READ_TOOL => read(&db, args),
-        DRAFT_TOOL => make(&db, args),
+        READ_TOOL => read(&db(), args),
+        DRAFT_TOOL => {
+            let args = fields(args)?;
+            if args.contains_key("picture") && args.contains_key("scene") {
+                return Err(bad("picture: pass either picture or scene, not both"));
+            }
+            // Before the database is taken: a picture is seconds of work.
+            let scene = drawn(core, args, draw)?;
+            let conn = db();
+            let attached = attached_picture(core, &conn, session_id, args)?;
+            make(&conn, args, scene.as_ref(), attached.as_ref())
+        }
         other => Err(ToolError { status: 404, message: format!("unknown theme tool {other}") }),
     }
 }

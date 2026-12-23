@@ -200,7 +200,7 @@ describe("trying a theme from a chat", () => {
         if (!window.trials.state()) expectStored(window);
       }
       const last = window.trials.state();
-      if (last) {
+      if (last?.chat) {
         window.trials.leave(last.chat);
         expectStored(window);
       }

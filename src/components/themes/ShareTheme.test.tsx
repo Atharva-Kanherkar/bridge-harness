@@ -1,0 +1,155 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockAccountStatus, mockBeginAccountSignIn, mockSignOutAccount } from "../../accountMock";
+import { bridgeApi } from "../../api";
+import type { ThemeFile } from "../../protocol/generated/protocol";
+import { themes } from "../../themes/store";
+import type { Artifact } from "../../types";
+import { ShareTheme } from "./ShareTheme";
+
+// One place to share a theme, on the mock core and the mock cloud.
+let container: HTMLDivElement;
+let root: Root;
+const settle = (ms = 20) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
+const until = async (what: () => unknown) => { for (let tries = 0; tries < 100 && !what(); tries += 1) await settle(20); expect(what()).toBeTruthy(); };
+const named = (name: string) => [...document.querySelectorAll<HTMLElement>("button, [role=radio], [role=switch]")].filter(each => (each.getAttribute("aria-label") ?? each.textContent) === name).pop()!;
+const click = async (name: string) => { expect(named(name), name).toBeTruthy(); await act(async () => named(name).click()); await settle(); };
+const tick = (label: string) => act(async () => { [...document.querySelectorAll("label")].find(each => each.textContent === label)!.querySelector<HTMLElement>('[role="checkbox"]')!.click(); });
+const page = () => document.body.textContent!;
+const off = (name: string) => named(name).hasAttribute("disabled");
+const tide: ThemeFile = { version: 1, id: "tide", name: "Tide", appearance: "dark", colors: { canvas: "#0b1c22", text: "#e2f1f4" } };
+const open = async (theme: ThemeFile = tide) => {
+  await act(async () => { await themes.save(structuredClone(theme), null); });
+  await act(async () => { root = createRoot(container); root.render(<ShareTheme theme={theme} onClose={() => {}} />); });
+  await until(() => named("Everyone in Bridge") || page().includes("needs a Bridge account") || document.querySelector('[role="alert"]'));
+};
+/** The organization allows pages for these. */
+const allows = (audiences: string[], artifacts: "on" | "off" = "on") => {
+  const real = bridgeApi.shareTheme;
+  vi.spyOn(bridgeApi, "shareTheme").mockImplementation(async id => ({ ...await real(id), sharingPolicy: { artifacts, audiences, peopleOutsideOrg: false } }) as Artifact);
+};
+
+beforeEach(async () => {
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal("matchMedia", (media: string) => ({ matches: false, media, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
+  mockBeginAccountSignIn();
+  await until(() => mockAccountStatus().state === "signed_in");
+  await themes.refresh();
+  for (const { id } of themes.state().library!.themes) await themes.remove(id);
+  container = document.createElement("div");
+  document.body.append(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  mockSignOutAccount();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("sharing a theme", () => {
+  it("makes a link only when asked, and turns it off again", async () => {
+    const shared = vi.spyOn(bridgeApi, "shareArtifact");
+    await open();
+    expect(shared, "opening the dialog lets nobody in").not.toHaveBeenCalled();
+    expect(off("Make the link"), "whose theme it is comes first").toBe(true);
+    await tick("I made this theme, or may share it");
+    await click("Make the link");
+    await until(() => page().includes("The link is on."));
+    expect(shared.mock.calls[0][0]).toMatchObject({ publicLink: "viewer" });
+    const write = vi.fn(async () => {});
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText: write } }));
+    await click("Copy link");
+    expect(write.mock.calls).toHaveLength(1);
+    await click("Turn off");
+    await until(() => page().includes("The link is off."));
+    expect(shared.mock.lastCall![0]).toMatchObject({ publicLink: "off" });
+  });
+
+  it("publishes for everyone, with the name only if it is wanted, then brings it up to date and takes it off", async () => {
+    const sent = vi.spyOn(bridgeApi, "publishTheme");
+    await open();
+    await click("Everyone in Bridge");
+    await tick("I made this theme, or may share it");
+    await click("Publish");
+    await until(() => page().includes("Everyone can find it now, under Themes, Explore."));
+    expect(sent.mock.calls[0][0]).toEqual({ themeId: "tide", listId: null, mine: true, named: true, listingId: null });
+    expect((await bridgeApi.browseThemeList({})).themes.find(({ theme }) => theme.name === "Tide")?.author).toBe("You");
+    expect(off("Publish"), "the list has this very version").toBe(true);
+    await act(async () => root.unmount());
+    await act(async () => { root = createRoot(container); root.render(<ShareTheme theme={tide} onClose={() => {}} />); });
+    await until(() => named("Everyone in Bridge"));
+    await click("Everyone in Bridge");
+    await tick("I made this theme, or may share it");
+    await tick("Show my name with it");
+    await click("Publish the new version");
+    expect(sent.mock.calls[1][0]).toMatchObject({ named: false, listingId: expect.stringMatching(/^thl_/) });
+    expect((await bridgeApi.browseThemeList({})).themes.find(({ theme }) => theme.name === "Tide")?.author).toBeUndefined();
+    await click("Take Tide off the list of Everyone in Bridge");
+    await until(() => page().includes("Tide is off the list. People who added it keep their copy."));
+    expect(off("Publish"), "it can go up again").toBe(false);
+  });
+
+  it("says when an admin has to approve it first", async () => {
+    vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_team_x", kind: "team", name: "Design", role: "member" }] });
+    vi.spyOn(bridgeApi, "publishTheme").mockResolvedValue({ listingId: "thl_x", listId: "own_team_x", name: "Tide", state: "waiting", waiting: true, added: 0 });
+    await open();
+    await click("Your team");
+    expect(page()).toContain("Members of Design find it once an admin approves it.");
+    await tick("I made this theme, or may share it");
+    await click("Publish");
+    await until(() => page().includes("An admin of Design has to approve it first."));
+  });
+
+  it("says before anything is pressed what the organization has turned off, and starts on what is open", async () => {
+    allows(["people", "team"]);
+    await open();
+    const way = (name: string) => [named(name).getAttribute("aria-checked"), named(name).getAttribute("aria-disabled"), document.getElementById(named(name).getAttribute("aria-describedby")!)!.textContent];
+    const asks = "Your organization has this off. Ask an admin to turn it on.";
+    expect(way("Anyone with the link")).toEqual(["false", "true", asks]);
+    expect(way("Everyone in Bridge")).toEqual(["false", "true", asks]);
+    expect(way("Your team").slice(0, 2)).toEqual(["true", null]);
+    await click("Everyone in Bridge");
+    expect(way("Everyone in Bridge")[0], "a closed way is not chosen").toBe("false");
+  });
+
+  it("with everything off nothing can be pressed", async () => {
+    allows([], "off");
+    await open();
+    expect([off("Make the link"), document.querySelectorAll('[role="radio"][aria-disabled="true"]').length]).toEqual([true, 3]);
+  });
+
+  it("offers a link only for a theme with a picture of one's own, and lists for one with a scene", async () => {
+    const picture = { id: "assets/0123456789abcdef.jpg", dim: 20, blur: 0, solid: 86, x: 50, y: 50 };
+    await open({ ...tide, picture });
+    expect(document.querySelectorAll('[role="radio"][aria-disabled="true"]')).toHaveLength(2);
+    expect(page()).toContain("Themes with a picture of your own go out by link only, for now.");
+    await act(async () => root.unmount());
+    await themes.remove("tide");
+    await open({ ...tide, picture: { ...picture, id: "scene:ridge" } });
+    expect(document.querySelectorAll('[role="radio"][aria-disabled="true"]')).toHaveLength(0);
+  });
+
+  it("does not offer a list for a theme without a known license", async () => {
+    await open({ ...tide, source: { url: "https://example.org/a" } });
+    expect(page()).toContain("Bridge does not know under which license this theme was made.");
+    expect(named("Everyone in Bridge").getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("needs an account", async () => {
+    mockSignOutAccount();
+    await open();
+    expect(page()).toContain("Sharing needs a Bridge account.");
+  });
+
+  it("can be tried again when the page could not be made", async () => {
+    vi.spyOn(bridgeApi, "shareTheme").mockRejectedValueOnce(new Error("Bridge Cloud has a problem right now. Try again later."));
+    await open();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Bridge Cloud has a problem");
+    await click("Try again");
+    await until(() => named("Everyone in Bridge"));
+  });
+});

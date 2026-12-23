@@ -143,6 +143,8 @@ import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
 import { AppTitleBar } from "./components/AppTitleBar";
 import { ThemeEditorHost } from "./components/themes/ThemeEditorHost";
+import { ThemeBackdrop } from "./components/ThemeBackdrop";
+import { ThemesHint } from "./components/themes/ThemesHint";
 import { TrialBar } from "./components/themes/TrialBar";
 import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
 // The connector Inbox pane is unmounted until it works end to end. The code
@@ -2173,7 +2175,7 @@ function AppContent() {
   // an opinion: sending someone hunting through Agents for the switch they just
   // clicked "click to change" on is the wrong end of the promise.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
-  const [settingsRow, setSettingsRow] = useState<{ page: "general"; row: string }>();
+  const [settingsRow, setSettingsRow] = useState<{ page: "themes"; row: string }>();
   useEffect(() => { if (view !== "settings") setSettingsRow(undefined); }, [view]);
   useEffect(() => {
     let active = true;
@@ -4509,9 +4511,7 @@ function AppContent() {
         setShortcutsOpen(open => !open);
         return;
       case "open-themes":
-        setSettingsSection("general");
-        setSettingsRow({ page: "general", row: "theme" });
-        setView("settings");
+        openThemes();
         return;
       case "cycle-mode":
         setModePreference(modePreference === "light" ? "dark" : modePreference === "dark" ? "system" : "light");
@@ -4663,6 +4663,8 @@ function AppContent() {
     chatPrewarm.arm();
     setAppChatRequest(request + missingConnectionNote(restored.missing));
   };
+  // Another open while Settings is up goes there too: the row is a new object each time.
+  const openThemes = () => { setSettingsSection("themes"); setSettingsRow({ page: "themes", row: "theme" }); setView("settings"); };
   const appNavigationRef = useLatest({ openApp, startAppChat });
   const appNavigation = useMemo<AppNavigation>(() => ({
     openApp: key => appNavigationRef.current.openApp(key),
@@ -5018,10 +5020,11 @@ function AppContent() {
   // nothing. Content opts back in with `select-text`, and editing surfaces stay
   // selectable through the base layer in index.css.
   return <AppNavigationContext.Provider value={appNavigation}><WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
+    <ThemeBackdrop />
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView || (appView && !missionSidebarShown && !(missionView && navOpen)) ? "hidden" : "contents"}>{sidebar}</div>
-    <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} data-open-canvas={settingsView || appView ? undefined : ""} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!isSessionChrome && !settingsView && !appView && <AppTitleBar
       flush
       hideBrand
@@ -5105,7 +5108,7 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
+      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} onMakeInChat={startAppChat} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}
@@ -5253,7 +5256,7 @@ function AppContent() {
             onPromote={() => { setAsideLifecycle(undefined); openSession(asideSession.id); }}
             onClose={() => setAsideLifecycle(undefined)}
           />}
-          <div className={cn("flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
+          <div className={cn("u-picture-column flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
             <>
               {session.incognito && <div className="shrink-0 px-4 pt-3"><IncognitoNotice harness={session.harness} onEnd={() => void archiveChat(session)} busy={busy} /></div>}
               {recallOpen && (
@@ -5341,7 +5344,7 @@ function AppContent() {
                 {/* Soft bottom fade into the composer without a CSS mask-image
                     on the scroller ancestor, which triggers WKWebView backing-
                     store flashes when streaming lines grow the scroll height. */}
-                <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent" />
+                <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent picture:hidden" />
               </div>
               <div className="relative z-10 flex-none safe-bottom">
                 {/* A follow-up the provider cannot take mid-turn is held, not
@@ -5634,6 +5637,7 @@ function AppContent() {
           </SessionDock>
         </section>
       </> : <Welcome
+        onOpenThemes={openThemes}
         seed={appChatRequest}
         onSeedTaken={takeAppChatRequest}
         accessControl={accessControl}
@@ -5959,7 +5963,8 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+  onOpenThemes: () => void;
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
@@ -6148,7 +6153,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
         describedBy={autoModeHintId}
       />}
     </div>
-    <div className="mx-auto my-auto w-full max-w-3xl pb-viewport-lg pt-8">
+    <div className="mx-auto my-auto w-full max-w-3xl pb-viewport-lg pt-8 u-picture-panel picture:pb-8">
     {!adapters.some(adapter => adapter.available && adapter.id !== "bridge") && <div className="mb-10 rounded-xl border border-border bg-card p-4">
       <h2 className="text-sm font-medium">Connect your first agent</h2>
       <p className="mt-1 mb-3 text-ui text-muted-foreground">Install an agent and sign in here. Bridge handles the setup commands.</p>
@@ -6264,6 +6269,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
     </div>
     </div>
+    {!incognito && !firstRun && <ThemesHint onOpen={onOpenThemes} />}
     {!incognito && <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>}
     {modeToggle && <span id={sessionModeHintId} className="sr-only">{sessionModeDescription(sessionKind)}</span>}
     {incognito ? null : workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">

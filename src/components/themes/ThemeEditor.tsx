@@ -14,7 +14,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { ColorButton, Swatch } from "./ColorPicker";
+import { PictureFields } from "./PictureFields";
 
 const MODE: Record<ThemeAppearance, string> = { light: "Light", dark: "Dark" };
 const TWO = [{ title: "", colors: [{ role: "canvas", label: "Background" }, { role: "accent", label: "Accent" }] }] as const;
@@ -101,6 +103,28 @@ function Moved({ theme, half }: Pick<EditorState, "theme" | "half">) {
   </div>;
 }
 
+function LocalCssField({ editor, value }: { editor: ThemeEditorStore; value: string }) {
+  const [open, setOpen] = useState(value.trim().length > 0);
+  return <section aria-label="Custom CSS" className="border-t border-border pt-3">
+    <Button variant="ghost" size="compact" className="-ml-2" aria-expanded={open} onClick={() => setOpen(!open)}>
+      {open ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+      Custom CSS (this Mac only)
+    </Button>
+    {open && <div className="mt-2 space-y-2">
+      <Note>Stays on this Mac. Never shared, listed, or exported.</Note>
+      <Textarea
+        size="sm"
+        rows={6}
+        spellCheck={false}
+        aria-label="Custom CSS"
+        placeholder="/* Only on this Mac */"
+        value={value}
+        onChange={event => editor.setLocalCss(event.target.value)}
+      />
+    </div>}
+  </section>;
+}
+
 const Note = ({ children }: { children: ReactNode }) => <p className="text-meta leading-relaxed text-foreground/65">{children}</p>;
 
 export function ThemeEditor({ editor = themeEditor }: { editor?: ThemeEditorStore }) {
@@ -152,6 +176,7 @@ function Panel({ editor, state }: { editor: ThemeEditorStore; state: EditorState
           ? <Button variant="ghost" size="compact" onClick={editor.addHalf}><Plus aria-hidden="true" />{`Add ${missing} colors`}</Button>
           : <Button variant="ghost" size="compact" onClick={editor.removeHalf}>{`Remove ${half} colors`}</Button>}
       </div>
+      <PictureFields editor={editor} state={state} />
       <div>
         <div className="flex items-center justify-between gap-3 pb-1.5">
           <h3 className="text-meta font-medium text-foreground/65">Colors</h3>
@@ -167,6 +192,7 @@ function Panel({ editor, state }: { editor: ThemeEditorStore; state: EditorState
         {!groups.length && <p className="py-3 text-meta text-foreground/65">No color has that name.</p>}
         <Moved theme={theme} half={half} />
       </div>
+      <LocalCssField editor={editor} value={state.localCss} />
     </div>}
     {!small && <div className="shrink-0 border-t border-border px-4 py-3">
       {state.error && <p role="alert" className="pb-2 text-meta text-destructive">{state.error}</p>}

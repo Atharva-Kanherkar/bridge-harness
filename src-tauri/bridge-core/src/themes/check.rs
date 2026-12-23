@@ -6,7 +6,7 @@
 //! unknown fields lets an older Bridge read a newer one's themes.
 
 use bridge_protocol::messages::{
-    ThemeAppearance, ThemeCollection, ThemeColors, ThemeFile, ThemeSource, ThemeSyntax, ThemeTokenStyle, ThemeVariants,
+    ThemeAppearance, ThemeCollection, ThemeColors, ThemeFile, ThemePicture, ThemeSource, ThemeSyntax, ThemeTokenStyle, ThemeVariants,
 };
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -23,13 +23,20 @@ const MAX_LICENSE: usize = 100;
 const MAX_COPYRIGHT: usize = 1000;
 const MAX_URL: usize = 2048;
 const MAX_DEPTH: usize = 64;
+const MAX_SCENE: usize = 32;
+const MAX_BLUR: u32 = 40;
 
 /// The themes that ship with Bridge. Each has light and dark colors.
 pub const BUILT_IN_IDS: &[&str] = &["grove", "ocean", "ember", "iris"];
 
-/// Ids a saved theme cannot take: T3's list, so a file means the same in both.
+/// The themes that ship with Bridge and have a picture. They are for dark mode only.
+pub const SCENE_IDS: &[&str] = &["scene-ridge", "scene-first-light", "scene-dune", "scene-silk"];
+
+/// Ids a saved theme cannot take: T3's list, so a file means the same in both,
+/// and the scenes.
 pub(super) const RESERVED_IDS: &[&str] = &[
-    "system", "light", "dark", "t3-chat", "grove", "ocean", "ember", "iris", "t3-chat-dark", "t3-grove", "t3-ocean", "t3-ember", "t3-iris",
+    "system", "light", "dark", "t3-chat", "grove", "ocean", "ember", "iris", "t3-chat-dark", "t3-grove", "t3-ocean", "t3-ember", "t3-iris", "scene-ridge", "scene-first-light",
+    "scene-dune", "scene-silk",
 ];
 
 const COLOR_ROLES: &[&str] = &[
@@ -184,7 +191,8 @@ pub fn check(value: &Value) -> Result<ThemeFile, ThemeFault> {
         None => None,
         Some(value) => Some(source(value)?),
     };
-    Ok(ThemeFile { version: VERSION, id, name, appearance, canvas, accent, colors, variants, collection, syntax, source })
+    let picture = file.get("picture").map(picture).transpose()?;
+    Ok(ThemeFile { version: VERSION, id, name, appearance, canvas, accent, colors, variants, collection, syntax, source, picture })
 }
 
 fn is_id(id: &str) -> bool {
@@ -197,6 +205,33 @@ fn is_collection_id(id: &str) -> bool {
     id.len() <= MAX_COLLECTION_ID
         && id.starts_with(|first: char| first.is_ascii_alphanumeric())
         && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b':' | b'-'))
+}
+
+/// A scene that ships with Bridge or a picture stored beside the notes: never
+/// an address, so a theme from somebody else cannot make Bridge load one. A
+/// scene this version does not have is left out where it is drawn.
+fn is_picture(id: &str) -> bool {
+    if let Some(scene) = id.strip_prefix("scene:") {
+        return !scene.is_empty() && scene.len() <= MAX_SCENE && scene.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    }
+    let Some((hash, kind)) = id.strip_prefix("assets/").and_then(|name| name.split_once('.')) else { return false };
+    hash.len() == 16 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) && matches!(kind, "jpg" | "png" | "webp")
+}
+
+/// Fields a later version adds are left out, as at the top of a file.
+fn picture(value: &Value) -> Result<ThemePicture, ThemeFault> {
+    let Value::Object(map) = value else { return fault("picture", "this must be an object") };
+    let id = match map.get("id") {
+        Some(Value::String(id)) if is_picture(id) => id.clone(),
+        _ => return fault("picture.id", "use a scene of Bridge or a picture saved in Bridge"),
+    };
+    let number = |field: &str, max: u32| match map.get(field).and_then(Value::as_f64) {
+        // Whole and in range, so nothing is cut off.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Some(number) if number.fract() == 0.0 && (0.0..=f64::from(max)).contains(&number) => Ok(number as u32),
+        _ => fault(format!("picture.{field}"), format!("use a whole number from 0 to {max}")),
+    };
+    Ok(ThemePicture { id, dim: number("dim", 100)?, blur: number("blur", MAX_BLUR)?, solid: number("solid", 100)?, x: number("x", 100)?, y: number("y", 100)? })
 }
 
 fn is_token(name: &str) -> bool {

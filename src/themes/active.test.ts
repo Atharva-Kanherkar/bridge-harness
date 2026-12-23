@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { currentAppearance, onAppearance } from "../appearance";
 import type { ThemeFile } from "../protocol/generated/protocol";
 import { applySkin, applyTheme, followThemeAcrossWindows } from "../theme";
-import { allThemes, BUILT_IN_THEMES, createThemes, onPainted, paint, paintedFor, paintedGround, paintFromStorage, painting, PALETTE_STORAGE_KEY, readPainted, sheetOf, type ThemeChoice, type ThemesApi } from "./active";
+import { allThemes, BUILT_IN_THEMES, createThemes, onPainted, paint, paintedFor, paintedGround, paintFromStorage, painting, PALETTE_STORAGE_KEY, readPainted, SCENE_THEMES, sheetOf, type ThemeChoice, type ThemesApi } from "./active";
 import { createMockThemes } from "./mockThemes";
 import { colorsOnPage, random } from "./measure";
 import palettes from "./palettes.json";
@@ -132,9 +132,9 @@ describe("the theme on the page", () => {
     root.removeAttribute("style");
   });
 
-  it("offers Bridge's four before any answer, then the saved ones too", () => {
-    expect(allThemes(null)).toEqual([...BUILT_IN_THEMES]);
-    expect(allThemes({ state: { revision: 1 }, themes: [mine], damaged: [] }).map(theme => theme.id)).toEqual(["grove", "ocean", "ember", "iris", "mine"]);
+  it("offers Bridge's built-in themes before any answer, then the saved ones too", () => {
+    expect(allThemes(null)).toEqual([...BUILT_IN_THEMES, ...SCENE_THEMES]);
+    expect(allThemes({ state: { revision: 1 }, themes: [mine], damaged: [] }).map(theme => theme.id)).toEqual([...BUILT_IN_THEMES.map(theme => theme.id), ...SCENE_THEMES.map(theme => theme.id), "mine"]);
   });
 
   it("names the background only when it is a plain color", () => {

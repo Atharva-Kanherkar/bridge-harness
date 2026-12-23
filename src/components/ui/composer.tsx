@@ -99,7 +99,7 @@ export function ComposerFrame({
             "@container/composer relative flex flex-col rounded-composer",
             // Resting surface: its own fill a step above the canvas, no blur,
             // with the input tone as its hairline.
-            "border border-composer-border bg-composer shadow-control",
+            "border border-composer-border bg-composer shadow-control picture:bg-composer/50 picture:backdrop-blur-lg",
             "transition-colors duration-200",
           )}
           onSubmit={onSubmit}

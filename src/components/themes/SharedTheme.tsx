@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { Check, Plus } from "lucide-react";
 import { useAppearance } from "../../appearance";
 import { bridgeApi } from "../../api";
+import type { ArtifactReading } from "../../types";
 import { splitBundlePieces, themeCode, type BundlePiece } from "../../artifactBundle";
 import { friendlyError } from "../../errors";
 import { openExternalUrl } from "../../externalLinks";
@@ -13,10 +14,13 @@ import { useThemesState } from "../../themes/active";
 import { halvesOf } from "../../themes/draft";
 import { addShared } from "../../themes/addShared";
 import { addedBefore, isSameShared, openSharedTheme } from "../../themes/shared";
+import { isOwnPicture } from "../../themes/pictures";
 import { themes } from "../../themes/store";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "../Markdown";
-import { ThemeCredit, ThemeSample } from "./ThemeSample";
+import { isAssetPath, uploadAsset } from "../notes/editor/assets";
+import { ThemeLook } from "./ThemeLook";
+import { ThemeCredit } from "./ThemeSample";
 
 const themesOn = (pieces: readonly BundlePiece[]): ThemeFile[] => pieces.flatMap(piece => {
   if (piece.kind === "toggle") return themesOn(piece.pieces);
@@ -31,15 +35,27 @@ interface Published {
   onChanged?: () => void;
 }
 
+/** The page's picture, kept on this Mac too: the copy stays whole when the page is gone. */
+async function bringPicture(artifactId: string, images: ArtifactReading["images"], id: string): Promise<string> {
+  const image = images?.find(({ shortHash }) => id.startsWith(`assets/${shortHash}.`));
+  if (!image) throw new Error("The picture of this theme is not on its page any more, so it can't be added.");
+  const { data, mime } = await bridgeApi.readArtifactImage(artifactId, image.sha256);
+  const bytes = Uint8Array.from(atob(data), character => character.charCodeAt(0));
+  return uploadAsset(new File([bytes], "picture", { type: mime }));
+}
+
 /** Adds `shown` if the page still has it. False: the page changed since it was drawn, and nothing was added. */
 async function add(shown: ThemeFile, artifactId?: string): Promise<boolean> {
   let link: string | null = null;
+  let copy = shown;
   if (artifactId) {
-    const { markdown, artifact } = await bridgeApi.readArtifact(artifactId);
+    const { markdown, artifact, images } = await bridgeApi.readArtifact(artifactId);
     if (!themesOn(splitBundlePieces(markdown)).some(theme => isSameShared(theme, shown))) return false;
     link = artifact.links.webUrl;
+    const { picture } = shown;
+    if (picture && isAssetPath(picture.id)) copy = { ...shown, picture: { ...picture, id: await bringPicture(artifactId, images, picture.id) } };
   }
-  await addShared(shown, link);
+  await addShared(copy, link);
   return true;
 }
 
@@ -68,15 +84,16 @@ function SharedTheme({ theme, artifactId, onChanged }: { theme: ThemeFile } & Pu
   };
 
   return <section aria-label={`Theme ${theme.name}`} data-shared-theme={worn ? "worn" : mine ? "added" : "new"} className="flex flex-col gap-3 rounded-card border border-border bg-card p-4 font-sans text-foreground">
-    <ThemeSample theme={theme} />
+    <ThemeLook theme={theme} />
     <ThemeCredit theme={theme} onOpen={url => void openExternalUrl(url)} />
+    {artifactId && isOwnPicture(theme.picture) && <p className="m-0 text-meta text-muted-foreground">It comes with a picture, which you see once you add it.</p>}
     {omarchy && <p className="m-0 text-meta text-muted-foreground">Bridge follows your Omarchy theme now, so its own themes do not show.</p>}
     {problem && <p role="alert" className="m-0 text-meta text-destructive">{problem}</p>}
     <div className="flex flex-wrap items-center gap-3">
       {worn
         ? <Button variant="outline" disabled><Check aria-hidden="true" />Added</Button>
         : <Button loading={adding} disabled={adding} onClick={() => void press()}>{!mine && <Plus aria-hidden="true" />}{mine ? "Use it" : "Add and use"}</Button>}
-      <p role="status" className="m-0 text-meta text-muted-foreground">{worn ? "It is yours now, in Settings, Appearance." : "You get your own copy. Changes to this page do not reach it."}</p>
+      <p role="status" className="m-0 text-meta text-muted-foreground">{worn ? "It is yours now, in Settings, Themes." : "You get your own copy. Changes to this page do not reach it."}</p>
     </div>
   </section>;
 }

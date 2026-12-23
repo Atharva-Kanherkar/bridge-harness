@@ -48,6 +48,11 @@ good("syntax-weight-as-decimal", JSON.stringify({ ...base(), syntax: { dark: { k
 good("source", { ...base(), source: { publisher: "Someone", license: "MIT", copyright: "Copyright (c) 2026 Someone\nAll rights reserved.", url: "https://example.com/themes/night?x=1#top" } });
 good("source-empty", { ...base(), source: {} });
 good("source-host-only", { ...base(), source: { url: "https://example.com" } });
+const picture = more => ({ id: "assets/0123456789abcdef.jpg", dim: 30, blur: 0, solid: 86, x: 50, y: 50, ...more });
+good("picture", { ...base(), picture: picture() });
+for (const id of ["scene:ridge", "scene:not-in-this-version", "assets/00112233aabbccdd.png", "assets/ffffffffffffffff.webp"]) good(`picture-${id}`, { ...base(), picture: picture({ id }) });
+good("picture-extra-field", { ...base(), picture: picture({ later: true }) });
+good("picture-as-decimal", JSON.stringify({ ...base(), picture: picture() }).replace('"dim":30', '"dim":3.0e1'));
 good("unknown-field", { ...base(), futureField: { anything: [1, 2, null] } });
 good("t3-managed", { ...base(), managed: true });
 good("proto-field", `{"__proto__":{"css":"x"},${JSON.stringify(base()).slice(1)}`);
@@ -79,6 +84,9 @@ for (const field of ["version", "id", "name", "appearance", "colors"]) {
   bad(`missing-${field}`, field, without(field));
   for (const [id, value] of Object.entries(wrong)) bad(`${field}-${id}`, field, { ...base(), [field]: value });
 }
+for (const [id, value] of Object.entries(wrong)) bad(`picture-${id}`, id === "object" ? "picture.id" : "picture", { ...base(), picture: value });
+for (const id of ["", 5, null, "ridge", "scene:", "scene:Ridge", "scene:../x", "https://example.com/x.jpg", "data:image/png;base64,AA", "assets/x.jpg", "assets/0123456789ABCDEF.jpg", "assets/0123456789abcdef.svg", "assets/0123456789abcdef.jpg/..", "/assets/0123456789abcdef.jpg", "assets/0123456789abcdef.jpg)"]) bad(`picture-id-is-${id}`, "picture.id", { ...base(), picture: picture({ id }) });
+for (const field of ["dim", "blur", "solid", "x", "y"]) for (const value of [-1, 0.5, "5", null]) bad(`picture-${field}-is-${JSON.stringify(value)}`, `picture.${field}`, { ...base(), picture: picture({ [field]: value }) });
 for (const field of ["canvas", "accent", "variants", "collection", "syntax", "source"]) {
   for (const [id, value] of Object.entries(wrong)) {
     if (id === "object" && ["variants", "syntax", "source"].includes(field)) continue;
@@ -147,6 +155,11 @@ limit("syntax-token-length", `syntax.dark.${"t".repeat(rules.maxSyntaxTokenLengt
 for (const [field, max] of [["publisher", rules.maxPublisherLength], ["license", rules.maxLicenseLength], ["copyright", rules.maxCopyrightLength]]) {
   limit(`${field}-length`, `source.${field}`, { ...base(), source: { [field]: "p".repeat(max) } }, { ...base(), source: { [field]: "p".repeat(max + 1) } });
 }
+for (const [field, max] of [["dim", 100], ["blur", rules.maxBlur], ["solid", 100], ["x", 100], ["y", 100]]) {
+  limit(`picture-${field}`, `picture.${field}`, { ...base(), picture: picture({ [field]: max }) }, { ...base(), picture: picture({ [field]: max + 1 }) });
+}
+const scene = length => `scene:${"s".repeat(length)}`;
+limit("scene-length", "picture.id", { ...base(), picture: picture({ id: scene(rules.maxSceneLength) }) }, { ...base(), picture: picture({ id: scene(rules.maxSceneLength + 1) }) });
 const link = length => `https://example.com/${"u".repeat(length - "https://example.com/".length)}`;
 limit("url-length", "source.url", { ...base(), source: { url: link(rules.maxUrlLength) } }, { ...base(), source: { url: link(rules.maxUrlLength + 1) } });
 limit("depth", "file", nested(rules.maxDepth - 1), nested(rules.maxDepth));

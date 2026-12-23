@@ -541,8 +541,8 @@ pub fn all_definitions() -> Vec<Value> {
         definition(
             crate::themes::draft::READ_TOOL,
             "Read Bridge themes",
-            "List Bridge's color themes and which one is in use. Pass theme for all colors of one.",
-            json!({"type": "object", "properties": {"theme": {"type": "string", "description": "A theme id."}}, "additionalProperties": false}),
+            "List Bridge's color themes and which one is in use. Pass theme for all colors of one, or scene_guide before you draw a scene for themes_draft.",
+            json!({"type": "object", "properties": {"theme": {"type": "string", "description": "A theme id."}, "scene_guide": {"type": "boolean", "description": "true: how to draw a scene, with an example."}}, "additionalProperties": false}),
             true,
         ),
         definition(
@@ -552,6 +552,8 @@ pub fn all_definitions() -> Vec<Value> {
             json!({"type": "object", "properties": {
                 "name": {"type": "string"},
                 "base": {"type": "string", "description": "What to change: a draftId, a theme id, or current. Then pass only what changes. Omit for a new theme."},
+                "picture": {"type": "string", "description": "Use \"attached\" to put the image the person attached in this chat behind the app (or \"attached:2\" for the second one). Do not pass with scene."},
+                "scene": {"type": "string", "description": "A picture behind the app, as HTML that draws it. Only when they ask for one: a picture, a scene, mountains, an ocean behind it. Read themes_read with scene_guide true first. You get it back to look at."},
                 "appearance": {"type": "string", "enum": ["light", "dark"]},
                 "background": {"type": "string", "description": "#rrggbb; with base also the word darker or lighter."},
                 "accent": {"type": "string"},

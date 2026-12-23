@@ -12,8 +12,11 @@
   "maxCopyrightLength": 1000,
   "maxUrlLength": 2048,
   "maxDepth": 64,
+  "maxSceneLength": 32,
+  "maxBlur": 40,
   "builtInIds": ["grove", "ocean", "ember", "iris"],
-  "reservedIds": ["system", "light", "dark", "t3-chat", "grove", "ocean", "ember", "iris", "t3-chat-dark", "t3-grove", "t3-ocean", "t3-ember", "t3-iris"],
+  "sceneIds": ["scene-ridge", "scene-first-light", "scene-dune", "scene-silk"],
+  "reservedIds": ["system", "light", "dark", "t3-chat", "grove", "ocean", "ember", "iris", "t3-chat-dark", "t3-grove", "t3-ocean", "t3-ember", "t3-iris", "scene-ridge", "scene-first-light", "scene-dune", "scene-silk"],
   "colorRoles": [
     "canvas",
     "chrome",

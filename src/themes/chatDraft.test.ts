@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ThemeDraft, ThemeDraftStep, ThemeFile } from "../protocol/generated/protocol";
-import { BUILT_IN_THEMES, paletteFrom } from "./active";
+import { BUILT_IN_THEMES, SCENE_THEMES, paletteFrom } from "./active";
 import { drawDraft, inPlaceOf, replacedBy, sameTheme, SHADE_STEP } from "./chatDraft";
 import { checkTheme } from "./check";
 import { parseThemeColor } from "./color";
@@ -24,6 +24,16 @@ describe("a theme a chat drafts", () => {
     expect([theme.id, theme.name, theme.appearance, half]).toEqual(["cafe", "Cafe", "dark", "dark"]);
     expect(completeColors(theme, "dark")).toEqual(themeFromTwoColors("dark", "#2a1f1a", "#d9a066"));
     expect(completeColors(theme, "light")).toBeNull();
+  });
+
+  it("has the scene the chat drew, and else the picture it started from", () => {
+    const picture = { id: "assets/0123456789abcdef.webp", dim: 0, blur: 0, solid: 86, x: 50, y: 50 };
+    const ridge = SCENE_THEMES.find(({ id }) => id === "scene-ridge")!;
+    expect(drawDraft(draft()).theme.picture).toBeUndefined();
+    expect(drawDraft(draft({ picture })).theme.picture).toEqual(picture);
+    expect(drawDraft(draft({ builtIn: "scene-ridge", steps: [step({ accent: "#d9a066" })] })).theme.picture).toEqual(ridge.picture);
+    const only = drawDraft(draft({ builtIn: "scene-ridge", steps: [], picture })).theme;
+    expect([only.picture, completeColors(only, "dark")]).toEqual([picture, completeColors(ridge, "dark")]);
   });
 
   it("goes a visible step darker or lighter from the color it has", () => {

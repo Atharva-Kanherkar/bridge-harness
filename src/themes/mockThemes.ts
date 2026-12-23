@@ -4,22 +4,25 @@ import type { GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, RemoveTheme
 import { checkTheme } from "./check";
 
 const BUILT_IN_IDS = ["grove", "ocean", "ember", "iris"];
+const SCENE_IDS = ["scene-ridge", "scene-first-light", "scene-dune", "scene-silk"];
 const MAX_THEMES = 100;
 
 export function createMockThemes() {
   let library: ThemeLibrary = { state: { revision: 0 }, themes: [], damaged: [] };
   const listeners = new Set<() => void>();
   const hasColors = (theme: ThemeFile, half: ThemeAppearance) => theme.appearance === half || !!theme.variants?.[half];
-  const usable = (themes: ThemeFile[], id: string | null | undefined, half: ThemeAppearance) => !!id && (BUILT_IN_IDS.includes(id) || themes.some(theme => theme.id === id && hasColors(theme, half)));
+  const usable = (themes: ThemeFile[], id: string | null | undefined, half: ThemeAppearance) => !!id && (BUILT_IN_IDS.includes(id) || (half === "dark" && SCENE_IDS.includes(id)) || themes.some(theme => theme.id === id && hasColors(theme, half)));
 
   const change = (expected: number, next: () => Partial<ThemeLibrary> | ThemeWriteOutcome): ThemeWriteResult => {
     const made = expected === library.state.revision ? next() : "stale";
     if (typeof made === "string") return { outcome: made, state: { ...library.state } };
     const themes = made.themes ?? library.themes;
+    const localCss = made.localCss ?? library.localCss ?? {};
     const chosen = made.state ?? library.state;
     library = {
       themes,
       damaged: [],
+      ...(Object.keys(localCss).length ? { localCss } : {}),
       state: {
         revision: expected + 1,
         ...(usable(themes, chosen.light, "light") ? { light: chosen.light } : {}),
@@ -32,13 +35,19 @@ export function createMockThemes() {
 
   return {
     list: (): ThemeLibrary => structuredClone(library),
-    save({ expectedRevision, theme: file, replace }: SaveThemeParams): ThemeWriteResult {
+    save({ expectedRevision, theme: file, replace, localCss }: SaveThemeParams): ThemeWriteResult {
+      if (localCss && new TextEncoder().encode(localCss).length > 64 * 1024) throw new Error("Custom CSS must be 64 KB or smaller.");
       const theme = checkTheme(file);
       return change(expectedRevision, () => {
         const at = library.themes.findIndex(saved => saved.id === theme.id);
-        if (at >= 0) return replace ? { themes: library.themes.map((saved, index) => (index === at ? theme : saved)) } : "exists";
+        const nextCss = { ...library.localCss };
+        if (localCss !== undefined && localCss !== null) {
+          if (localCss.trim()) nextCss[theme.id] = localCss;
+          else delete nextCss[theme.id];
+        }
+        if (at >= 0) return replace ? { themes: library.themes.map((saved, index) => (index === at ? theme : saved)), localCss: nextCss } : "exists";
         if (library.themes.length >= MAX_THEMES) throw new Error(`Bridge keeps up to ${MAX_THEMES} themes. Remove one to save another.`);
-        return { themes: [...library.themes, theme] };
+        return { themes: [...library.themes, theme], localCss: nextCss };
       });
     },
     savePack({ expectedRevision, collectionId, themes: files }: SaveThemePackParams): ThemeWriteResult {
@@ -59,7 +68,9 @@ export function createMockThemes() {
       return change(expectedRevision, () => {
         const themes = library.themes.filter(theme => theme.id !== themeId);
         if (themes.length === library.themes.length) throw new Error("That theme is not saved.");
-        return { themes };
+        const nextCss = { ...library.localCss };
+        delete nextCss[themeId];
+        return { themes, localCss: nextCss };
       });
     },
     select({ expectedRevision, light, dark }: SelectThemesParams): ThemeWriteResult {

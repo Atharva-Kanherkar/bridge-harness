@@ -8,6 +8,13 @@
       "minimum": 0.0,
       "type": "integer"
     },
+    "localCss": {
+      "description": "Custom CSS kept on this Mac only for this theme. Empty clears it; absent leaves it as is.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "replace": {
       "default": false,
       "description": "Overwrite the theme already saved under this id.",

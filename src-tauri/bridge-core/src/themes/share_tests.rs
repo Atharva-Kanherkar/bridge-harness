@@ -52,7 +52,7 @@ fn nothing_but_the_colors_the_name_and_the_credit_is_shared() {
         keys(&serde_json::from_str(&block(&theme(&random.theme("mine"))).unwrap()).unwrap(), "", &mut seen);
     }
     let top: Vec<&str> = seen.iter().map(String::as_str).filter(|path| !path.contains('.')).collect();
-    assert_eq!(top, ["accent", "appearance", "canvas", "collection", "colors", "name", "source", "syntax", "variants", "version"]);
+    assert_eq!(top, ["accent", "appearance", "canvas", "collection", "colors", "name", "picture", "source", "syntax", "variants", "version"]);
     let inside = |field: &str| -> Vec<String> { seen.iter().filter_map(|path| path.strip_prefix(field).map(str::to_owned)).collect() };
     assert_eq!(inside("collection."), ["id", "label"]);
     assert_eq!(inside("source."), ["copyright", "license", "publisher", "url"]);

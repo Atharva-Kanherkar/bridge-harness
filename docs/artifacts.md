@@ -776,7 +776,7 @@ D1 by its SHA-256 (`theme_copies`), so lists need no R2.
 | --- | --- |
 | `GET /v1/themes?sort=new\|added&mode=light\|dark&q=&after=` | The public list, 24 a page, without an account. A marker from two daily counts ago answers `410 list_moved` |
 | `GET /v1/themes/:id` | One public theme with its text |
-| `POST /v1/themes` | `{list, theme, mine}`. Public: up at once. A team's or organization's: waits, unless the caller is its admin. `409 theme_listed_already`, `429 theme_day_limit` |
+| `POST /v1/themes` | `{list, theme, mine, named}`. Public: up at once. A team's or organization's: waits, unless the caller is its admin. `409 theme_listed_already`, `429 theme_day_limit` |
 | `PUT /v1/themes/:id`, `POST .../withdraw` | A new version, or off the list for good, by its author |
 | `GET /v1/me/themes` | What the caller submitted, with its state and the reason it was refused |
 | `GET /v1/owners/:owner_id/themes`, `.../themes/:id`, `.../themes/waiting` | A team's or organization's list, for members; what waits, for its admins |
@@ -786,7 +786,10 @@ D1 by its SHA-256 (`theme_copies`), so lists need no R2.
 | `GET /v1/ops/theme-reports`, `POST /v1/ops/themes/:id` | The operator, for the public list: `node scripts/cloud-abuse-triage.mjs themes` |
 
 Every version is checked by the app's own checker (`src/themes/check.ts`) and
-needs a license from the list Bridge imports under, or its author's word. The
+needs a license from the list Bridge imports under, or its author's word. With
+`named`, the list shows the author's name as it was when they sent the version,
+and never an address. A scene that ships with Bridge may be behind a listed
+theme; a person's own picture may not (`theme_picture`). The
 same colors are listed once. A person submits five a day.
 
 What a list shows is one column, `shown`, kept by triggers on every change of a

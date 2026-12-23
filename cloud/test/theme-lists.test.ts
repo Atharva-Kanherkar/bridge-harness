@@ -34,7 +34,7 @@ afterEach(async () => {
   await empty();
 });
 
-interface Item { id: string; hash: string; added: number; card: { name: string } }
+interface Item { id: string; hash: string; added: number; author: string | null; card: { name: string } }
 interface Answer {
   listing: { id: string; state: ThemeState; name: string; hash: string | null; waiting_hash: string | null; reason: string | null; added: number };
   listings: Answer["listing"][];
@@ -110,6 +110,38 @@ describe("the public list", () => {
     const big = theme({ syntax: { dark: tokens, light: tokens } });
     expect((await submit(ada, big)).body.error).toBe("theme_too_large");
     expect((await browse()).body.themes).toEqual([]);
+  });
+
+  it("names the author only when they ask for it, and stops when they stop", async () => {
+    const ada = await person("ada");
+    const shown = async () => (await browse()).body.themes.map((each) => each.author);
+    const { id } = (await submit(ada)).body.listing;
+    expect(await shown()).toEqual([null]);
+    const send = (named: unknown) => callJson<Answer>(`/v1/themes/${id}`, { method: "PUT", ...as(ada), body: { theme: theme(), mine: true, named } });
+    await env.DB.prepare("UPDATE persons SET name = ' Ada L ' WHERE id = ?1").bind(ada.sub).run();
+    expect((await send(true)).status).toBe(200);
+    expect(await shown()).toEqual(["Ada L"]);
+    // Without a name there is nothing to show, and an address is not a name.
+    await env.DB.prepare("UPDATE persons SET name = '' WHERE id = ?1").bind(ada.sub).run();
+    await send(true);
+    expect(await shown()).toEqual([null]);
+    await env.DB.prepare("UPDATE persons SET name = 'Ada L' WHERE id = ?1").bind(ada.sub).run();
+    await send(true);
+    await send(false);
+    expect(await shown()).toEqual([null]);
+    expect((await send("yes")).status).toBe(400);
+  });
+
+  it("lists a theme with one of Bridge's scenes, and none with a person's own picture", async () => {
+    const ada = await person("ada");
+    const picture = { id: "scene:ridge", dim: 10, blur: 0, solid: 86, x: 50, y: 50 };
+    const colors = { canvas: "#0b1020", text: "#ffffff" };
+    expect((await submit(ada, theme({ colors, picture }))).status).toBe(201);
+    expect((await browse()).body.themes[0]?.card).toMatchObject({ picture });
+    // The same colors over another scene are another theme.
+    expect((await submit(ada, theme({ colors, picture: { ...picture, id: "scene:dune" } }))).status).toBe(201);
+    const own = await submit(ada, theme({ picture: { ...picture, id: "assets/0123456789abcdef.jpg" } }));
+    expect([own.status, own.body.error]).toEqual([400, "theme_picture"]);
   });
 
   it("H7: needs a license or the author's word", async () => {

@@ -8,8 +8,8 @@ import { applyTheme } from "../../theme";
 import { themeEditor } from "../../themes/editor";
 import { colorsOnPage } from "../../themes/measure";
 import { themes } from "../../themes/store";
-import { AppearancePage } from "../settings/AppearancePage";
 import { ThemeEditorHost } from "./ThemeEditorHost";
+import { ThemesPage } from "./ThemesPage";
 
 // Making a theme the way a person does, from Settings, on the mock core.
 let container: HTMLDivElement;
@@ -53,8 +53,9 @@ beforeEach(async () => {
   container = document.createElement("div");
   document.body.append(container);
   stop = themes.start();
-  await act(async () => { root = createRoot(container); root.render(<><AppearancePage /><ThemeEditorHost /></>); });
+  await act(async () => { root = createRoot(container); root.render(<><ThemesPage /><ThemeEditorHost /></>); });
   await settle(60);
+  await click("Yours");
 });
 
 afterEach(async () => {
@@ -83,9 +84,7 @@ describe("making a theme", () => {
     expect(colorsOnPage()!["--light-background"]).toBe("#fbeff0");
     await click("Save theme", panel()!);
     expect(panel()).toBeNull();
-    const picked = container.querySelector('[role="radiogroup"][aria-labelledby="theme-light"] [aria-checked="true"]');
-    expect(picked!.textContent).toBe("Rosewood");
-    expect(container.textContent).toContain("Light mode");
+    expect(named("On now: Rosewood")).toBeTruthy();
   });
 
   it("shows every color, finds one by name and explains text that is not a color", async () => {

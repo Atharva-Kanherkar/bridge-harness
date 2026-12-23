@@ -25,7 +25,7 @@ first, the screen after it. The numbers are the acceptance criteria.
 
 Server tests are in `cloud/test/theme-lists.test.ts`, those of the core in
 `cloud_sync/tests/theme_lists.rs`, and those of the screens in
-`src/components/themes/ListedThemes.test.tsx`.
+`src/components/themes/ThemesPage.test.tsx`.
 
 | | What must hold | Where it is checked |
 |---|---|---|

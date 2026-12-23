@@ -9,11 +9,11 @@
 // windows follow it. The core owns the choice. Its answer is painted over the
 // copy at every start and after every change.
 import { useSyncExternalStore } from "react";
-import type { ThemeAppearance, ThemeFile, ThemeLibrary, ThemeWriteResult } from "../protocol/generated/protocol";
+import type { ThemeAppearance, ThemeFile, ThemeLibrary, ThemePicture, ThemeWriteResult } from "../protocol/generated/protocol";
 import palettes from "./palettes.json";
 import { HALVES, halvesOf } from "./draft";
 import { themeText } from "./file";
-import { FADE_NAMES, paletteOf, type Palette } from "./tokens";
+import { FADE_NAMES, paletteOf, coverOver, type Palette } from "./tokens";
 
 /** Read by index.html too. */
 export const PALETTE_STORAGE_KEY = "bridge.palette";
@@ -22,6 +22,20 @@ const SHEET_ID = "bridge-palette";
 const OURS = /^--(light|dark)-/;
 
 export const BUILT_IN_THEMES = palettes.builtIn as unknown as readonly ThemeFile[];
+/** Bridge's own dark themes with a picture. */
+export const SCENE_THEMES = palettes.scenes as unknown as readonly ThemeFile[];
+
+/** A color laid over the picture, and how much of a spot it has to cover, in percent, from a black spot to a white one. */
+export interface Cover {
+  ground: string;
+  steps: number[];
+}
+
+/** A theme's picture, and what text on it needs: in the window, and in the sidebar. */
+export interface DrawnPicture extends ThemePicture {
+  panel: Cover;
+  side: Cover;
+}
 
 /** What is painted. `key` changes with the colors, never on its own. */
 export interface Painted {
@@ -30,6 +44,10 @@ export interface Painted {
   values: Record<string, string>;
   /** The background per half that has a theme, for the window's `theme-color`. */
   grounds: Partial<Record<ThemeAppearance, string>>;
+  /** What is behind the window. Only the main window draws it (src/components/ThemeBackdrop.tsx). */
+  pictures?: Partial<Record<ThemeAppearance, DrawnPicture>>;
+  /** Custom CSS kept on this Mac only, per half. Never shared or exported. */
+  localCss?: Partial<Record<ThemeAppearance, string>>;
 }
 
 export type ThemeChoice = Partial<Record<ThemeAppearance, string | null>>;
@@ -59,22 +77,46 @@ function hash(text: string): string {
   return (value >>> 0).toString(36);
 }
 
+/** `picture` as it is drawn. */
+export function drawnPicture(picture: ThemePicture, palette: Palette): DrawnPicture {
+  const cover = (surface: "background" | "sidebar"): Cover => ({ ground: palette.variables[surface], steps: coverOver(palette, surface, picture.dim) });
+  return { ...picture, panel: cover("background"), side: cover("sidebar") };
+}
+
 /** What up to two halves put on <html>, or null for Bridge's own look. */
-export function painting(halves: Partial<Record<ThemeAppearance, Palette | null>>): Painted | null {
+export function painting(
+  halves: Partial<Record<ThemeAppearance, Palette | null>>,
+  pictures: Partial<Record<ThemeAppearance, ThemePicture | null>> = {},
+  localCss: Partial<Record<ThemeAppearance, string | null | undefined>> = {},
+): Painted | null {
   const values: Painted["values"] = {};
   const grounds: Painted["grounds"] = {};
+  const drawn: NonNullable<Painted["pictures"]> = {};
+  const css: NonNullable<Painted["localCss"]> = {};
   for (const half of HALVES) {
     const palette = halves[half];
     if (!palette) continue;
     for (const [name, value] of Object.entries(palette.variables)) values[`--${half}-${name}`] = value;
     for (const [name, value] of Object.entries(palette.moreContrast)) values[`--${half}-more-${name}`] = value;
     grounds[half] = palette.variables.background;
+    const picture = pictures[half];
+    if (picture) drawn[half] = drawnPicture(picture, palette);
+    const custom = localCss[half];
+    if (custom?.trim()) css[half] = custom;
   }
-  return Object.keys(grounds).length ? { key: hash(JSON.stringify(values)), values, grounds } : null;
+  if (!Object.keys(grounds).length) return null;
+  const key = hash(JSON.stringify(values));
+  return {
+    key,
+    values,
+    grounds,
+    ...(Object.keys(drawn).length ? { pictures: drawn } : {}),
+    ...(Object.keys(css).length ? { localCss: css } : {}),
+  };
 }
 
-/** Every theme to choose from: Bridge's four, then the saved ones. */
-export const allThemes = (library: ThemeLibrary | null): readonly ThemeFile[] => [...BUILT_IN_THEMES, ...(library?.themes ?? [])];
+/** Every theme to choose from: Bridge's own, then the saved ones. */
+export const allThemes = (library: ThemeLibrary | null): readonly ThemeFile[] => [...BUILT_IN_THEMES, ...SCENE_THEMES, ...(library?.themes ?? [])];
 
 /** Palettes are pure and a theme object never changes, so each is made once. */
 const made = new WeakMap<ThemeFile, Partial<Record<ThemeAppearance, Palette | null>>>();
@@ -87,10 +129,26 @@ export function paletteFrom(theme: ThemeFile, half: ThemeAppearance): Palette | 
 /** What `choice` looks like. A theme that is gone, or has no such half, leaves Bridge's own look. */
 export function paintedFor(library: ThemeLibrary | null, choice: ThemeChoice): Painted | null {
   const themes = allThemes(library);
-  return painting(Object.fromEntries(HALVES.map(half => {
-    const theme = choice[half] ? themes.find(each => each.id === choice[half]) : undefined;
-    return [half, theme ? paletteFrom(theme, half) : null];
-  })));
+  return paintingOf(
+    half => themes.find(each => each.id === choice[half]),
+    half => {
+      const id = choice[half];
+      return id ? library?.localCss?.[id] : undefined;
+    },
+  );
+}
+
+/** What the theme of each half looks like together. */
+function paintingOf(
+  themeFor: (half: ThemeAppearance) => ThemeFile | undefined,
+  cssFor: (half: ThemeAppearance) => string | undefined = () => undefined,
+): Painted | null {
+  const worn = HALVES.map(half => [half, themeFor(half)] as const);
+  return painting(
+    Object.fromEntries(worn.map(([half, theme]) => [half, theme ? paletteFrom(theme, half) : null])),
+    Object.fromEntries(worn.map(([half, theme]) => [half, theme?.picture])),
+    Object.fromEntries(worn.map(([half, theme]) => [half, theme ? cssFor(half) : undefined])),
+  );
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -100,7 +158,10 @@ export function readPainted(storage: Pick<Storage, "getItem"> = localStorage): P
   try {
     const value: unknown = JSON.parse(storage.getItem(PALETTE_STORAGE_KEY) ?? "null");
     if (!isRecord(value) || typeof value.key !== "string" || !isRecord(value.values) || !isRecord(value.grounds)) return null;
-    return { key: value.key, values: value.values as Painted["values"], grounds: value.grounds as Painted["grounds"] };
+    const painted: Painted = { key: value.key, values: value.values as Painted["values"], grounds: value.grounds as Painted["grounds"] };
+    if (isRecord(value.pictures)) painted.pictures = value.pictures as Painted["pictures"];
+    if (isRecord(value.localCss)) painted.localCss = value.localCss as Painted["localCss"];
+    return painted;
   } catch {
     return null;
   }
@@ -119,6 +180,19 @@ function writePainted(painted: Painted | null): void {
 export function paintedGround(half: ThemeAppearance): string | null {
   const ground = worn()?.grounds[half];
   return typeof ground === "string" && /^#[0-9a-f]{6}$/.test(ground) ? ground : null;
+}
+
+/** The picture behind the window in `half`. The same object until another one is painted. */
+export const paintedPicture = (half: ThemeAppearance): DrawnPicture | null => worn()?.pictures?.[half] ?? null;
+
+/** Local-only custom CSS for `half`, or null when none is set. */
+export const paintedLocalCss = (half: ThemeAppearance): string | null => worn()?.localCss?.[half] ?? null;
+
+const watching = new Set<() => void>();
+/** Hears every change of the picture, also while a slider is dragged. */
+export function onPicture(listener: () => void): () => void {
+  watching.add(listener);
+  return () => watching.delete(listener);
 }
 
 let onPage: Painted | null | undefined;
@@ -183,7 +257,11 @@ function nameColors(): void {
  */
 export function paint(painted: Painted | null, dragged = false): void {
   const root = document.documentElement;
-  onPage = painted;
+  const pictures = JSON.stringify(worn()?.pictures);
+  const css = JSON.stringify(worn()?.localCss);
+  // The same pictures stay the same objects, so nothing is drawn again for a change of color.
+  onPage = painted && JSON.stringify(painted.pictures) === pictures ? { ...painted, pictures: onPage?.pictures } : painted;
+  if (JSON.stringify(painted?.pictures) !== pictures || JSON.stringify(painted?.localCss) !== css) watching.forEach(listener => listener());
   if (painted) hangSheet();
   if (setColors(painted)) {
     root.dataset.still = "";
@@ -202,7 +280,7 @@ export function paintFromStorage(): void {
 export interface ThemesApi {
   listThemes(): Promise<ThemeLibrary>;
   selectThemes(params: ThemeChoice & { expectedRevision: number }): Promise<ThemeWriteResult>;
-  saveTheme(params: { expectedRevision: number; theme: ThemeFile; replace?: boolean }): Promise<ThemeWriteResult>;
+  saveTheme(params: { expectedRevision: number; theme: ThemeFile; replace?: boolean; localCss?: string }): Promise<ThemeWriteResult>;
   removeTheme(params: { expectedRevision: number; themeId: string }): Promise<ThemeWriteResult>;
   saveThemePack(params: { expectedRevision: number; collectionId: string; themes: ThemeFile[] }): Promise<ThemeWriteResult>;
   onThemesChanged(handler: () => void): Promise<() => void>;
@@ -221,6 +299,7 @@ interface State {
 export interface ThemePreview {
   theme: ThemeFile;
   half: ThemeAppearance;
+  localCss?: string;
 }
 
 /** The saved theme is not the one the person was looking at. */
@@ -254,12 +333,18 @@ export function createThemes(api: ThemesApi) {
 
   /** What the document wears: the preview over the choice. */
   const wear = (dragged = false) => {
-    const half = (each: ThemeAppearance) => {
-      if (preview?.half === each) return paletteFrom(preview.theme, each);
-      const theme = allThemes(library).find(({ id }) => id === state.choice[each]);
-      return theme ? paletteFrom(theme, each) : null;
-    };
-    paint(painting({ light: half("light"), dark: half("dark") }), dragged);
+    const themes = allThemes(library);
+    paint(
+      paintingOf(
+        half => (preview?.half === half ? preview.theme : themes.find(({ id }) => id === state.choice[half])),
+        half => {
+          if (preview?.half === half) return preview.localCss;
+          const id = state.choice[half];
+          return id ? library?.localCss?.[id] : undefined;
+        },
+      ),
+      dragged,
+    );
   };
 
   const show = () => {
@@ -313,7 +398,11 @@ export function createThemes(api: ThemesApi) {
       const result = await ask(now);
       if (result.outcome === "applied") {
         // A read that came in meanwhile may know more already.
-        if (result.state.revision >= library!.state.revision) library = { ...now, ...applied(now), state: result.state };
+        if (result.state.revision >= library!.state.revision) {
+          const next = { ...now, ...applied(now), state: result.state };
+          if (next.localCss && !Object.keys(next.localCss).length) delete next.localCss;
+          library = next;
+        }
         return;
       }
       await refresh();
@@ -367,17 +456,34 @@ export function createThemes(api: ThemesApi) {
       wear(dragged);
     },
     /** Save `theme`. `over` is the saved version it takes the place of, as the person saw it: anything else saved there is not lost silently. */
-    save: (theme: ThemeFile, over: ThemeFile | null) => change(now => {
+    save: (theme: ThemeFile, over: ThemeFile | null, localCss?: string) => change(now => {
       const saved = now.themes.find(({ id }) => id === theme.id) ?? null;
       if (themeText(saved) !== themeText(over)) throw new ThemeMoved(saved);
-      return api.saveTheme({ expectedRevision: now.state.revision, theme, replace: over !== null });
-    }, ({ themes }) => ({ themes: over ? themes.map(saved => (saved.id === theme.id ? theme : saved)) : [...themes, theme] })),
+      return api.saveTheme({ expectedRevision: now.state.revision, theme, replace: over !== null, ...(localCss !== undefined ? { localCss } : {}) });
+    }, ({ themes, localCss: existing }) => {
+      const nextCss = { ...existing };
+      if (localCss !== undefined) {
+        if (localCss.trim()) nextCss[theme.id] = localCss;
+        else delete nextCss[theme.id];
+      }
+      return {
+        themes: over ? themes.map(saved => (saved.id === theme.id ? theme : saved)) : [...themes, theme],
+        ...(Object.keys(nextCss).length ? { localCss: nextCss } : {}),
+      };
+    }),
     /** Delete a saved theme. Whatever wore it goes back to Bridge's own look. */
-    remove: (themeId: string) => change(({ state: { revision } }) => api.removeTheme({ expectedRevision: revision, themeId }), ({ themes }) => ({ themes: themes.filter(({ id }) => id !== themeId) })),
+    remove: (themeId: string) => change(({ state: { revision } }) => api.removeTheme({ expectedRevision: revision, themeId }), ({ themes, localCss: existing }) => {
+      const nextCss = { ...existing };
+      delete nextCss[themeId];
+      return { themes: themes.filter(({ id }) => id !== themeId), ...(Object.keys(nextCss).length ? { localCss: nextCss } : {}) };
+    }),
     /** Make `next` all there is of one collection. With no themes the collection is deleted. */
-    savePack: (collectionId: string, next: ThemeFile[]) => change(({ state: { revision } }) => api.saveThemePack({ expectedRevision: revision, collectionId, themes: next }), ({ themes }) => {
+    savePack: (collectionId: string, next: ThemeFile[]) => change(({ state: { revision } }) => api.saveThemePack({ expectedRevision: revision, collectionId, themes: next }), ({ themes, localCss }) => {
       const kept = themes.filter(({ id }) => next.some(theme => theme.id === id));
-      return { themes: [...themes.filter(theme => theme.collection?.id !== collectionId || kept.includes(theme)).map(saved => next.find(({ id }) => id === saved.id) ?? saved), ...next.filter(({ id }) => !kept.some(saved => saved.id === id))] };
+      const nextThemes = [...themes.filter(theme => theme.collection?.id !== collectionId || kept.includes(theme)).map(saved => next.find(({ id }) => id === saved.id) ?? saved), ...next.filter(({ id }) => !kept.some(saved => saved.id === id))];
+      const remainingIds = new Set(nextThemes.map(({ id }) => id));
+      const nextCss = Object.fromEntries(Object.entries(localCss ?? {}).filter(([id]) => remainingIds.has(id)));
+      return { themes: nextThemes, ...(Object.keys(nextCss).length ? { localCss: nextCss } : {}) };
     }),
     start(): () => void {
       running = true;
