@@ -6343,7 +6343,7 @@ pub fn run() -> i32 {
             github_open_pull_request
         ]);
     let application = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| {
             // A second launch hands its argv over here and exits.
             let launch = launch::parse(args.get(1..).unwrap_or_default());
             if let Some(launch::Launch::Omarchy { action: launch::OmarchyAction::Retint, .. }) = launch {
