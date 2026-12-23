@@ -4,6 +4,13 @@
   "additionalProperties": false,
   "description": "Read one chat for memory and taste now, instead of when it goes quiet. The answer comes at once; `memory/get_chat_learning` tells what it learned.",
   "properties": {
+    "restOf": {
+      "description": "A finished reading of this chat to go on from, by its `runId`. Without it the latest part of the chat is read, again if it was read before.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "sessionId": {
       "type": "string"
     }

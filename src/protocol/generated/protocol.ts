@@ -8339,6 +8339,7 @@ export interface MoveMemoryRecordParams {
 }
 
 export interface LearnFromChatParams {
+  restOf?: string | null;
   sessionId: string;
 }
 
