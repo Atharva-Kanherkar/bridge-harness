@@ -14,7 +14,7 @@ export const THEME_LICENSES: readonly string[] = ["0BSD", "Apache-2.0", "BSD-2-C
 const NO_ID = "shared";
 const MAX_PHRASES = 8;
 
-/** What a list shows of a theme: its colors and credit, not its code colors. */
+/** What a list shows of a theme: everything but its code colors. */
 export type ThemeCard = Omit<ThemeFile, "id" | "syntax" | "collection">;
 
 export interface CheckedTheme {
@@ -26,13 +26,19 @@ export interface CheckedTheme {
   light: 0 | 1;
   dark: 0 | 1;
   card: string;
+  /** The picture of somebody's own that it needs, as the theme names it. */
+  picture: string | null;
 }
 
 const refuse = (code: string, detail: string) => new HttpError(400, code, detail);
 const encoder = new TextEncoder();
 
-/** The theme somebody sent, checked and written the one way a theme is written. */
-export async function checkSubmission(value: unknown, mine: unknown): Promise<CheckedTheme> {
+/**
+ * The theme somebody sent, checked and written the one way a theme is written.
+ * A picture or CSS of somebody's own goes only where an admin looks at it first,
+ * so the list for everyone (`open`) takes neither.
+ */
+export async function checkSubmission(value: unknown, mine: unknown, open: boolean): Promise<CheckedTheme> {
   if (typeof mine !== "boolean") throw refuse("bad_request", "body.mine: expected a boolean");
   let theme: ThemeFile;
   try {
@@ -46,15 +52,17 @@ export async function checkSubmission(value: unknown, mine: unknown): Promise<Ch
     throw refuse("theme_source_unknown", "Say that you made this theme, or name its license.");
   }
   if (license && !THEME_LICENSES.includes(license)) throw refuse("theme_license", "This license does not let a theme be passed on.");
-  // A list keeps text, not files. A scene that ships with Bridge is only a name.
-  if (theme.picture && !theme.picture.id.startsWith("scene:")) throw refuse("theme_picture", "A theme with a picture of your own cannot go on a list.");
+  // A scene that ships with Bridge is only a name.
+  const picture = theme.picture && !theme.picture.id.startsWith("scene:") ? theme.picture.id : null;
+  if (open && picture) throw refuse("theme_picture", "A theme with a picture of your own cannot go on the public list.");
+  if (open && theme.css) throw refuse("theme_css", "A theme with CSS of your own cannot go on the public list.");
   const file: ThemeCard & Pick<ThemeFile, "syntax"> = JSON.parse(themeText({ ...theme, collection: undefined })) as ThemeFile;
   Reflect.deleteProperty(file, "id");
   const body = JSON.stringify(file);
   if (encoder.encode(body).length > MAX_THEME_BYTES) throw refuse("theme_too_large", "A listed theme is 64 KB or smaller.");
   const halves = { [file.appearance]: file.colors, ...file.variants };
   const { syntax, ...card } = file;
-  const look = { light: halves.light, dark: halves.dark, canvas: file.canvas, accent: file.accent, code: syntax, picture: file.picture };
+  const look = { light: halves.light, dark: halves.dark, canvas: file.canvas, accent: file.accent, code: syntax, picture: file.picture, css: file.css };
   return {
     hash: await sha256Hex(encoder.encode(body)),
     body,
@@ -63,6 +71,7 @@ export async function checkSubmission(value: unknown, mine: unknown): Promise<Ch
     light: halves.light ? 1 : 0,
     dark: halves.dark ? 1 : 0,
     card: JSON.stringify(card),
+    picture,
   };
 }
 

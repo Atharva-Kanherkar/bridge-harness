@@ -193,6 +193,20 @@ describe("reading a page", () => {
     watch.disconnect();
   });
 
+  it("shows a theme with the picture of its page, and its CSS as text", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const css = ".chat-markdown { color: red }";
+    const theme = { version: 1, name: "Film", appearance: "dark", colors: { canvas: "#101418" }, css, picture: { id: "assets/0123456789abcdef.png", dim: 0, blur: 0, solid: 86, x: 50, y: 50 } };
+    const sha256 = `0123456789abcdef${"0".repeat(48)}`;
+    const page = { ...bundle(`\`\`\`bridge-theme\n${JSON.stringify(theme)}\n\`\`\``), images: [{ sha256, shortHash: "0123456789abcdef", mime: "image/png" }] };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(page));
+    await render({ mode: "public", title: "Film", currentVersion: HASH, sandboxOrigin: null });
+    for (let tries = 0; tries < 50 && !host.querySelector("[data-theme-half]"); tries += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(host.querySelector("[data-theme-half] img")?.getAttribute("src")).toBe(`/p/pub_token/assets/${sha256}`);
+    expect(host.querySelector("[data-theme-css-text] pre")?.textContent).toBe(css);
+    expect(host.querySelector("style")).toBeNull();
+  });
+
   it("shows a color theme from its checked colors only, with its credit and the file to download", async () => {
     window.history.replaceState(null, "", "/p/pub_token");
     const theme = { version: 1, name: "Night sky", appearance: "dark", colors: { canvas: "#101418", text: "#f0f0f0" }, source: { publisher: "Ana", license: "MIT", url: "https://a.b/night" } };

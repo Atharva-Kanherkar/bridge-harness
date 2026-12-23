@@ -715,6 +715,10 @@ describe("the schema C5 proves", () => {
     { name: "0005_owner_assets_pending_owner.sql", sha256: "4237ca03f98c6057a4e953dc79a1a575169a46714067a0400914a6dcb0535061" },
     // Lists of themes: seven new tables, a view, and triggers on persons and organizations. Additive.
     { name: "0006_theme_lists.sql", sha256: "af483e8f8474a8d8546ce519dcca2e5b7616af35cd6bc92cf731506d36557251" },
+    // The name of a listed theme's author: one nullable column. Additive.
+    { name: "0007_theme_authors.sql", sha256: "596f5252a0e257388b5a2635c2a3f94fdf512af79ae4421359daec2a3621231d" },
+    // Pictures on a team's list of themes: one new table and a view. Additive.
+    { name: "0008_theme_pictures.sql", sha256: "bc1a8a6550bc5d1d152e13836e97fda9f69c2c1643a5c042ce07a95684d0b4cd" },
   ];
   const OWNER_STORE_SCHEMA_SHA256 = "00cd7f40455f9c03fc7a188f2cdd2de7dc4be2a2407eed83ae793e7ebe380ab9";
 
@@ -727,6 +731,8 @@ describe("the schema C5 proves", () => {
       "0004_ingest_keys.sql",
       "0005_owner_assets_pending_owner.sql",
       "0006_theme_lists.sql",
+      "0007_theme_authors.sql",
+      "0008_theme_pictures.sql",
     ]);
     expect(await sha256(SCHEMA.join("\n"))).toBe(OWNER_STORE_SCHEMA_SHA256);
 
@@ -781,6 +787,7 @@ describe("the schema C5 proves", () => {
       "index:theme_names_all",
       "index:theme_names_dark",
       "index:theme_names_light",
+      "index:theme_pictures_person",
       "index:theme_reports_open",
       "table:artifact_access_requests",
       "table:artifact_assets",
@@ -806,6 +813,7 @@ describe("the schema C5 proves", () => {
       "table:theme_count_days",
       "table:theme_listings",
       "table:theme_names",
+      "table:theme_pictures",
       "table:theme_reports",
       "table:theme_submissions",
       "trigger:audit_events_no_delete",
@@ -816,6 +824,7 @@ describe("the schema C5 proves", () => {
       "trigger:theme_listings_policy",
       "trigger:theme_listings_state",
       "view:theme_open_orgs",
+      "view:theme_pictures_used",
     ]);
 
     // A live store that took writes, audited ones included, still has only

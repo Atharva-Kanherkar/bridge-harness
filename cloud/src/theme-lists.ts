@@ -9,14 +9,16 @@
 import { ABORT } from "./artifact-share";
 import { iso } from "./bytes";
 import type { PublicContext } from "./companion";
-import { newAuditId, ownerAccess, type OwnerAccess } from "./directory";
+import { newAuditId } from "./directory";
 import type { Env } from "./env";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { requireReviewer } from "./ops-reports";
-import { grantCounts, primary } from "./page-access";
+import { primary } from "./page-access";
 import { ipKey, rateLimit } from "./rate-limit";
 import type { Context } from "./routes";
+import { listAccess } from "./theme-access";
 import { checkSubmission, MAX_THEME_BYTES, phrasesOf, searchText, type CheckedTheme, type ThemeCard } from "./theme-body";
+import { needPicture, sweepThemePictures } from "./theme-pictures";
 import { OWNER_ID, readJson, strictObject, strictQuery } from "./validate";
 
 export const THEME_PAGE = 24;
@@ -209,14 +211,6 @@ export async function publicThemeHandler(ctx: PublicContext): Promise<Response> 
 
 // ---------------------------------------------------------------- who may
 
-/** The caller's access to a team's or organization's list; the same 404 as a list that is not there. */
-async function listAccess(ctx: Context, listId: string): Promise<OwnerAccess> {
-  const access = OWNER_ID.test(listId) ? await ownerAccess(ctx.env.DB, ctx.caller.personId, listId) : null;
-  if (!access || access.owner.kind === "person") throw notFound();
-  if (!grantCounts(access.policy, access.owner.kind, true)) throw new HttpError(403, "disabled_by_policy", "Your organization has turned this list off.");
-  return access;
-}
-
 /** Whether what this person makes may leave their organization by a public link. */
 async function mayPublish(db: D1Database, personId: string): Promise<boolean> {
   const row = await db
@@ -295,7 +289,7 @@ const countSubmission = (db: D1Database, personId: string, at: string) =>
     .prepare("INSERT INTO theme_submissions (person_id, day, used) VALUES (?1, ?2, 1) ON CONFLICT (person_id, day) DO UPDATE SET used = used + 1")
     .bind(personId, at.slice(0, 10));
 
-type Listed = Omit<CheckedTheme, "body">;
+type Listed = Omit<CheckedTheme, "body" | "picture">;
 
 /** Puts a checked version on the list, with its name in the search. */
 const goLive = (db: D1Database, id: string, theme: Listed, at: string): D1PreparedStatement[] => [
@@ -317,7 +311,7 @@ const goLive = (db: D1Database, id: string, theme: Listed, at: string): D1Prepar
 const wait = (db: D1Database, id: string, theme: CheckedTheme, at: string) =>
   db
     .prepare("UPDATE theme_listings SET pending_hash = ?2, pending = ?3, pending_at = ?4, rejected_reason = NULL, updated_at = ?4 WHERE id = ?1")
-    .bind(id, theme.hash, JSON.stringify({ ...theme, body: undefined }), at);
+    .bind(id, theme.hash, JSON.stringify({ ...theme, body: undefined, picture: undefined }), at);
 
 /** Refuses a copy of what is listed before an admin is asked about it. For what goes up, the unique index decides. */
 async function refuseCopy(db: D1Database, listId: string, id: string, theme: Listed): Promise<void> {
@@ -349,11 +343,14 @@ function reasonOf(value: unknown, required: boolean): string {
   return reason;
 }
 
-async function submission(ctx: Context, allowed: readonly string[]): Promise<{ body: Record<string, unknown>; theme: CheckedTheme; named: boolean }> {
+/** The checked theme of a request, for the list the request or `known` names. */
+async function submission(ctx: Context, allowed: readonly string[], known?: string): Promise<{ list: string; theme: CheckedTheme; named: boolean }> {
   const body = strictObject(await readJson(ctx.request, MAX_REQUEST_BYTES), allowed, "body");
   const { named = false } = body;
   if (typeof named !== "boolean") throw badRequest("body.named: expected a boolean");
-  return { body, theme: await checkSubmission(body.theme, body.mine), named };
+  const list = known ?? body.list;
+  if (typeof list !== "string" || (list !== PUBLIC && !OWNER_ID.test(list))) throw badRequest("body.list: invalid");
+  return { list, theme: await checkSubmission(body.theme, body.mine, list === PUBLIC), named };
 }
 
 /** The author's name as it is now, or none. Never their address: a person without a name stays unnamed. */
@@ -365,13 +362,12 @@ const nameAuthor = (db: D1Database, id: string, named: boolean) =>
 /** POST /v1/themes { list, theme, mine, named }: publish to the public list, or submit to a team's. */
 export async function submitThemeHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
-  const { body, theme, named } = await submission(ctx, ["list", "theme", "mine", "named"]);
-  const list = body.list;
-  if (typeof list !== "string" || (list !== PUBLIC && !OWNER_ID.test(list))) throw badRequest("body.list: invalid");
+  const { list, theme, named } = await submission(ctx, ["list", "theme", "mine", "named"]);
   const { live, decides } = await goesLive(ctx, list);
   const db = primary(ctx.env);
   const at = iso(ctx.now);
   const id = newId("thl");
+  await needPicture(db, list, theme.picture);
   await refuseCopy(db, list, id, theme);
   await write(db, [
     countSubmission(db, ctx.caller.personId, at),
@@ -387,12 +383,13 @@ export async function submitThemeHandler(ctx: Context): Promise<Response> {
 /** PUT /v1/themes/:id { theme, mine, named }: a new version. The old one stays up until the new one is allowed. */
 export async function changeThemeHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
-  const { theme, named } = await submission(ctx, ["theme", "mine", "named"]);
   const row = await ownListing(ctx);
+  const { theme, named } = await submission(ctx, ["theme", "mine", "named"], row.list_id);
   const { live, decides } = await goesLive(ctx, row.list_id);
   if (row.withdrawn_at || row.removed_at) throw new HttpError(409, "theme_moved", "This theme is no longer on the list.");
   const db = primary(ctx.env);
   const at = iso(ctx.now);
+  await needPicture(db, row.list_id, theme.picture);
   await refuseCopy(db, row.list_id, row.id, theme);
   await write(db, [
     stillAs(db, row),
@@ -607,7 +604,7 @@ export async function opsThemeHandler(ctx: PublicContext): Promise<Response> {
 
 // ---------------------------------------------------------------- once a day
 
-/** The daily count behind "most added", and the copies nothing lists any more. Runs every hour, works once a day. */
+/** The daily count behind "most added", and the copies and pictures nothing lists any more. Runs every hour, works once a day. */
 export async function countThemes(env: Env, now: number): Promise<void> {
   const db = primary(env);
   const day = iso(now).slice(0, 10);
@@ -621,4 +618,5 @@ export async function countThemes(env: Env, now: number): Promise<void> {
     db.prepare("DELETE FROM theme_submissions WHERE day < ?1").bind(day),
     db.prepare("DELETE FROM theme_copies WHERE hash NOT IN (SELECT live_hash FROM theme_listings WHERE live_hash IS NOT NULL UNION SELECT pending_hash FROM theme_listings WHERE pending_hash IS NOT NULL)"),
   ]);
+  await sweepThemePictures(env, now);
 }

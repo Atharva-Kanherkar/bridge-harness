@@ -1,0 +1,28 @@
+-- Pictures of people's own on the list of a team or an organization. The bytes
+-- are in R2, under a key no other upload gets. The public list has none.
+CREATE TABLE theme_pictures (
+  -- The owner id of the team or organization.
+  list_id TEXT NOT NULL,
+  -- What a theme calls it: `assets/<name>.<jpg|png|webp>`, the start of its SHA-256.
+  name TEXT NOT NULL CHECK (length(name) = 16),
+  sha256 TEXT NOT NULL CHECK (length(sha256) = 64 AND substr(sha256, 1, 16) = name),
+  mime TEXT NOT NULL CHECK (mime IN ('image/jpeg', 'image/png', 'image/webp')),
+  size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+  r2_key TEXT NOT NULL UNIQUE,
+  person_id TEXT NOT NULL REFERENCES persons (id),
+  created_at TEXT NOT NULL,
+  -- When it was last sent. One that no theme uses goes a day after that.
+  sent_at TEXT NOT NULL,
+  PRIMARY KEY (list_id, name)
+) WITHOUT ROWID;
+CREATE INDEX theme_pictures_person ON theme_pictures (person_id, created_at);
+
+-- The pictures a list still needs: those of what it shows, may show again, or waits to decide about.
+CREATE VIEW theme_pictures_used AS
+  SELECT l.list_id, substr(json_extract(l.card, '$.picture.id'), 8, 16) AS name FROM theme_listings l
+  WHERE l.withdrawn_at IS NULL AND json_extract(l.card, '$.picture.id') LIKE 'assets/%'
+    AND l.list_id IN (SELECT id FROM owners WHERE deleted_at IS NULL)
+  UNION
+  SELECT l.list_id, substr(json_extract(json_extract(l.pending, '$.card'), '$.picture.id'), 8, 16) FROM theme_listings l
+  WHERE l.withdrawn_at IS NULL AND json_extract(json_extract(l.pending, '$.card'), '$.picture.id') LIKE 'assets/%'
+    AND l.list_id IN (SELECT id FROM owners WHERE deleted_at IS NULL);
