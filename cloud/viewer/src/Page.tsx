@@ -5,7 +5,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ChevronRight, Code2, FileText, Table2 } from "lucide-react";
 import { useDarkTheme } from "@/appearance";
-import { onlyHtmlBlock } from "@/artifactBundle";
+import { onlyHtmlBlock, pieceKeys } from "@/artifactBundle";
 import { Markdown, loadMath } from "@/components/Markdown";
 import { InteractiveBlock } from "@/components/interactive/InteractiveBlock";
 import { PageMode } from "@/components/interactive/PageMode";
@@ -159,10 +159,11 @@ function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle
 }
 
 function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null; embedded: boolean; /** The pieces are one HTML block, which fills the reading area. */ page?: boolean }) {
+  const keys = pieceKeys(pieces);
   return (
     <>
       {pieces.map((piece, index) => {
-        const key = `${piece.kind}-${index}`;
+        const key = keys[index];
         switch (piece.kind) {
           case "markdown":
             return <Markdown key={key} text={piece.text} />;

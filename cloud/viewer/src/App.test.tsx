@@ -165,22 +165,31 @@ describe("reading a page", () => {
     expect(host.querySelector("[data-page-mode], [data-fill]")).toBeNull();
   });
 
-  it("keeps the running block when a republish puts words after it, or takes them away", async () => {
+  it.each([
+    ["alone", "```html id=calc\n<input>\n```\n"],
+    ["in a toggle", "<details><summary>More</summary>\n\n```html id=calc\n<input>\n```\n\n</details>\n"],
+  ])("keeps the running block %s when a republish adds, moves or removes words around it", async (_, block) => {
     window.history.replaceState(null, "", "/p/pub_token");
-    const lone = "\n```html id=calc\n<input>\n```\n";
-    const texts = [lone, `${lone}\nA caption\n`, lone];
+    const texts = [block, `${block}\nBelow\n`, `Above\n\n${block}\nBelow\n`, `Above\n\n${block}`, `${block}\nBelow\n`, `Above\n\n${block}`, block];
     let at = 0;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => (String(input).endsWith("/pointer") ? Response.json({ current_version: String(at).repeat(64) }) : Response.json(bundle(texts[at]!))));
     await render({ mode: "public", title: "Launch plan", currentVersion: HASH, sandboxOrigin: "https://sandbox.example" });
-    const frame = host.querySelector("[data-page-mode] iframe");
+    const frame = host.querySelector("iframe");
     expect(frame).not.toBeNull();
+    // Moving an iframe reloads it as surely as making a new one.
+    const moved = vi.fn();
+    const watch = new MutationObserver((records) => {
+      if (records.some((record) => [...record.removedNodes, ...record.addedNodes].some((node) => node.contains(frame)))) moved();
+    });
+    watch.observe(host, { childList: true, subtree: true });
     for (at = 1; at < texts.length; at += 1) {
       await act(async () => window.dispatchEvent(new Event("pageshow")));
       for (let i = 0; i < 6; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-      expect(host.textContent?.includes("A caption")).toBe(at === 1);
-      expect(host.querySelector("[data-page-mode]") !== null).toBe(at !== 1);
-      expect(host.querySelector("iframe")).toBe(frame);
+      for (const words of ["Above", "Below"]) expect(host.textContent?.includes(words), `${at} ${words}`).toBe(texts[at]!.includes(words));
+      expect(host.querySelector("iframe"), String(at)).toBe(frame);
+      expect(moved, String(at)).not.toHaveBeenCalled();
     }
+    watch.disconnect();
   });
 
   it("moves to a newer version once when an image misses after a republish", async () => {

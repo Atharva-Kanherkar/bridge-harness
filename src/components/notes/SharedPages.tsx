@@ -8,7 +8,7 @@ import { ChevronRight, CloudOff, Copy, ExternalLink, FileText, Lock, RotateCw, T
 import { Pin, Pinned } from "../pinIcons";
 import { clsx } from "clsx";
 import { bridgeApi } from "../../api";
-import { onlyHtmlBlock, splitBundlePieces, type BundlePiece } from "../../artifactBundle";
+import { onlyHtmlBlock, pieceKeys, splitBundlePieces, type BundlePiece } from "../../artifactBundle";
 import { isAppArtifactLink, pagesOrigin } from "../../artifactLinks";
 import { errorMessage, friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
@@ -480,9 +480,10 @@ function ReadingApp({ blockId, reading, blocks }: { blockId: string; reading: Ar
 }
 
 function ReadingBody({ pieces, reading, blocks, page = false }: { pieces: BundlePiece[]; reading: ArtifactReading; blocks: ReadingBlocks; /** The pieces are one HTML block, which fills the reading area. */ page?: boolean }) {
+  const keys = pieceKeys(pieces);
   return <>
     {pieces.map((piece, index) => {
-      const key = `${piece.kind}-${index}`;
+      const key = keys[index];
       switch (piece.kind) {
         case "markdown":
           return <Markdown key={key} text={piece.text} />;

@@ -208,21 +208,32 @@ describe("reader", () => {
     expect(box().querySelector("[data-fill] iframe")).not.toBeNull();
   });
 
-  it("keeps the running block when a refresh puts words after it (A15)", async () => {
+  it("keeps the running block when a refresh adds, moves or removes words around it (A15)", async () => {
     vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
     const base = await bridgeApi.readArtifact(ROADMAP);
-    const lone = "```html id=calc\n<input>\n```\n";
-    const spy = vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, markdown: lone });
-    await read(ROADMAP, { revalidateToken: 1 });
+    const block = "```html id=calc\n<input>\n```\n";
+    const texts = [block, `${block}\nBelow\n`, `Above\n\n${block}\nBelow\n`, `Above\n\n${block}`, `${block}\nBelow\n`, block];
+    let at = 0;
+    vi.spyOn(bridgeApi, "readArtifact").mockImplementation(async () => ({ ...base, markdown: texts[at]! }));
+    await read(ROADMAP, { revalidateToken: 0 });
     await settle();
     const frame = host.querySelector("[data-page-mode] iframe");
     expect(frame).not.toBeNull();
-    spy.mockResolvedValue({ ...base, markdown: `${lone}\nA caption\n` });
-    await read(ROADMAP, { revalidateToken: 2 });
-    await settle();
-    expect(host.textContent).toContain("A caption");
-    expect(host.querySelector("[data-page-mode]")).toBeNull();
-    expect(host.querySelector("iframe")).toBe(frame);
+    // Moving an iframe reloads it as surely as making a new one.
+    const moved = vi.fn();
+    const watch = new MutationObserver(records => {
+      if (records.some(record => [...record.removedNodes, ...record.addedNodes].some(node => node.contains(frame)))) moved();
+    });
+    watch.observe(host, { childList: true, subtree: true });
+    for (at = 1; at < texts.length; at += 1) {
+      await read(ROADMAP, { revalidateToken: at });
+      await settle();
+      for (const words of ["Above", "Below"]) expect(host.textContent?.includes(words), `${at} ${words}`).toBe(texts[at]!.includes(words));
+      expect(host.querySelector("[data-page-mode]") !== null, String(at)).toBe(texts[at] === block);
+      expect(host.querySelector("iframe"), String(at)).toBe(frame);
+      expect(moved, String(at)).not.toHaveBeenCalled();
+    }
+    watch.disconnect();
   });
 
   it("pauses an HTML block from outside the reader's organization until they run it, once per content (A15)", async () => {
