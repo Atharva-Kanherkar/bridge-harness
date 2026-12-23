@@ -51,7 +51,10 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
   const [page, setPage] = useState<NotePage | null>(null);
   const [notes, setNotes] = useState<Note[] | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [accessEnded, setAccessEnded] = useState(false);
+  // How often access ended while the page was open. An editor from before the
+  // last time can still finish a save, which must not bring its page back.
+  const [endings, setEndings] = useState(0);
+  const endingsNow = useRef(0);
   const reads = useRef(0);
   const stale = useRef(true);
   const opened = useRef(false);
@@ -109,7 +112,8 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
       stale.current = true;
       opened.current = false;
       setPage(null);
-      setAccessEnded(true);
+      endingsNow.current += 1;
+      setEndings(endingsNow.current);
       if (latest.current.visible) void load();
     }).then(stop => { if (alive) unlisten = stop; else stop(); });
     return () => { alive = false; unlisten?.(); };
@@ -121,7 +125,7 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
 
   const gone = failure !== null && isGone(failure);
   if (failure !== null) return <PaneState icon={FileQuestion} role="alert" title={gone ? "This page is gone" : "This page didn't open"} action={gone ? undefined : <Button onClick={() => void load()}><RotateCw aria-hidden="true" />Try again</Button>}>
-    {gone ? accessEnded ? "Your access to it ended, so its copy on this Mac was removed." : "It was deleted, in Bridge or by an agent." : friendlyError(failure, "Bridge couldn't read it.")}
+    {gone ? endings > 0 ? "Your access to it ended, so its copy on this Mac was removed." : "It was deleted, in Bridge or by an agent." : friendlyError(failure, "Bridge couldn't read it.")}
   </PaneState>;
 
   const copy = page && sharedCopyOf(page);
@@ -154,7 +158,7 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
         onCreatePage={createPage}
         onOpenPage={onShowPage}
         onChanged={() => void load()}
-        onSaved={saved => setPage(current => current && saved)}
+        onSaved={saved => { if (endingsNow.current === endings) setPage(saved); }}
         onStart={() => Promise.resolve(false)}
         onOpenChat={onOpenChat}
         onDeleted={() => void load()}

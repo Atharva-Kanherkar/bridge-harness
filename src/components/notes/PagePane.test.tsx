@@ -157,6 +157,37 @@ it("stops being the active page while hidden, and keeps what was typed", async (
   expect(words()).toContain("Typed. First part.");
 });
 
+it.each([["locked", true], ["removed", false]])("keeps a copy %s when a save from before its access ended finishes late", async (_, kept) => {
+  let end: () => void = () => undefined;
+  const copy = mockCreatePage({ title: "Theirs", content: "Their plan.\n" });
+  vi.spyOn(bridgeApi, "onArtifactsChanged").mockImplementation(async handler => {
+    end = () => handler({ artifactId: "art_1", pageId: copy.id, reason: "access_revoked" });
+    return () => {};
+  });
+  let revoked = false;
+  mockMarkShared(copy.id, () => ({ artifactId: "art_1", pinned: false, revoked }));
+  await show({ pageId: copy.id });
+  await until(() => words().includes("Their plan."));
+
+  let answer: () => void = () => undefined;
+  const read = vi.spyOn(bridgeApi, "readNotePage").mockImplementationOnce(async id => {
+    const before = mockReadPage(id);
+    return new Promise(resolve => { answer = () => resolve(before); });
+  });
+  const editor = (host.querySelector(".note-editor") as HTMLElement & { editor: Editor }).editor;
+  await act(async () => { editor.chain().insertContentAt(1, "Mine. ").run(); });
+  await until(() => read.mock.calls.length > 0);
+  expect(read).toHaveBeenCalled();
+  if (kept) revoked = true; else mockDeleteNote(copy.id);
+  await act(async () => { end(); });
+  await until(() => host.querySelector("[role='alert']") !== null);
+  await act(async () => { answer(); });
+  await settle(120);
+  expect(host.querySelector(".note-editor")).toBeNull();
+  expect(host.textContent).not.toContain("Their plan.");
+  expect(host.querySelector("[role='alert']")?.textContent).toContain(kept ? "Your access to this page ended" : "its copy on this Mac was removed");
+});
+
 it.each([[true, true], [true, false], [false, true], [false, false]])("takes a copy off the screen when its access ends (visible %s, copy kept %s)", async (visible, kept) => {
   let end: (pageId: string) => void = () => undefined;
   vi.spyOn(bridgeApi, "onArtifactsChanged").mockImplementation(async handler => {
