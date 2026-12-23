@@ -208,6 +208,20 @@ describe("publishing", () => {
     await until(() => page().includes("An admin of Design has to approve it first."));
   });
 
+  it("says that publishing needs an account, and goes on after a sign-in", async () => {
+    mockSignOutAccount();
+    await act(async () => { await themes.save(structuredClone(own), null); });
+    await settle(30);
+    await click("More for Tide");
+    await click("Publish to a list");
+    await until(() => page().includes("Publishing needs a Bridge account. Sign in under Settings, Account, then try again."));
+    expect(named("Publish").hasAttribute("disabled")).toBe(true);
+    mockBeginAccountSignIn();
+    await until(() => mockAccountStatus().state === "signed_in");
+    await click("Try again");
+    await until(() => named("List"));
+  });
+
   it("does not offer a list for a theme without a known license", async () => {
     await act(async () => { await themes.save({ ...structuredClone(own), source: { url: "https://example.org/a" } }, null); });
     await settle(30);

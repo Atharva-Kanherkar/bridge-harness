@@ -23,10 +23,12 @@ export function PublishTheme({ theme, onClose }: { theme: ThemeFile; onClose: ()
   // Lists that have this very version, sent from here. Nothing is left to publish on them.
   const [sentTo, setSentTo] = useState<string[]>([]);
 
-  const load = useCallback(() => Promise.all([bridgeApi.listCloudOwners(), bridgeApi.listMyListedThemes()]).then(
-    ([{ owners }, { listings: own }]) => { setLists(listsOf(owners)); setListings(own); },
-    error => setProblem(friendlyError(error, "Couldn't reach Bridge Cloud.")),
-  ), []);
+  const load = useCallback(() => bridgeApi.accountStatus().then(async ({ state }) => {
+    if (state !== "signed_in") return setProblem("Publishing needs a Bridge account. Sign in under Settings, Account, then try again.");
+    const [{ owners }, { listings: own }] = await Promise.all([bridgeApi.listCloudOwners(), bridgeApi.listMyListedThemes()]);
+    setLists(listsOf(owners));
+    setListings(own);
+  }).catch((error: unknown) => setProblem(friendlyError(error, "Couldn't reach Bridge Cloud."))), []);
   useEffect(() => { void load(); }, [load]);
 
   const list = lists.find(each => each.id === listId) ?? lists[0];
