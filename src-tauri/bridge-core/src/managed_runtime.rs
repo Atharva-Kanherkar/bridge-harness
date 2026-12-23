@@ -774,7 +774,7 @@ pub fn managed_root() -> Option<PathBuf> {
 /// agent.
 pub fn managed_entrypoint(agent_id: &str) -> Option<PathBuf> {
     let root = managed_root()?;
-    match ManagedPayloadStore::new(root).status(agent_id) {
+    match ManagedPayloadStore::new(root).launch_status(agent_id) {
         Ok(ManagedPayloadStatus::Installed { entrypoint, .. }) => Some(entrypoint),
         _ => None,
     }

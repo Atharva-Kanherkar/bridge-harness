@@ -362,7 +362,7 @@ fn status_from_payload(
 pub fn backend_backing(agent_id: &str) -> crate::backend_binding::BackendBacking {
     let backing = crate::backend_binding::BackendBacking::default();
     let Ok(store) = store() else { return backing };
-    let Ok(payload) = store.status(agent_id) else {
+    let Ok(payload) = store.launch_status(agent_id) else {
         return backing;
     };
     let Some(receipt) = receipt_of(&payload) else {
