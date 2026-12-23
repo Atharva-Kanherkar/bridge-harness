@@ -59,11 +59,15 @@ fn read_on(db: &Connection, rest_of: Option<&str>, rules: serde_json::Value) -> 
 
 /// The rest of a claimed run, from its digest to the settled row.
 fn finish(db: &Connection, run: &memory_extraction::ClaimedExtraction, rules: serde_json::Value) -> (String, wire::ChatLearning) {
+    finish_with(db, run, serde_json::json!([]), rules)
+}
+
+fn finish_with(db: &Connection, run: &memory_extraction::ClaimedExtraction, memories: serde_json::Value, rules: serde_json::Value) -> (String, wire::ChatLearning) {
     let run_id = run.run_id.clone();
     let digest = memory_extraction::digest_for_run(db, &run.scope_key, "chat", &run_id, &run.lease_owner).unwrap().expect("a digest");
-    let answer = format!("```bridge-memory-proposals\n[]\n```\n\n```{}\n{rules}\n```\n", corrections::FENCE_TAG);
+    let answer = format!("```bridge-memory-proposals\n{memories}\n```\n\n```{}\n{rules}\n```\n", corrections::FENCE_TAG);
     let mode = memory_extraction::mode_of(db, &run_id);
-    let report = memory_extraction::gate_and_insert(db, &run.scope_key, "chat", &mode, &answer, &digest.known).unwrap();
+    let report = memory_extraction::gate(db, &run.scope_key, "chat", &mode, &answer, &digest.known, memory_extraction::asked_for(db, &run_id).unwrap()).unwrap();
     let taste = memory_extraction::learn_corrections(db, &run.scope_key, "chat", &mode, &digest, &answer, &std::collections::BTreeSet::from([1])).unwrap();
     record(db, &run_id, &run.lease_owner, &report, &taste, digest.more).unwrap();
     memory_extraction::record_coverage(db, &run_id, &run.lease_owner, &digest.through_entry_id, 0).unwrap();
@@ -104,6 +108,40 @@ fn asking_again_reads_the_chat_again_and_saves_nothing_twice() {
     let (_, third) = read(&db, correction());
     assert!(third.rules.is_empty(), "a removed rule stays removed");
     assert!(learning(&db, &first.run_id).unwrap().rules.is_empty(), "and leaves the first reading's list");
+}
+
+#[test]
+fn a_memory_you_removed_stays_removed_when_you_ask_again() {
+    let claim = |body: &str| serde_json::json!([{ "op": "add", "about": "person", "body": body, "kind": "preference", "confidenceBps": 9000, "rationale": "[e3] said so" }]);
+    let body = "Prefers spaces for indentation in every Python file.";
+    let memories = |db: &Connection, status: &str| db.query_row("SELECT count(*) FROM memory_records WHERE layer='memory' AND status=?1", params![status], |row| row.get::<_, i64>(0)).unwrap();
+    for mode in [MODE_AUTO_APPLY, MODE_PROPOSE, MODE_REMEMBER] {
+        let (_dir, db) = open(mode);
+        entry(&db, "e3", "user.message", "I prefer spaces for indentation in every Python file");
+        let asked = |body: &str| {
+            let run_id = ask(&db).unwrap();
+            let run = memory_extraction::claim(&db, Utc::now(), &model(&db), Some(&run_id)).unwrap().unwrap();
+            finish_with(&db, &run, claim(body), serde_json::json!([])).1
+        };
+        let first = asked(body);
+        assert_eq!(first.memories.len(), 1, "{mode}");
+        memory_ledger::forget(&db, &first.memories[0].id).unwrap();
+        for again in [body, "prefers spaces for indentation in every python file", "Prefers spaces, for indentation, in every Python file!"] {
+            let result = asked(again);
+            assert_eq!((result.memories.len(), result.already_known), (0, 1), "{mode}: {again}");
+        }
+        assert_eq!((memories(&db, "proposed"), memories(&db, "active")), (0, 0), "{mode}");
+        assert_eq!(asked("Prefers tabs over spaces in Makefiles.").memories.len(), 1, "{mode}: another claim is not held back");
+    }
+    // An automatic run may still suggest it, but never makes it active.
+    let (_dir, db) = open(MODE_AUTO_APPLY);
+    entry(&db, "e3", "user.message", "I prefer spaces for indentation in every Python file");
+    let saved = memory_ledger::save(&db, body, Some("preference"), None).unwrap();
+    memory_ledger::forget(&db, &saved.id).unwrap();
+    memory_extraction::enqueue_after_turn(&db, "chat", &model(&db), Utc::now() - chrono::Duration::hours(1)).unwrap();
+    let run = memory_extraction::claim_due(&db, Utc::now(), &model(&db)).unwrap().unwrap();
+    finish_with(&db, &run, claim(body), serde_json::json!([]));
+    assert_eq!((memories(&db, "proposed"), memories(&db, "active")), (1, 0));
 }
 
 #[test]

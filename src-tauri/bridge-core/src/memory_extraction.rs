@@ -1606,18 +1606,34 @@ pub(crate) fn matches_deleted_claim(
     scope_key: &str,
     body: &str,
 ) -> Result<bool, BridgeError> {
+    let fingerprint = claim_fingerprint(body);
+    Ok(deleted_claims(db, scope_key)?.iter().any(|known| {
+        (!fingerprint.is_empty() && fingerprint == claim_fingerprint(known))
+            || likely_related_claim(body, known)
+    }))
+}
+
+fn deleted_claims(db: &Connection, scope_key: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT body FROM memory_records
          WHERE scope_key=?1 AND layer='memory' AND status='deleted'",
     )?;
-    let deleted = statement
-        .query_map(params![scope_key], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
+    let deleted = statement.query_map(params![scope_key], |row| row.get::<_, String>(0))?;
+    Ok(deleted.collect::<Result<_, _>>()?)
+}
+
+/// Whether `body` is a claim the person removed, said in the same words or
+/// nearly: narrower than [`matches_deleted_claim`], which also holds back what
+/// is only related, since this one drops the claim.
+fn says_a_deleted_claim(db: &Connection, shelves: &[String], body: &str) -> Result<bool, BridgeError> {
     let fingerprint = claim_fingerprint(body);
-    Ok(deleted.iter().any(|known| {
-        (!fingerprint.is_empty() && fingerprint == claim_fingerprint(known))
-            || likely_related_claim(body, known)
-    }))
+    for shelf in shelves {
+        let removed = |known: &String| fingerprint == claim_fingerprint(known) || crate::memory_similarity::near_duplicate(body, known);
+        if !fingerprint.is_empty() && deleted_claims(db, shelf)?.iter().any(removed) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 const RELATIONAL_MARKERS: &[&str] = &[
@@ -2109,6 +2125,21 @@ pub fn gate_and_insert(
     model_text: &str,
     known: &[(String, String)],
 ) -> Result<ExtractionReport, BridgeError> {
+    gate(db, scope_key, session_id, claimed_mode, model_text, known, false)
+}
+
+/// As [`gate_and_insert`]. For a reading the person `asked` for, a memory they
+/// removed counts as known instead of waiting in review again: they are
+/// looking at the list they removed it from.
+pub fn gate(
+    db: &Connection,
+    scope_key: &str,
+    session_id: &str,
+    claimed_mode: &str,
+    model_text: &str,
+    known: &[(String, String)],
+    asked: bool,
+) -> Result<ExtractionReport, BridgeError> {
     let scope_key = memory_ledger::parse_scope_key(scope_key)?;
     let current_mode = settings(db, &scope_key)?.mode;
     let auto_apply = claimed_mode == MODE_AUTO_APPLY && current_mode == MODE_AUTO_APPLY;
@@ -2138,6 +2169,10 @@ pub fn gate_and_insert(
                     }
                     None => report.invalid += 1,
                 }
+                continue;
+            }
+            Some(RawOperation::Update(update)) if asked && says_a_deleted_claim(db, &shelves, &update.body)? => {
+                report.known += 1;
                 continue;
             }
             Some(RawOperation::Update(update)) => {
@@ -2182,6 +2217,10 @@ pub fn gate_and_insert(
             .filter(|_| crate::knowledge::is_about_project(raw.about.as_deref(), kind, &body, source.as_deref()))
             .unwrap_or(&scope_key)
             .clone();
+        if asked && says_a_deleted_claim(db, &shelves, &body)? {
+            report.known += 1;
+            continue;
+        }
         // Inside one batch only the same text is a repeat. A near duplicate
         // that is not identical may be the correction of the other, so both
         // go on to the conflict guard below rather than one being dropped

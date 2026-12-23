@@ -132,7 +132,8 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
     let report = {
         let db = core.db.lock().unwrap();
         let mode = memory_extraction::mode_of(&db, &run_id);
-        memory_extraction::gate_and_insert(&db, &scope_key, &session_id, &mode, &output.text, &digest.known).map(|report| {
+        let asked = memory_extraction::asked_for(&db, &run_id).unwrap_or(true);
+        memory_extraction::gate(&db, &scope_key, &session_id, &mode, &output.text, &digest.known, asked).map(|report| {
             // Taste is a second job on the same answer: a fault in it never
             // costs the chat its memories.
             let taste = memory_extraction::learn_corrections(&db, &scope_key, &session_id, &mode, &digest, &output.text, &passed)
