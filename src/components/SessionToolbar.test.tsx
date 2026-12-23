@@ -147,7 +147,7 @@ describe("SessionToolbar", () => {
   it("does not reserve the traffic-light corner; the title bar above owns it", () => {
     mount({ fullscreen: true });
     const row = container.firstElementChild as HTMLElement;
-    expect(row.className).not.toContain("pl-24");
+    expect(row.className).not.toContain("pl-20");
     expect(row.getAttribute("data-tauri-drag-region")).toBe("deep");
   });
 
@@ -155,7 +155,7 @@ describe("SessionToolbar", () => {
     mount({ sidebarHidden: true, leading: <button type="button">Show sidebar</button> });
     const row = container.firstElementChild as HTMLElement;
     expect(row.className).toContain("u-traffic-inset");
-    expect(row.className).toContain("pl-24");
+    expect(row.className).toContain("pl-20");
     expect(row.className).not.toContain("pl-4");
     // Leading edge of the row, ahead of the title, and desktop-only.
     const cluster = row.firstElementChild as HTMLElement;

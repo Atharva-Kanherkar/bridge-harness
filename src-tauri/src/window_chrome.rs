@@ -2,6 +2,9 @@
 //!
 //! AppKit owns the titlebar and traffic lights. Do not walk or resize its
 //! private titlebar container: those views change during fullscreen/layout.
+//! An empty compact NSToolbar is the public way to a taller titlebar: AppKit
+//! then centres the lights at 20pt, and the `traffic:` padding in the web
+//! layer centres each chrome row on the same line.
 //!
 //! Wallpaper tint is the same story: CSS cannot sample the desktop. The
 //! Sidebar material (`NSVisualEffectView`) sits behind a transparent webview
@@ -59,7 +62,28 @@ fn sync_fullscreen_chrome_inner<R: tauri::Runtime>(window: &tauri::Window<R>) {
         || window.is_maximized().unwrap_or(false);
     apply_window_corner_radius(window, if flush { 0.0 } else { WINDOWED_CORNER_RADIUS });
     let native = window.is_fullscreen().unwrap_or(false);
+    #[cfg(target_os = "macos")]
+    set_toolbar_visible(window, !native);
     set_document_flush_window(window, flush, native);
+}
+
+/// AppKit keeps a visible toolbar on screen in native fullscreen, where it
+/// would cover the app's own top row.
+#[cfg(target_os = "macos")]
+fn set_toolbar_visible<R: tauri::Runtime>(window: &tauri::Window<R>, visible: bool) {
+    let Ok(handle) = window.ns_window() else {
+        return;
+    };
+    if handle.is_null() {
+        return;
+    }
+    // The live Window and main-thread dispatch bound the raw-pointer borrow.
+    let ns_window: &objc2_app_kit::NSWindow = unsafe { &*handle.cast() };
+    if let Some(toolbar) = ns_window.toolbar() {
+        if toolbar.isVisible() != visible {
+            toolbar.setVisible(visible);
+        }
+    }
 }
 
 fn set_document_flush_window<R: tauri::Runtime>(
@@ -109,6 +133,36 @@ fn on_next_main_loop<R: tauri::Runtime>(
         }
     });
 }
+
+/// Give the window the empty toolbar that makes AppKit centre the traffic
+/// lights on the app's top row.
+#[cfg(target_os = "macos")]
+pub fn install_titlebar_toolbar<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    on_next_main_loop(window, "titlebar toolbar", |window, mtm| {
+        use objc2_app_kit::{NSToolbar, NSWindow, NSWindowToolbarStyle};
+        let Ok(handle) = window.ns_window() else {
+            return;
+        };
+        if handle.is_null() {
+            return;
+        }
+        // The live Window and main-thread dispatch bound the raw-pointer borrow.
+        let ns_window: &NSWindow = unsafe { &*handle.cast::<NSWindow>() };
+        if ns_window.toolbar().is_some() {
+            return;
+        }
+        let toolbar = NSToolbar::initWithIdentifier(
+            mtm.alloc(),
+            &objc2_foundation::NSString::from_str("bridge-titlebar"),
+        );
+        toolbar.setAllowsUserCustomization(false);
+        ns_window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+        ns_window.setToolbar(Some(&toolbar));
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn install_titlebar_toolbar<R: tauri::Runtime>(_window: &tauri::Window<R>) {}
 
 /// Keep one Sidebar material behind the transparent webview. Its public
 /// CALayer API handles rounding; no private NSVisualEffectView selectors.

@@ -5,6 +5,9 @@
 @custom-variant dark (&:is(.dark *));
 /* A theme with a picture is worn, and the picture is there (ThemeBackdrop.tsx). */
 @custom-variant picture (html[data-picture] &);
+/* The macOS buttons are on the frame. AppKit centres them 20px down, so a row
+   beside them pads its bottom until its own centre is there too. */
+@custom-variant traffic (html[data-tauri]:not([data-native-fullscreen]) &);
 @custom-variant reduced-transparency (@media (prefers-reduced-transparency: reduce));
 
 /* ── Graphite & Paper ───────────────────────────────────────────────────────
@@ -747,7 +750,7 @@ html[data-flush-window] {
     --radius-window-control: 10px;
 }
 
-/* Traffic-light inset (`pl-24`) is only real in a windowed Tauri frame.
+/* Traffic-light inset (`pl-20`) is only real in a windowed Tauri frame.
    Vite, and native macOS fullscreen (lights auto-hide), sit the panel on
    the left edge. Unlayered so this beats the utility. */
 html:not([data-tauri]) .u-traffic-inset,

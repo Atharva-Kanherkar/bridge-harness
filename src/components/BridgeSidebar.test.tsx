@@ -219,7 +219,7 @@ describe("BridgeSidebar responsive rail", () => {
 
   it("puts panel beside the traffic lights and chevrons on the right of that strip", () => {
     const html = render();
-    expect(html).toContain("pl-24");
+    expect(html).toContain("pl-20");
     expect(html).toContain("u-traffic-inset");
     expect(html).toContain("Hide sidebar");
     expect(html).toContain("ml-auto");
