@@ -229,6 +229,52 @@ fn a_removed_rule_cannot_return_as_a_replacement() {
     assert_eq!(signals(), before, "nothing was recorded either");
 }
 
+/// A rule waiting for review, as Review first leaves it, that would end `old`.
+fn waiting(db: &Connection, rule: &str, old: Option<&str>) -> String {
+    let id = memory_ledger::insert_taste_proposal(db, SHOP, KIND_CODE_PREFER, rule, None, None, &[], "2026-12-01T10:00:00Z").unwrap();
+    db.execute("UPDATE memory_records SET supersedes=?2 WHERE id=?1", params![id, old]).unwrap();
+    id
+}
+
+#[test]
+fn a_replaced_suggestion_can_no_longer_be_approved() {
+    let (_dir, db) = open();
+    let first = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Use tabs for indentation."})).saved.remove(0);
+    let stale = waiting(&db, "Indent with two spaces.", Some(&first));
+    let replaces = alias(&db, SHOP, &stale);
+    let new = step_in(&db, "shop", "u2", "no, four spaces please", serde_json::json!({"rule": "Indent with four spaces.", "replaces": replaces})).saved.remove(0);
+    assert_eq!(rules(&db, SHOP, "active"), ["Indent with four spaces."], "the rule the suggestion would have ended goes too");
+    for gone in [&first, &stale] {
+        let by: String = db.query_row("SELECT superseded_by FROM memory_records WHERE id=?1", params![gone], |row| row.get(0)).unwrap();
+        assert_eq!((record(&db, gone).status.as_str(), &by), ("superseded", &new));
+    }
+    assert!(memory_ledger::approve(&db, &stale).is_err());
+    assert_eq!(rules(&db, SHOP, "active").len(), 1);
+}
+
+#[test]
+fn a_rule_you_wrote_is_not_ended_through_a_suggestion_against_it() {
+    let (_dir, db) = open();
+    let mine = memory_ledger::save_taste_rule(&db, SHOP, KIND_CODE_PREFER, "Use tabs for indentation.", None).unwrap();
+    let suggestion = waiting(&db, "Indent with two spaces.", Some(&mine.id));
+    let replaces = alias(&db, SHOP, &suggestion);
+    step_in(&db, "shop", "u1", "no, four spaces please", serde_json::json!({"rule": "Indent with four spaces.", "replaces": replaces}));
+    assert_eq!(rules(&db, SHOP, "active"), ["Use tabs for indentation."]);
+    assert_eq!(rules(&db, SHOP, "proposed").len(), 2, "the person settles it");
+}
+
+#[test]
+fn two_suggestions_against_one_rule_never_both_hold() {
+    let (_dir, db) = open();
+    let first = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Use tabs for indentation."})).saved.remove(0);
+    let other = waiting(&db, "Indent with two spaces.", Some(&first));
+    let replaces = alias(&db, SHOP, &first);
+    let new = step_in(&db, "shop", "u2", "no, four spaces please", serde_json::json!({"rule": "Indent with four spaces.", "replaces": replaces})).saved.remove(0);
+    memory_ledger::approve(&db, &other).unwrap();
+    assert_eq!(rules(&db, SHOP, "active"), ["Indent with two spaces."]);
+    assert_eq!(record(&db, &new).status, "superseded");
+}
+
 #[test]
 fn one_word_away_from_a_removed_rule_waits() {
     let (_dir, db) = open();

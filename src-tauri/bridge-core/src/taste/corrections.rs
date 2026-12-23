@@ -382,7 +382,11 @@ fn save(
     if let Some(old) = replaces {
         db.execute("UPDATE memory_records SET supersedes=?2 WHERE id=?1", params![id, old.id])?;
     }
-    let protected = replaces.is_some_and(|old| old.pinned || old.provenance == "user_explicit");
+    // Ending a waiting rule also ends the one that would have made way for it.
+    let mut protected = false;
+    for (ended, _) in memory_ledger::ended_by(db, &id)? {
+        protected |= memory_ledger::load_record(db, &ended)?.is_some_and(|old| old.pinned || old.provenance == "user_explicit");
+    }
     if at_once && !protected && !crate::memory_consolidation::scope_full(db, scope)? {
         memory_ledger::approve(db, &id)?;
     }

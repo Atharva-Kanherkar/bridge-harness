@@ -1289,19 +1289,30 @@ pub(crate) fn has_agent_source(db: &Connection, record_id: &str) -> Result<bool,
     )?)
 }
 
+/// What approving a waiting proposal ends, with each record's status: the one
+/// it replaces and, while that one is itself still waiting, what it would have
+/// replaced in turn. A taste rule may replace a waiting one; a memory's
+/// proposal takes over its target when it is written, so its chain is one long.
+pub(crate) fn ended_by(db: &Connection, record_id: &str) -> Result<Vec<(String, String)>, BridgeError> {
+    let mut statement = db.prepare(
+        "WITH RECURSIVE ended(id) AS (
+             SELECT supersedes FROM memory_records WHERE id=?1 AND status=?2
+             UNION
+             SELECT waiting.supersedes FROM memory_records AS waiting JOIN ended ON waiting.id = ended.id
+             WHERE waiting.status=?2
+         )
+         SELECT record.id, record.status FROM memory_records AS record JOIN ended ON ended.id = record.id
+         WHERE record.id<>?1 AND record.status IN (?2, ?3, 'paused')",
+    )?;
+    let rows = statement.query_map(params![record_id, STATUS_PROPOSED, STATUS_ACTIVE], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// The active record a waiting proposal would replace on approval, if any.
 /// Such an approval swaps one active memory for another, so it never grows
 /// the scope and the budget does not apply to it.
 pub(crate) fn active_target_of(db: &Connection, record_id: &str) -> Result<Option<String>, BridgeError> {
-    Ok(db
-        .query_row(
-            "SELECT target.id FROM memory_records AS proposal
-             JOIN memory_records AS target ON target.id = proposal.supersedes
-             WHERE proposal.id=?1 AND proposal.status=?2 AND target.status=?3",
-            params![record_id, STATUS_PROPOSED, STATUS_ACTIVE],
-            |row| row.get(0),
-        )
-        .optional()?)
+    Ok(ended_by(db, record_id)?.into_iter().find(|(_, status)| status == STATUS_ACTIVE).map(|(id, _)| id))
 }
 
 /// Case-insensitive body match against every non-deleted record in scope, so
@@ -1394,8 +1405,8 @@ pub fn approve(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeE
     require_writable_record(db, record_id)?;
     // Proposals live outside the active budget, so approval is what grows it,
     // unless the proposal replaces an active memory: that swaps one for one.
-    let replaces = active_target_of(db, record_id)?;
-    if replaces.is_none() {
+    let ended = ended_by(db, record_id)?;
+    if !ended.iter().any(|(_, status)| status == STATUS_ACTIVE) {
         if let Some(record) = load(db, record_id)? {
             if record.status == STATUS_PROPOSED {
                 crate::memory_consolidation::enforce_scope_budget(db, &record.scope_key)?;
@@ -1415,11 +1426,19 @@ pub fn approve(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeE
             )));
         }
         // The replaced memory stops holding the instant its successor starts.
-        if let Some(target) = &replaces {
+        // One that was still waiting never held, so its interval stays empty.
+        for (target, status) in &ended {
             db.execute(
-                "UPDATE memory_records SET status=?1, superseded_by=?2, valid_to=?3, updated_at=?3
+                "UPDATE memory_records
+                 SET status=?1, superseded_by=?2, updated_at=?3, valid_to=CASE WHEN status=?6 THEN valid_to ELSE ?3 END
                  WHERE id=?4 AND status=?5",
-                params![STATUS_SUPERSEDED, record_id, updated_at, target, STATUS_ACTIVE],
+                params![STATUS_SUPERSEDED, record_id, updated_at, target, status, STATUS_PROPOSED],
+            )?;
+            // Another rule waiting to replace the same one now goes against
+            // this one: approving it later must not leave both active.
+            db.execute(
+                "UPDATE memory_records SET supersedes=?1 WHERE supersedes=?2 AND id<>?1 AND layer='taste' AND status=?3",
+                params![record_id, target, STATUS_PROPOSED],
             )?;
         }
         Ok(())
