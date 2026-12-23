@@ -519,6 +519,13 @@ window.__film = {
     el.textContent = text;
     el.style.display = text ? '' : 'none';
   },
+  /** Which side this is, for films shown next to each other. */
+  badge(text, color) {
+    const el = document.createElement('div');
+    el.style.cssText = 'position:fixed;right:14px;top:52px;z-index:2147483647;padding:6px 12px;border-radius:6px;color:#fff;font:600 16px system-ui;pointer-events:none;background:' + color;
+    el.textContent = text;
+    document.body.append(el);
+  },
   pointer() {
     if (document.getElementById('film-pointer')) return;
     const el = document.createElement('div');
@@ -606,7 +613,7 @@ async function film(kind, playwright) {
       app = await openApp({ kind, playwright, connect, bridged, fixtureDir, fixture, origin: APP_ORIGIN, logPath: join(artifacts, `${kind}-film-${name}-bridged.log`), context: { viewport: size, recordVideo: { dir: join(recordDir, "raw"), size } }, scripts: [STEADY_SCRIPT, FILM_SCRIPT] });
       const video = app.page.video();
       const born = await app.page.evaluate(() => performance.timeOrigin);
-      await app.page.evaluate(() => window.__film.pointer());
+      await app.page.evaluate(([text, color]) => { window.__film.pointer(); window.__film.badge(text, color); }, label === "base" ? ["Before", "#8a3030"] : ["After", "#2a6b43"]);
       const from = await play(app);
       const until = Date.now();
       await app.page.screenshot({ path: join(recordDir, `${label}-${kind}-${name}.png`) });
