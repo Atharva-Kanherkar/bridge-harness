@@ -717,8 +717,8 @@ describe("the schema C5 proves", () => {
     { name: "0006_theme_lists.sql", sha256: "af483e8f8474a8d8546ce519dcca2e5b7616af35cd6bc92cf731506d36557251" },
     // The name of a listed theme's author: one nullable column. Additive.
     { name: "0007_theme_authors.sql", sha256: "596f5252a0e257388b5a2635c2a3f94fdf512af79ae4421359daec2a3621231d" },
-    // Pictures on a team's list of themes: one new table and a view. Additive.
-    { name: "0008_theme_pictures.sql", sha256: "3d7260c398316901a1326331cd0d1b643b4fcbe77e4be8bf081da0ca22622f99" },
+    // Pictures on a team's list of themes: two new tables and a view, and the texts' own table again with room for CSS.
+    { name: "0008_theme_pictures.sql", sha256: "41c47f9e9c4c73448ff62328f2ac5ad68cca56d150f6132966474536601bbb94" },
   ];
   const OWNER_STORE_SCHEMA_SHA256 = "00cd7f40455f9c03fc7a188f2cdd2de7dc4be2a2407eed83ae793e7ebe380ab9";
 
@@ -813,6 +813,7 @@ describe("the schema C5 proves", () => {
       "table:theme_count_days",
       "table:theme_listings",
       "table:theme_names",
+      "table:theme_picture_days",
       "table:theme_pictures",
       "table:theme_reports",
       "table:theme_submissions",

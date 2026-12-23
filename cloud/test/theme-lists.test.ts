@@ -311,6 +311,8 @@ const queued = async () => (await env.DB.prepare("SELECT count(*) AS n FROM r2_g
 /** Makes the pictures of a list look older. */
 const age = (list: string, by: number) => env.DB.prepare("UPDATE theme_pictures SET sent_at = ?2, created_at = ?2 WHERE list_id = ?1").bind(list, new Date(Date.now() - by).toISOString()).run();
 
+const textsKept = async () => (await env.DB.prepare("SELECT hash, body FROM theme_copies ORDER BY hash").all()).results;
+
 describe("a picture and CSS of somebody's own on a team's list", () => {
   it("only its admins see the picture until one of them approved the theme, then every member does", async () => {
     const org = await orgWithTeam();
@@ -455,6 +457,19 @@ describe("a picture and CSS of somebody's own on a team's list", () => {
     expect((await submit(org.teamAdmin, theme({ css }), org.teamA)).status).toBe(201);
     // JSON writes this one six times as long.
     expect((await submit(org.teamAdmin, theme({ css: "\u0001".repeat(64 * 1024) }), org.teamA)).body.error).toBe("theme_too_large");
+  });
+
+  it("gets that room without losing a theme that is listed or waits", async () => {
+    const org = await orgWithTeam();
+    expect((await submit(org.teamAdmin, theme({ css: ".a{color:red}" }), org.teamA)).status).toBe(201);
+    expect((await submit(org.member, theme({ css: ".b{color:red}" }), org.teamA)).body.listing.state).toBe("waiting");
+    const before = await textsKept();
+    // The end of the migration, on a table with rows that listings point at.
+    const queries: string[] = env.TEST_MIGRATIONS.find(({ name }) => name === "0008_theme_pictures.sql")?.queries ?? [];
+    await env.DB.batch(queries.slice(queries.findIndex((query) => query.includes("defer_foreign_keys"))).map((query) => env.DB.prepare(query)));
+    expect(before.length).toBeGreaterThan(1);
+    expect(await textsKept()).toEqual(before);
+    await expect(env.DB.prepare("DELETE FROM theme_copies").run(), "listings still point at it").rejects.toThrow(/FOREIGN KEY/);
   });
 
   it("a picture no theme uses goes after a day, with its bytes; one in use or waiting stays", async () => {

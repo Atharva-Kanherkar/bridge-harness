@@ -35,3 +35,17 @@ CREATE VIEW theme_pictures_used AS
   SELECT l.list_id, substr(json_extract(json_extract(l.pending, '$.card'), '$.picture.id'), 8, 16) FROM theme_listings l
   WHERE l.withdrawn_at IS NULL AND json_extract(json_extract(l.pending, '$.card'), '$.picture.id') LIKE 'assets/%'
     AND l.list_id IN (SELECT id FROM owners WHERE deleted_at IS NULL);
+
+-- The text of a theme with CSS is up to 192 KB, and SQLite changes a CHECK only
+-- with the table. Listings point at it, so the rows are put back into a table of
+-- the same name before the foreign keys are looked at, at the end.
+PRAGMA defer_foreign_keys = true;
+CREATE TABLE theme_copies_kept AS SELECT hash, body, created_at FROM theme_copies;
+DROP TABLE theme_copies;
+CREATE TABLE theme_copies (
+  hash TEXT PRIMARY KEY CHECK (length(hash) = 64),
+  body TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 196608),
+  created_at TEXT NOT NULL
+) WITHOUT ROWID;
+INSERT INTO theme_copies (hash, body, created_at) SELECT hash, body, created_at FROM theme_copies_kept;
+DROP TABLE theme_copies_kept;
