@@ -66,6 +66,7 @@ const post = (who: Person, path: string, body: unknown = {}) => callJson<Answer>
 const submit = (who: Person, file: unknown = theme(), list = "public", mine = true) => post(who, "/v1/themes", { list, theme: file, mine });
 const change = (who: Person, id: string, file: unknown = theme()) => callJson<Answer>(`/v1/themes/${id}`, { method: "PUT", ...as(who), body: { theme: file, mine: true } });
 const browse = (query = "") => callJson<Answer>(`/v1/themes${query}`);
+const authors = async () => (await browse()).body.themes.map((each) => each.author);
 const teamList = (who: Person, list: string, query = "") => callJson<Answer>(`/v1/owners/${list}/themes${query}`, as(who));
 const ops = (path: string, body?: unknown) =>
   callJson<Answer>(path, { method: body === undefined ? "GET" : "POST", token: OPS, ...(body === undefined ? {} : { body }) });
@@ -111,8 +112,6 @@ describe("the public list", () => {
     expect((await submit(ada, big)).body.error).toBe("theme_too_large");
     expect((await browse()).body.themes).toEqual([]);
   });
-
-  const authors = async () => (await browse()).body.themes.map((each) => each.author);
 
   it("names the author only when they ask for it, and stops when they stop", async () => {
     const ada = await person("ada");

@@ -3,7 +3,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { ImagePlus, MessageCircle } from "lucide-react";
 import { bridgeApi } from "../../api";
-import { friendlyError } from "../../errors";
+import { errorMessage, friendlyError } from "../../errors";
 import { useOmarchyTheme } from "../../omarchy";
 import type { ThemeAppearance } from "../../protocol/generated/protocol";
 import { useThemePreference } from "../../theme";
@@ -77,7 +77,7 @@ function MakeOne({ half, onMakeInChat }: { half: ThemeAppearance; onMakeInChat?:
       const { id, pixels } = await keepPicture(chosen);
       themeEditor.createWithPicture(newPicture(id), colorsOf(pixels, half), half);
     } catch (error) {
-      setProblem(error instanceof PictureRefused ? error.message : friendlyError(error, "Couldn't use this picture."));
+      setProblem(error instanceof PictureRefused ? errorMessage(error) : friendlyError(error, "Couldn't use this picture."));
     }
     setBusy(false);
   };

@@ -2,7 +2,7 @@
 // much of it shows. Everything is drawn on Bridge itself while it changes.
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { ImagePlus, Pipette, Trash2 } from "lucide-react";
-import { friendlyError } from "../../errors";
+import { errorMessage, friendlyError } from "../../errors";
 import type { EditorState, ThemeEditorStore } from "../../themes/editor";
 import { colorsOf, keepPicture, newPicture, PICTURE_TYPES, PictureRefused, pixelsOf } from "../../themes/ownPicture";
 import { usePicture } from "../../themes/pictures";
@@ -61,7 +61,7 @@ export function PictureFields({ editor, state }: { editor: ThemeEditorStore; sta
     try {
       await work();
     } catch (error) {
-      setProblem(error instanceof PictureRefused ? error.message : friendlyError(error, fallback));
+      setProblem(error instanceof PictureRefused ? errorMessage(error) : friendlyError(error, fallback));
     } finally {
       setBusy(null);
     }
