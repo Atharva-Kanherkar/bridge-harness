@@ -86,10 +86,12 @@ automatic run with `asked=1`: same prompt, gate and spend record. What differs:
 
 - It reads the latest part of the chat even if a run has read it. The rest of a
   long chat goes on from the reading before (`restOf`), and a part where only
-  the agent speaks is passed over without a model turn.
+  the agent speaks is passed over without a model turn. A rest that was read
+  already, by the automatic run or an earlier click, is answered from that run.
 - It runs in Manual only, where what it finds waits for the person. It keeps the
   strictest setting it met from the click to the answer.
-- A memory the person removed is dropped, not suggested again.
+- A memory the person removed is dropped, not suggested again. Its opposite is
+  not: that comparison keeps the order of the words.
 
 A click joins a reading under way, and takes over one that a crash cut off, so
 one chat is never read twice at once. The code is `memory_learn.rs`.
