@@ -252,27 +252,39 @@ fn fence(line: &str) -> Option<(char, usize, bool)> {
     (count >= 3).then(|| (mark, count, line[count..].trim().is_empty()))
 }
 
-/// A message without its quoted lines and code blocks: what is left is what
-/// the person says in their own voice. A block ends only at its own kind of
-/// fence, at least as long as the one that opened it, and one that never ends
-/// runs to the end of the message.
-fn own_words(message: &str) -> String {
+/// A message without its quoted lines and code blocks, in the pieces those
+/// leave: what is left is what the person says in their own voice, and words
+/// from two pieces were never said together. A block ends only at its own kind
+/// of fence, at least as long as the one that opened it, and one that never
+/// ends runs to the end of the message.
+fn own_words(message: &str) -> Vec<String> {
     let mut open: Option<(char, usize)> = None;
-    let mut kept = Vec::new();
+    let mut pieces = vec![String::new()];
     for line in message.lines() {
         let line = line.trim_start();
         match (open, fence(line)) {
             (Some((mark, count)), Some((closing, length, true))) if closing == mark && length >= count => open = None,
             (Some(_), _) => {}
             // Backticks closed on their own line are a short example.
-            (None, Some(('`', count, _))) if line[count..].contains("```") => {}
-            (None, Some((mark, count, _))) => open = Some((mark, count)),
-            (None, None) if line.starts_with('>') => {}
-            (None, None) => kept.push(line),
+            (None, Some(('`', count, _))) if line[count..].contains("```") => pieces.push(String::new()),
+            (None, Some((mark, count, _))) => {
+                open = Some((mark, count));
+                pieces.push(String::new());
+            }
+            (None, None) if line.starts_with('>') => pieces.push(String::new()),
+            (None, None) => {
+                if let Some(piece) = pieces.last_mut() {
+                    piece.push(' ');
+                    piece.push_str(line);
+                }
+            }
         }
     }
-    squeeze(&kept.join(" "))
+    pieces.iter().map(|piece| squeeze(piece)).filter(|piece| !piece.is_empty()).collect()
 }
+
+/// What stands in the check for a quoted line or a code block.
+const LEFT_OUT: &str = " [...] ";
 
 /// A user message of `session_id` that answers something an agent said, with
 /// when it was sent. A hidden message is neither.
@@ -312,7 +324,7 @@ fn accept(db: &Connection, session_id: &str, correction: &Correction) -> Result<
     let rule = squeeze(&correction.rule);
     let ok = message.chars().count() <= MAX_MESSAGE_CHARS
         && says_enough(&quote)
-        && own_words(&message).contains(&quote)
+        && own_words(&message).iter().any(|piece| piece.contains(&quote))
         && !rule.is_empty()
         && rule.chars().count() <= MAX_RULE_CHARS
         && memory_ledger::require_body(&rule).is_ok()
@@ -565,7 +577,7 @@ pub fn to_check(db: &Connection, session_id: &str, known: &[KnownRule], answer: 
         let before = squeeze(&before);
         let skip = before.chars().count().saturating_sub(MAX_CHECK_CONTEXT_CHARS);
         let before: String = before.chars().skip(skip).collect();
-        let mut item = format!("[{}]\nAssistant had said: {before}\nUser replied: {}\nRule: {body}\n", index + 1, own_words(&message));
+        let mut item = format!("[{}]\nAssistant had said: {before}\nUser replied: {}\nRule: {body}\n", index + 1, own_words(&message).join(LEFT_OUT));
         if let Some(old) = replaces.filter(|old| old.body != body) {
             item.push_str(&format!("Ends the saved rule: {}\n", squeeze(&old.body)));
         }

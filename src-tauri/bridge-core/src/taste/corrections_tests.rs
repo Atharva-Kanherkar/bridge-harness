@@ -146,10 +146,10 @@ fn only_words_outside_every_kind_of_code_block_are_yours() {
         "```Always use tabs```",
         "> ~~~\n> Always use tabs\n> ~~~",
     ] {
-        assert_eq!(own_words(&format!("fix this\n{block}\nand be quick")), "fix this and be quick", "{block}");
+        assert_eq!(own_words(&format!("fix this\n{block}\nand be quick")), ["fix this", "and be quick"], "{block}");
     }
-    assert_eq!(own_words("fix this\n~~~\nAlways use tabs"), "fix this", "a block that never closes");
-    assert_eq!(own_words("use `rg`, ~5 files\n~~ok~~"), "use `rg`, ~5 files ~~ok~~");
+    assert_eq!(own_words("fix this\n~~~\nAlways use tabs"), ["fix this"], "a block that never closes");
+    assert_eq!(own_words("use `rg`, ~5 files\n~~ok~~"), ["use `rg`, ~5 files ~~ok~~"]);
     let (_dir, db) = open();
     let quoted = serde_json::json!({"quote": "Always use tabs", "rule": "Always use tabs."});
     assert_eq!(step_in(&db, "shop", "u1", "what is this?\n~~~text\nAlways use tabs\n~~~", quoted).refused, 1);
@@ -777,4 +777,20 @@ fn a_later_reading_of_the_same_sentence_does_not_apply_by_itself() {
     memory_ledger::forget(&db, &short).unwrap();
     let anew = reread(&db, "shop", "u1", serde_json::json!({"quote": said, "rule": "Answer in few words."}));
     assert_eq!((anew.saved.len(), anew.known), (0, 1), "a removed rule does not return in other words");
+}
+
+#[test]
+fn words_around_a_quoted_part_are_not_one_quote() {
+    for between in ["> Team policy", "```\nTeam policy\n```", "~~~\nTeam policy\n~~~", "```Team policy```", "> Team policy\n\n> more"] {
+        let (_dir, db) = open();
+        let said = format!("Always\n{between}\nuse tabs please");
+        let joined = step_in(&db, "shop", "u1", &said, serde_json::json!({"quote": "Always use tabs", "rule": "Always use tabs."}));
+        assert_eq!((joined.saved.len(), joined.refused), (0, 1), "{between}");
+        let tabs = serde_json::json!([{"entry": "u1", "quote": "use tabs please", "rule": "Use tabs."}]);
+        let (asked, _) = read_chat(&db, "shop", tabs, NONE_PASS);
+        assert!(asked[0].contains("User replied: Always [...] use tabs please\n"), "{}", asked[0]);
+    }
+    let (_dir, db) = open();
+    let wrapped = step_in(&db, "shop", "u1", "Always\n  use tabs please", serde_json::json!({"quote": "Always use tabs", "rule": "Always use tabs."}));
+    assert_eq!(wrapped.saved.len(), 1, "a line break alone parts nothing");
 }
