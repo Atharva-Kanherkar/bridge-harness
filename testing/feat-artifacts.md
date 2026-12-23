@@ -3185,6 +3185,46 @@ Added after review:
   a read already on its way does not bring it back, nor does an edit's save
   that finishes after the locked or removed state is on screen.
 
+### A15 block images and exports plan (locked before code)
+
+Plan note: bridge://p/01a2a1c7-4f3f-7b91-a9cb-277b48757468.
+
+- An HTML block may name an image of its page as `assets/<16 hex>.<ext>`, in a
+  quoted or bare attribute, a CSS `url()` or a string of its script. The host
+  puts a `data:` URI in its place just before the block runs: in Notes, in the
+  shared-page reader, on the web, in the HTML and PDF export, and in the
+  picture `notes_html` takes. The block still reaches no network for it.
+- The saved source never changes, so the block's key, saved data, running
+  marker and remembered height stay the same.
+- One block gets at most 20 MB of `data:` URIs, counted at every place a name
+  shows. An image past that, missing, or not read within 10 seconds keeps its
+  name, and the rest of the block runs.
+- An app block's view is never changed.
+- An exported HTML block runs under `HTML_POLICY` with the page's theme
+  variables, and with `window.bridge` answering as if nothing was saved, as in
+  the `notes_html` picture. An exported app view keeps the closed policy.
+- An exported block is as tall as it last was on screen, at least 320 px.
+- Images inside blocks count against the export's 50 MB cap.
+- The PDF prints from a frame as wide as a page and waits for blocks to finish
+  drawing: a chart in a 1 px frame has no width to draw in.
+
+### A15 block images and exports test plan (locked before code)
+
+- `blockImages.test.ts`: every place a name may stand; prose and other hosts
+  untouched; each image read once; missing, failing and slow images; the cap.
+- `InteractiveBlock.test.tsx`: the document the relay gets has the image and
+  the block's key does not change; an app view is left alone; a block removed
+  while its image loads never starts.
+- `NoteEditor.test.tsx`, `SharedPages.test.tsx`, `Page.test.tsx`: each surface
+  reads the image from its own place.
+- `artifactExport.test.ts`, `exportPage.test.tsx`, `pageExportRender.test.tsx`,
+  `pageExport.test.ts`: the policy per kind, theme, images, height, cap, and
+  the wait before printing.
+- Rust: the document the preview draws has the image, the saved page does not,
+  and the tool says how to name one.
+- A real exported file with a Chart.js block and a page image, opened in
+  Chromium and WebKit, and a real PDF of it.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a
