@@ -179,7 +179,7 @@ pub fn commit_rules(rules: &[MemoryRecord]) -> Vec<serde_json::Value> {
 
 /// The packet's heading over the code rules.
 pub const HEADING: &str = "Rules the person set by correcting agents and editing reviews, cited by id. Follow them in \
-this repository, in how you work and in what you write:\n";
+this repository, in how you work and in what you write. When two disagree, the earlier one holds:\n";
 
 /// One rule's line, without its trailing newline.
 pub fn line(rule: &MemoryRecord) -> String {

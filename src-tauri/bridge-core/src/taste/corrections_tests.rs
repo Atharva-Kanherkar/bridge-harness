@@ -175,6 +175,28 @@ fn a_changed_mind_replaces_the_rule_but_never_one_you_wrote() {
     assert_eq!((record(&db, &mine.id).status.as_str(), record(&db, &waiting).status.as_str()), ("active", "proposed"));
 }
 
+/// The alias a chat in `scope` knows the rule `id` by.
+fn alias(db: &Connection, scope: &str, id: &str) -> String {
+    known_rules(db, scope).unwrap().1.into_iter().find(|rule| rule.id == id).unwrap().alias
+}
+
+#[test]
+fn a_chat_never_ends_a_rule_outside_its_own_scope() {
+    let (_dir, db) = open();
+    let shop = step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Indent code with tabs."})).saved.remove(0);
+    let everywhere = step_in(&db, "loose", "u2", "write the docs in British English", serde_json::json!({"rule": "Write docs in British English, not American English."})).saved.remove(0);
+    let spaces = serde_json::json!({"rule": "Indent code with spaces.", "replaces": alias(&db, DOCS, &shop)});
+    step_in(&db, "docs", "u3", "use spaces for indentation", spaces);
+    let american = serde_json::json!({"rule": "Write docs in American English, not British English.", "replaces": alias(&db, DOCS, &everywhere)});
+    let here = step_in(&db, "docs", "u4", "write the docs here in American English", american).saved.remove(0);
+    assert_eq!((record(&db, &shop).status.as_str(), record(&db, &everywhere).status.as_str()), ("active", "active"));
+    assert_eq!(rules(&db, SHOP, "active"), ["Indent code with tabs."]);
+    assert_eq!(rules(&db, DOCS, "active").len(), 2, "the same words the other way round are not a repeat");
+    assert_eq!(record(&db, &here).supersedes, None);
+    let given: Vec<String> = crate::taste::chat_rules::for_chat(&db, "docs").unwrap().into_iter().map(|rule| rule.id).collect();
+    assert_eq!(given.last(), Some(&everywhere), "this repository's rules come first, and the heading says the earlier one holds");
+}
+
 #[test]
 fn a_rule_you_removed_does_not_come_back() {
     let (_dir, db) = open();

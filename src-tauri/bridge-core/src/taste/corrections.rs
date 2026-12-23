@@ -229,8 +229,9 @@ fn named(db: &Connection, known: &[KnownRule], alias: Option<&str>) -> Result<Op
 }
 
 /// A rule in this scope or for every repository that says `rule` in nearly the
-/// same words, without saying the opposite.
-fn worded_alike(db: &Connection, scope: &str, rule: &str) -> Result<Option<MemoryRecord>, BridgeError> {
+/// same words, without saying the opposite. Never `reversed`, the one the
+/// correction goes against: a reversal may share most of its words.
+fn worded_alike(db: &Connection, scope: &str, rule: &str, reversed: Option<&str>) -> Result<Option<MemoryRecord>, BridgeError> {
     use crate::memory_extraction::has_negative_polarity as negative;
     let mut statement = db.prepare(
         "SELECT id, body FROM memory_records
@@ -241,7 +242,8 @@ fn worded_alike(db: &Connection, scope: &str, rule: &str) -> Result<Option<Memor
     let rows = statement.query_map(params![scope, ACCOUNT_MEMORY_SCOPE], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
     for row in rows {
         let (id, body) = row?;
-        if crate::reviews::merge::title_overlap(rule, &body) >= REPEAT_OVERLAP && negative(rule) == negative(&body) {
+        let alike = crate::reviews::merge::title_overlap(rule, &body) >= REPEAT_OVERLAP && negative(rule) == negative(&body);
+        if alike && reversed != Some(id.as_str()) {
             return memory_ledger::load_record(db, &id);
         }
     }
@@ -260,13 +262,14 @@ pub fn learn(db: &Connection, session_id: &str, automatic: bool, known: &[KnownR
             report.refused += 1;
             continue;
         };
-        // A rule that reverses another may share most of its words, so what it
-        // replaces is settled before looking for a repeat.
-        let replaced = named(db, known, correction.replaces.as_deref())?.filter(|old| matches!(old.status.as_str(), "active" | "proposed" | "paused"));
+        let reversed = named(db, known, correction.replaces.as_deref())?.filter(|old| matches!(old.status.as_str(), "active" | "proposed" | "paused"));
         let repeat = match named(db, known, correction.same.as_deref())? {
-            None if replaced.is_none() => worded_alike(db, &scope, &accepted.rule)?,
-            named => named,
+            Some(rule) => Some(rule),
+            None => worded_alike(db, &scope, &accepted.rule, reversed.as_ref().map(|old| old.id.as_str()))?,
         };
+        // A chat speaks for its own scope: another repository keeps its rule,
+        // and a rule for every repository still holds in the others.
+        let replaced = reversed.filter(|old| old.scope_key == scope);
         if repeat.as_ref().is_some_and(|rule| matches!(rule.status.as_str(), "deleted" | "rejected")) {
             report.known += 1;
             continue;
