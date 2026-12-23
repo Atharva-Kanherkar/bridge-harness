@@ -1,10 +1,14 @@
-// Starting an ACP agent while a new chat's first message is typed. Claude is
-// warmed with no choice; an ACP agent only once the person says so, because
-// it saves every session it opens and an unsent draft leaves one behind.
+// Starting an agent while a new chat's first message is typed. Claude, Codex
+// and OpenCode are warmed with no choice; an ACP agent only once the person
+// says so, because it saves every session it opens and an unsent draft leaves
+// one behind.
 
 import { useCallback, useEffect, useState } from "react";
 import { bridgeApi } from "./api";
 import { BUILT_IN_HARNESSES } from "./acpRegistry";
+
+/** Started early with no choice: an unsent draft leaves nothing in their own history. */
+const ALWAYS_WARM: ReadonlySet<string> = new Set(["claude", "codex", "opencode"]);
 
 /** A registry ACP agent: started early only when the person chose it. */
 export function asksBeforeWarmStart(harness: string | null | undefined): harness is string {
@@ -13,7 +17,7 @@ export function asksBeforeWarmStart(harness: string | null | undefined): harness
 
 /** Whether a draft on `harness` may be started early, given the choices. */
 export function mayWarmStart(harness: string, choices: Record<string, boolean> | undefined): boolean {
-  return harness === "claude" || (asksBeforeWarmStart(harness) && choices?.[harness] === true);
+  return ALWAYS_WARM.has(harness) || (asksBeforeWarmStart(harness) && choices?.[harness] === true);
 }
 
 export const warmStartGain = (name: string) =>

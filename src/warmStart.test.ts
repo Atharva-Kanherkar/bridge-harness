@@ -4,9 +4,12 @@ import { asksBeforeWarmStart, mayWarmStart } from "./warmStart";
 
 // testing/perf-acp-opt-in-prewarm.md E2, as the app applies it to a draft.
 describe("which drafts may start early", () => {
-  it("warms Claude with no choice and never a built-in that has no warm start", () => {
-    expect(mayWarmStart("claude", undefined)).toBe(true);
-    for (const builtIn of ["codex", "opencode", "cursor", "grok", "pi"]) {
+  it("warms Claude, Codex and OpenCode with no choice and never a built-in that has no warm start", () => {
+    for (const harness of ["claude", "codex", "opencode"]) {
+      expect(asksBeforeWarmStart(harness), harness).toBe(false);
+      expect(mayWarmStart(harness, undefined), harness).toBe(true);
+    }
+    for (const builtIn of ["cursor", "grok", "pi"]) {
       expect(asksBeforeWarmStart(builtIn), builtIn).toBe(false);
       expect(mayWarmStart(builtIn, { [builtIn]: true }), builtIn).toBe(false);
     }
