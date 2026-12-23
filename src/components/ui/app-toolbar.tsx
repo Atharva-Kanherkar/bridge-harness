@@ -42,8 +42,8 @@ export function AppToolbar({ icon: Icon, name, crumbs = [], children, className 
       data-tauri-drag-region="deep"
       data-slot="app-toolbar"
       className={cn(
-        "flex min-h-12 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-foreground/8 px-5 py-2 @max-[440px]/main:px-3 text-ui font-medium text-foreground",
-        chrome?.sidebarHidden && "u-traffic-inset pl-20 traffic:pt-1 traffic:pb-3",
+        "flex min-h-12 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-foreground/8 px-5 py-2 @max-[440px]/main:px-3 traffic:pt-1 traffic:pb-3 text-ui font-medium text-foreground",
+        chrome?.sidebarHidden && "u-traffic-inset pl-20",
         className,
       )}
     >

@@ -59,6 +59,7 @@ describe("AppTitleBar", () => {
     expect(header().className).not.toContain("border-b");
     expect(header().className).not.toContain("pl-20");
     expect(header().className).not.toContain("u-traffic-inset");
+    expect(header().className).toContain("traffic:pb-1");
     expect(header().textContent).not.toContain("bridge");
   });
 

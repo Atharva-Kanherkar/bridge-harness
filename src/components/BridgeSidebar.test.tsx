@@ -221,6 +221,7 @@ describe("BridgeSidebar responsive rail", () => {
     const html = render();
     expect(html).toContain("pl-20");
     expect(html).toContain("u-traffic-inset");
+    expect(html).toContain("pr-3 traffic:pb-1");
     expect(html).toContain("Hide sidebar");
     expect(html).toContain("ml-auto");
     expect(html).toContain("aria-label=\"Back\"");

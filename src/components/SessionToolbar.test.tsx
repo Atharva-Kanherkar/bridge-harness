@@ -170,6 +170,7 @@ describe("SessionToolbar", () => {
     expect(row.className).toContain("pl-4");
     expect(row.className).toContain("sm:pl-6");
     expect(row.className).not.toContain("u-traffic-inset");
+    expect(row.className).toContain("traffic:pb-1");
   });
 
   it("stays a whole-row window drag handle when windowed", () => {
