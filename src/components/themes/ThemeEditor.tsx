@@ -163,7 +163,7 @@ function Panel({ editor, state }: { editor: ThemeEditorStore; state: EditorState
       <Button variant="ghost" size="icon-compact" aria-label="Close the theme editor" onClick={editor.leave}><X aria-hidden="true" /></Button>
     </div>
     {!small && <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
-      {state.leftOutCss && <Note>This file has custom CSS. Bridge does not use it, so it was left out.</Note>}
+      {state.leftOutCss && <Note>This file has custom CSS. Bridge does not use it, so it was left out.{!theme.picture && " If the theme comes with a picture, open both files together."}</Note>}
       <label className="block">
         <span className="mb-1.5 block text-meta font-medium text-foreground/65">Name</span>
         {/* oxlint-disable-next-line jsx-a11y/no-autofocus -- the panel was just opened to do this */}

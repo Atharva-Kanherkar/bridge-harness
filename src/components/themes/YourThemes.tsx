@@ -10,7 +10,9 @@ import { allThemes, useThemesState } from "../../themes/active";
 import { THEME_LIMITS, ThemeFault } from "../../themes/check";
 import { themeEditor } from "../../themes/editor";
 import { themeText } from "../../themes/file";
+import { keepPicture, PICTURE_TYPES, PictureRefused, theirPicture } from "../../themes/ownPicture";
 import { themes } from "../../themes/store";
+import { openAnyThemeFile } from "../../themes/vscode";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPopup, DialogTitle } from "@/components/ui/dialog";
 import { MoreMenu } from "@/components/ui/more-menu";
@@ -47,15 +49,22 @@ export function YourThemes({ half }: { half: ThemeAppearance }) {
     setProblem("");
     themeEditor.create(allThemes(library).find(({ id }) => id === choice[half]) ?? null, half);
   };
-  const open = async (chosen: File) => {
+  /** T3 Code keeps the picture of a theme as a file beside it, so the two are chosen together. */
+  const open = async (files: readonly File[]) => {
     setProblem("");
+    const chosen = files.find(({ name, type }) => type === "application/json" || /\.json$/i.test(name));
+    const picture = files.find(({ type }) => type.startsWith("image/"));
     try {
+      if (!chosen) throw new ThemeFault("file", picture ? "choose the theme's .json file as well. For a picture alone, use Use a picture" : "a theme file ends in .json");
       // Before it is read: a file can be far larger than a theme ever is.
       if (chosen.size > THEME_LIMITS.maxFileBytes) throw new ThemeFault("file", "a theme file is 256 KB or smaller");
-      themeEditor.openFile(await chosen.text(), half);
+      const text = await chosen.text();
+      // A file that is no theme keeps no picture.
+      openAnyThemeFile(text);
+      themeEditor.openFile(text, half, picture && theirPicture((await keepPicture(picture)).id));
     } catch (error) {
       // A fault names the field. The short form of an error would leave that out.
-      setProblem(error instanceof ThemeFault ? errorMessage(error) : friendlyError(error, "Couldn't open that file."));
+      setProblem(error instanceof ThemeFault || error instanceof PictureRefused ? errorMessage(error) : friendlyError(error, "Couldn't open that file."));
     }
   };
   const save = (theme: ThemeFile) => {
@@ -87,11 +96,11 @@ export function YourThemes({ half }: { half: ThemeAppearance }) {
     <div className="flex flex-wrap items-center gap-2">
       <Button variant="outline" onClick={create}><Plus aria-hidden="true" />New theme</Button>
       <Button variant="ghost" aria-describedby={problem ? "theme-file-problem" : undefined} onClick={() => file.current?.click()}><FolderOpen aria-hidden="true" />Open a theme file</Button>
-      <input ref={file} type="file" accept=".json,application/json" className="hidden" aria-label="Choose a theme file" onChange={event => {
-        const chosen = event.target.files?.[0];
+      <input ref={file} type="file" multiple accept={`.json,application/json,${PICTURE_TYPES}`} className="hidden" aria-label="Choose a theme file" onChange={event => {
+        const chosen = [...event.target.files ?? []];
         // The same file again is a change too.
         event.target.value = "";
-        if (chosen) void open(chosen);
+        if (chosen.length) void open(chosen);
       }} />
     </div>
     {problem && <p id="theme-file-problem" role="alert" className="mt-2 text-meta text-destructive">{problem}</p>}

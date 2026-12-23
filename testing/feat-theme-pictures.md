@@ -35,6 +35,7 @@ share. The numbers are the acceptance criteria.
 | P10 | Describing a look fills a new chat and sends nothing | `App.themes.test.tsx` |
 | P11 | The hint shows once, and never to somebody with a theme on | `ThemesHint.test.tsx` |
 | P12 | The theme evals pass again with the changed tools: E1 to E3 of `feat-themes-evals.md` | by hand |
+| P13 | A T3 Code theme opens together with the picture beside it, undimmed; a file that is no theme keeps no picture | `ThemeEditor.test.tsx` |
 
 ## Not in here
 

@@ -18,7 +18,7 @@ const onPlain = (listener: () => void) => {
 const wantsPlain = () => window.matchMedia?.(PLAIN).matches ?? false;
 
 /** How many pixels of blur move a color by about one more spot of the shade. */
-const BLUR_REACH = 10;
+const BLUR_REACH = 7;
 
 /** The pixels of the picture at `url`. Undefined until they are read, and null when they can't be. */
 function usePixels(url: string | null): Pixels | null | undefined {

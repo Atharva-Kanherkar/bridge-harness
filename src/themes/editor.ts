@@ -119,10 +119,10 @@ export function createThemeEditor(themes: Themes, show: (mode: ThemeAppearance |
       const localCss = themes.state().library?.localCss?.[theme.id] ?? "";
       begin(theme, half, { base: theme, localCss });
     },
-    /** Shows the theme in a file. It is not kept until the person saves it. Throws a ThemeFault when it cannot be read. */
-    openFile(text: string, half: ThemeAppearance): void {
+    /** Shows the theme in a file, with the picture that came beside it. It is not kept until the person saves it. Throws a ThemeFault when it cannot be read. */
+    openFile(text: string, half: ThemeAppearance, picture?: ThemePicture): void {
       const { theme: { collection: _collection, ...theme }, leftOutCss } = openAnyThemeFile(text);
-      begin(theme, half, { leftOutCss, changed: true });
+      begin(picture ? { ...theme, picture } : theme, half, { leftOutCss, changed: true });
       given = { name: theme.name, id: theme.id };
     },
 

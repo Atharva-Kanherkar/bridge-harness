@@ -112,23 +112,24 @@ describe("the public list", () => {
     expect((await browse()).body.themes).toEqual([]);
   });
 
+  const authors = async () => (await browse()).body.themes.map((each) => each.author);
+
   it("names the author only when they ask for it, and stops when they stop", async () => {
     const ada = await person("ada");
-    const shown = async () => (await browse()).body.themes.map((each) => each.author);
     const { id } = (await submit(ada)).body.listing;
-    expect(await shown()).toEqual([null]);
+    expect(await authors()).toEqual([null]);
     const send = (named: unknown) => callJson<Answer>(`/v1/themes/${id}`, { method: "PUT", ...as(ada), body: { theme: theme(), mine: true, named } });
     await env.DB.prepare("UPDATE persons SET name = ' Ada L ' WHERE id = ?1").bind(ada.sub).run();
     expect((await send(true)).status).toBe(200);
-    expect(await shown()).toEqual(["Ada L"]);
+    expect(await authors()).toEqual(["Ada L"]);
     // Without a name there is nothing to show, and an address is not a name.
     await env.DB.prepare("UPDATE persons SET name = '' WHERE id = ?1").bind(ada.sub).run();
     await send(true);
-    expect(await shown()).toEqual([null]);
+    expect(await authors()).toEqual([null]);
     await env.DB.prepare("UPDATE persons SET name = 'Ada L' WHERE id = ?1").bind(ada.sub).run();
     await send(true);
     await send(false);
-    expect(await shown()).toEqual([null]);
+    expect(await authors()).toEqual([null]);
     expect((await send("yes")).status).toBe(400);
   });
 
