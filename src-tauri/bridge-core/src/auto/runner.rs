@@ -31,7 +31,7 @@ use super::evidence::{
     collect_evidence, CollectEvidenceParams, EvidenceCollectionResult, AGENT_MANIFEST_PATH,
     DEFAULT_EXPORT_MAX_BYTES, REPORTED_BY_AGENT,
 };
-use super::memory_queue::MemoryQueue;
+use super::memory_queue::{MemoryQueue, MemoryShare};
 use super::recipes::{
     default_base_snapshot_recipe, recipe_for_harness, snapshot_cache_digest,
     DEFAULT_AUTO_BASE_IMAGE,
@@ -1427,6 +1427,17 @@ fn collect_run_evidence(
     collect_evidence(params.provider.as_ref(), handle, &ev_params)
 }
 
+struct CancelledWhileWaiting;
+
+/// Waits for room on this computer. A sandbox hosted elsewhere needs none.
+fn wait_for_memory(params: &ExecuteAutoRunParams<'_>, guard: &AutoRunGuard) -> Result<Option<MemoryShare>, CancelledWhileWaiting> {
+    if !matches!(params.provider.kind(), SandboxProviderKind::Microsandbox | SandboxProviderKind::Container) {
+        return Ok(None);
+    }
+    let mib = params.goal_spec.resources.memory_mib.into();
+    params.registry.memory().wait(mib, || guard.is_cancelled()).map(Some).ok_or(CancelledWhileWaiting)
+}
+
 /// Runs an approved Auto goal end to end inside a sandbox.
 pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutcome, SandboxError> {
     let guard = params.registry.acquire(params.session_id, params.run_id)?;
@@ -1443,15 +1454,9 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
     let door_pass = closed::new_pass();
     let redactor = build_redactor(&params, &door_pass);
     let wall_clock_secs = params.goal_spec.resources.max_wall_clock_secs.max(1);
-    let on_this_computer = matches!(params.provider.kind(), SandboxProviderKind::Microsandbox | SandboxProviderKind::Container);
     // Declared before the sandbox, so it is given back after the sandbox is gone.
-    let _memory = if on_this_computer {
-        let Some(share) = params.registry.memory().wait(params.goal_spec.resources.memory_mib.into(), || guard.is_cancelled()) else {
-            return Ok(build_cancelled_outcome(&params, target, Utc::now().to_rfc3339(), AutoExecOutcome::default(), None));
-        };
-        Some(share)
-    } else {
-        None
+    let Ok(_memory) = wait_for_memory(&params, &guard) else {
+        return Ok(build_cancelled_outcome(&params, target, Utc::now().to_rfc3339(), AutoExecOutcome::default(), None));
     };
     let (handle, teardown) = prepare_auto_sandbox(&params, &target)?;
     guard.attach_teardown(teardown.cancel_callback());
