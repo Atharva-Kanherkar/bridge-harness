@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { ThemeCredit } from "../components/themes/ThemeSample";
 import type { OpenVsxPack, ThemeFile } from "../protocol/generated/protocol";
 import { checkTheme, THEME_LIMITS } from "./check";
-import { asSaved, copyOf } from "./draft";
+import { asSaved, copyOf, halvesOf, withColor } from "./draft";
 import { themeText } from "./file";
 import { contrast, lum, random, rgb, unreadable } from "./measure";
 import { copyOfShared, isSameShared, openSharedTheme } from "./shared";
@@ -359,6 +362,8 @@ describe("a theme file someone already has", () => {
 // The packs `scripts/theme-corpus.mjs` downloaded. Not in the repository: they
 // are other people's work, and the list in testing/fixtures/themes says which.
 const PACKS = process.env.OPEN_VSX_OUT ?? "";
+const ENTITIES: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#x27;": "'" };
+const shownCredit = (theme: ThemeFile) => renderToStaticMarkup(createElement(ThemeCredit, { theme })).replace(/&(?:amp|lt|gt|quot|#x27);/g, entity => ENTITIES[entity]);
 describe.skipIf(!existsSync(PACKS))("the most popular themes of Open VSX", () => {
   type Line = { id: string; ms: number; pack?: OpenVsxPack; refused?: string };
   const lines = existsSync(PACKS) ? readFileSync(PACKS, "utf8").trim().split("\n").map(line => JSON.parse(line) as Line) : [];
@@ -376,6 +381,12 @@ describe.skipIf(!existsSync(PACKS))("the most popular themes of Open VSX", () =>
         const { id: _id, ...shared } = theme;
         const copy = copyOfShared(openSharedTheme(JSON.stringify(shared))!, themes, "https://pages.bridge.dev/a/art_1");
         if (!isSameShared({ ...copy, id: theme.id }, theme)) wrong.push(`${id} ${theme.name}: changed by sharing`);
+        // Then changed by that person and shared once more. The page still names who made it.
+        const { id: _copyId, ...changed } = asSaved(withColor(copy, halvesOf(copy)[0], "accent", "#336699", false), copy.id);
+        const again = copyOfShared(openSharedTheme(JSON.stringify(changed))!, [], "https://pages.bridge.dev/a/art_2");
+        expect(again.source).toEqual(theme.source);
+        const credit = shownCredit(again);
+        for (const part of Object.values(theme.source ?? {})) if (part && !credit.includes(part)) wrong.push(`${id} ${theme.name}: the page does not show ${part.slice(0, 60)}`);
         wrong.push(...faults(theme).map(what => `${id} ${theme.name}: ${what}`));
       }
     }
