@@ -188,9 +188,8 @@ it("keeps a shared copy's block paused through Open in Notes, its organization u
   await until(() => container.querySelector("aside[aria-label='Notes list']") !== null && paused() !== undefined);
   expect(paused()).toBe("outside");
   expect(container.querySelector("[data-interactive-block]:not([data-paused])")).toBeNull();
-  const notes = container.querySelector("main article")!.closest("main")!;
-  expect(notes.textContent).toContain("A shared page.");
-  expect([...container.querySelectorAll("button")].some(button => button.textContent?.trim() === "Share")).toBe(false);
+  expect(container.querySelector('[role="region"][aria-label="Shared page"]')).not.toBeNull();
+  expect([...container.querySelectorAll("button")].some(button => button.textContent?.trim() === "Publish")).toBe(false);
 });
 
 it("opens a note link from the chat beside it, and in Notes with Command", { timeout: 30_000 }, async () => {

@@ -127,7 +127,13 @@ fn an_editor_gets_a_copy_in_the_shared_space_synced_through_its_one_room() {
     assert!(opened.last_synced_at.is_some());
     assert_eq!(space_kind(&mac, &page).as_deref(), Some("shared"));
     assert_eq!(sync_row(&mac, &page), Some(("own_bo".into(), Some(ART.into()), Some("org_acme".into()), 0)));
-    assert!(mac.core.notes.read(&page).unwrap().markdown.contains("Roadmap body."));
+    let read = mac.core.notes.read(&page).unwrap();
+    assert!(read.markdown.contains("Roadmap body."));
+    assert_eq!(
+        read.shared_copy,
+        Some(wire::NoteSharedCopy { artifact_id: Some(ART.into()), org_id: Some("org_acme".into()), pinned: false, revoked: false, last_synced_at: opened.last_synced_at }),
+        "the page says it is a copy without asking the cloud"
+    );
     // Never in the personal list or search.
     let listed = mac.core.notes.list(&Default::default()).unwrap();
     assert!(listed.iter().all(|note| note.id != page));
@@ -224,7 +230,9 @@ fn ending_access_wipes_an_organizations_copy_and_locks_a_persons() {
     let locked = sync(&at, ART).unwrap();
     assert_eq!(locked.state, wire::SharedPageState::Revoked);
     assert_eq!(locked.role, wire::ArtifactRole::Viewer);
-    assert!(mac.core.notes.read(&own_page).unwrap().markdown.contains("Not sent yet."), "kept to be copied");
+    let kept = mac.core.notes.read(&own_page).unwrap();
+    assert!(kept.markdown.contains("Not sent yet."), "kept to be copied");
+    assert!(kept.shared_copy.is_some_and(|copy| copy.revoked && copy.org_id.is_none()));
     let refused = mac.core.notes.edit(EditPage { id: own_page.clone(), append: Some(wire::NoteAppend { content: "more".into(), position: "end".into() }), ..EditPage::default() }, PERSON).unwrap_err();
     assert!(refused.to_string().contains("access to this shared page ended"), "{refused}");
     assert_eq!(revoked_events!(events), [(org_art.to_owned(), org_page), (ART.to_owned(), own_page.clone())]);
@@ -241,6 +249,7 @@ fn ending_access_wipes_an_organizations_copy_and_locks_a_persons() {
     let copied = mac.core.notes.read(&copy.page_id).unwrap();
     assert!(copied.markdown.starts_with("> Copied from Bo's plan"), "{}", copied.markdown);
     assert!(copied.markdown.contains("Not sent yet."));
+    assert_eq!(copied.shared_copy, None);
     assert_eq!(space_kind(&mac, &copy.page_id).as_deref(), Some("personal"));
     assert!(sync_row(&mac, &copy.page_id).is_none());
     let removed = mirror::remove_with(&mac.core, &wire::RemoveSharedPageParams { page_id: own_page.clone() }).unwrap();

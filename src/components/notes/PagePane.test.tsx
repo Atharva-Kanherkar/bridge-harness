@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { Editor } from "@tiptap/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
-import { mockCreatePage, mockDeleteNote, mockListNotes, mockNotesAgentWrite, mockReadPage, resetMockNotes } from "../../notesMock";
+import { mockCreatePage, mockDeleteNote, mockListNotes, mockMarkShared, mockNotesAgentWrite, mockReadPage, resetMockNotes } from "../../notesMock";
 import { PagePane, type PagePaneProps } from "./PagePane";
 
 let host: HTMLDivElement;
@@ -110,11 +110,7 @@ it("runs an own page's block and pauses a shared copy's until Run", async () => 
   expect(host.querySelector("[data-interactive-block]")?.getAttribute("data-paused")).toBeNull();
 
   const copy = mockCreatePage({ title: "Theirs", content: block.replace("a block", "their block") });
-  const real = bridgeApi.readNotePage;
-  vi.spyOn(bridgeApi, "readNotePage").mockImplementation(async id => {
-    const page = await real(id);
-    return id === copy.id ? { ...page, note: { ...page.note, spaceId: "shared" } } : page;
-  });
+  mockMarkShared(copy.id);
   await show({ pageId: copy.id });
   await until(() => host.querySelector("[data-paused]") !== null);
   expect(host.querySelector("[data-paused]")?.getAttribute("data-paused")).toBe("outside");
@@ -159,4 +155,40 @@ it("stops being the active page while hidden, and keeps what was typed", async (
   await show({ pageId: note.id });
   expect(active).toHaveBeenLastCalledWith({ pageId: note.id });
   expect(words()).toContain("Typed. First part.");
+});
+
+it.each([[true, true], [true, false], [false, true], [false, false]])("takes a copy off the screen when its access ends (visible %s, copy kept %s)", async (visible, kept) => {
+  let end: (pageId: string) => void = () => undefined;
+  vi.spyOn(bridgeApi, "onArtifactsChanged").mockImplementation(async handler => {
+    end = pageId => handler({ artifactId: "art_1", pageId, reason: "access_revoked" });
+    return () => {};
+  });
+  const copy = mockCreatePage({ title: "Theirs", content: "Their plan.\n" });
+  let revoked = false;
+  mockMarkShared(copy.id, () => ({ artifactId: "art_1", pinned: false, revoked }));
+  await show({ pageId: copy.id });
+  await until(() => words().includes("Their plan."));
+  await act(async () => { end("another-page"); });
+  expect(words()).toContain("Their plan.");
+
+  await show({ pageId: copy.id, visible });
+  // A read that left before access ended comes back with the old words.
+  let answer: () => void = () => undefined;
+  if (visible) {
+    const before = await bridgeApi.readNotePage(copy.id);
+    vi.spyOn(bridgeApi, "readNotePage").mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve(before); }));
+    await act(async () => { mockNotesAgentWrite(null, "Something else.\n"); });
+    await settle(120);
+  }
+  if (kept) revoked = true; else mockDeleteNote(copy.id);
+  await act(async () => { end(copy.id); });
+  expect(host.textContent).not.toContain("Their plan.");
+  await act(async () => { answer(); });
+  await settle(120);
+  expect(host.textContent).not.toContain("Their plan.");
+
+  await show({ pageId: copy.id });
+  await until(() => host.querySelector("[role='alert']") !== null);
+  expect(host.querySelector("[role='alert']")?.textContent).toContain(kept ? "Your access to this page ended" : "Your access to it ended, so its copy on this Mac was removed.");
+  expect(host.querySelector(".note-editor")).toBeNull();
 });

@@ -3,7 +3,7 @@
 // (properties, passes, tasks, backlinks) stays in Notes, one button away.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FileQuestion, PanelRightOpen, RotateCw } from "lucide-react";
+import { FileQuestion, Lock, PanelRightOpen, RotateCw } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { APP_GLYPHS } from "../../apps/registry";
 import type { NoteBlockFix } from "../../blockFix";
@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { PaneState } from "@/components/ui/pane";
 import { NotePageView } from "./NotePageView";
 import { NotePageSkeleton } from "./NotesSkeleton";
-import { SharedPageNotice } from "./SharedPages";
+import { copyOutside, sharedCopyOf, useReaderOrgs } from "./SharedPages";
 import { useCreatePage } from "./useCreatePage";
 
 /** An agent writes in bursts; one read takes them all. */
@@ -51,6 +51,7 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
   const [page, setPage] = useState<NotePage | null>(null);
   const [notes, setNotes] = useState<Note[] | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [accessEnded, setAccessEnded] = useState(false);
   const reads = useRef(0);
   const stale = useRef(true);
   const opened = useRef(false);
@@ -97,17 +98,36 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
     };
   }, [load, latest]);
 
+  // Access to a shared page ended: off the screen at once, also while hidden.
+  // The read then says whether its copy is gone or locked.
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    void bridgeApi.onArtifactsChanged(payload => {
+      if (payload.pageId !== pageId || payload.reason !== "access_revoked") return;
+      reads.current += 1;
+      stale.current = true;
+      opened.current = false;
+      setPage(null);
+      setAccessEnded(true);
+      if (latest.current.visible) void load();
+    }).then(stop => { if (alive) unlisten = stop; else stop(); });
+    return () => { alive = false; unlisten?.(); };
+  }, [pageId, load, latest]);
+
+  const readerOrgs = useReaderOrgs();
   const everyNote = notes ?? NO_NOTES;
   const { createPage, openByTitle } = useCreatePage({ notes: everyNote, refresh: load, onOpen: onShowPage, onError });
 
   const gone = failure !== null && isGone(failure);
   if (failure !== null) return <PaneState icon={FileQuestion} role="alert" title={gone ? "This page is gone" : "This page didn't open"} action={gone ? undefined : <Button onClick={() => void load()}><RotateCw aria-hidden="true" />Try again</Button>}>
-    {gone ? "It was deleted, in Bridge or by an agent." : friendlyError(failure, "Bridge couldn't read it.")}
+    {gone ? accessEnded ? "Your access to it ended, so its copy on this Mac was removed." : "It was deleted, in Bridge or by an agent." : friendlyError(failure, "Bridge couldn't read it.")}
   </PaneState>;
 
-  // The list holds the person's own space, so a page from another space is a
-  // copy of someone else's: its blocks wait for Run.
-  const own = !!page && !!notes?.some(note => note.spaceId === page.note.spaceId);
+  const copy = page && sharedCopyOf(page);
+  if (copy?.shared.state === "revoked") return <PaneState icon={Lock} role="alert" title="Your access to this page ended" action={<Button onClick={() => onOpenInNotes(pageId)}>Open in Notes</Button>}>
+    Its copy on this Mac is read only. Save or remove it in Notes.
+  </PaneState>;
 
   return <div data-page-pane="" className="@container/main flex h-full min-h-0 flex-col">
     <div className="flex shrink-0 items-center justify-end gap-1 border-b border-border px-2 py-1">
@@ -134,13 +154,13 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
         onCreatePage={createPage}
         onOpenPage={onShowPage}
         onChanged={() => void load()}
-        onSaved={setPage}
+        onSaved={saved => setPage(current => current && saved)}
         onStart={() => Promise.resolve(false)}
         onOpenChat={onOpenChat}
         onDeleted={() => void load()}
         onError={onError}
-        sharedCopy={own ? undefined : <SharedPageNotice />}
-        blocksOutside={!own}
+        sharedCopy={copy ? <p className="m-0 px-4 pt-3 text-meta text-muted-foreground">A shared page. What you change here reaches everyone who can open it.</p> : undefined}
+        blocksOutside={copy ? copyOutside(copy, readerOrgs) : false}
         blockFix={blockFix}
       /> : <NotePageSkeleton />}
     </div>

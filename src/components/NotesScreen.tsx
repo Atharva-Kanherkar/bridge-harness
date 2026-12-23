@@ -36,7 +36,7 @@ import { viewInputOf } from "./notes/database/formatValue";
 import { useViewOverride } from "./notes/database/useViewOverride";
 import { ViewToolbar } from "./notes/database/ViewToolbar";
 import { chatName } from "./sidebarChats";
-import { copyOutside, isAccessRemoved, isCopyWiped, SHARED_SYNC_MS, SharedBadge, SharedCopyBar, SharedCopyLocked, SharedPageNotice, SharedPagesContext, SharedReader, SharedSection, useReaderOrgs } from "./notes/SharedPages";
+import { copyOutside, isAccessRemoved, isCopyWiped, SHARED_SYNC_MS, SharedBadge, SharedCopyBar, SharedCopyLocked, sharedCopyOf, SharedPagesContext, SharedReader, SharedSection, useReaderOrgs } from "./notes/SharedPages";
 import { parseArtifactLink } from "../artifactLinks";
 import type { NoteBlockFix } from "../blockFix";
 import type { Artifact, SharedPage } from "../types";
@@ -139,14 +139,11 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
   // moves with the click, like `selected`.
   // `orgId` is the artifact's organization when the copy was opened through
   // it; undefined when unknown, which counts as outside for its blocks (A15).
+  // `unchecked`: known from this Mac's record alone, Bridge Cloud not yet asked.
   const readerOrgs = useReaderOrgs();
-  const [copy, setCopyState] = useState<{ shared: SharedPage; ownerKind?: Artifact["ownerKind"]; title: string; orgId?: string | null } | null>(null);
+  const [copy, setCopyState] = useState<{ shared: SharedPage; ownerKind?: Artifact["ownerKind"]; title: string; orgId?: string | null; unchecked?: boolean } | null>(null);
   const copyRef = useRef(copy);
   const setCopy = useCallback((next: typeof copy) => { copyRef.current = next; setCopyState(next); }, []);
-  // A page opened through its artifact that a team or organization of mine
-  // keeps on this Mac: the page itself, though the list leaves it out.
-  const [ownPageId, setOwnPageId] = useState<string | null>(null);
-  const [sharedArtifacts, setSharedArtifacts] = useState<ReadonlyMap<string, Artifact>>(() => new Map());
   const [copyBusy, setCopyBusy] = useState<"copy" | "remove" | null>(null);
   const [pinning, setPinning] = useState(false);
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
@@ -290,8 +287,11 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
   const showPage = useCallback((next: NotePage, ticket: number) => {
     if (ticket !== pageRequest.current || selected.current !== next.note.id) return;
     if (refreshErrorReportedFor.current === next.note.id) refreshErrorReportedFor.current = null;
+    // A copy reached by its page id alone (a note link, the Page pane) is still
+    // a copy, from its first paint.
+    if (copyRef.current?.shared.pageId !== next.note.id) setCopy(sharedCopyOf(next));
     setPage(current => current?.note.id === next.note.id && current.seq > next.seq ? current : next);
-  }, []);
+  }, [setCopy]);
   const refreshPage = useCallback(async () => {
     const id = selected.current;
     if (!id) return;
@@ -380,7 +380,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     const edit = async (artifactId: string, ownerKind: Artifact["ownerKind"] | undefined, title: string, orgId: string | null) => {
       const shared = await bridgeApi.syncSharedPage(artifactId);
       if (nav !== navigation.current) return true;
-      if (!shared.mirrored) { setOwnPageId(shared.pageId); void open(shared.pageId); return true; }
+      if (!shared.mirrored) { void open(shared.pageId); return true; }
       setCopyNotice(null);
       setCopy({ shared, ownerKind, title, orgId });
       void open(shared.pageId);
@@ -389,7 +389,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     try {
       const opened = await bridgeApi.openArtifactLink(url);
       if (nav !== navigation.current) return;
-      if (opened.localPageId) { setOwnPageId(opened.localPageId); void open(opened.localPageId); return; }
+      if (opened.localPageId) { void open(opened.localPageId); return; }
       const role = opened.artifact.viewerRole;
       if (link?.kind === "public" || (role !== "editor" && role !== "owner")) { read(opened.artifact.id); return; }
       try {
@@ -417,25 +417,6 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     }
   }, [open, select, setCopy, onError]);
 
-  // A page reached by its id alone (a note link, the Page pane) can be a copy
-  // too. The list holds the person's own space, so a page from another one is
-  // treated as shared until its artifact says otherwise; null while the list
-  // loads.
-  const fromElsewhere = page && page.note.id !== ownPageId && copy?.shared.pageId !== page.note.id
-    ? everyNote && !everyNote.some(note => note.spaceId === page.note.spaceId)
-    : false;
-  const strayArtifact = page && fromElsewhere ? sharedArtifacts.get(page.note.id) : undefined;
-  useEffect(() => {
-    if (!strayArtifact) return;
-    let alive = true;
-    void bridgeApi.syncSharedPage(strayArtifact.id).then(shared => {
-      if (!alive || selected.current !== shared.pageId) return;
-      if (shared.mirrored) setCopy({ shared, ownerKind: strayArtifact.ownerKind, title: strayArtifact.title, orgId: strayArtifact.orgId ?? null });
-      else setOwnPageId(shared.pageId);
-    }, () => undefined); // Still shown as shared; the next list refresh tries again.
-    return () => { alive = false; };
-  }, [strayArtifact, setCopy]);
-
   // The open copy keeps in step every 15 s while Bridge has focus. A copy
   // whose access ended locks; an org's copy is gone, so the page closes.
   const copyOpen = copy && page?.note.id === copy.shared.pageId && copy.shared.state !== "revoked" ? copy.shared.artifactId : null;
@@ -445,7 +426,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     try {
       const shared = await bridgeApi.syncSharedPage(current.shared.artifactId);
       if (copyRef.current?.shared.artifactId !== current.shared.artifactId) return;
-      setCopy({ ...current, shared });
+      setCopy({ ...current, shared, unchecked: false });
     } catch (error) {
       if (copyRef.current?.shared.artifactId !== current.shared.artifactId) return;
       // A background pass may have removed the copy first; then it is gone.
@@ -457,6 +438,9 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
       }
     }
   }, [select, setCopy, refreshList, onError]);
+  useEffect(() => {
+    if (copyOpen && copyRef.current?.unchecked) void syncCopy();
+  }, [copyOpen, syncCopy]);
   useEffect(() => {
     if (!copyOpen) return;
     const timer = setInterval(() => {
@@ -470,10 +454,10 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     let alive = true;
     let unlisten: (() => void) | undefined;
     void bridgeApi.onArtifactsChanged(payload => {
-      if (payload.artifactId === copyOpen && payload.reason === "access_revoked") void syncCopy();
+      if (payload.artifactId === copyOpen && payload.reason === "access_revoked") { void syncCopy(); void refreshPage(); }
     }).then(stop => { if (alive) unlisten = stop; else stop(); });
     return () => { alive = false; unlisten?.(); };
-  }, [copyOpen, syncCopy]);
+  }, [copyOpen, syncCopy, refreshPage]);
   const pinCopy = async (pinned: boolean) => {
     const current = copyRef.current;
     if (!current) return;
@@ -747,7 +731,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
           {query ? "No notes match." : (kind && EMPTY[kind]) ?? "Nothing matches this view."}
         </li>}
       </ul>
-      <SharedSection activeArtifactId={reading?.artifactId ?? copy?.shared.artifactId ?? null} onOpen={openArtifact} onMine={setSharedPageIds} onArtifacts={setSharedArtifacts} onRefreshed={() => setSharedRefreshTick(value => value + 1)} />
+      <SharedSection activeArtifactId={reading?.artifactId ?? copy?.shared.artifactId ?? null} onOpen={openArtifact} onMine={setSharedPageIds} onRefreshed={() => setSharedRefreshTick(value => value + 1)} />
       <NotesCapture focusRequest={(captureRequest ?? 0) + focusCapture} onCapture={capture} />
       <NotesFooter root={list?.root} onNewPage={() => void createPage()} onNewDatabase={() => void createDatabase()} onResetTabs={system ? () => void resetTabs() : undefined} onError={fail} />
     </aside>
@@ -770,8 +754,8 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
         toolbar={toolbarSlot}
         sharedCopy={copy?.shared.pageId === page.note.id
           ? <SharedCopyBar shared={copy.shared} ownerKind={copy.ownerKind} pinning={pinning} notice={copyNotice} onPin={pinned => void pinCopy(pinned)} />
-          : fromElsewhere ? <SharedPageNotice /> : undefined}
-        blocksOutside={copy?.shared.pageId === page.note.id ? copyOutside(copy, readerOrgs) : fromElsewhere}
+          : undefined}
+        blocksOutside={copy?.shared.pageId === page.note.id ? copyOutside(copy, readerOrgs) : undefined}
         blockFix={blockFix}
         page={page}
         jobs={list?.jobs.filter(job => job.pageId === page.note.id) ?? []}

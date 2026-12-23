@@ -104,6 +104,26 @@ pub struct NotePage {
     /// On a row: lines of its file the importer could not set, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<NoteNotice>,
+    /// On this Mac's copy of a page someone shared with the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_copy: Option<NoteSharedCopy>,
+}
+
+/// What this Mac keeps about its copy of a shared page. Its presence says the
+/// page is not the person's own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteSharedCopy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<String>,
+    /// The organization the page belongs to; none for a person's page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+    pub pinned: bool,
+    /// Access ended: the copy is read only until it is saved or removed.
+    pub revoked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_synced_at: Option<String>,
 }
 
 /// Something about a page's file the importer could not apply, kept so the

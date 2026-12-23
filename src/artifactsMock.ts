@@ -248,7 +248,7 @@ function sharedFixture(artifactId: string): SharedFixture {
 export function mockListArtifacts(filter: "mine" | "shared_with_me"): ArtifactList {
   // Real Cloud `mine` returns live artifacts published or not; callers filter.
   if (filter === "mine") return { artifacts: [...byPage.values()].map(stored => stored.artifact), nextCursor: null };
-  return { artifacts: SHARED.filter(item => !revokedShared.has(item.artifact.id)).map(item => ({ ...item.artifact, pageId: mirrors.get(item.artifact.id)?.pageId ?? item.artifact.pageId })), nextCursor: null };
+  return { artifacts: SHARED.filter(item => !revokedShared.has(item.artifact.id)).map(item => item.artifact), nextCursor: null };
 }
 
 export function mockOpenArtifactLink(url: string): OpenArtifactLinkResult {
@@ -327,7 +327,10 @@ export function mockSyncSharedPage(artifactId: string): SharedPage {
     return { ...live };
   }
   const page = mockCreatePage({ title: fixture.artifact.title, content: fixture.markdown });
-  mockMarkShared(page.id);
+  mockMarkShared(page.id, () => {
+    const mirror = mirrors.get(artifactId);
+    return { artifactId, orgId: fixture.artifact.orgId, pinned: !!mirror?.pinned, revoked: mirror?.state === "revoked", lastSyncedAt: mirror?.lastSyncedAt };
+  });
   // The pull brings the page's images down with it.
   for (const image of fixture.images) {
     const path = new RegExp(`assets/${image.shortHash}\\.[a-z]+`).exec(fixture.markdown)?.[0];
