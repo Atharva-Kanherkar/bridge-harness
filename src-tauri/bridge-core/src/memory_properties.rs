@@ -531,7 +531,7 @@ fn a_dream_never_changes_a_pin_or_passes_the_budget_and_undo_all_restores_the_ni
                 }
             }
             let lease = claimed.lease_owner.clone();
-            let outcome = crate::memory_dream::drive(&db, &mut Canned(text), ACCOUNT_MEMORY_SCOPE, now, |db, report| {
+            let outcome = crate::memory_dream::drive(&db, &mut Canned(text), &[ACCOUNT_MEMORY_SCOPE.to_string()], now, |db, report| {
                 memory_consolidation::record_report(db, &run_id, &lease, &serde_json::to_string(report).unwrap(), now).unwrap()
             }, || {})
             .unwrap();

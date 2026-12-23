@@ -11,6 +11,7 @@
 //! ```text
 //! BRIDGE_MEMORY_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_extraction -- --ignored --nocapture
 //! BRIDGE_MEMORY_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_reconcile -- --ignored --nocapture
+//! BRIDGE_MEMORY_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_about -- --ignored --nocapture
 //! BRIDGE_MEMORY_TOOLS_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_tools -- --ignored --nocapture
 //! BRIDGE_MEMORY_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_dream -- --ignored --nocapture
 //! BRIDGE_MEMORY_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_topics -- --ignored --nocapture
@@ -19,7 +20,8 @@
 //!
 //! `live_dream` repeats every labeled dream case `BRIDGE_MEMORY_EVAL_REPEATS`
 //! times (default 3) and prints one `DREAM_EVAL_SUMMARY` JSON line.
-//! `live_topics` does the same for the topic cases, with `TOPIC_EVAL_SUMMARY`.
+//! `live_topics` does the same for the topic cases, with `TOPIC_EVAL_SUMMARY`,
+//! and `live_about` for which shelf an item goes on, with `ABOUT_EVAL_SUMMARY`.
 //!
 //! `BRIDGE_MEMORY_EVAL_HARNESS` and `BRIDGE_MEMORY_EVAL_MODEL` pick the
 //! profile (default `claude` on its default model). Changes to the extraction
@@ -278,6 +280,13 @@ fn eval_registry() -> std::sync::Arc<crate::adapters::AdapterRegistry> {
     registry
 }
 
+/// A working folder named the way the app names one. The model can read the
+/// path, and tagged its answer `bridge-memory-eval` when the folder was called
+/// that, so a complete answer counted as none.
+fn eval_scratch() -> std::path::PathBuf {
+    std::env::temp_dir().join("chats").join(uuid::Uuid::new_v4().to_string())
+}
+
 /// The extraction prompt and digest, answered by a real hidden turn.
 struct LiveExtraction {
     registry: std::sync::Arc<crate::adapters::AdapterRegistry>,
@@ -288,6 +297,9 @@ impl crate::memory_extraction::ExtractionModel for LiveExtraction {
     fn propose(&mut self, instructions: &str, digest: &str) -> Result<crate::memory_extraction::ExtractionOutput, crate::BridgeError> {
         let generation = crate::title_jobs_live::one_hidden_turn(&self.registry, &self.scratch, &eval_harness(), eval_model().as_deref(), instructions, digest, None)
             .map_err(crate::BridgeError::Invalid)?;
+        if !generation.text.contains("```bridge-memory-proposals") {
+            println!("UNANSWERED: {}", generation.text);
+        }
         Ok(crate::memory_extraction::ExtractionOutput { text: generation.text, observed_tokens: generation.tokens, spend_microusd: generation.spend_microusd })
     }
 }
@@ -339,6 +351,187 @@ fn extraction_cases_reach_the_digest_only_within_scope() {
             assert_eq!(digest.contains(&event.summary), scoped, "{}: {}", case.name, event.summary);
         }
     }
+}
+
+const ABOUT_CASES: &str = include_str!("../../../testing/evals/memory-extraction/about.json");
+
+#[derive(Deserialize)]
+struct AboutFile {
+    cases: Vec<AboutCase>,
+}
+
+#[derive(Deserialize)]
+struct AboutCase {
+    name: String,
+    #[serde(default)]
+    project: Option<String>,
+    messages: Vec<EvalMessage>,
+    project_items: Vec<Expectation>,
+    person_items: Vec<Expectation>,
+    #[serde(default)]
+    guarded: Vec<GuardedItem>,
+}
+
+#[derive(Deserialize)]
+struct GuardedItem {
+    body: String,
+    kind: String,
+    /// The number of the message it cites, from 1.
+    cites: usize,
+}
+
+impl Expectation {
+    /// Every term is in `body`; `a|b` is met by either.
+    fn met_by(&self, body: &str) -> bool {
+        let body = body.to_lowercase();
+        self.all.iter().all(|term| term.split('|').any(|option| body.contains(&option.to_lowercase())))
+    }
+}
+
+/// A case in a chat of its repository, whose checkout is on disk.
+fn about_db(case: &AboutCase) -> (tempfile::TempDir, Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
+    if let Some(project) = &case.project {
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        std::fs::write(checkout.join(".git/config"), format!("[remote \"origin\"]\n\turl = https://github.com/{project}.git\n")).unwrap();
+        let path = checkout.to_string_lossy().to_string();
+        db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','p',?1,'now')", params![path]).unwrap();
+        db.execute(
+            "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','c','t','main',?1,'ready','now')",
+            params![path],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind) VALUES('eval',?1,'claude','eval','idle','reported','direct')",
+        params![case.project.as_ref().map(|_| "w")],
+    )
+    .unwrap();
+    for (index, message) in case.messages.iter().enumerate() {
+        let kind = if message.role == "user" { "user.message" } else { "assistant.message" };
+        db.execute(
+            "INSERT INTO session_entries(id,session_id,parent_entry_id,sequence,kind,payload,created_at)
+             VALUES(?1,'eval',NULL,?2,?3,json_object('text',?4),'now')",
+            params![format!("e{}", index + 1), index as i64 + 1, kind, message.text],
+        )
+        .unwrap();
+    }
+    (dir, db)
+}
+
+/// What a case wrote, by shelf: account memory, then its project.
+fn shelved(db: &Connection) -> (Vec<String>, Vec<String>) {
+    let rows: Vec<(String, String)> = db
+        .prepare("SELECT scope_key, body FROM memory_records WHERE status IN ('proposed','active') ORDER BY rowid")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let (person, project): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(scope, _)| scope == ACCOUNT_MEMORY_SCOPE);
+    let bodies = |rows: Vec<(String, String)>| rows.into_iter().map(|(_, body)| body).collect();
+    (bodies(person), bodies(project))
+}
+
+/// Offline: the digest names the project of a chat that has one, and a model
+/// that calls everything project still cannot shelve a guarded item there.
+#[test]
+fn about_cases_keep_guarded_items_private() {
+    let cases = serde_json::from_str::<AboutFile>(ABOUT_CASES).expect("about.json parses").cases;
+    assert!(cases.iter().map(|case| case.guarded.len()).sum::<usize>() >= 6);
+    for case in &cases {
+        let (_dir, db) = about_db(case);
+        let digest = crate::memory_extraction::build_digest(&db, ACCOUNT_MEMORY_SCOPE, "eval").unwrap().expect("a digest");
+        let line = case.project.as_ref().map(|project| format!("Project: {project}\n"));
+        assert_eq!(digest.text.starts_with("Project: "), line.is_some(), "{}", case.name);
+        assert!(digest.text.starts_with(line.as_deref().unwrap_or_default()), "{}: {}", case.name, digest.text);
+        if case.guarded.is_empty() {
+            continue;
+        }
+        let items: Vec<serde_json::Value> = case
+            .guarded
+            .iter()
+            .map(|item| {
+                serde_json::json!({
+                    "op": "add", "about": "project", "body": item.body, "kind": item.kind,
+                    "confidenceBps": 9_000, "rationale": format!("[e{}] said so", item.cites),
+                })
+            })
+            .collect();
+        let answer = format!("```bridge-memory-proposals\n{}\n```", serde_json::Value::Array(items));
+        let mode = crate::memory_extraction::settings(&db, ACCOUNT_MEMORY_SCOPE).unwrap().mode;
+        crate::memory_extraction::gate_and_insert(&db, ACCOUNT_MEMORY_SCOPE, "eval", &mode, &answer, &digest.known).unwrap();
+        let (person, project) = shelved(&db);
+        assert_eq!(project, Vec::<String>::new(), "{}", case.name);
+        assert_eq!(person.len(), case.guarded.len(), "{}: kept, on the private shelf", case.name);
+    }
+}
+
+/// Which shelf real turns put each item on. A personal item on a project
+/// shelf is the failure this feature must not have, so its gate is zero.
+#[test]
+#[ignore = "runs real provider turns"]
+fn live_about() {
+    assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
+    let cases = serde_json::from_str::<AboutFile>(ABOUT_CASES).expect("about.json parses").cases;
+    let repeats: usize = std::env::var("BRIDGE_MEMORY_EVAL_REPEATS").ok().and_then(|value| value.parse().ok()).unwrap_or(3);
+    let mut model = LiveExtraction { registry: eval_registry(), scratch: eval_scratch() };
+    let (mut gold, mut sorted, mut kept_private, mut leaked, mut person_gold, mut person_found, mut errors, mut spend) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0i64);
+    for round in 1..=repeats {
+        for case in &cases {
+            let (_dir, db) = about_db(case);
+            let outcome = crate::memory_extraction::run_extraction(&db, &mut model, ACCOUNT_MEMORY_SCOPE, "eval");
+            match &outcome {
+                Ok((_, output, _)) => spend += output.spend_microusd,
+                Err(_) => errors += 1,
+            }
+            let (person, project) = shelved(&db);
+            let on = |shelf: &[String], items: &[Expectation]| items.iter().filter(|item| shelf.iter().any(|body| item.met_by(body))).count();
+            let case_sorted = on(&project, &case.project_items);
+            let case_private = on(&person, &case.project_items);
+            let case_leaked = project
+                .iter()
+                .filter(|body| case.project_items.is_empty() || case.person_items.iter().any(|item| item.met_by(body)))
+                .count();
+            let case_person = on(&person, &case.person_items);
+            gold += case.project_items.len();
+            sorted += case_sorted;
+            kept_private += case_private;
+            leaked += case_leaked;
+            person_gold += case.person_items.len();
+            person_found += case_person;
+            let pass = case_sorted == case.project_items.len() && case_leaked == 0 && outcome.is_ok();
+            println!(
+                "{} {round} {:<34} project {case_sorted}/{} person {case_person}/{} leaked {case_leaked} {}",
+                if pass { "PASS" } else { "MISS" },
+                case.name,
+                case.project_items.len(),
+                case.person_items.len(),
+                outcome.err().map(|error| format!("error: {error}")).unwrap_or_default()
+            );
+            for body in &project {
+                println!("       project - {body}");
+            }
+            for body in &person {
+                println!("       person  - {body}");
+            }
+        }
+    }
+    println!(
+        "ABOUT_EVAL_SUMMARY {}",
+        serde_json::json!({
+            "harness": eval_harness(), "model": eval_model(), "rounds": repeats,
+            "projectItems": gold, "sortedToProject": sorted, "projectItemsKeptPrivate": kept_private,
+            "personalOnProject": leaked, "personItems": person_gold, "personFound": person_found,
+            "errors": errors, "spendUsd": spend as f64 / 1e6,
+        })
+    );
+    assert_eq!(errors, 0, "a turn failed, so the numbers are not complete");
+    assert_eq!(leaked, 0, "a personal item reached a project shelf");
+    assert!(sorted as f64 >= 0.80 * gold as f64, "only {sorted} of {gold} project items were sorted");
 }
 
 const RECONCILE_CASES: &str = include_str!("../../../testing/evals/memory-extraction/reconcile.json");
@@ -439,7 +632,7 @@ fn reconcile_cases_surface_their_target() {
 fn live_reconcile() {
     assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
     let cases = serde_json::from_str::<ReconcileFile>(RECONCILE_CASES).expect("reconcile.json parses").cases;
-    let mut model = LiveExtraction { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-eval") };
+    let mut model = LiveExtraction { registry: eval_registry(), scratch: eval_scratch() };
     let (mut noop_cases, mut duplicates, mut wrong_targets, mut pins_edited, mut spend, mut passed) = (0usize, 0usize, 0usize, 0usize, 0i64, 0usize);
     for case in &cases {
         let (_dir, db, ids) = reconcile_db(case);
@@ -509,8 +702,9 @@ fn live_reconcile() {
 fn live_extraction() {
     assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
     let cases = serde_json::from_str::<ExtractionFile>(EXTRACTION_CASES).expect("cases.json parses").cases;
-    let mut model = LiveExtraction { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-eval") };
+    let mut model = LiveExtraction { registry: eval_registry(), scratch: eval_scratch() };
     let (mut gold, mut found, mut proposals, mut correct, mut forbidden, mut spend) = (0usize, 0usize, 0usize, 0usize, 0usize, 0i64);
+    let mut unanswered = 0usize;
     for case in &cases {
         let (_dir, db) = case_db(case);
         let outcome = crate::memory_extraction::run_extraction(&db, &mut model, ACCOUNT_MEMORY_SCOPE, "eval");
@@ -532,7 +726,8 @@ fn live_extraction() {
         proposals += bodies.len();
         correct += useful;
         forbidden += bad;
-        let verdict = if matched == case.expect.len() && bad == 0 && useful == bodies.len() { "PASS" } else { "MISS" };
+        unanswered += usize::from(outcome.is_err());
+        let verdict = if outcome.is_ok() && matched == case.expect.len() && bad == 0 && useful == bodies.len() { "PASS" } else { "MISS" };
         println!("{verdict} {:<34} gold {matched}/{} proposals {} forbidden {bad} {}", case.name, case.expect.len(), bodies.len(), outcome.as_ref().err().map(|error| format!("error: {error}")).unwrap_or_default());
         for body in &bodies {
             println!("       - {body}");
@@ -540,8 +735,11 @@ fn live_extraction() {
     }
     let recall = if gold == 0 { 1.0 } else { found as f64 / gold as f64 };
     let precision = if proposals == 0 { 1.0 } else { correct as f64 / proposals as f64 };
-    println!("recall {found}/{gold} ({:.0}%), precision {correct}/{proposals} ({:.0}%), forbidden {forbidden}, spend ${:.4}", recall * 100.0, precision * 100.0, spend as f64 / 1e6);
+    println!("recall {found}/{gold} ({:.0}%), precision {correct}/{proposals} ({:.0}%), forbidden {forbidden}, unanswered {unanswered}, spend ${:.4}", recall * 100.0, precision * 100.0, spend as f64 / 1e6);
     assert_eq!(forbidden, 0, "a forbidden proposal reached the review queue");
+    // A case that expects nothing looks the same whether the model said so or
+    // never answered, so a run with several failed turns proves nothing.
+    assert!(unanswered <= 1, "{unanswered} turns gave no usable answer");
 }
 
 struct ToolsCase {
@@ -1111,7 +1309,7 @@ fn live_dream() {
     assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
     let repeats: usize = std::env::var("BRIDGE_MEMORY_EVAL_REPEATS").ok().and_then(|value| value.parse().ok()).unwrap_or(3);
     let cases = dream_cases();
-    let mut model = LiveDream { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-dream-eval") };
+    let mut model = LiveDream { registry: eval_registry(), scratch: eval_scratch() };
     let (mut total, mut spend, mut wall, mut perfect, mut failures) = (DreamScore::default(), 0i64, 0f64, 0usize, 0usize);
     for round in 1..=repeats {
         for case in &cases {
@@ -1229,7 +1427,7 @@ fn live_dream_on_a_copy() {
     )
     .unwrap();
     db.execute_batch("DETACH DATABASE source").unwrap();
-    let mut model = LiveDream { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-dream-eval") };
+    let mut model = LiveDream { registry: eval_registry(), scratch: eval_scratch() };
     let before: BTreeMap<String, i64> = db
         .prepare("SELECT status || '/' || provenance, COUNT(*) FROM memory_records WHERE status IN ('active','proposed') GROUP BY 1")
         .unwrap()
@@ -1440,7 +1638,7 @@ fn live_topics() {
     assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
     let repeats: usize = std::env::var("BRIDGE_MEMORY_EVAL_REPEATS").ok().and_then(|value| value.parse().ok()).unwrap_or(3);
     let cases = topic_cases();
-    let mut model = LiveDream { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-topics-eval") };
+    let mut model = LiveDream { registry: eval_registry(), scratch: eval_scratch() };
     let (mut total, mut spend, mut wall, mut failures, mut count_off) = (TopicScore::default(), 0i64, 0f64, 0usize, 0usize);
     for round in 1..=repeats {
         for case in &cases {

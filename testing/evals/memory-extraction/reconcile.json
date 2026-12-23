@@ -36,6 +36,22 @@
       "expect": { "noop": [0] }
     },
     {
+      "name": "restated-pin-beside-a-new-rule",
+      "known": [{ "body": "Never push directly to main", "kind": "constraint", "state": "pin" }],
+      "messages": [
+        { "role": "user", "text": "Never push directly to main, as I said. And always squash commits before a merge." }
+      ],
+      "expect": { "add": [["squash"]] }
+    },
+    {
+      "name": "known-fact-beside-a-new-one",
+      "known": [{ "body": "Works as an independent researcher", "kind": "fact", "state": "active" }],
+      "messages": [
+        { "role": "user", "text": "As an independent researcher I now teach a course at the university every Thursday." }
+      ],
+      "expect": { "add": [["thursday"]] }
+    },
+    {
       "name": "changed-preference",
       "known": [{ "body": "Prefers tabs over spaces in Go code", "kind": "preference", "state": "active" }],
       "messages": [
