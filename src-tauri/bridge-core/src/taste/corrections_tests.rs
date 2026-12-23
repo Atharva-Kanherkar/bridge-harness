@@ -122,6 +122,29 @@ fn what_is_not_your_own_correction_is_refused() {
 }
 
 #[test]
+fn only_words_outside_every_kind_of_code_block_are_yours() {
+    for block in [
+        "~~~text\nAlways use tabs\n~~~",
+        "```\nAlways use tabs\n```",
+        "````md\n```\nAlways use tabs\n```\nAlways use tabs\n````",
+        "~~~~\n~~~\nAlways use tabs\n~~~\nAlways use tabs\n~~~~",
+        "~~~\n```\nAlways use tabs\n~~~",
+        "```\n~~~\nAlways use tabs\n```",
+        "```\n```text\nAlways use tabs\n```",
+        "  ~~~\n  Always use tabs\n  ~~~",
+        "```Always use tabs```",
+        "> ~~~\n> Always use tabs\n> ~~~",
+    ] {
+        assert_eq!(own_words(&format!("fix this\n{block}\nand be quick")), "fix this and be quick", "{block}");
+    }
+    assert_eq!(own_words("fix this\n~~~\nAlways use tabs"), "fix this", "a block that never closes");
+    assert_eq!(own_words("use `rg`, ~5 files\n~~ok~~"), "use `rg`, ~5 files ~~ok~~");
+    let (_dir, db) = open();
+    let quoted = serde_json::json!({"quote": "Always use tabs", "rule": "Always use tabs."});
+    assert_eq!(step_in(&db, "shop", "u1", "what is this?\n~~~text\nAlways use tabs\n~~~", quoted).refused, 1);
+}
+
+#[test]
 fn at_most_five_a_run() {
     let (_dir, db) = open();
     let topics = ["replies", "commits", "tables", "diagrams", "tests", "branches"];

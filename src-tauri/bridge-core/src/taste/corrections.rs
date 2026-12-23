@@ -161,19 +161,31 @@ fn squeeze(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The code fence a line starts with: its character, how many, and whether
+/// nothing follows it, as a closing one needs.
+fn fence(line: &str) -> Option<(char, usize, bool)> {
+    let mark = line.chars().next().filter(|mark| matches!(mark, '`' | '~'))?;
+    let count = line.chars().take_while(|next| *next == mark).count();
+    (count >= 3).then(|| (mark, count, line[count..].trim().is_empty()))
+}
+
 /// A message without its quoted lines and code blocks: what is left is what
-/// the person says in their own voice.
+/// the person says in their own voice. A block ends only at its own kind of
+/// fence, at least as long as the one that opened it, and one that never ends
+/// runs to the end of the message.
 fn own_words(message: &str) -> String {
-    let mut in_code = false;
+    let mut open: Option<(char, usize)> = None;
     let mut kept = Vec::new();
     for line in message.lines() {
-        let start = line.trim_start();
-        if start.starts_with("```") {
-            in_code = !in_code;
-            continue;
-        }
-        if !in_code && !start.starts_with('>') {
-            kept.push(line);
+        let line = line.trim_start();
+        match (open, fence(line)) {
+            (Some((mark, count)), Some((closing, length, true))) if closing == mark && length >= count => open = None,
+            (Some(_), _) => {}
+            // Backticks closed on their own line are a short example.
+            (None, Some(('`', count, _))) if line[count..].contains("```") => {}
+            (None, Some((mark, count, _))) => open = Some((mark, count)),
+            (None, None) if line.starts_with('>') => {}
+            (None, None) => kept.push(line),
         }
     }
     squeeze(&kept.join(" "))
