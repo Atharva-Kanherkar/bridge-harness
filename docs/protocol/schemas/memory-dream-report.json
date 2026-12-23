@@ -27,6 +27,13 @@
           "description": "`merge`, `correct`, `expire`, `group`, `retire`, `approve` or `reject`.",
           "type": "string"
         },
+        "project": {
+          "description": "`owner/repo` for a change to project knowledge. Absent for a change to what Bridge knows about the person.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "reason": {
           "description": "A rejection's reason or a group's subject.",
           "type": [

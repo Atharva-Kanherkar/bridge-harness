@@ -118,7 +118,7 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
                 });
             }
             let detail = format!(
-                "written {} activated {} review {} updates {} known {} invalid {} duplicates {} refused {}",
+                "written {} activated {} review {} updates {} known {} invalid {} duplicates {} refused {} project {}",
                 report.written,
                 report.activated,
                 report.queued_for_review,
@@ -126,7 +126,8 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
                 report.known,
                 report.invalid,
                 report.duplicates,
-                report.refused
+                report.refused,
+                report.project
             );
             {
                 // The watermark lands with the completion, under one lock, so

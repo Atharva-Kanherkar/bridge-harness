@@ -69,6 +69,7 @@ function DreamChange({ operation, pending, disabled, onUndo }: {
     <div className="min-w-0 flex-1 space-y-0.5">
       <p className="text-foreground">
         {changeLabel(operation)}
+        {operation.project && <span className="text-faint"> in {operation.project}</span>}
         {operation.reason && <span className="text-faint"> · {operation.reason}</span>}
       </p>
       {operation.before.map(record => (

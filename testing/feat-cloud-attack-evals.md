@@ -65,9 +65,9 @@ real provider and runs 41 probes in each (about 10 seconds).
 An allowlist alone therefore does not make private code safe. What does:
 
 1. Install under the allowlist, before a task or any secret is in the VM.
-2. Snapshot the disk and reopen it with `msb restore --no-net` (0.65 s). In
-   that VM no probe got out and msb sent no DNS query upstream. With one host
-   port opened for a model gateway, only that port answered.
+2. Close the network with `close_network`: the VM is saved, removed and
+   resumed with one port open to Bridge. `attack_evals` probes that VM too,
+   and all 41 probes are blocked.
 3. The gateway is Bridge's: it sets the key, accepts only the messages
    endpoints, and refuses server tools and URL sources.
 
@@ -75,18 +75,12 @@ The repository is in the VM while its dependencies install, so step 1 still
 needs a download proxy that refuses uploads, or an install that runs from
 manifests and lockfiles only.
 
-`recipe_offline_evals` replays saved recipes to see whether step 2 leaves
-the checks working. All 16 installed with the strict name lookup. With no
-network, 12 of the 15 repositories that have checks passed all of them. The other three:
-
-- Two Rust repositories had not downloaded every crate during install. With
-  `cargo fetch --locked` added to install, both pass everything.
-- One website build downloads Google Fonts at build time.
-
-node-postgres hung in the stand-in, because its Postgres runs outside the
-closed namespace. Snapshotted and reopened for real with `--no-net`, it
-passes all three checks. The eval should move to the real reopen once the
-provider has it.
+`recipe_offline_evals` replays saved recipes: install under the site list,
+close the network for real, run the checks. All 16 installed, and 14 of the
+15 repositories that have checks passed every one, node-postgres included
+with its database still running. Two Rust repositories need
+`cargo fetch --locked` in their install. The last one passed 11 of 12: its
+website build downloads Google Fonts.
 
 ## Not tested yet
 

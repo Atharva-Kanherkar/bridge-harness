@@ -4727,6 +4727,24 @@ async fn get_topics(
 }
 
 #[tauri::command]
+async fn list_memory_projects(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ListMemoryProjectsResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("List memory projects", move || api::list_memory_projects(&core)).await
+}
+
+#[tauri::command]
+async fn move_memory_record(
+    record_id: String,
+    scope_key: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Move memory record", move || api::move_memory_record(&core, &record_id, &scope_key)).await
+}
+
+#[tauri::command]
 async fn get_memory_model(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::MemoryModelSettings, BridgeError> {
@@ -6274,6 +6292,8 @@ pub fn run() -> i32 {
             get_cleanup_suggestions,
             clean_up,
             get_topics,
+            list_memory_projects,
+            move_memory_record,
             interrupt_turn,
             retry_worker_task,
             refresh_account_usage,

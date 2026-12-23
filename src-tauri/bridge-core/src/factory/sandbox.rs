@@ -511,6 +511,14 @@ pub struct ExportedBranch {
     pub commits: u32,
 }
 
+/// A sandbox whose network [`SandboxProvider::close_network`] closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClosedNetwork {
+    /// Where the open port answers inside the sandbox; `None` when nothing is
+    /// open. The sandbox reported it, so use it only for commands sent there.
+    pub door: Option<std::net::SocketAddrV4>,
+}
+
 /// The plug-and-play sandbox provider contract.
 pub trait SandboxProvider: Send + Sync {
     fn kind(&self) -> SandboxProviderKind;
@@ -520,6 +528,13 @@ pub trait SandboxProvider: Send + Sync {
         Err(SandboxError::Unsupported("This sandbox provider does not build local container snapshots."))
     }
     fn prepare(&self, task: &TaskSpec, egress: &EgressPolicy, secrets: &ScopedSecretGrant) -> Result<SandboxHandle, SandboxError>;
+    /// Cuts a prepared sandbox off from everything but `door_port` on this
+    /// computer, or from everything. Files and running services survive;
+    /// injected secrets do not. On an error the sandbox can no longer run
+    /// anything, so a caller cannot carry on with the network open.
+    fn close_network(&self, _handle: &SandboxHandle, _door_port: Option<u16>) -> Result<ClosedNetwork, SandboxError> {
+        Err(SandboxError::Unsupported("This sandbox provider cannot close a running sandbox's network."))
+    }
     fn exec(&self, handle: &SandboxHandle, command: &ExecSpec) -> Result<ExecOutput, SandboxError>;
     fn collect_artifacts(&self, handle: &SandboxHandle, paths: &[String]) -> Result<Vec<CollectedArtifact>, SandboxError>;
     /// Streams a single workspace-relative file to `dest` on the host,

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, useLayoutEffect, type ReactNode } from "react";
-import { Archive, Check, ChevronRight, CircleAlert, ListFilter, PencilLine, Plus, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
+import { Archive, Check, ChevronRight, CircleAlert, FolderGit2, ListFilter, PencilLine, Plus, Trash2 } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
 import { cn } from "@/lib/utils";
 import { AppScreen } from "./AppScreen";
@@ -11,16 +11,16 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DataGrid, DataGridCell, DataGridHead, DataGridLabel, DataGridOpen, DataGridRow } from "@/components/ui/data-grid";
 import { FilterMenu } from "@/components/ui/filter-menu";
+import { MoreMenu } from "@/components/ui/more-menu";
 import { PaneState } from "@/components/ui/pane";
 import { RowButton } from "@/components/ui/row";
 import { ScreenHeading } from "@/components/ui/screen";
 import { SearchReveal } from "@/components/ui/search-reveal";
-import { Select, SelectItem, SelectPopup, SelectTrigger } from "@/components/ui/select";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Tip } from "@/components/ui/tooltip";
-import { bridgeApi, MEMORY_PAGE_SIZE } from "../api";
+import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { useLatest } from "../useLatest";
 import { searchRecords } from "../memoryStats";
@@ -29,6 +29,8 @@ import { relative } from "./UsageInsights";
 import { MemoryCleanup } from "./MemoryCleanup";
 import { MemoryInsights } from "./MemoryInsights";
 import { DreamRun } from "./MemoryDreams";
+import { bodyLength, Choice, firstLine, KIND_LABEL, KIND_PLURAL, KINDS, MAX_MEMORY_BODY_CHARS, MemoryDetail, readMemoryPages, ShowMore, type Kind, type ListPosition, type MemoryList, type MemoryStatus } from "./MemoryParts";
+import { ProjectMemories } from "./ProjectMemories";
 import { TasteRules } from "./TasteRules";
 import { MemorySessions } from "./MemorySessions";
 import type {
@@ -39,16 +41,12 @@ import type {
   MemoryExtractionSettings,
   MemoryModelSettings,
   MemoryModelSource,
+  MemoryProject,
   MemoryRecallStats,
   MemoryRetentionSettings,
   MemoryRecord,
 } from "../types";
 import { useResetOnChange } from "../useResetOnChange";
-
-const KINDS = ["preference", "fact", "decision", "constraint"] as const;
-type Kind = typeof KINDS[number];
-const KIND_LABEL: Record<Kind, string> = { preference: "Preference", fact: "Fact", decision: "Decision", constraint: "Constraint" };
-const KIND_PLURAL: Record<Kind, string> = { preference: "Preferences", fact: "Facts", decision: "Decisions", constraint: "Constraints" };
 
 /** Where the memory model came from: the tail of the sentence naming the model in use. */
 const MEMORY_MODEL_SOURCE: Record<MemoryModelSource, string> = {
@@ -69,62 +67,15 @@ function memoryModelLabel(adapters: AdapterDescriptor[], harness: string, model?
 const MODES = [
   { id: "remember", label: "Manual only", description: "No extraction runs; existing active memory stays active, and new memory is saved only when you ask." },
   { id: "propose", label: "Review first", description: "Each validated extraction that fits the memory budget waits below for your decision." },
-  { id: "auto_apply", label: "Automatic", description: "Bridge saves memories for you. Each night it reviews what waits here and saves what cites your own message, isn't temporary, and doesn't clash with a memory you have or one you forgot. You can undo each one. The rest stay here for you." },
+  { id: "auto_apply", label: "Automatic", description: "Bridge saves memories for you. Each night it reviews what waits here and saves what cites your own message, isn't temporary, and doesn't clash with a memory you have or one you forgot. What is about a project goes under Projects. You can undo each one. The rest stay here for you." },
 ] as const;
-/** Mirrors the contract cap in bridge-protocol's memory messages. */
-export const MAX_MEMORY_BODY_CHARS = 4000;
 /** Mirrors `MAX_MEMORY_REVIEW_BATCH`: the most ids one review call may decide. */
 const MEMORY_REVIEW_BATCH = 200;
 
+type MemoryTab = "pins" | "projects" | "queue" | "taste" | "sessions" | "activity" | "insights";
 /**
- * How long a body is *to the ledger*: trimmed, counted in code points. A
- * JavaScript `.length` counts UTF-16 units, so an emoji would score two and a
- * trailing newline would score at all — and the surface would refuse bodies
- * the server accepts. Mirrors `require_body` in memory_ledger.
- */
-export function bodyLength(text: string): number {
-  return [...text.trim()].length;
-}
-
-type MemoryTab = "pins" | "queue" | "taste" | "sessions" | "activity" | "insights";
-type MemoryStatus = "active" | "proposed" | "expired";
-/** What one memory list holds: the pages read so far, where the next starts, and the true total. */
-type MemoryList = { records: MemoryRecord[]; total: number; cursor?: string };
-
-/** Where a record sits in core's order: newest change first, then id. */
-type ListPosition = Pick<MemoryRecord, "updatedAt" | "id">;
-
-/** Whether `record` sorts at or after `position`, in core's descending order. */
-function atOrPast(record: ListPosition, position: ListPosition): boolean {
-  return record.updatedAt < position.updatedAt || (record.updatedAt === position.updatedAt && record.id <= position.id);
-}
-
-/**
- * Read a list's pages until at least `want` records are loaded and, when
- * `through` is given, the read has reached that record's position, or the
- * list ends. A reload after a change passes the record that was last on
- * screen: records that arrived at the top would otherwise push loaded ones
- * onto an unread page, out of view and out of the selection.
- */
-async function readMemoryPages(status: MemoryStatus, want: number, through?: ListPosition): Promise<MemoryList> {
-  const records: MemoryRecord[] = [];
-  let cursor: string | undefined;
-  let total = 0;
-  const reached = () => {
-    const last = records[records.length - 1];
-    return !through || (last !== undefined && atOrPast(last, through));
-  };
-  do {
-    const page = await bridgeApi.listMemoryRecords("account:local", status === "active" ? undefined : status, cursor ? { cursor } : {});
-    records.push(...page.records);
-    total = page.total ?? records.length;
-    cursor = page.nextCursor ?? undefined;
-  } while (cursor && (records.length < want || !reached()));
-  return { records, total, cursor };
-}
-
-/**
- * Account memory on this machine (`account:local`) — the one and only memory
+ * Memory on this machine: what is about the person (`account:local`) and, in
+ * the Projects tab, what is about each repository. The one and only memory
  * surface. Deliberately not this chat's history and not the helper picker —
  * the header says so, because the one-dialog-three-products confusion is the
  * bug this surface exists to fix. The Activity tab carries the read-only
@@ -158,6 +109,8 @@ export function MemoryDialog({
     void bridgeApi.listTasteRules("proposed").then(found => { if (active) setTasteWaiting(found.rules.length); }).catch(() => {});
     return () => { active = false; };
   }, []);
+  // The repositories a memory can be about; undefined until read.
+  const [projects, setProjects] = useState<MemoryProject[]>();
   const [activeList, setActiveList] = useState<MemoryList>();
   const [proposedList, setProposedList] = useState<MemoryList>();
   // Retired and expired memories a person can restore.
@@ -255,6 +208,7 @@ export function MemoryDialog({
     setOpenRecord(null);
     setShowRetired(false);
     setActiveList(undefined);
+    setProjects(undefined);
     setProposedList(undefined);
     setRetiredList(undefined);
     setRetention(undefined);
@@ -298,6 +252,9 @@ export function MemoryDialog({
       bridgeApi.memoryCleanupSuggestions()
         .then(read => { if (active && generation === readGeneration.current) setSuggestions(read.suggestions); })
         .catch(() => {});
+      bridgeApi.memoryProjects()
+        .then(read => { if (active && generation === readGeneration.current) setProjects(read.projects); })
+        .catch(error => { if (active && generation === readGeneration.current) onError(friendlyError(error, "Couldn't load your projects.")); });
       Promise.all([
         readMemoryPages("active", loadedCount.current.active, lastLoaded.current.active),
         readMemoryPages("proposed", loadedCount.current.proposed, lastLoaded.current.proposed),
@@ -358,6 +315,7 @@ export function MemoryDialog({
   const overLimit = bodyChars > MAX_MEMORY_BODY_CHARS;
   const visible = searchRecords(records ?? [], query).filter(record => !filter || record.kind === filter);
   const queueCount = proposedList?.total ?? 0;
+  const projectsWaiting = (projects ?? []).reduce((sum, project) => sum + project.waiting, 0);
   const full = budget !== undefined && budget.held >= budget.max;
   const fromReply = Boolean(initialBody) && editingId === null && body.length > 0;
   const statById = new Map((stats?.perRecord ?? []).map(stat => [stat.id, stat]));
@@ -490,6 +448,7 @@ export function MemoryDialog({
 
   const tabs = [
     { value: "pins" as const, label: "Memories", count: memoryCount || undefined },
+    { value: "projects" as const, label: "Projects", count: projectsWaiting || undefined },
     { value: "queue" as const, label: "Review", count: queueCount || undefined },
     { value: "taste" as const, label: "Taste", count: tasteWaiting || undefined },
     { value: "sessions" as const, label: "Sessions" },
@@ -554,6 +513,12 @@ export function MemoryDialog({
                 {open && <MemoryDetail record={record} recalled={(stat?.recalls ?? 0) > 0 ? `${stat!.recalls}× in 14 days, last ${dayAge(stat!.lastRecalledDay)}` : "Not in the last 14 days"}
                   replaced={record.supersedes ? "Replaced an earlier memory" : undefined}
                   actions={<>
+                    {projects && projects.length > 0 && <MoreMenu label="Move to a project" width={280} actions={projects.map(project => ({
+                      label: `Move to ${project.name}`,
+                      icon: FolderGit2,
+                      disabled: busy,
+                      onSelect: () => void act(() => bridgeApi.moveMemoryRecord(record.id, project.scopeKey), "Couldn't move that memory."),
+                    }))} />}
                     <Button variant="outline" aria-label="Edit" disabled={busy} onClick={() => beginEdit(record)}><PencilLine aria-hidden="true" />Edit</Button>
                     <Button variant="destructive-ghost" aria-label="Forget" disabled={busy} onClick={() => void act(() => bridgeApi.deleteMemoryRecord(record.id), "Couldn't forget that memory.")}><Trash2 aria-hidden="true" />Forget</Button>
                   </>} />}
@@ -609,6 +574,7 @@ export function MemoryDialog({
           </section>
         )}
       </div>}
+      {tab === "projects" && <ProjectMemories projects={projects} onError={onError} />}
       {tab === "queue" && <div className="space-y-10">
         <section>
           <h2 className="mb-3 text-body font-semibold text-foreground">When a chat goes quiet</h2>
@@ -879,44 +845,6 @@ const EXCLUSION_LABEL: Record<string, string> = {
   candidate_window_truncated: "Beyond the candidate window",
 };
 
-/** The first line of a memory, for a row whose full text is open under it. */
-const firstLine = (body: string) => { const line = body.trim().split("\n")[0]; return line.length > 80 ? `${line.slice(0, 80)}…` : line; };
-
-const PROVENANCE: Record<string, string> = { model_proposal: "Extracted from a chat", agent_proposal: "Proposed by an agent" };
-
-/** A memory's whole record, under its row: the text as saved, where it came
- *  from, how sure the extraction was, and what can be done with it. */
-function MemoryDetail({ record, recalled, replaced, actions }: { record: MemoryRecord; recalled: string; replaced?: string; actions: ReactNode }) {
-  const facts: [string, string][] = [
-    ["Source", PROVENANCE[record.provenance] ?? "Added by you"],
-    ["Saved", new Date(record.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })],
-    ...(record.confidenceBps != null ? [["Confidence", `${Math.round(record.confidenceBps / 100)}% confident`] as [string, string]] : []),
-    ["Recalled", recalled],
-    ...(replaced ? [["History", replaced] as [string, string]] : []),
-  ];
-  return <div data-memory-detail={record.id} className="relative z-10 col-span-full mt-1 pb-3">
-    <p className="select-text whitespace-pre-wrap break-words rounded-control bg-foreground/4 px-4 py-3 text-ui leading-relaxed text-foreground">{record.body}</p>
-    <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-3">
-      <dl className="flex min-w-0 flex-1 flex-wrap gap-x-8 gap-y-2 text-meta">
-        {facts.map(([label, value]) => <div key={label}><dt className="text-foreground/60">{label}</dt><dd className="mt-0.5 text-foreground/80 tabular-nums">{value}</dd></div>)}
-      </dl>
-      <div className="flex shrink-0 items-center gap-1.5">{actions}</div>
-    </div>
-  </div>;
-}
-
-/** The next page of a memory list, sized to what is left. */
-function ShowMore({ remaining, loading, disabled, onClick }: { remaining: number; loading: boolean; disabled: boolean; onClick: () => void }) {
-  // While the page loads the label stays and shimmers: one loading state.
-  return <Button
-    variant="ghost"
-    className="mt-2"
-    loading={loading}
-    disabled={disabled}
-    onClick={onClick}
-  >Show <span className="tabular-nums">{Math.min(MEMORY_PAGE_SIZE, Math.max(remaining, 1))}</span> more</Button>;
-}
-
 const DREAM_MODE_OPTIONS = [
   { value: "propose", label: "Nightly cleanup on" },
   { value: "off", label: "Nightly cleanup off" },
@@ -948,25 +876,6 @@ function runDetail(entry: MemoryActivityEntry): string {
 /** Day buckets run 0 = 13 days ago … 13 = today. */
 function dayAge(day: number): string {
   return day >= 13 ? "today" : `${13 - day}d ago`;
-}
-
-/** A compact choice from a short list. The caller's wrapper sets the width. */
-function Choice({ label, value, options, onChange, disabled }: {
-  label: string;
-  value: string;
-  options: { value: string; label: string }[];
-  onChange: (next: string) => void;
-  disabled?: boolean;
-}) {
-  const selected = options.find(option => option.value === value);
-  return <Select value={value} disabled={disabled} onValueChange={next => { if (next !== null) onChange(next); }}>
-    <SelectTrigger size="sm" aria-label={label} className="min-w-0">
-      <span className="min-w-0 flex-1 truncate">{selected?.label ?? value}</span>
-    </SelectTrigger>
-    <SelectPopup alignItemWithTrigger={false}>
-      {options.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
-    </SelectPopup>
-  </Select>;
 }
 
 /** A tiny achromatic bar sparkline. `values` are non-negative counts; the

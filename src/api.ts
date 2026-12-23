@@ -56,7 +56,7 @@ import { createInvokeQueue } from "./invokeQueue";
 import { activeWebDaemon } from "./webDaemon";
 import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDaemonCallSuccess, reportDaemonReattached, reportWebDaemonStatus } from "./daemonConnection";
 import { asWireKind, readWireKind } from "./transcript/wire";
-import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, SessionHistoryPage, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryCleanUpResult, MemoryCleanupSuggestion, MemoryCleanupSuggestions, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
+import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, SessionHistoryPage, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryProjectsResult, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryCleanUpResult, MemoryCleanupSuggestion, MemoryCleanupSuggestions, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
 import type { AgentArtifactChange, OrgChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
@@ -1041,6 +1041,12 @@ const mockMemoryRecords: MemoryRecord[] = [
   memRecord("mem_p1a8", "Read-only workers need an injected GH_TOKEN — the sandbox blocks the keychain.", "fact", "proposed", "model_proposal", { confidenceBps: 7100, rationale: "run 8821 · seen in 3 sessions" }),
   memRecord("mem_p2b5", "Prefers vitest -t filters over whole-file runs while triaging.", "preference", "proposed", "model_proposal", { confidenceBps: 6200, rationale: "run 8813" }),
   memRecord("mem_p3c7", "Check the upstream tracker before deep-diving a security-hunt candidate.", "constraint", "proposed", "agent_proposal", { rationale: "The person said to keep this for every future hunt." }),
+  memRecord("mem_k1a2", "Release builds are signed in CI, because a laptop build once shipped with the wrong key.", "decision", "active", "model_proposal", { scopeKey: "project:acme/storefront", confidenceBps: 9100, createdAt: "2026-08-22T09:00:00Z" }),
+  memRecord("mem_k2b3", "Every API route validates its input before it reads the database.", "constraint", "active", "model_proposal", { scopeKey: "project:acme/storefront", confidenceBps: 8800, createdAt: "2026-08-21T09:00:00Z" }),
+  memRecord("mem_k3c4", "The export job writes Parquet, because CSV lost the column types.", "decision", "active", "model_proposal", { scopeKey: "project:acme/storefront", confidenceBps: 9000, createdAt: "2026-08-19T09:00:00Z" }),
+  memRecord("mem_k4d5", "Checkout keeps one retry per payment, since two charged some customers twice.", "decision", "proposed", "model_proposal", { scopeKey: "project:acme/storefront", confidenceBps: 7900, createdAt: "2026-08-23T09:00:00Z" }),
+  memRecord("mem_k5e6", "Search runs on Postgres until the catalog passes a million items.", "decision", "expired", "model_proposal", { scopeKey: "project:acme/storefront", createdAt: "2026-06-02T09:00:00Z", validTo: "2026-08-15T09:00:00Z" }),
+  memRecord("mem_k6f7", "The docs site deploys from the release tag, never from main.", "constraint", "active", "model_proposal", { scopeKey: "project:acme/docs", confidenceBps: 8600 }),
   // Agent replies an old "Remember this" saved whole, which the clean-up finds.
   ...MOCK_AGENT_REPLIES.map((body, index) => memRecord(`mem_j${index}`, body, "preference", "active", "user_explicit", { createdAt: `2026-08-0${index + 1}T09:00:00Z` })),
   memRecord("mem_d1c9", "Sprint-scoped: land the onboarding picker before Friday.", "constraint", "deleted", "model_proposal", { confidenceBps: 3000, createdAt: "2026-08-05T09:00:00Z", validTo: "2026-08-18T09:00:00Z" }),
@@ -1155,8 +1161,8 @@ function mockRetentionSettings(): MemoryRetentionSettings {
     ...(mockRetention.retireUnusedAfterDays ? { retireUnusedAfterDays: mockRetention.retireUnusedAfterDays } : {}),
     maxProposals: 200,
     maxActive: mockMemoryMaxRecords,
-    heldActive: mockMemoryRecords.filter(item => item.status === "active").length,
-    heldProposals: mockMemoryRecords.filter(item => item.status === "proposed").length,
+    heldActive: mockMemoryRecords.filter(item => item.scopeKey === "account:local" && item.status === "active").length,
+    heldProposals: mockMemoryRecords.filter(item => item.scopeKey === "account:local" && item.status === "proposed").length,
   };
 }
 let mockMemoryInjection = true;
@@ -5121,7 +5127,7 @@ export const bridgeApi = {
   },
   getConsolidationSettings: async (): Promise<MemoryConsolidationSettings> => {
     if (hasBackend()) return call("memory/get_consolidation_settings");
-    const heldRecords = mockMemoryRecords.filter(item => item.status === "active").length;
+    const heldRecords = mockMemoryRecords.filter(item => item.scopeKey === "account:local" && item.status === "active").length;
     return { scopeKey: "account:local", mode: mockConsolidationMode, maxRecords: mockMemoryMaxRecords, heldRecords, allowRemoval: false, debounceSeconds: 600, dreamHour: mockDreamHour };
   },
   /** Nightly cleanup on (`propose`) or `off`, and the local hour it dreams at. */
@@ -5153,6 +5159,31 @@ export const bridgeApi = {
     if (hasBackend()) return call("memory/undo_dream", { runId });
     const open = (mockDreams[runId]?.operations ?? []).filter(operation => !operation.undoneAt).map(operation => operation.index);
     return mockUndo(runId, open);
+  },
+  /** The repositories a memory can be about, and what each holds. */
+  memoryProjects: async (): Promise<ListMemoryProjectsResult> => {
+    if (hasBackend()) return call("memory/list_memory_projects");
+    const scopes = [...new Set(["project:acme/storefront", "project:acme/docs", "project:acme/mobile", ...mockMemoryRecords.map(record => record.scopeKey)])]
+      .filter(scopeKey => scopeKey.startsWith("project:"));
+    const count = (scopeKey: string, status: string) => mockMemoryRecords.filter(record => record.scopeKey === scopeKey && record.status === status).length;
+    return {
+      projects: scopes
+        .map(scopeKey => ({ scopeKey, name: scopeKey.slice("project:".length), active: count(scopeKey, "active"), waiting: count(scopeKey, "proposed"), retired: count(scopeKey, "expired") }))
+        .sort((a, b) => (b.active + b.waiting) - (a.active + a.waiting) || a.name.localeCompare(b.name)),
+    };
+  },
+  /** Moves a saved or waiting memory between Memories and a project. The answer has a new id. */
+  moveMemoryRecord: async (recordId: string, scopeKey: string): Promise<MemoryRecord> => {
+    if (hasBackend()) return call("memory/move_memory_record", { recordId, scopeKey });
+    const old = mockMemoryRecords.find(item => item.id === recordId && (item.status === "active" || item.status === "proposed"));
+    if (!old) throw new Error("Only a saved or waiting memory can move.");
+    if (old.scopeKey === scopeKey) throw new Error("This memory is already there.");
+    const now = new Date().toISOString();
+    const record: MemoryRecord = { ...structuredClone(old), id: crypto.randomUUID(), scopeKey, supersedes: old.status === "active" ? old.id : undefined, validFrom: now, createdAt: now, updatedAt: now };
+    old.status = "superseded";
+    mockMemoryRecords.unshift(record);
+    emitMemoryChanged(scopeKey);
+    return structuredClone(record);
   },
   /** Saved memories that may not be worth keeping. No model is called. */
   memoryCleanupSuggestions: async (): Promise<MemoryCleanupSuggestions> => {
