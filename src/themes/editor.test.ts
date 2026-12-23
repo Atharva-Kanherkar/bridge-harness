@@ -272,10 +272,10 @@ describe("saving", () => {
 });
 
 describe("a theme from a file", () => {
-  it("is only shown, says that custom CSS was left out, and keeps its id with its name", async () => {
+  it("is only shown, says why CSS was left out, and keeps its id with its name", async () => {
     const { core, editor } = await open();
-    editor.openFile(JSON.stringify({ version: 1, id: "rose-1", name: "Rose", appearance: "dark", colors: { canvas: "#201018" }, css: "body{}" }), "light");
-    expect(editor.state()).toMatchObject({ leftOutCss: true, half: "dark", changed: true });
+    editor.openFile(JSON.stringify({ version: 1, id: "rose-1", name: "Rose", appearance: "dark", colors: { canvas: "#201018" }, css: "a{b:url(x)}" }), "light");
+    expect(editor.state()).toMatchObject({ leftOutCss: "CSS cannot load anything, so url() is not allowed", half: "dark", changed: true });
     expect(core.list().themes).toHaveLength(1);
     await editor.save();
     expect(saved(core, "rose-1")!.colors).toEqual({ canvas: "#201018" });
@@ -285,6 +285,31 @@ describe("a theme from a file", () => {
     expect(editor.replaces()).toBeNull();
     await editor.save();
     expect(core.list().themes.map(({ id }) => id)).toEqual(["dusk", "rose-1", "rose-two"]);
+  });
+});
+
+describe("the CSS of a theme", () => {
+  it("is part of the theme, is saved with it, and goes when it is blank", async () => {
+    const { core, editor } = await open();
+    const css = ".chat-markdown { color: red }";
+    editor.change(dusk, "dark");
+    editor.setCss(css);
+    await editor.save();
+    expect(saved(core, "dusk")!.css).toBe(css);
+    editor.change(saved(core, "dusk")!, "dark");
+    editor.setCss("  \n");
+    expect(editor.state()!.theme).not.toHaveProperty("css");
+    await editor.save();
+    expect(saved(core, "dusk")).not.toHaveProperty("css");
+  });
+
+  it("is not saved while it could load something", async () => {
+    const { api, editor } = await open();
+    editor.change(dusk, "dark");
+    editor.setCss("a{background:url(x)}");
+    await editor.save();
+    expect(api.saveTheme).not.toHaveBeenCalled();
+    expect(editor.state()).toMatchObject({ saving: false, theme: { css: "a{background:url(x)}" } });
   });
 });
 
@@ -298,7 +323,7 @@ describe("what each step changes, and nothing else", () => {
     const stop = editor.subscribe(heard);
     return { editor, themes, show, heard, stop };
   }
-  const fresh = { typed: {}, leftOutCss: false, localCss: "", changed: false, leaving: false, saving: false, nameError: null, error: null };
+  const fresh = { typed: {}, leftOutCss: null, changed: false, leaving: false, saving: false, nameError: null, error: null };
   const both: ThemeFile = { ...ocean };
 
   it("opening", () => {

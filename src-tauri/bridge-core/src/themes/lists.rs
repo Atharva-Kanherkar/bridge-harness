@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use base64::Engine as _;
 use bridge_protocol::messages::{self as wire, ListedThemeAction, ThemeFile, ThemeListingState};
 use reqwest::Method;
 use serde::Deserialize;
@@ -30,8 +31,10 @@ const NO_ID: &str = "shared";
 /// More than a page ever holds.
 const MOST_ON_A_PAGE: usize = 100;
 
-/// A list keeps text, so a person's own picture stays with them.
-const OWN_PICTURE: &str = "This theme has a picture of your own, so it cannot go on a list. Share it with a link instead.";
+/// The public list takes neither: nobody looks at a theme before it is up.
+const OWN_WORK: &str = "Themes with a picture or CSS of your own cannot go on the public list. Share it with a link or with your team instead.";
+const NO_PICTURE: &str = "The picture of this theme is not on its list any more. Ask whoever shared it to publish it again.";
+const MAX_PICTURE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_AUTHOR_CHARS: usize = 60;
 
 fn invalid(message: impl Into<String>) -> ArtifactError {
@@ -45,7 +48,10 @@ fn refused(refusal: &Refusal) -> ArtifactError {
         (_, "theme_license") => "This theme's license does not allow passing it on, so it cannot go on a list.",
         (_, "theme_source_unknown") => "Bridge does not know who made this theme or under which license, so it cannot go on a list.",
         (_, "theme_too_large") => "This theme is too large for a list. The limit is 64 KB.",
-        (_, "theme_picture") => OWN_PICTURE,
+        (_, "theme_picture" | "theme_css") => OWN_WORK,
+        (_, "theme_picture_missing") => "The picture did not arrive with this theme. Publish it again.",
+        (_, "theme_picture_day_limit") => "You can send twenty pictures a day. Try again tomorrow.",
+        (_, "quota_exceeded") => "This list has no room left for more pictures. Ask an admin.",
         (_, "theme_refused") => "Bridge Cloud did not accept this theme file.",
         (_, "theme_moved") => "This theme changed since you opened the list. Look at it again.",
         (_, "list_moved") => "The list changed since you opened it. Open it again.",
@@ -133,6 +139,51 @@ pub(crate) fn browse_with(core: &BridgeCore, config: &Config, auth: &dyn Auth, p
     Ok(wire::ThemeListPage { themes: themes.collect(), next: page.next, can_decide: page.can_decide })
 }
 
+/// Where a team's list keeps the picture a theme calls `assets/<name>.<ending>`,
+/// with that name and the kind of picture.
+fn picture_path(list: &str, picture: &str) -> Result<(String, String, &'static str)> {
+    let (name, ending) = picture.strip_prefix("assets/").filter(|_| check::is_picture(picture)).and_then(|name| name.split_once('.')).ok_or_else(|| invalid(NO_PICTURE))?;
+    let mime = match ending {
+        "jpg" => "image/jpeg",
+        "png" => "image/png",
+        _ => "image/webp",
+    };
+    Ok((format!("{}/pictures/{name}", path_of(Some(list))?), name.to_owned(), mime))
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(crate) fn picture_with(core: &BridgeCore, config: &Config, auth: &dyn Auth, params: &wire::ReadListedPictureParams) -> Result<(wire::ArtifactImage, Vec<u8>)> {
+    let (path, name, mime) = picture_path(&params.list_id, &params.picture)?;
+    let bytes = cloud::account_bytes(core, config, auth, &path)?.ok_or_else(|| invalid(NO_PICTURE))?;
+    let sha256 = sha256(&bytes);
+    // A picture is named by its own bytes, so another one cannot take its place.
+    if bytes.len() > MAX_PICTURE_BYTES || !sha256.starts_with(&name) {
+        return Err(invalid("The picture of this theme did not arrive intact. Try again."));
+    }
+    Ok((wire::ArtifactImage { sha256, mime: mime.into(), data: base64::engine::general_purpose::STANDARD.encode(&bytes) }, bytes))
+}
+
+/// Sends the theme's own picture to the list and names it as the list does.
+fn send_picture(core: &BridgeCore, config: &Config, auth: &dyn Auth, list: &str, picture: &mut wire::ThemePicture) -> Result<()> {
+    let (_, bytes) = core.notes.asset_bytes(&picture.id)?.ok_or_else(|| invalid("The picture of this theme is not on this Mac any more. Choose it again."))?;
+    if bytes.len() > MAX_PICTURE_BYTES {
+        return Err(invalid("The picture of this theme is larger than 10 MB. Choose a smaller one."));
+    }
+    let hash = sha256(&bytes);
+    let path = format!("{}/pictures/{hash}", path_of(Some(list))?);
+    cloud::account_put(core, config, auth, &path, &bytes)?.map_err(|refusal| refused(&refusal))?;
+    let ending = picture.id.rsplit('.').next().unwrap_or_default();
+    picture.id = format!("assets/{}.{ending}", &hash[..16]);
+    Ok(())
+}
+
+fn is_own(picture: &wire::ThemePicture) -> bool {
+    !picture.id.starts_with("scene:")
+}
+
 /// The listed version, whole, to add it. It is counted for whoever is signed in.
 pub(crate) fn take_with(core: &BridgeCore, config: &Config, auth: &dyn Auth, params: &wire::TakeListedThemeParams) -> Result<ThemeFile> {
     #[derive(Deserialize)]
@@ -142,11 +193,15 @@ pub(crate) fn take_with(core: &BridgeCore, config: &Config, auth: &dyn Auth, par
     let list = params.list_id.as_deref();
     let id = segment(&params.listing_id)?;
     let Whole { body } = read(get(core, config, auth, list, &format!("{}/{id}", path_of(list)?))?)?;
-    let hash: String = Sha256::digest(body.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-    if body.len() > share::MAX_SHARED_BYTES || hash != params.hash {
+    if body.len() > share::MAX_SHARED_BYTES || sha256(body.as_bytes()) != params.hash {
         return Err(invalid("This theme changed since you opened the list, so it was not added. Look at it again."));
     }
-    let theme = serde_json::from_str(&body).ok().and_then(checked).ok_or_else(|| invalid("This is not a theme Bridge accepts, so it was not added."))?;
+    let mut theme = serde_json::from_str(&body).ok().and_then(checked).ok_or_else(|| invalid("This is not a theme Bridge accepts, so it was not added."))?;
+    if let (Some(list_id), Some(picture)) = (&params.list_id, theme.picture.as_mut().filter(|picture| is_own(picture))) {
+        // Kept here too: the copy stays whole when the list or its picture is gone.
+        let (image, bytes) = picture_with(core, config, auth, &wire::ReadListedPictureParams { list_id: list_id.clone(), picture: picture.id.clone() })?;
+        picture.id = core.notes.store_asset(&image.mime, &bytes)?;
+    }
     // Only the count: without an account, or without an answer, the theme is theirs all the same.
     drop(call(core, config, auth, Method::POST, &format!("/v1/themes/{id}/added"), None));
     Ok(theme)
@@ -182,9 +237,12 @@ pub(crate) fn publish_with(core: &BridgeCore, config: &Config, auth: &dyn Auth, 
     struct Answer {
         listing: Mine,
     }
-    let theme = core.with_read(|db| super::theme(db, &params.theme_id))?.ok_or_else(|| invalid("That theme is not saved."))?;
-    if theme.picture.as_ref().is_some_and(|picture| !picture.id.starts_with("scene:")) {
-        return Err(invalid(OWN_PICTURE));
+    let mut theme = core.with_read(|db| super::theme(db, &params.theme_id))?.ok_or_else(|| invalid("That theme is not saved."))?;
+    let own = theme.picture.as_mut().filter(|picture| is_own(picture));
+    match &params.list_id {
+        None if own.is_some() || theme.css.is_some() => return Err(invalid(OWN_WORK)),
+        Some(list) => own.map_or(Ok(()), |picture| send_picture(core, config, auth, list, picture))?,
+        None => {}
     }
     // The same written-out fields as on a shared page, without the pack it is filed under here.
     let theme = share::fields(&ThemeFile { collection: None, ..theme })?;
@@ -247,6 +305,10 @@ pub fn browse(core: &Arc<BridgeCore>, params: &wire::BrowseThemeListParams) -> R
 
 pub fn take(core: &Arc<BridgeCore>, params: &wire::TakeListedThemeParams) -> Result<ThemeFile> {
     cloud::with_account(core, |config, auth| take_with(core, config, auth, params))
+}
+
+pub fn read_picture(core: &Arc<BridgeCore>, params: &wire::ReadListedPictureParams) -> Result<wire::ArtifactImage> {
+    cloud::with_account(core, |config, auth| picture_with(core, config, auth, params)).map(|(image, _)| image)
 }
 
 pub fn publish(core: &Arc<BridgeCore>, params: &wire::PublishThemeParams) -> Result<wire::ThemeListing> {

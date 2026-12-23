@@ -59,6 +59,13 @@
           },
           "type": "object"
         },
+        "css": {
+          "description": "CSS for the chat and the sidebar, at most 64 KB. It names no file and no address, and the app leaves out what is not a look.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -310,13 +317,6 @@
         "type": "string"
       },
       "type": "array"
-    },
-    "localCss": {
-      "additionalProperties": {
-        "type": "string"
-      },
-      "description": "Custom CSS stored on this Mac only, by theme id. Never shared or exported.",
-      "type": "object"
     },
     "state": {
       "$ref": "#/definitions/ThemeState"

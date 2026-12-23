@@ -5256,7 +5256,7 @@ function AppContent() {
             onPromote={() => { setAsideLifecycle(undefined); openSession(asideSession.id); }}
             onClose={() => setAsideLifecycle(undefined)}
           />}
-          <div className={cn("u-picture-column flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
+          <div data-workspace-area="conversation" className={cn("u-picture-column flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
             <>
               {session.incognito && <div className="shrink-0 px-4 pt-3"><IncognitoNotice harness={session.harness} onEnd={() => void archiveChat(session)} busy={busy} /></div>}
               {recallOpen && (
@@ -6143,7 +6143,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
   };
   const failure = composerError ?? harnessShortcutFailure;
   const modeToggle = !!workspace && !agent;
-  return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
+  return <div data-workspace-area="conversation" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
     {/* An incognito chat is a plain direct chat, so Auto mode is not offered. */}
     <div className="flex min-h-8 shrink-0 justify-center">
       {!incognito && <AutoModeToggle

@@ -1010,6 +1010,13 @@
       "resultSchema": "theme-file.json"
     },
     {
+      "command": "read_listed_picture",
+      "domain": "config",
+      "method": "config/read_listed_picture",
+      "paramsSchema": "read-listed-picture-params.json",
+      "resultSchema": "artifact-image.json"
+    },
+    {
       "command": "publish_theme",
       "domain": "config",
       "method": "config/publish_theme",
@@ -4043,7 +4050,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 135
+    "minor": 136
   },
   "reserved": {
     "cancel": "$/cancel",

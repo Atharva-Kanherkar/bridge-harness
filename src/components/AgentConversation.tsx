@@ -146,7 +146,7 @@ const WELL = "block select-text rounded-md border border-border bg-code px-2.5 p
 /// so a row present on the first render appears without animating and only the
 /// rows that actually arrive later rise in — switching sessions must not replay
 /// the whole history.
-function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, rowKey, instant = false, children }: {
+function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, rowKey, instant = false, isMessage = false, children }: {
   tone?: "quiet" | "alert";
   className?: string;
   id?: string;
@@ -160,6 +160,9 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, 
   /** Mount in place without an entrance animation: the row was already part of
    *  the conversation, it just arrived from a hydration slice. */
   instant?: boolean;
+  /** Words, and not a card. A theme's CSS styles these only: what asks for
+   *  something always looks like Bridge (src/themes/css.ts). */
+  isMessage?: boolean;
   children: ReactNode;
 }) {
   // An error has further to travel than an ordinary row: the extra 6px and the
@@ -174,6 +177,7 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, 
       data-entry-id={entryId}
       data-anchor-entry={anchorEntryId}
       data-row-key={rowKey}
+      data-own-look={isMessage ? undefined : ""}
       className={className}
       initial={instant ? false : enter({ opacity: 0, y: alert ? 12 : 6 })}
       animate={{ opacity: 1, y: 0 }}
@@ -2399,7 +2403,7 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
     // leave an empty line of padding under every message the user sent.
     return <>
       {delivery && <DeliveryLabel note={delivery}/>}
-      <div className={cn(BUBBLE, "group relative")}>
+      <div data-message-role="user" className={cn(BUBBLE, "group relative")}>
         <UserText text={item.text} onRevealEntry={onRevealEntry}/>
         {actions && <div data-reply-actions className="absolute bottom-0 right-full mr-1 flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">{actions}</div>}
         {attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
@@ -2410,7 +2414,7 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
   }
   // No bubble, no card: the agent writes straight onto the canvas, in body
   // ink a step under `foreground` so prose reads as text rather than chrome.
-  return <div className="group relative w-full min-w-0 text-body text-body">
+  return <div data-message-role="assistant" className="group relative w-full min-w-0 text-body text-body">
     {subagentSource(item) && <div className="mb-1"><SubagentChip item={item}/></div>}
     {/* An empty streaming reply is covered by the persistent TurnStatusRow
         below, so it does not draw a second ThinkingRow. */}
@@ -3029,6 +3033,7 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
   if (entry.kind === "raw-group") return <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.items.find(item => item.entryId)?.entryId}><RawEventGroup items={entry.items}/></TranscriptRow>;
   return <TranscriptRow
     instant={instant}
+    isMessage={entry.item.type === "message"}
     rowKey={entry.key}
     tone={(entry.item.type === "error" && entry.item.status !== "retrying") || (entry.item.status === "failed" && !isHtmlRenderItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item) && !isThemeDraftItem(entry.item) && !isShellRunItem(entry.item)) ? "alert" : "quiet"}
     id={entry.item.entryId ? `forest-entry-${entry.item.entryId}` : undefined}

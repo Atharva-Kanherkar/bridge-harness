@@ -22,7 +22,7 @@ describe("opening a theme file", () => {
     expect(exports).toHaveLength(5);
     for (const item of exports) {
       const { theme, leftOutCss } = openThemeFile(item.text);
-      expect(leftOutCss).toBe(false);
+      expect(leftOutCss).toBeNull();
       expect(theme.colors).toEqual(item.colors);
       expect(Object.keys(theme.colors)).toHaveLength(61);
       expect(theme.variants).toEqual(item.variants);
@@ -60,12 +60,13 @@ describe("opening a theme file", () => {
     expect(Object.values(kept).map(style => style?.color)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined, "#abcdef", "#abcdef80"]);
   });
 
-  it("leaves custom CSS out and says so", () => {
-    const opened = openThemeFile(file({ css: "body{display:none}" }));
-    expect(opened.leftOutCss).toBe(true);
+  it("keeps CSS that loads nothing, and says why it left out other CSS", () => {
+    const css = ".chat-markdown { color: red }";
+    expect(openThemeFile(file({ css }))).toMatchObject({ theme: { css }, leftOutCss: null });
+    const opened = openThemeFile(file({ css: "body{background:url(x)}" }));
+    expect(opened.leftOutCss).toBe("CSS cannot load anything, so url() is not allowed");
     expect(opened.theme).not.toHaveProperty("css");
-    expect(openThemeFile(file({ css: "" })).leftOutCss).toBe(false);
-    expect(openThemeFile(file()).leftOutCss).toBe(false);
+    for (const none of [file({ css: "" }), file()]) expect(openThemeFile(none).leftOutCss).toBeNull();
   });
 
   it("makes the id T3 makes when the file has none", () => {

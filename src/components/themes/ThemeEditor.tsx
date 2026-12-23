@@ -2,10 +2,12 @@
 // colors on their own chats while they change them. Laid out after T3 Code's
 // ThemeEditorPanel.tsx at 39bff0816bc46d55cc957d49cfb7530c5088e094 (MIT, see
 // THIRD_PARTY_NOTICES.md); what it does is in src/themes/editor.ts.
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, Plus, X } from "lucide-react";
 import type { ThemeAppearance } from "../../protocol/generated/protocol";
 import { paletteFrom } from "../../themes/active";
+import { cssFault } from "../../themes/css";
+import { cssOnPage } from "../../themes/wornCss";
 import { COLOR_GROUPS, halvesOf, isFromTwoColors, movedColors } from "../../themes/draft";
 import { themeEditor, useThemeEditor, type EditorState, type ThemeEditorStore } from "../../themes/editor";
 import type { ThemeColorRole } from "../../themes/roles";
@@ -103,24 +105,34 @@ function Moved({ theme, half }: Pick<EditorState, "theme" | "half">) {
   </div>;
 }
 
-function LocalCssField({ editor, value }: { editor: ThemeEditorStore; value: string }) {
-  const [open, setOpen] = useState(value.trim().length > 0);
+/** The theme's own CSS, with what Bridge does not take from it said under it. */
+function CssField({ editor, css }: { editor: ThemeEditorStore; css: string }) {
+  const [open, setOpen] = useState(!!css);
+  /** Blank text, which the theme does not keep. */
+  const [blank, setBlank] = useState("");
+  const fault = css ? cssFault(css) : null;
+  const leftOut = useMemo(() => (css && !fault ? cssOnPage(css).leftOut : []), [css, fault]);
   return <section aria-label="Custom CSS" className="border-t border-border pt-3">
     <Button variant="ghost" size="compact" className="-ml-2" aria-expanded={open} onClick={() => setOpen(!open)}>
       {open ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-      Custom CSS (this Mac only)
+      Custom CSS
     </Button>
     {open && <div className="mt-2 space-y-2">
-      <Note>Stays on this Mac. Never shared, listed, or exported.</Note>
+      <Note>Styles the chat and the sidebar, and goes with the theme when you share it. CSS made for T3 Code fits.</Note>
       <Textarea
         size="sm"
         rows={6}
         spellCheck={false}
         aria-label="Custom CSS"
-        placeholder="/* Only on this Mac */"
-        value={value}
-        onChange={event => editor.setLocalCss(event.target.value)}
+        aria-invalid={fault ? true : undefined}
+        aria-describedby="theme-css-problem"
+        placeholder={'[data-slot="sidebar"] { background: #111; }'}
+        value={css || blank}
+        onChange={event => { setBlank(event.target.value.trim() ? "" : event.target.value); editor.setCss(event.target.value); }}
       />
+      <p id="theme-css-problem" role={fault ? "alert" : "status"} className={fault ? "text-meta text-destructive" : "text-meta text-foreground/65 empty:hidden"}>
+        {fault ? `${fault[0].toUpperCase()}${fault.slice(1)}.` : leftOut.length > 0 ? `Not used, because a theme only changes how things look: ${leftOut.join(", ")}.` : null}
+      </p>
     </div>}
   </section>;
 }
@@ -163,7 +175,8 @@ function Panel({ editor, state }: { editor: ThemeEditorStore; state: EditorState
       <Button variant="ghost" size="icon-compact" aria-label="Close the theme editor" onClick={editor.leave}><X aria-hidden="true" /></Button>
     </div>
     {!small && <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
-      {state.leftOutCss && <Note>This file has custom CSS. Bridge does not use it, so it was left out.{!theme.picture && " If the theme comes with a picture, open both files together."}</Note>}
+      {state.leftOutCss && <Note>The CSS of this file was left out: {state.leftOutCss}.</Note>}
+      {!theme.picture && theme.css?.includes("--theme-background-image") && <Note>This theme is made for a picture. Open its picture together with the file, or add one below.</Note>}
       <label className="block">
         <span className="mb-1.5 block text-meta font-medium text-foreground/65">Name</span>
         {/* oxlint-disable-next-line jsx-a11y/no-autofocus -- the panel was just opened to do this */}
@@ -192,7 +205,7 @@ function Panel({ editor, state }: { editor: ThemeEditorStore; state: EditorState
         {!groups.length && <p className="py-3 text-meta text-foreground/65">No color has that name.</p>}
         <Moved theme={theme} half={half} />
       </div>
-      <LocalCssField editor={editor} value={state.localCss} />
+      <CssField editor={editor} css={theme.css ?? ""} />
     </div>}
     {!small && <div className="shrink-0 border-t border-border px-4 py-3">
       {state.error && <p role="alert" className="pb-2 text-meta text-destructive">{state.error}</p>}

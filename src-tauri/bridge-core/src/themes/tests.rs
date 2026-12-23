@@ -129,9 +129,9 @@ fn save_and_reopen(lane: u64, batches: usize) {
 fn a_bad_theme_is_refused_by_name_and_nothing_is_written() {
     let db = memory();
     let mut theme = night("night");
-    theme["css"] = "body{}".into();
+    theme["css"] = "a{background:url(x)}".into();
     let message = refused(save(&db, 0, &theme, false));
-    assert_eq!(message, "This theme was not accepted. css: custom CSS is not supported");
+    assert_eq!(message, "This theme was not accepted. css: CSS cannot load anything, so url() is not allowed");
     assert_eq!(read(&db), ThemeLibrary::default());
 }
 
@@ -446,27 +446,25 @@ fn a_pack_sets_aside_a_damaged_theme_it_writes_over() {
     assert_eq!((count(&db, DAMAGED), ids(&db)), (1, vec!["a".to_owned()]));
 }
 
+/// Before 1.136 the CSS of a theme was in a record of its own.
 #[test]
-fn local_css_stays_on_this_mac_and_is_cleaned_up_with_its_theme() {
+fn css_kept_apart_from_its_theme_is_read_into_it_and_goes_with_the_next_change() {
     let db = memory();
-    let css = ".u-vibrancy-sidebar { opacity: 0.9; }";
-    apply(save_with_css(&db, 0, &night("mine"), false, Some(css)));
-    let lib = read(&db);
-    assert_eq!(lib.local_css.get("mine").map(String::as_str), Some(css));
-    // Never leaves this Mac in shared fields.
-    let shared = share::fields(&lib.themes[0]).unwrap();
-    assert!(shared.get("css").is_none() && shared.get("localCss").is_none());
-
-    // Over 64 KB is refused.
-    let huge = "a".repeat(MAX_LOCAL_CSS_BYTES + 1);
-    assert!(refused(save_with_css(&db, 1, &night("mine"), true, Some(&huge))).contains("64 KB"));
-
-    // Blank clears it; removing the theme deletes it too.
-    apply(save_with_css(&db, 1, &night("mine"), true, Some("   ")));
-    assert!(!read(&db).local_css.contains_key("mine"));
-    apply(save_with_css(&db, 2, &night("mine"), true, Some(css)));
-    assert_eq!(read(&db).local_css.get("mine").map(String::as_str), Some(css));
-    apply(remove(&db, 3, "mine"));
-    assert!(read(&db).local_css.is_empty());
-    assert_eq!(count(&db, LOCAL_CSS), 0);
+    let apart = |css: &str| {
+        db.execute("INSERT OR REPLACE INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES(?1,'mine',?2,'2026-12-23T00:00:00Z','2026-12-23T00:00:00Z')", params![CSS_APART, json!(css).to_string()]).unwrap();
+    };
+    let css = ".chat-markdown { color: red; }";
+    apply(save(&db, 0, &night("mine"), false));
+    apart(css);
+    let theme = read(&db).themes.remove(0);
+    assert_eq!(theme.css.as_deref(), Some(css));
+    assert_eq!(share::fields(&theme).unwrap()["css"], css);
+    // What is saved now counts, also when it has no CSS.
+    apply(save(&db, 1, &night("mine"), true));
+    assert_eq!((read(&db).themes[0].css.clone(), count(&db, CSS_APART)), (None, 0));
+    // One the check refuses is left out, and the theme stays.
+    apart("a{background:url(x)}");
+    assert_eq!(read(&db).themes[0].css, None);
+    apply(remove(&db, 2, "mine"));
+    assert_eq!(count(&db, CSS_APART), 0);
 }

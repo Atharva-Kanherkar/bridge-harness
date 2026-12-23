@@ -14,8 +14,6 @@ pub mod open_vsx;
 pub mod lists;
 pub mod share;
 
-use std::collections::BTreeMap;
-
 use bridge_protocol::messages::{ThemeAppearance, ThemeFile, ThemeLibrary, ThemeState, ThemeWriteOutcome, ThemeWriteResult};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -28,11 +26,11 @@ const STATE: &str = "theme_state_v1";
 const STATE_ID: &str = "application";
 /// Copies of records that could not be read, made before writing over them.
 const DAMAGED: &str = "theme_damaged_v1";
-/// Custom CSS for a saved theme, kept on this Mac only and never shared.
-const LOCAL_CSS: &str = "theme_local_css_v1";
-pub const MAX_LOCAL_CSS_BYTES: usize = 64 * 1024;
+/// The CSS of a saved theme as an earlier version kept it, apart from the
+/// theme. It is read as part of the theme, and goes with the next write of it.
+const CSS_APART: &str = "theme_local_css_v1";
 /// Every kind of theme record, for `agent_config::reset_all` to leave alone.
-pub(crate) const KINDS: [&str; 6] = [THEME, STATE, DAMAGED, LOCAL_CSS, draft::DRAFT, share::PAGE];
+pub(crate) const KINDS: [&str; 6] = [THEME, STATE, DAMAGED, CSS_APART, draft::DRAFT, share::PAGE];
 pub const MAX_THEMES: usize = 100;
 /// The largest whole number every client can hold.
 const MAX_REVISION: u64 = (1 << 53) - 1;
@@ -62,7 +60,7 @@ fn readable(id: &str, payload: Option<&str>) -> Option<ThemeFile> {
 }
 
 fn theme(db: &Connection, id: &str) -> Result<Option<ThemeFile>, BridgeError> {
-    Ok(payload(db, THEME, id)?.and_then(|payload| readable(id, payload.as_deref())))
+    payload(db, THEME, id)?.and_then(|payload| readable(id, payload.as_deref())).map(|theme| with_css(db, theme)).transpose()
 }
 
 /// `None` when the state record is there but cannot be read.
@@ -106,26 +104,17 @@ pub fn library(db: &Connection) -> Result<Option<ThemeLibrary>, BridgeError> {
     let snapshot = db.unchecked_transaction()?;
     let Some(stored) = stored(&snapshot)? else { return Ok(None) };
     let (themes, damaged) = saved(&snapshot)?;
-    let local_css = saved_local_css(&snapshot, &themes)?;
-    Ok(Some(ThemeLibrary { state: visible(&snapshot, &stored)?, themes, damaged, local_css }))
+    Ok(Some(ThemeLibrary { state: visible(&snapshot, &stored)?, themes, damaged }))
 }
 
-fn saved_local_css(db: &Connection, themes: &[ThemeFile]) -> Result<BTreeMap<String, String>, BridgeError> {
-    let mut map = BTreeMap::new();
-    let mut statement = db.prepare("SELECT CAST(id AS TEXT), payload FROM configuration_entries WHERE kind=?1")?;
-    let mut rows = statement.query([LOCAL_CSS])?;
-    while let Some(row) = rows.next()? {
-        let id = String::from_utf8_lossy(row.get_ref(0)?.as_bytes().unwrap_or_default()).into_owned();
-        if !themes.iter().any(|theme| theme.id == id) {
-            continue;
-        }
-        let Some(raw) = row.get_ref(1)?.as_str().ok() else { continue };
-        let Ok(css) = serde_json::from_str::<String>(raw) else { continue };
-        if !css.trim().is_empty() && css.len() <= MAX_LOCAL_CSS_BYTES {
-            map.insert(id, css);
-        }
+/// Puts the CSS that was kept apart into its theme, if a theme can hold it.
+fn with_css(db: &Connection, theme: ThemeFile) -> Result<ThemeFile, BridgeError> {
+    if theme.css.is_some() {
+        return Ok(theme);
     }
-    Ok(map)
+    let Some(css) = payload(db, CSS_APART, &theme.id)?.flatten().and_then(|css| serde_json::from_str::<String>(&css).ok()) else { return Ok(theme) };
+    let whole = serde_json::to_value(ThemeFile { css: Some(css), ..theme.clone() }).ok().and_then(|file| check::check(&file).ok());
+    Ok(whole.unwrap_or(theme))
 }
 
 /// The saved themes, and the ids of those that cannot be read.
@@ -136,7 +125,7 @@ fn saved(db: &Connection) -> Result<(Vec<ThemeFile>, Vec<String>), BridgeError> 
     while let Some(row) = rows.next()? {
         let id = String::from_utf8_lossy(row.get_ref(0)?.as_bytes().unwrap_or_default()).into_owned();
         match readable(&id, row.get_ref(1)?.as_str().ok()) {
-            Some(theme) => themes.push(theme),
+            Some(theme) => themes.push(with_css(db, theme)?),
             None => damaged.push(id),
         }
     }
@@ -201,16 +190,6 @@ fn change(
 
 /// Save a theme file under its id.
 pub fn save(db: &Connection, expected: u64, file: &Value, replace: bool) -> Result<ThemeWriteResult, BridgeError> {
-    save_with_css(db, expected, file, replace, None)
-}
-
-/// Save a theme file under its id, optionally updating its local-only CSS.
-pub fn save_with_css(db: &Connection, expected: u64, file: &Value, replace: bool, local_css: Option<&str>) -> Result<ThemeWriteResult, BridgeError> {
-    if let Some(css) = local_css {
-        if css.len() > MAX_LOCAL_CSS_BYTES {
-            return Err(BridgeError::Invalid("Custom CSS must be 64 KB or smaller.".into()));
-        }
-    }
     let theme = check::check(file).map_err(|fault| BridgeError::Invalid(fault.to_string()))?;
     change(db, expected, |transaction, stored| {
         if let Some(payload) = payload(transaction, THEME, &theme.id)? {
@@ -222,13 +201,7 @@ pub fn save_with_css(db: &Connection, expected: u64, file: &Value, replace: bool
             }
         }
         write(transaction, THEME, &theme.id, &theme)?;
-        if let Some(css) = local_css {
-            if css.trim().is_empty() {
-                transaction.execute("DELETE FROM configuration_entries WHERE kind=?1 AND id=?2", params![LOCAL_CSS, theme.id])?;
-            } else {
-                write(transaction, LOCAL_CSS, &theme.id, &css)?;
-            }
-        }
+        transaction.execute("DELETE FROM configuration_entries WHERE kind=?1 AND id=?2", params![CSS_APART, theme.id])?;
         within_limit(transaction)?;
         for (choice, appearance) in [(&mut stored.light, ThemeAppearance::Light), (&mut stored.dark, ThemeAppearance::Dark)] {
             if choice.as_ref() == Some(&theme.id) && !has_colors_for(&theme, appearance) {
@@ -279,7 +252,7 @@ pub fn save_pack(db: &Connection, expected: u64, collection: &str, files: &[Valu
         }
         for id in before.iter().filter(|id| !themes.iter().any(|theme| theme.id == **id)) {
             transaction.execute("DELETE FROM configuration_entries WHERE kind=?1 AND id=?2", params![THEME, id])?;
-            transaction.execute("DELETE FROM configuration_entries WHERE kind=?1 AND id=?2", params![LOCAL_CSS, id])?;
+            transaction.execute("DELETE FROM configuration_entries WHERE kind=?1 AND id=?2", params![CSS_APART, id])?;
             share::forget(transaction, id)?;
         }
         for theme in &themes {
@@ -305,7 +278,7 @@ pub fn remove(db: &Connection, expected: u64, id: &str) -> Result<ThemeWriteResu
         if transaction.execute("DELETE FROM configuration_entries WHERE kind=?1 AND id=?2", params![THEME, id])? == 0 {
             return Err(BridgeError::Invalid("That theme is not saved.".into()));
         }
-        transaction.execute("DELETE FROM configuration_entries WHERE kind=?1 AND id=?2", params![LOCAL_CSS, id])?;
+        transaction.execute("DELETE FROM configuration_entries WHERE kind=?1 AND id=?2", params![CSS_APART, id])?;
         share::forget(transaction, id)?;
         for choice in [&mut stored.light, &mut stored.dark] {
             if choice.as_deref() == Some(id) {

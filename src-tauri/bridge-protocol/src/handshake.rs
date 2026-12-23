@@ -636,10 +636,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.135 adds pictures to color themes**: `picture` on a theme file and on a
 /// theme draft. Additive: a 1.134 client still pairs and shows the colors; a
 /// 1.134 daemon refuses a 1.135 client, as it would drop the picture.
+///
+/// **1.136 adds CSS to color themes**: `css` on a theme file, and
+/// `config/read_listed_picture` for the picture of a theme on a team's list.
+/// Additive: a 1.135 client still pairs and shows the theme without its CSS; a
+/// 1.135 daemon refuses a 1.136 client, as it would refuse a theme with CSS.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: THEME_PICTURES_MINOR,
+    minor: THEME_CSS_MINOR,
 };
+
+/// The minor that added CSS to color themes, and pictures to lists of them.
+pub const THEME_CSS_MINOR: u32 = 136;
 
 /// The minor that added pictures to color themes.
 pub const THEME_PICTURES_MINOR: u32 = 135;
@@ -2425,5 +2433,16 @@ mod tests {
         assert!(PROTOCOL_VERSION.accepts(pictures));
         assert!(pictures.accepts(before), "a 1.134 client shows the colors of a theme with a picture");
         assert!(!before.accepts(pictures), "a 1.134 daemon would save a theme without its picture");
+    }
+
+    #[test]
+    fn theme_css_is_additive_over_1_135() {
+        let before = ProtocolVersion { major: 1, minor: THEME_PICTURES_MINOR };
+        let css = ProtocolVersion { major: 1, minor: THEME_CSS_MINOR };
+        assert_eq!(THEME_CSS_MINOR, THEME_PICTURES_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(css));
+        assert!(css.accepts(before), "a 1.135 client shows a theme without its CSS");
+        assert!(!before.accepts(css), "a 1.135 daemon refuses a theme with CSS");
+        assert!(MethodName::parse("config/read_listed_picture").is_some());
     }
 }

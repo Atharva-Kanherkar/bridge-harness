@@ -286,10 +286,10 @@ describe("your themes", () => {
 });
 
 describe("opening a file", () => {
-  it("shows the theme, says that custom CSS was left out, and keeps nothing yet", async () => {
-    await openFile(JSON.stringify({ version: 1, name: "Rose", appearance: "dark", colors: { canvas: "#201018" }, css: "body{}" }));
+  it("shows the theme, says why its CSS was left out, and keeps nothing yet", async () => {
+    await openFile(JSON.stringify({ version: 1, name: "Rose", appearance: "dark", colors: { canvas: "#201018" }, css: "a{background:url(x)}" }));
     await opened();
-    expect(panel()!.textContent).toContain("This file has custom CSS. Bridge does not use it, so it was left out.");
+    expect(panel()!.textContent).toContain("The CSS of this file was left out: CSS cannot load anything, so url() is not allowed.");
     expect(colorsOnPage()!["--dark-background"]).toBe("#201018");
     expect(themes.state().library!.themes).toHaveLength(0);
   });

@@ -1024,6 +1024,20 @@ html[data-native-fullscreen] .u-traffic-inset {
     background-color: color-mix(in srgb, var(--color-background) var(--veil-canvas, 82%), transparent);
   }
 
+  /* The CSS of a theme is worn (src/themes/css.ts). It never selects these, and
+     what it gives to the chat around them stops here, so a card that asks for
+     something reads as Bridge made it, above whatever the theme draws. */
+  html[data-theme-css] [data-own-look] {
+    position: relative;
+    z-index: 1;
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    font-weight: 400;
+    font-style: normal;
+    letter-spacing: normal;
+    text-shadow: none;
+  }
+
   /* A picture behind the window (ThemeBackdrop.tsx). Text lies on a shade that
      covers each spot of the picture only as much as text there needs
      (src/themes/shade.ts). It is as large as the window everywhere, so every
