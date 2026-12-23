@@ -18,10 +18,13 @@ use crate::auto::evidence::HostEvidenceStatus;
 use crate::auto::toolchain::INVENTORY_SCRIPT;
 use crate::factory::egress::EgressMode;
 use crate::factory::sandbox::{
-    CollectedArtifact, ExportedFile, InjectedSecret, PreflightCheck, SandboxProviderKind,
+    ClosedNetwork, CollectedArtifact, ExportedFile, InjectedSecret, PreflightCheck, SandboxProviderKind,
     SnapshotRecipe,
 };
 use crate::store;
+
+#[path = "closed_tests.rs"]
+mod closed_runs;
 
 fn init_git_repo_with_remote(root: &Path) -> (PathBuf, PathBuf, String) {
     let bare = root.join("remote.git");
@@ -191,7 +194,15 @@ struct FakeSandboxProvider {
     prepared: Mutex<Option<PreparedState>>,
     force_timeout: AtomicBool,
     secret_to_echo: Mutex<Option<String>>,
+    /// Commands holding one of these exit with 1.
+    fail_commands: Mutex<Vec<String>>,
+    close_fails: AtomicBool,
+    closing_ends_timeouts: AtomicBool,
+    on_close: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
+
+/// Stands in `recorded_execs` for the moment the network closed.
+const CLOSE_MARK: &str = "<network closed>";
 
 impl FakeSandboxProvider {
     fn new(capabilities: SandboxCapabilities) -> Self {
@@ -213,6 +224,10 @@ impl FakeSandboxProvider {
             prepared: Mutex::new(None),
             force_timeout: AtomicBool::new(false),
             secret_to_echo: Mutex::new(None),
+            fail_commands: Mutex::new(Vec::new()),
+            close_fails: AtomicBool::new(false),
+            closing_ends_timeouts: AtomicBool::new(false),
+            on_close: Mutex::new(None),
         }
     }
 
@@ -299,6 +314,20 @@ impl SandboxProvider for FakeSandboxProvider {
         })
     }
 
+    fn close_network(&self, _handle: &SandboxHandle, door_port: Option<u16>) -> Result<ClosedNetwork, SandboxError> {
+        self.recorded_execs.lock().unwrap().push(vec![CLOSE_MARK.into()]);
+        if let Some(hook) = self.on_close.lock().unwrap().as_ref() {
+            hook();
+        }
+        if self.close_fails.load(Ordering::SeqCst) {
+            return Err(SandboxError::Runtime("could not close".into()));
+        }
+        if self.closing_ends_timeouts.load(Ordering::SeqCst) {
+            self.force_timeout.store(false, Ordering::SeqCst);
+        }
+        Ok(ClosedNetwork { door: door_port.map(|port| std::net::SocketAddrV4::new([172, 16, 0, 5].into(), port)) })
+    }
+
     fn exec(&self, _handle: &SandboxHandle, command: &ExecSpec) -> Result<ExecOutput, SandboxError> {
         self.recorded_execs.lock().unwrap().push(command.argv.clone());
         if command.argv.get(2).is_some_and(|s| s == INVENTORY_SCRIPT) {
@@ -331,8 +360,9 @@ impl SandboxProvider for FakeSandboxProvider {
         if let Some(secret) = self.secret_to_echo.lock().unwrap().as_ref() {
             stdout.push_str(&format!(" leaked={secret}"));
         }
+        let failed = self.fail_commands.lock().unwrap().iter().any(|text| command.argv.iter().any(|arg| arg.contains(text)));
         Ok(ExecOutput {
-            exit_code: Some(0),
+            exit_code: Some(i32::from(failed)),
             stdout,
             stderr: String::new(),
             timed_out: false,
@@ -565,6 +595,7 @@ fn direct_e2e_runs_inside_sandbox_and_opens_pr_with_evidence_summary() {
         }],
     };
     let outcome = execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
         registry: Arc::clone(&registry),
         provider: provider.clone(),
         executor: &executor,
@@ -626,6 +657,7 @@ fn orchestrator_e2e_delegates_steps_and_opens_pr() {
     let slug = RepoSlug::parse("acme/demo").unwrap();
     let spec = sample_spec(AutoGoalKind::CodeChange);
     let outcome = execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider: provider.clone(),
         executor: &executor,
@@ -753,6 +785,7 @@ fn gpu_and_oversized_resource_requests_fail_preflight_before_prepare() {
         min_vram_gib: Some(40),
     });
     let err = execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider: provider.clone(),
         executor: &executor,
@@ -786,6 +819,7 @@ fn gpu_and_oversized_resource_requests_fail_preflight_before_prepare() {
     let mut big_spec = sample_spec(AutoGoalKind::CodeChange);
     big_spec.resources.cpus = 64;
     let err = execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider: provider.clone(),
         executor: &executor,
@@ -842,6 +876,7 @@ fn wall_clock_timeout_stops_execution_collects_evidence_and_tears_down() {
     let registry = Arc::new(AutoRunRegistry::new());
     let spec = sample_spec(AutoGoalKind::CodeChange);
     let outcome = execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
         registry: Arc::clone(&registry),
         provider: provider.clone(),
         executor: &executor,
@@ -907,6 +942,7 @@ fn cancel_stops_execution_tears_down_vm_and_releases_lock() {
         });
         let spec = sample_spec(AutoGoalKind::CodeChange);
         execute_auto_run(ExecuteAutoRunParams {
+            closed: None,
             registry: registry_t,
             provider: provider_t,
             executor: &executor,
@@ -1005,6 +1041,7 @@ fn local_only_goals_bootstrap_local_git_repo_without_pushing() {
         let slug = RepoSlug::parse("local/scratch").unwrap();
         let spec = sample_spec(kind);
         let outcome = execute_auto_run(ExecuteAutoRunParams {
+            closed: None,
             registry: Arc::new(AutoRunRegistry::new()),
             provider,
             executor: &executor,
@@ -1068,6 +1105,7 @@ fn follow_up_reply_resumes_same_branch_snapshot_and_updates_existing_pr() {
     });
     let run_step = |provider, executor: &dyn AutoExecutor, run_id, follow_up, resume_from| {
         execute_auto_run(ExecuteAutoRunParams {
+            closed: None,
             registry: Arc::new(AutoRunRegistry::new()),
             provider,
             executor,
@@ -1261,6 +1299,7 @@ fn direct_executor_runs_all_registered_harness_recipes() {
         let registry = Arc::new(AutoRunRegistry::new());
         let spec = sample_spec(AutoGoalKind::CodeChange);
         let outcome = execute_auto_run(ExecuteAutoRunParams {
+            closed: None,
             registry,
             provider,
             executor: &executor,
@@ -1298,6 +1337,7 @@ fn direct_executor_runs_all_registered_harness_recipes() {
 
     let dir = tempfile::tempdir().unwrap();
     let err = execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider: Arc::new(FakeSandboxProvider::new(default_caps())),
         executor: &executor,
@@ -1343,6 +1383,7 @@ fn run_simple<'a>(
     let ws = dir.join("ws");
     let data = dir.join("data");
     execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
         registry,
         provider,
         executor,

@@ -2,7 +2,7 @@
 //! executors.
 //!
 //! Runs approved Auto goals unattended inside an isolated sandbox with
-//! `EgressPolicy::guardrail()`, placeholder-only [`ScopedSecretGrant`]
+//! `EgressPolicy::guardrail()` or a closed network ([`ClosedRun`]), placeholder-only [`ScopedSecretGrant`]
 //! injection, before/after host toolchain inventory diffing, wall-clock
 //! stopping, immediate cancellation teardown, streaming evidence collection,
 //! best-effort snapshot caching, local-only repo bootstrapping, and safe
@@ -22,6 +22,7 @@ use chrono::Utc;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
+use super::closed::{self, ClosedRun, ClosedRunReport};
 use super::delivery::{
     commit_subjects, deliver_or_update, pr_title, render_evidence_pr_body, DeliveredPullRequest,
     GithubPulls, PullRequestDraft, PushTarget,
@@ -347,6 +348,14 @@ impl<'a> AutoExecContext<'a> {
         &self.observed_commands
     }
 
+    /// Like [`Self::run_command`], but running past the command's own timeout
+    /// does not end the run.
+    pub(super) fn run_step(&mut self, spec: ExecSpec) -> Result<ExecOutput, SandboxError> {
+        let output = self.run_command(spec)?;
+        self.timed_out = self.remaining().is_zero();
+        Ok(output)
+    }
+
     /// Runs a command inside the prepared sandbox, clamping its timeout to the
     /// remaining wall-clock budget, checking cancellation, recording the
     /// command for toolchain install extraction, and scrubbing output secrets.
@@ -625,6 +634,9 @@ pub struct ExecuteAutoRunParams<'a> {
     /// Optional remote PR delivery settings (skipped automatically for
     /// local-only bootstrapped repositories).
     pub delivery: Option<RemoteDeliveryConfig<'a>>,
+    /// Closes the network before the agent starts. `None` leaves it open to
+    /// every public address.
+    pub closed: Option<ClosedRun<'a>>,
 }
 
 /// Event payloads suitable for emission on Bridge's session event stream.
@@ -653,6 +665,8 @@ pub struct AutoRunOutcome {
     pub snapshot_built: Option<SnapshotHandle>,
     pub delivered_pr: Option<DeliveredPullRequest>,
     pub record: AutoRunRecord,
+    /// `None` for a run with an open network, or one that never closed.
+    pub closed: Option<ClosedRunReport>,
     pub events: AutoRunEventPayloads,
 }
 
@@ -874,8 +888,8 @@ fn capture_inventory(
     }
 }
 
-fn build_redactor(params: &ExecuteAutoRunParams<'_>) -> Redactor {
-    let mut values = Vec::new();
+fn build_redactor(params: &ExecuteAutoRunParams<'_>, door_pass: &str) -> Redactor {
+    let mut values = vec![door_pass.to_string()];
     for secret in &params.secrets.injected {
         if !secret.value.is_empty() {
             values.push(secret.value.as_str().to_string());
@@ -1106,6 +1120,7 @@ fn build_cancelled_outcome(
         snapshot_built: None,
         delivered_pr: None,
         record,
+        closed: None,
         events: AutoRunEventPayloads {
             evidence_collected: None,
             run_completed,
@@ -1225,6 +1240,7 @@ struct CompletedRunArtifacts {
     cache_digest: String,
     snapshot_built: Option<SnapshotHandle>,
     delivered_pr: Option<DeliveredPullRequest>,
+    closed: Option<ClosedRunReport>,
 }
 
 fn finalize_auto_run(
@@ -1295,6 +1311,7 @@ fn finalize_auto_run(
         "prUrl": pr_url,
         "isLocalOnly": done.target.is_local_only,
         "lastMessage": last_message,
+        "closedNetwork": done.closed,
         "reportedBy": REPORTED_BY_AGENT,
     });
 
@@ -1315,6 +1332,7 @@ fn finalize_auto_run(
         snapshot_built: done.snapshot_built,
         delivered_pr: done.delivered_pr,
         record,
+        closed: done.closed,
         events: AutoRunEventPayloads {
             evidence_collected: Some(evidence_collected),
             run_completed,
@@ -1338,9 +1356,8 @@ fn prepare_auto_sandbox(
         local_repo: Some(target.repo_path.clone()),
         resources: Some(params.goal_spec.resources.clone()),
     };
-    let handle = params
-        .provider
-        .prepare(&task, &EgressPolicy::guardrail(), &params.secrets)?;
+    let egress = params.closed.as_ref().map_or_else(EgressPolicy::guardrail, |closed| closed.install_network.clone());
+    let handle = params.provider.prepare(&task, &egress, &params.secrets)?;
     let teardown = TeardownGuard::new(Arc::clone(&params.provider), handle.clone());
     Ok((handle, teardown))
 }
@@ -1404,10 +1421,12 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
             "The container sandbox provider does not support host branch export for Auto PR delivery. Use microsandbox or e2b instead.",
         ));
     }
+    closed::check(&params)?;
     preflight_provider_resources(params.provider.as_ref(), &params.goal_spec.resources)?;
 
     let target = resolve_run_target(&params)?;
-    let redactor = build_redactor(&params);
+    let door_pass = closed::new_pass();
+    let redactor = build_redactor(&params, &door_pass);
     let wall_clock_secs = params.goal_spec.resources.max_wall_clock_secs.max(1);
     let (handle, teardown) = prepare_auto_sandbox(&params, &target)?;
     guard.attach_teardown(teardown.cancel_callback());
@@ -1443,6 +1462,15 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
         redactor: &redactor,
     };
 
+    // Before anything else runs, so the agent cannot start in an open sandbox.
+    let doors = match params.closed.as_ref().filter(|_| !guard.is_cancelled()) {
+        Some(run) => match closed::close(run, &door_pass, &mut exec_ctx) {
+            Ok(doors) => Some(doors),
+            Err(_) if guard.is_cancelled() => None,
+            Err(err) => return Err(err),
+        },
+        None => None,
+    };
     let exec_outcome = if guard.is_cancelled() {
         AutoExecOutcome::default()
     } else {
@@ -1481,10 +1509,11 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
         return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown));
     }
 
+    let closed = doors.as_ref().map(closed::OpenDoors::report);
     teardown.teardown_now()?;
     finalize_auto_run(&params, CompletedRunArtifacts {
         target, started_at, head_sha, timed_out, exec_outcome, ledger,
-        exported, evidence, cache_digest, snapshot_built, delivered_pr,
+        exported, evidence, cache_digest, snapshot_built, delivered_pr, closed,
     })
 }
 
