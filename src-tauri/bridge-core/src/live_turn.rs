@@ -2090,7 +2090,6 @@ struct ChatLaunch {
     configured_prompt: String,
     prompt_stack: prompt_sections::ResolvedPromptStack,
     has_prior_history: bool,
-    checkpoint_context: Option<String>,
     /// The Auto mode section, compiled into every prompt this launch sends.
     auto_section: Option<String>,
     /// Compiled without restoration context: what a running process was
@@ -2175,7 +2174,7 @@ fn derive_chat_launch(
     };
     timing.mark("resolve");
     let (configured_prompt, prompt_stack) = chat_prompt_stack(state, adapter_id, is_orchestrator)?;
-    let (has_prior_history, checkpoint_context) = prior_history(state, session_id)?;
+    let has_prior_history = has_stored_history(state, session_id)?;
     let auto_section = crate::auto_run::session_prompt_section(&state.db.lock().unwrap(), session_id);
     // Compiled without restoration context first, on purpose: the hot check and
     // its early-return audit must describe what the already-running process was
@@ -2211,7 +2210,6 @@ fn derive_chat_launch(
         configured_prompt,
         prompt_stack,
         has_prior_history,
-        checkpoint_context,
         auto_section,
         hot_check_prompt,
     })
@@ -2259,27 +2257,25 @@ fn compile_chat_prompt(
     }
 }
 
-/// Whether the chat has stored history, and its checkpoint context when it
-/// does. A chat with stored history but no resumable provider thread (the
-/// state a model or harness switch leaves behind) must not start empty: the
-/// active branch is projected now, exactly like start_session does, so the
-/// cold path can inject it as labelled restoration context instead of
-/// dropping it.
-fn prior_history(state: &Arc<BridgeCore>, session_id: &str) -> Result<(bool, Option<String>), BridgeError> {
-    let has_prior_history = {
-        let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1)",
-            params![session_id],
-            |row| row.get::<_, i64>(0),
-        )? == 1
-    };
-    let checkpoint_context = if has_prior_history {
-        restoration::checkpoint_context(&state.db.lock().unwrap(), session_id)?
-    } else {
-        None
-    };
-    Ok((has_prior_history, checkpoint_context))
+fn has_stored_history(state: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
+    Ok(state.db.lock().unwrap().query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1)",
+        params![session_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// The checkpoint context of a chat with stored history. A chat with stored
+/// history but no resumable provider thread (the state a model or harness
+/// switch leaves behind) must not start empty: the active branch is projected,
+/// exactly like start_session does, so the cold path can inject it as labelled
+/// restoration context instead of dropping it. Read beside the writer: the
+/// whole branch is parsed, and every other chat would wait for it.
+fn stored_handoff(state: &Arc<BridgeCore>, session_id: &str, has_prior_history: bool) -> Result<Option<String>, BridgeError> {
+    if !has_prior_history {
+        return Ok(None);
+    }
+    state.with_read(|db| restoration::checkpoint_context(db, session_id))
 }
 
 /// The model of a chat launch whose settings were not validated as a scoped
@@ -2664,7 +2660,6 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         configured_prompt,
         prompt_stack,
         has_prior_history,
-        checkpoint_context,
         auto_section,
         hot_check_prompt,
     } = derive_chat_launch(state, &session_id, &row, &mut timing)?;
@@ -2742,6 +2737,54 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
    // its own thread already holds, and a Fresh start that claims no projection
     // must not secretly carry one (the honesty rule `record_fidelity` reports
     // by). One compilation serves both, like start_session's base prompt.
+    //
+    // Same decision ladder as the orchestrator launch: native resume when the
+    // stored thread can be resumed, otherwise project the stored branch, and
+    // only a genuinely empty chat starts fresh. A `native_fork` head mode is
+    // the aside's explicit instruction to fork the stored thread instead of
+    // resuming it — resuming would continue the source conversation the aside
+    // must never write to, so the raw instruction is passed un-gated and the
+    // ladder vetoes plain resume for it in every branch.
+    let head_says_fork = head_mode.as_deref() == Some(RestorationMode::NativeFork.as_str());
+    // An incognito chat's harness kept no thread to resume (see
+    // `crate::incognito`), so it always restores from Bridge's own copy.
+    let native = !crate::incognito::is_incognito(&session_id);
+    let plan_with = |has_stored_context: bool| {
+        restoration::select_plan(
+            false,
+            provider_id.as_deref(),
+            native && state.adapter_registry.supports_native_resume(&dispatch_id),
+            native && state.adapter_registry.supports_native_fork(&dispatch_id),
+            has_stored_context,
+            head_says_fork,
+        )
+    };
+    // Kept whole, not just its text: a checkpoint-restored start records this
+    // prompt in the ledger, so the ledger shows the handoff it actually sent.
+    let compile_handoff = || {
+        stored_handoff(state, &session_id, has_prior_history)?
+            .map(|context| {
+                compile_chat_prompt(
+                    is_orchestrator,
+                    is_workflow,
+                    &prompt_stack,
+                    &configured_prompt,
+                    Some(&context),
+                    purpose.as_deref(),
+                    auto_section.as_deref(),
+                )
+            })
+            .transpose()
+    };
+    // The handoff reads the whole branch, which takes the longest of all these
+    // steps in a long chat. A thread that resumes holds its history already, so
+    // that launch reads it only if the resume fails.
+    let resumes = matches!(
+        plan_with(false),
+        restoration::RestorationPlan::Native | restoration::RestorationPlan::NativeFork
+    );
+    let mut checkpoint_prompt = if resumes { None } else { compile_handoff()? };
+    let plan = plan_with(checkpoint_prompt.is_some());
     timing.mark("prompt");
     let compiled_prompt = hot_check_prompt;
     let runtime_instructions = compiled_prompt.instructions().to_owned();
@@ -2760,25 +2803,6 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     let launch_adapter_id = dispatch_id.clone();
     let launch_cwd = cwd.clone();
     let launch_model = chosen_model.clone();
-    // Same decision ladder as the orchestrator launch: native resume when the
-    // stored thread can be resumed, otherwise project the stored branch, and
-    // only a genuinely empty chat starts fresh. A `native_fork` head mode is
-    // the aside's explicit instruction to fork the stored thread instead of
-    // resuming it — resuming would continue the source conversation the aside
-    // must never write to, so the raw instruction is passed un-gated and the
-    // ladder vetoes plain resume for it in every branch.
-    let head_says_fork = head_mode.as_deref() == Some(RestorationMode::NativeFork.as_str());
-    // An incognito chat's harness kept no thread to resume (see
-    // `crate::incognito`), so it always restores from Bridge's own copy.
-    let native = !crate::incognito::is_incognito(&session_id);
-    let plan = restoration::select_plan(
-        false,
-        provider_id.as_deref(),
-        native && state.adapter_registry.supports_native_resume(&dispatch_id),
-        native && state.adapter_registry.supports_native_fork(&dispatch_id),
-        checkpoint_context.is_some(),
-        head_says_fork,
-    );
     // Only a fresh top-level chat with no history can adopt a warm process.
     // Workers, briefings, connector runs and workflows never reach the slot.
     let may_adopt = interactive && !is_workflow && workflow_policy.is_none() && !has_prior_history;
@@ -2841,25 +2865,6 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         )
         .map_err(|error| crate::tool_selection::explain_launch_error(tool_launch.as_ref(), error))
     };
-    // Kept whole, not just its text: a checkpoint-restored start records this
-    // prompt in the ledger, so the ledger shows the handoff it actually sent.
-    let checkpoint_prompt = checkpoint_context
-        .as_deref()
-        .map(|context| {
-            compile_chat_prompt(
-                is_orchestrator,
-                is_workflow,
-                &prompt_stack,
-                &configured_prompt,
-                Some(context),
-                purpose.as_deref(),
-                auto_section.as_deref(),
-            )
-        })
-        .transpose()?;
-    let checkpoint_instructions = checkpoint_prompt
-        .as_ref()
-        .map(|prompt| prompt.instructions().to_owned());
     // An adopted warm process's ledger entry. Dropped only once the chat row
     // claims the process, so a crash at any point leaves it covered by one
     // boot recovery or the other.
@@ -2895,17 +2900,21 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
                 // source conversation is never resumed or appended to.
                 Ok(started) => (started, RestorationMode::Native, ResumeEligibility::Native),
                 Err(error) => {
+                    // Read before the failure is written, so it is not in it.
+                    let handoff = compile_handoff();
                     let db = state.db.lock().unwrap();
                     restoration::record_resume_failed(&db, &session_id, &error.to_string())?;
                     drop(db);
+                    checkpoint_prompt = handoff?;
                     match restoration::fallback_after_failure(
                         restoration::RestorationPlan::NativeFork,
-                        checkpoint_instructions.is_some(),
+                        checkpoint_prompt.is_some(),
                     ) {
                         Some(restoration::RestorationPlan::CheckpointRestored) => {
                             match start_fresh(
-                                checkpoint_instructions
-                                    .as_deref()
+                                checkpoint_prompt
+                                    .as_ref()
+                                    .map(prompt_compiler::CompiledPrompt::instructions)
                                     .expect("checkpoint fallback has stored context"),
                             ) {
                                 Ok(started) => (
@@ -2965,6 +2974,8 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
             ) {
                 Ok(started) => (started, RestorationMode::Native, ResumeEligibility::Native),
                 Err(error) => {
+                    // Read before the failure is written, so it is not in it.
+                    let handoff = compile_handoff();
                     let db = state.db.lock().unwrap();
                     restoration::record_resume_failed(&db, &session_id, &error.to_string())?;
                     // A thread that will not resume is gone for good: no later
@@ -2978,14 +2989,16 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
                         fail_a_kept_thread(state, &session_id)?;
                         return Err(crate::tool_selection::kept_thread_error(tool_launch.as_ref(), tool_record.last_all_on(), error));
                     }
+                    checkpoint_prompt = handoff?;
                     match restoration::fallback_after_failure(
                         restoration::RestorationPlan::Native,
-                        checkpoint_instructions.is_some(),
+                        checkpoint_prompt.is_some(),
                     ) {
                         Some(restoration::RestorationPlan::CheckpointRestored) => {
                             match start_fresh(
-                                checkpoint_instructions
-                                    .as_deref()
+                                checkpoint_prompt
+                                    .as_ref()
+                                    .map(prompt_compiler::CompiledPrompt::instructions)
                                     .expect("checkpoint fallback has stored context"),
                             ) {
                                 Ok(started) => (
@@ -3021,8 +3034,9 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         }
         restoration::RestorationPlan::CheckpointRestored => {
             match start_fresh(
-                checkpoint_instructions
-                    .as_deref()
+                checkpoint_prompt
+                    .as_ref()
+                    .map(prompt_compiler::CompiledPrompt::instructions)
                     .expect("checkpoint plan has stored context"),
             ) {
                 Ok(started) => (

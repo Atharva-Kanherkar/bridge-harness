@@ -815,6 +815,39 @@ fn a_start_describes_its_own_harness_only_and_not_under_the_database_lock() {
 }
 
 #[test]
+fn a_resumed_thread_never_reads_the_history_it_holds_and_a_failed_resume_does() {
+    let (_dir, core, script) = live();
+    let told = |chat: &str, text: &str| {
+        let db = core.db.lock().unwrap();
+        session_forest::SessionForest::new(&db)
+            .append(chat, session_forest::EntryKind::AssistantMessage, json!({"text": text}))
+            .unwrap()
+    };
+    // History that cannot be projected: its first entry names a lost parent.
+    let broken = chat_on(&core, "codex", Some("thread-0"));
+    let entry = told(&broken, "The parser is in src/parser.rs.");
+    {
+        let db = core.db.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        db.execute("UPDATE session_entries SET parent_entry_id='lost' WHERE id=?1", [&entry.id]).unwrap();
+    }
+    assert!(restoration::checkpoint_context(&core.db.lock().unwrap(), &broken).is_err());
+    start_chat(&core, broken).unwrap();
+    assert_eq!(verbs(&asked(&script)), [("resume", Some("thread-0"))]);
+
+    let chat = chat_on(&core, "codex", Some("thread-0"));
+    told(&chat, "The parser is in src/parser.rs.");
+    script.lock().unwrap().resume_error = Some("the thread did not load".into());
+    start_chat(&core, chat).unwrap();
+    let launched = asked(&script);
+    let carried: Vec<_> = launched
+        .iter()
+        .map(|launch| (launch.verb, launch.instructions.as_deref().is_some_and(|text| text.contains("The parser is in src/parser.rs."))))
+        .collect();
+    assert_eq!(carried, [("resume", false), ("start", true)], "only the fallback carries the history");
+}
+
+#[test]
 fn a_dropped_codex_skills_part_writes_no_claim_and_keeps_the_fallback() {
     let (_dir, core, script) = live();
     let chat = chat_on(&core, "codex", Some("thread-0"));
