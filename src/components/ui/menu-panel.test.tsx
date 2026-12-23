@@ -109,3 +109,41 @@ it("does not steal focus when the picked item moves focus to a new control", asy
   await flushFrames();
   expect(document.activeElement).toBe(nextInput);
 });
+
+it("opens beside its trigger on the side with room and follows it", async () => {
+  let resized = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resized = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  let rect = new DOMRect(300, 500, 80, 28);
+  function Beside() {
+    const menu = useMenuPanel<HTMLButtonElement>({ width: 200, height: 400, beside: true });
+    return <>
+      {/* oxlint-disable-next-line bridge/no-raw-controls -- a bare trigger for the test */}
+      <button type="button" data-trigger ref={menu.triggerRef} onClick={menu.toggle}>open</button>
+      <MenuPanel controller={menu} label="Context"><MenuItem label="First" onClick={picked} /></MenuPanel>
+    </>;
+  }
+  await act(async () => root.render(<Beside />));
+  const trigger = host.querySelector<HTMLButtonElement>("[data-trigger]")!;
+  trigger.getBoundingClientRect = () => rect;
+  let onTop: Element = trigger;
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => onTop });
+  await act(async () => trigger.click());
+  expect(panel()?.style).toMatchObject({ left: "300px", top: "", bottom: "106px", maxHeight: "400px" });
+
+  rect = new DOMRect(700, 100, 80, 28);
+  await act(async () => resized());
+  expect(panel()?.style).toMatchObject({ left: "592px", top: "134px", bottom: "", maxHeight: "400px" });
+
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
+  await act(async () => { window.dispatchEvent(new Event("resize")); });
+  expect(panel()?.style.maxHeight).toBe("258px");
+
+  onTop = document.body;
+  await act(async () => resized());
+  expect(panel()).toBeNull();
+  Reflect.deleteProperty(document, "elementFromPoint");
+});
