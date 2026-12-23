@@ -323,6 +323,7 @@ jobs:
           filter: blob:none
           # The cloud tests read the org insight and playbook fixtures they share with bridge-core,
           # and OpenTelemetry ingest prices turns from bridge-core's rate table.
+          # Lists of themes check a theme with the app's own checker.
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /cloud/
@@ -330,6 +331,8 @@ jobs:
             /testing/fixtures/org-insights/
             /testing/fixtures/org-playbooks/
             /src-tauri/bridge-core/src/usage_rates.json
+            /src/themes/
+            /src/protocol/generated/protocol.ts
 
       - id: diff
         env:
@@ -346,7 +349,7 @@ jobs:
             # A new branch: everything since it left main.
             base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
           fi
-          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud shared/interactive testing/fixtures/org-insights testing/fixtures/org-playbooks src-tauri/bridge-core/src/usage_rates.json)" ]; then
+          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud shared/interactive testing/fixtures/org-insights testing/fixtures/org-playbooks src-tauri/bridge-core/src/usage_rates.json src/themes src/protocol/generated/protocol.ts)" ]; then
             echo "cloud=true" >> "$GITHUB_OUTPUT"
           else
             echo "cloud=false" >> "$GITHUB_OUTPUT"
@@ -370,6 +373,8 @@ jobs:
             /testing/fixtures/org-insights/
             /testing/fixtures/org-playbooks/
             /src-tauri/bridge-core/src/usage_rates.json
+            /src/themes/
+            /src/protocol/generated/protocol.ts
 
       - uses: actions/setup-node@v4
         with:

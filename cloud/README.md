@@ -297,6 +297,7 @@ fails when code writes one that is not here):
 | `artifact.unpublish`, `artifact.delete`, `artifact.expire` | An artifact's link was taken down, the artifact was deleted, or retention expired it |
 | `artifact.takedown`, `artifact.takedown_clear` | An organization admin took an artifact down with a reason, or cleared it |
 | `artifact.access_request`, `artifact.access_deny` | A colleague asked the owner for access, or the owner denied it (approving writes `artifact.share`) |
+| `theme.approve`, `theme.reject`, `theme.remove`, `theme.restore` | An admin decided about a theme on a team's or organization's list, or the operator (no actor, no organization) about one on the public list |
 | `artifact.transfer` | Offboarding moved a managed person's shared artifact to a team or the organization |
 | `artifact.token_mint`, `artifact.token_revoke` | A scoped page token for a cloud agent was minted or revoked |
 | `artifact.report` | Someone reported a public artifact |

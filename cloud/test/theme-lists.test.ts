@@ -1,0 +1,556 @@
+// Lists of themes through the Worker. Contract: testing/feat-themes-list.md.
+
+import { env } from "cloudflare:workers";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { checkThemeText } from "../../src/themes/check";
+import { THEME_COLOR_ROLES } from "../../src/themes/roles";
+import { sha256Hex } from "../src/bytes";
+import { linkCounts } from "../src/page-access";
+import type { OrgPolicy } from "../src/directory";
+import { publicPolicy } from "../src/policy";
+import { countThemes, readList, THEME_PAGE, THEMES_PER_DAY, type ThemeState } from "../src/theme-lists";
+import { phrasesOf } from "../src/theme-body";
+import { callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
+import { join, manage, orgFixture, type Org, type Person } from "./org-fixture";
+import { WorkosDirectoryFake } from "./workos-fake";
+
+let key: SigningKey;
+const { person, organization } = orgFixture(() => key);
+const OPS = "ops-secret-".padEnd(40, "x");
+
+beforeAll(async () => {
+  key = await makeKey("kid-themes");
+  Reflect.set(env, "ABUSE_REVIEWER_SECRET", OPS);
+});
+beforeEach(() => {
+  const workos = new FakeWorkOS();
+  workos.publish("client_test_primary", key);
+  workos.install();
+  new WorkosDirectoryFake().install(workos);
+});
+const empty = () => env.DB.batch(["theme_adds", "theme_reports", "theme_names", "theme_listings", "theme_copies", "theme_submissions"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await empty();
+});
+
+interface Item { id: string; hash: string; added: number; card: { name: string } }
+interface Answer {
+  listing: { id: string; state: ThemeState; name: string; hash: string | null; waiting_hash: string | null; reason: string | null; added: number };
+  listings: Answer["listing"][];
+  theme: Item;
+  themes: Item[];
+  waiting: { id: string; hash: string; card: { name: string }; replaces: string | null; author_name: string | null }[];
+  reports: { id: string; listing_id: string }[];
+  next: string | null;
+  body: string;
+  can_decide: boolean;
+  added: number;
+  error?: string;
+  detail?: string;
+}
+
+/** The acceptance run takes 10,000: `VITE_THEME_SEQUENCES=10000`. */
+const SEQUENCES = Number(import.meta.env.VITE_THEME_SEQUENCES ?? 100);
+
+let seed = 0;
+const hex = (value: number) => `#${(value & 0xffffff).toString(16).padStart(6, "0")}`;
+/** A theme no other call made. */
+const theme = (more: Record<string, unknown> = {}) => {
+  seed += 1;
+  return { version: 1, name: `Theme ${seed}`, appearance: "dark", colors: { canvas: hex(seed * 7919), text: "#ffffff" }, ...more };
+};
+
+const as = (who: Person) => ({ token: who.token, device: who.device });
+const post = (who: Person, path: string, body: unknown = {}) => callJson<Answer>(path, { method: "POST", ...as(who), body });
+const submit = (who: Person, file: unknown = theme(), list = "public", mine = true) => post(who, "/v1/themes", { list, theme: file, mine });
+const change = (who: Person, id: string, file: unknown = theme()) => callJson<Answer>(`/v1/themes/${id}`, { method: "PUT", ...as(who), body: { theme: file, mine: true } });
+const browse = (query = "") => callJson<Answer>(`/v1/themes${query}`);
+const teamList = (who: Person, list: string, query = "") => callJson<Answer>(`/v1/owners/${list}/themes${query}`, as(who));
+const ops = (path: string, body?: unknown) =>
+  callJson<Answer>(path, { method: body === undefined ? "GET" : "POST", token: OPS, ...(body === undefined ? {} : { body }) });
+/** Today's submissions start again, for a test that is about something else. */
+const newDay = () => env.DB.prepare("DELETE FROM theme_submissions").run();
+const policy = (org: Org, value: OrgPolicy | Record<string, unknown>) => env.DB.prepare("UPDATE organizations SET policy = ?2 WHERE id = ?1").bind(org.id, JSON.stringify(value)).run();
+const OPEN = { artifacts: "on", artifact_audiences: ["people", "team", "organization", "public_link"] };
+const decisions = async (id: string) =>
+  (await env.DB.prepare("SELECT action, actor_person_id AS who, org_id AS org, json_extract(detail, '$.reason') AS reason, at FROM audit_events WHERE target_id = ?1 AND target_kind = 'theme' ORDER BY at, rowid").bind(id).all<{ action: string; who: string | null; org: string | null; reason: string; at: string }>()).results;
+
+describe("the public list", () => {
+  it("shows what anyone with an account publishes, at once and without an account", async () => {
+    const ada = await person("ada");
+    const made = await submit(ada, theme({ name: "Harbor" }));
+    expect([made.status, made.body.listing.state]).toEqual([201, "listed"]);
+    const list = await browse();
+    expect(list.body.themes.map((each) => each.card.name)).toEqual(["Harbor"]);
+    const one = await callJson<Answer>(`/v1/themes/${made.body.listing.id}`);
+    expect(await sha256Hex(new TextEncoder().encode(one.body.body))).toBe(one.body.theme.hash);
+    expect(checkThemeText(JSON.stringify({ ...(JSON.parse(one.body.body) as object), id: "copy" })).name).toBe("Harbor");
+  });
+
+  it("publishing needs an account", async () => {
+    expect((await callJson("/v1/themes", { method: "POST", body: { list: "public", theme: theme(), mine: true } })).status).toBe(401);
+  });
+
+  it("refuses what the app would refuse, and names the field", async () => {
+    const ada = await person("ada");
+    for (const [file, detail] of [
+      [theme({ css: "body{}" }), "css"],
+      [theme({ colors: { canvas: "red" } }), "colors.canvas"],
+      [theme({ colors: { nothing: "#ffffff" } }), "colors.nothing"],
+      [theme({ name: "a\u202eb" }), "name"],
+      ["text", "file"],
+      [null, "file"],
+    ] as const) {
+      const answer = await submit(ada, file);
+      expect([answer.status, answer.body.error], JSON.stringify(file)).toEqual([400, "theme_refused"]);
+      expect(answer.body.detail).toMatch(new RegExp(`^${detail.replace(".", "\\.")}: `));
+    }
+    const tokens = Object.fromEntries(Array.from({ length: 256 }, (_, i) => [`t${i}`.padEnd(64, "x"), { color: "#12345678", font_style: "italic", font_weight: 700 }]));
+    const big = theme({ syntax: { dark: tokens, light: tokens } });
+    expect((await submit(ada, big)).body.error).toBe("theme_too_large");
+    expect((await browse()).body.themes).toEqual([]);
+  });
+
+  it("H7: needs a license or the author's word", async () => {
+    const ada = await person("ada");
+    for (const [source, mine, error] of [
+      [undefined, false, "theme_source_unknown"],
+      [{ url: "https://example.org/a" }, true, "theme_source_unknown"],
+      [{ publisher: "Someone", license: "GPL-3.0" }, true, "theme_license"],
+      [{ publisher: "Someone", license: "MIT" }, false, undefined],
+      [undefined, true, undefined],
+    ] as const) {
+      await newDay();
+      const answer = await submit(ada, theme(source ? { source } : {}), "public", mine);
+      expect([answer.status, answer.body.error]).toEqual([error ? 400 : 201, error]);
+    }
+    const card = (await browse()).body.themes.find((each) => Reflect.get(each.card, "source") !== undefined);
+    expect(card?.card).toMatchObject({ source: { publisher: "Someone", license: "MIT" } });
+  });
+
+  it("H7: refuses the same colors under any name, also when two come at once", async () => {
+    const [ada, ben] = [await person("ada"), await person("ben")];
+    for (let i = 0; i < 10; i += 1) {
+      await newDay();
+      const file = theme();
+      const answers = await Promise.all([submit(ada, file), submit(ben, { ...file, name: `Copy ${i}` })]);
+      expect(answers.map((each) => each.status).toSorted()).toEqual([201, 409]);
+      expect(answers.find((each) => each.status === 409)?.body.error).toBe("theme_listed_already");
+    }
+    expect((await env.DB.prepare("SELECT count(*) AS n FROM theme_listings").first<{ n: number }>())?.n).toBe(10);
+  });
+
+  it("H7: five a day, exactly, with 50 at once", async () => {
+    const ada = await person("ada");
+    const answers = await Promise.all(Array.from({ length: 50 }, () => submit(ada)));
+    expect(answers.filter((each) => each.status === 201)).toHaveLength(THEMES_PER_DAY);
+    expect(new Set(answers.filter((each) => each.status !== 201).map((each) => `${each.status} ${each.body.error}`))).toEqual(new Set(["429 theme_day_limit"]));
+    expect((await browse()).body.themes).toHaveLength(THEMES_PER_DAY);
+  });
+
+  it("H6: counts each person once, and never says who", async () => {
+    const [ada, ben, cy] = [await person("ada"), await person("ben"), await person("cy")];
+    const { id } = (await submit(ada)).body.listing;
+    const counts = [];
+    for (const who of [ben, ben, cy, ben]) counts.push((await post(who, `/v1/themes/${id}/added`)).body.added);
+    expect(counts).toEqual([1, 1, 2, 2]);
+    await Promise.all(Array.from({ length: 10 }, () => post(ada, `/v1/themes/${id}/added`)));
+    const answers = [await browse(), await callJson(`/v1/themes/${id}`), await callJson("/v1/me/themes", as(ada))];
+    expect(answers[0]?.body).toMatchObject({ themes: [{ added: 3 }] });
+    for (const { body } of answers) for (const who of [ada, ben, cy]) expect(JSON.stringify(body)).not.toContain(who.sub);
+  });
+
+  it("a report reaches the operator, who removes and restores; nobody else can", async () => {
+    const [ada, ben] = [await person("ada"), await person("ben")];
+    const { id } = (await submit(ada)).body.listing;
+    for (const action of ["remove", "restore", "approve", "reject"]) {
+      expect((await post(ben, `/v1/themes/${id}/${action}`, { reason: "no", ...(action === "approve" ? { hash: "0".repeat(64) } : {}) })).status, action).toBeGreaterThanOrEqual(400);
+      expect((await post(ada, `/v1/themes/${id}/${action}`, { reason: "no" })).status, action).toBeGreaterThanOrEqual(400);
+    }
+    for (let i = 0; i < 2; i += 1) expect((await post(ben, `/v1/themes/${id}/report`, { reason: "stolen", detail: "Mine" })).status).toBe(200);
+    const open = await ops("/v1/ops/theme-reports");
+    expect(open.body.reports).toMatchObject([{ listing_id: id }]);
+    expect(JSON.stringify(open.body)).not.toContain(ben.sub);
+    expect((await callJson("/v1/ops/theme-reports", as(ada))).status).toBe(404);
+    expect((await ops(`/v1/ops/themes/${id}`, { action: "remove", reason: "Stolen" })).body.listing.state).toBe("removed");
+    expect((await browse()).body.themes).toEqual([]);
+    expect((await callJson(`/v1/themes/${id}`)).status).toBe(404);
+    expect((await ops("/v1/ops/theme-reports")).body.reports).toEqual([]);
+    expect((await callJson<Answer>("/v1/me/themes", as(ada))).body.listings).toMatchObject([{ state: "removed", reason: "Stolen" }]);
+    expect((await ops(`/v1/ops/themes/${id}`, { action: "restore" })).body.listing.state).toBe("listed");
+    expect((await decisions(id)).map(({ action, who, reason }) => [action, who, reason])).toEqual([["theme.remove", null, "Stolen"], ["theme.restore", null, ""]]);
+  });
+
+  it("a removed theme does not come back as a new one, a withdrawn one may", async () => {
+    const [ada, ben] = [await person("ada"), await person("ben")];
+    const file = theme();
+    const { id } = (await submit(ada, file)).body.listing;
+    await ops(`/v1/ops/themes/${id}`, { action: "remove", reason: "Stolen" });
+    expect((await submit(ben, { ...file, name: "Other" })).body.error).toBe("theme_listed_already");
+    expect((await change(ada, id)).status).toBe(409);
+    const own = theme();
+    const second = (await submit(ada, own)).body.listing.id;
+    expect((await post(ben, `/v1/themes/${second}/withdraw`)).status).toBe(404);
+    expect((await post(ada, `/v1/themes/${second}/withdraw`)).body.listing.state).toBe("withdrawn");
+    expect((await submit(ada, own)).status).toBe(201);
+  });
+});
+
+describe("a team's list", () => {
+  it("shows a theme after an admin approved that version, to members only", async () => {
+    const org = await organization();
+    await join(org, org.member, org.teamA);
+    const outsider = await person("outsider");
+    const made = await submit(org.member, theme({ name: "Harbor" }), org.teamA);
+    const { id, waiting_hash: hash } = made.body.listing;
+    expect([made.status, made.body.listing.state]).toEqual([201, "waiting"]);
+    expect((await teamList(org.member, org.teamA)).body).toMatchObject({ themes: [], can_decide: false });
+    expect((await callJson(`/v1/owners/${org.teamA}/themes/waiting`, as(org.member))).status).toBe(403);
+    for (const who of [org.member, outsider]) expect((await post(who, `/v1/themes/${id}/approve`, { hash })).status).toBeGreaterThanOrEqual(403);
+    expect((await callJson<Answer>(`/v1/owners/${org.teamA}/themes/waiting`, as(org.teamAdmin))).body.waiting).toMatchObject([{ id, hash, card: { name: "Harbor" }, replaces: null }]);
+    expect((await post(org.teamAdmin, `/v1/themes/${id}/approve`, { hash })).status).toBe(200);
+    expect((await teamList(org.member, org.teamA)).body.themes).toMatchObject([{ id, hash }]);
+    expect((await teamList(outsider, org.teamA)).status).toBe(404);
+    expect((await browse()).body.themes).toEqual([]);
+    expect((await callJson(`/v1/themes/${id}`)).status).toBe(404);
+  });
+
+  it("an organization's admin decides for its teams, a team's admin only for the team", async () => {
+    const org = await organization();
+    await join(org, org.member, org.teamB);
+    const team = (await submit(org.member, theme(), org.teamB)).body.listing;
+    const whole = (await submit(org.member, theme(), org.ownerId)).body.listing;
+    expect((await post(org.teamAdmin, `/v1/themes/${team.id}/approve`, { hash: team.waiting_hash })).status).toBe(404);
+    expect((await post(org.teamAdmin, `/v1/themes/${whole.id}/approve`, { hash: whole.waiting_hash })).status).toBe(403);
+    for (const each of [team, whole]) expect((await post(org.admin, `/v1/themes/${each.id}/approve`, { hash: each.waiting_hash })).status).toBe(200);
+  });
+
+  it("a new version waits while the old one stays, and approval belongs to the version", async () => {
+    const org = await organization();
+    await join(org, org.member, org.teamA);
+    const { id, waiting_hash: first } = (await submit(org.member, theme(), org.teamA)).body.listing;
+    await post(org.teamAdmin, `/v1/themes/${id}/approve`, { hash: first });
+    const second = (await change(org.member, id)).body.listing;
+    expect([second.state, second.hash]).toEqual(["listed", first]);
+    const third = (await change(org.member, id)).body.listing;
+    expect((await post(org.teamAdmin, `/v1/themes/${id}/approve`, { hash: second.waiting_hash })).body.error).toBe("theme_moved");
+    expect((await post(org.teamAdmin, `/v1/themes/${id}/reject`, { hash: third.waiting_hash, reason: "Too bright" })).status).toBe(200);
+    expect((await callJson<Answer>("/v1/me/themes", as(org.member))).body.listings).toMatchObject([{ state: "listed", hash: first, reason: "Too bright", waiting_hash: null }]);
+    expect((await decisions(id)).map(({ action, who, org: of }) => [action, who, of])).toEqual([
+      ["theme.approve", org.teamAdmin.sub, org.id],
+      ["theme.reject", org.teamAdmin.sub, org.id],
+    ]);
+  });
+});
+
+describe("H1: every list and every reader", () => {
+  it("lets in who the table says, and takes no decision from anybody else", async () => {
+    const org = await organization();
+    const other = await organization();
+    await join(org, org.member, org.teamA);
+    const former = await person("former");
+    await join(org, former, org.teamA);
+    await env.DB.prepare("DELETE FROM memberships WHERE person_id = ?1 AND owner_id != ?2").bind(former.sub, former.ownerId).run();
+    const nobody = { token: null, device: null } as unknown as Person;
+    const readers = { member: org.member, teamAdmin: org.teamAdmin, orgAdmin: org.admin, former, stranger: other.admin, signedOut: nobody };
+    const lists = { teamA: org.teamA, teamB: org.teamB, whole: org.ownerId };
+    const may: Record<string, string[]> = { teamA: ["member", "teamAdmin", "orgAdmin"], teamB: ["orgAdmin"], whole: ["member", "teamAdmin", "orgAdmin"] };
+    const decides: Record<string, string[]> = { teamA: ["teamAdmin", "orgAdmin"], teamB: ["orgAdmin"], whole: ["orgAdmin"] };
+    await join(org, org.member, org.teamB);
+    const wrong: string[] = [];
+    let pairs = 0;
+    for (const [list, id] of Object.entries(lists)) {
+      for (const [name, reader] of Object.entries(readers)) {
+        const pair = `${list} ${name}`;
+        const listed = (await submit(org.owner, theme(), id)).body.listing;
+        const waiting = (await submit(org.member, theme(), id)).body.listing;
+        await newDay();
+        const reads = may[list]?.includes(name) || (list === "teamB" && name === "member");
+        const got = [(await teamList(reader, id)).status, (await callJson(`/v1/owners/${id}/themes/${listed.id}`, as(reader))).status, (await post(reader, `/v1/themes/${listed.id}/added`)).status];
+        if (got.some((status) => (status === 200) !== reads)) wrong.push(`${pair} reads: ${got}`);
+        const admin = decides[list]?.includes(name);
+        const did = [(await post(reader, `/v1/themes/${waiting.id}/approve`, { hash: waiting.waiting_hash })).status, (await post(reader, `/v1/themes/${listed.id}/remove`, { reason: "x" })).status, (await callJson(`/v1/owners/${id}/themes/waiting`, as(reader))).status];
+        if (did.some((status) => (status === 200) !== admin)) wrong.push(`${pair} decides: ${did}`);
+        if ((await browse()).status !== 200) wrong.push(`${pair} public`);
+        pairs += 1;
+      }
+    }
+    expect([wrong, pairs]).toEqual([[], 18]);
+  });
+
+  it("H8: an admin's own theme is up at once, and that is a decision on record too", async () => {
+    const org = await organization();
+    const { id, hash } = (await submit(org.teamAdmin, theme(), org.teamA)).body.listing;
+    const next = (await change(org.teamAdmin, id)).body.listing;
+    expect(next.hash).not.toBe(hash);
+    await post(org.admin, `/v1/themes/${id}/remove`, { reason: "Old" });
+    await post(org.admin, `/v1/themes/${id}/remove`, { reason: "Again" });
+    await post(org.teamAdmin, `/v1/themes/${id}/restore`);
+    expect((await decisions(id)).map(({ action, who, reason }) => [action, who, reason])).toEqual([
+      ["theme.approve", org.teamAdmin.sub, ""],
+      ["theme.approve", org.teamAdmin.sub, ""],
+      ["theme.remove", org.admin.sub, "Old"],
+      ["theme.restore", org.teamAdmin.sub, ""],
+    ]);
+  });
+});
+
+describe("H1: what is shown follows from the state", () => {
+  it("reads a stored policy as the rest of the cloud does", async () => {
+    const org = await organization();
+    const audiences = [undefined, null, [], ["public_link"], ["people", "public_link"], ["public_link", "nobody"], ["public_link", 4], "public_link", { 0: "public_link" }, OPEN.artifact_audiences];
+    for (const artifacts of [undefined, null, "on", "off", 1]) {
+      for (const artifact_audiences of audiences) {
+        const stored = { ...(artifacts === undefined ? {} : { artifacts }), ...(artifact_audiences === undefined ? {} : { artifact_audiences }) };
+        await policy(org, stored);
+        const open = await env.DB.prepare("SELECT 1 AS open FROM theme_open_orgs WHERE id = ?1").bind(org.id).first();
+        expect(open !== null, JSON.stringify(stored)).toBe(linkCounts(publicPolicy(stored as OrgPolicy)));
+      }
+    }
+  });
+
+  it("an organization that turns public links off hides its themes at once, and only they", async () => {
+    const org = await organization();
+    const free = await person("free");
+    await manage(org.member, org.id);
+    expect((await submit(org.member)).body.error).toBe("disabled_by_policy");
+    await policy(org, OPEN);
+    const own = (await submit(org.member, theme({ name: "Inside" }))).body.listing.id;
+    await submit(free, theme({ name: "Outside" }));
+    const names = async () => (await browse()).body.themes.map((each) => each.card.name).toSorted();
+    expect(await names()).toEqual(["Inside", "Outside"]);
+    await callJson(`/v1/organizations/${org.id}/policy`, { method: "PATCH", ...as(org.owner), body: { artifact_audiences: ["people", "team", "organization"] } });
+    expect(await names()).toEqual(["Outside"]);
+    expect((await browse("?q=inside")).body.themes).toEqual([]);
+    expect((await callJson<Answer>("/v1/me/themes", as(org.member))).body.listings).toMatchObject([{ id: own, state: "hidden_by_organization" }]);
+    await policy(org, OPEN);
+    expect(await names()).toEqual(["Inside", "Outside"]);
+    await policy(org, {});
+    await env.DB.prepare("UPDATE persons SET managed_org_id = NULL WHERE id = ?1").bind(org.member.sub).run();
+    expect(await names()).toEqual(["Inside", "Outside"]);
+  });
+
+  it("after any sequence of requests, the list holds the version that was allowed, and nothing else", async () => {
+    const org = await organization();
+    await join(org, org.member, org.teamA);
+    await manage(org.member, org.id);
+    await policy(org, OPEN);
+    let state = Number(import.meta.env.VITE_THEME_SEED ?? 5);
+    const roll = (below: number) => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) >>> 8) % below;
+    let open = true;
+    let refusedDecisions = 0;
+    for (let run = 0; run < SEQUENCES; run += 1) {
+      if (run % 5 === 0) await empty();
+      if (!open) await policy(org, OPEN);
+      open = true;
+      const team = roll(2) === 0;
+      const made = (await submit(org.member, theme(), team ? org.teamA : "public")).body.listing;
+      const model = { live: team ? null : made.hash, waiting: team ? made.waiting_hash : null, withdrawn: false, removed: false };
+      const seen = [made.hash, made.waiting_hash].filter(Boolean) as string[];
+      const trail: string[] = [];
+      for (let i = 0; i < 7; i += 1) {
+        const step = ["change", "approve", "reject", "withdraw", "remove", "restore", "report", "policy"][roll(8)] as string;
+        if (step === "withdraw" && roll(3) > 0) continue;
+        trail.push(step);
+        let ok: boolean;
+        let status: number;
+        if (step === "change") {
+          await newDay();
+          ok = !model.withdrawn && !model.removed && (team || open);
+          const answer = await change(org.member, made.id);
+          status = answer.status;
+          if (status === 200) seen.push((answer.body.listing.waiting_hash ?? answer.body.listing.hash) as string);
+          if (ok && team) model.waiting = seen.at(-1) as string;
+          if (ok && !team) model.live = seen.at(-1) as string;
+        } else if (step === "approve") {
+          const hash = seen[roll(seen.length)] as string;
+          const who = roll(3) === 0 ? org.member : org.teamAdmin;
+          ok = team && who === org.teamAdmin && model.waiting === hash && !model.withdrawn && !model.removed;
+          status = (await post(who, `/v1/themes/${made.id}/approve`, { hash })).status;
+          if (who === org.member) refusedDecisions += 1;
+          if (ok) { model.live = hash; model.waiting = null; }
+        } else if (step === "reject") {
+          ok = team && model.waiting !== null;
+          status = (await post(org.teamAdmin, `/v1/themes/${made.id}/reject`, { hash: model.waiting ?? seen[0], reason: "No" })).status;
+          if (ok) model.waiting = null;
+        } else if (step === "withdraw") {
+          ok = true;
+          status = (await post(org.member, `/v1/themes/${made.id}/withdraw`)).status;
+          Object.assign(model, { withdrawn: true, waiting: null });
+        } else if (step === "remove" || step === "restore") {
+          ok = model.removed === (step === "restore");
+          const reason = step === "remove" ? { reason: "No" } : {};
+          status = (team ? await post(org.teamAdmin, `/v1/themes/${made.id}/${step}`, reason) : await ops(`/v1/ops/themes/${made.id}`, { action: step, ...reason })).status;
+          if (ok) model.removed = step === "remove";
+        } else if (step === "report") {
+          ok = true;
+          status = 200;
+          await post(org.admin, `/v1/themes/${made.id}/report`, { reason: "other", detail: "" });
+        } else {
+          open = !open;
+          await policy(org, open ? OPEN : {});
+          [ok, status] = [true, 200];
+        }
+        const why = `${team ? "team" : "public"} ${trail.join(" ")}`;
+        expect((status === 200) === ok, `${why}: ${status}`).toBe(true);
+        const shown = model.live !== null && !model.withdrawn && !model.removed && (team || open);
+        const read = await callJson<Answer>(team ? `/v1/owners/${org.teamA}/themes/${made.id}` : `/v1/themes/${made.id}`, team ? as(org.admin) : {});
+        expect(read.status === 200 ? read.body.theme.hash : null, why).toBe(shown ? model.live : null);
+      }
+    }
+    expect(refusedDecisions).toBeGreaterThan(0);
+  }, 900_000);
+
+  it("over 10,000 steps, the list holds exactly what the rule says", async () => {
+    // The state rule itself, against the triggers. Who may take each step is tested above.
+    const org = await organization();
+    await manage(org.member, org.id);
+    await env.DB.prepare("WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n WHERE value < 400) INSERT INTO theme_copies (hash, body, created_at) SELECT printf('%064x', value), '{}', '' FROM n").run();
+    let state = 20261223;
+    const roll = (below: number) => ((state = (Math.imul(state, 1103515245) + 12345) >>> 0) >>> 8) % below;
+    interface Model { id: string; list: string; live: boolean; withdrawn: boolean; removed: boolean }
+    const models: Model[] = Array.from({ length: 40 }, (_, i) => ({ id: `thl_${i.toString(16).padStart(32, "0")}`, list: i % 4 === 0 ? org.teamA : "public", live: false, withdrawn: false, removed: false }));
+    await env.DB.batch(models.map((each) => env.DB.prepare("INSERT INTO theme_listings (id, list_id, author_id, created_at, updated_at) VALUES (?1, ?2, ?3, '', '')").bind(each.id, each.list, org.member.sub)));
+    let open = false;
+    let color = 0;
+    let steps = 0;
+    for (let round = 0; round < 100; round += 1) {
+      const batch: D1PreparedStatement[] = [];
+      for (let i = 0; i < 100; i += 1) {
+        const each = models[roll(models.length)] as Model;
+        const step = roll(6);
+        if (step === 0) { each.live = true; color += 1; batch.push(env.DB.prepare("UPDATE theme_listings SET live_hash = ?2, live_colors = ?3, card = '{}', listed_at = coalesce(listed_at, 'x') WHERE id = ?1").bind(each.id, (1 + roll(400)).toString(16).padStart(64, "0"), String(color))); }
+        else if (step === 1) { each.withdrawn = roll(2) === 0; batch.push(env.DB.prepare("UPDATE theme_listings SET withdrawn_at = ?2 WHERE id = ?1").bind(each.id, each.withdrawn ? "x" : null)); }
+        else if (step === 2) { each.removed = true; batch.push(env.DB.prepare("UPDATE theme_listings SET removed_at = 'x' WHERE id = ?1").bind(each.id)); }
+        else if (step === 3) { each.removed = false; batch.push(env.DB.prepare("UPDATE theme_listings SET removed_at = NULL WHERE id = ?1").bind(each.id)); }
+        else if (step === 4) batch.push(env.DB.prepare("UPDATE theme_listings SET updated_at = 'x', rejected_reason = 'x' WHERE id = ?1").bind(each.id));
+        else { open = roll(2) === 0; batch.push(env.DB.prepare("UPDATE organizations SET policy = ?2 WHERE id = ?1").bind(org.id, JSON.stringify(open ? OPEN : {}))); }
+        steps += 1;
+      }
+      await env.DB.batch(batch);
+      const shown = (await env.DB.prepare("SELECT id FROM theme_listings WHERE shown = 1 ORDER BY id").all<{ id: string }>()).results.map((row) => row.id);
+      expect(shown).toEqual(models.filter((each) => each.live && !each.withdrawn && !each.removed && (each.list !== "public" || open)).map((each) => each.id));
+    }
+    expect(steps).toBe(10_000);
+  });
+});
+
+/** `count` listed themes, straight into the tables. */
+async function fill(count: number, list = "public", from = 0) {
+  const { sub } = await person("filler");
+  await env.DB.batch([
+    env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT ?1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+       INSERT INTO theme_copies (hash, body, created_at) SELECT printf('%064x', i), '{}', '' FROM n`,
+    ).bind(from + 1, from + count),
+    env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT ?1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+       INSERT INTO theme_listings (id, list_id, author_id, created_at, updated_at) SELECT printf('thl_%032x', (i * 7919) % 1000003), ?3, ?4, printf('%09d', i), '' FROM n`,
+    ).bind(from + 1, from + count, list, sub),
+    env.DB.prepare(
+      `UPDATE theme_listings SET live_hash = printf('%064x', CAST(created_at AS INTEGER)), live_colors = created_at, name = 'Dark ' || created_at || ' storm', dark = 1,
+         light = CAST(created_at AS INTEGER) % 3 = 0, card = '{"name":"x"}', listed_at = printf('2026-12-%02dT00:00:00.%03dZ', 1 + CAST(created_at AS INTEGER) / 1000, CAST(created_at AS INTEGER) % 1000),
+         adds = CAST(created_at AS INTEGER) % 50, counted = CAST(created_at AS INTEGER) % 50, counted_before = CAST(created_at AS INTEGER) % 7 WHERE live_hash IS NULL`,
+    ),
+    env.DB.prepare(
+      `INSERT INTO theme_names (listing_id, phrase, list_id, light, dark, shown)
+       SELECT l.id, p.value || l.created_at || ' storm', l.list_id, l.light, l.dark, l.shown FROM theme_listings l, json_each('["dark ",""]') p WHERE CAST(l.created_at AS INTEGER) > ?1`,
+    ).bind(from),
+    env.DB.prepare("INSERT INTO theme_names (listing_id, phrase, list_id, light, dark, shown) SELECT l.id, 'storm', l.list_id, l.light, l.dark, l.shown FROM theme_listings l WHERE CAST(l.created_at AS INTEGER) > ?1").bind(from),
+  ]);
+}
+
+const QUERIES = ["", "sort=added", "mode=light", "mode=dark&sort=added", "q=dark", "q=storm&mode=light"];
+const asked = (query: string, after?: string | null) => new Map([...new URLSearchParams(query), ...(after ? [["after", after] as [string, string]] : [])]);
+
+/** The most rows any of a list's first pages reads, for each question. */
+const reads = async () => Promise.all(QUERIES.map(async (query) => {
+  const first = await readList(env.DB, "public", asked(query));
+  expect(first.themes, query).toHaveLength(THEME_PAGE);
+  let page = first;
+  let most = first.rowsRead;
+  // Deep pages too: a marker must not walk the pages before it.
+  for (let i = 0; i < 20 && page.next; i += 1) {
+    page = await readList(env.DB, "public", asked(query, page.next));
+    most = Math.max(most, page.rowsRead);
+  }
+  return most;
+}));
+
+const found = async (q: string) => (await browse(`?q=${encodeURIComponent(q)}`)).body.themes.map((each) => each.card.name);
+
+describe("size and paging", () => {
+  it("H3: a page reads as much with 10,000 themes as with 100", async () => {
+    await fill(100);
+    const small = await reads();
+    await fill(9_900, "public", 100);
+    const large = await reads();
+    large.forEach((rows, i) => {
+      expect(rows, `${QUERIES[i]}: ${small.join(" ")} with 100, ${large.join(" ")} with 10,000`).toBeLessThanOrEqual(3 * THEME_PAGE);
+      expect(rows / (small[i] as number), QUERIES[i]).toBeLessThanOrEqual(1.1);
+    });
+  });
+
+  it("H5: every theme once, in every order, while 100 more arrive and a day passes", async () => {
+    await fill(1_000);
+    await countThemes(env, Date.parse("2026-12-24T01:00:00Z"));
+    let from = 1_000;
+    for (const query of QUERIES) {
+      const before = new Set((await env.DB.prepare(`SELECT id FROM theme_listings WHERE shown = 1 ${query.includes("light") ? "AND light = 1" : ""}`).all<{ id: string }>()).results.map((row) => row.id));
+      const got: string[] = [];
+      let after: string | null = null;
+      let pages = 0;
+      do {
+        const page: Awaited<ReturnType<typeof readList>> = await readList(env.DB, "public", asked(query, after));
+        got.push(...page.themes.map((each) => each.id));
+        after = page.next;
+        pages += 1;
+        if (pages === 5) { await fill(100, "public", from); from += 100; }
+        if (pages === 10 && query.includes("sort=added")) {
+          await env.DB.prepare("UPDATE theme_listings SET adds = (adds * 31 + 7) % 90").run();
+          const { day } = (await env.DB.prepare("SELECT day FROM theme_count_days").first<{ day: string }>()) ?? { day: "" };
+          await countThemes(env, Date.parse(`${day}T01:00:00Z`) + 86_400_000);
+        }
+      } while (after);
+      expect(new Set(got).size, `${query} repeats`).toBe(got.length);
+      expect([...before].filter((id) => !got.includes(id)), `${query} misses`).toEqual([]);
+    }
+  });
+
+  it("a page marker older than the counts it names says so", async () => {
+    await fill(60);
+    await countThemes(env, Date.parse("2027-01-01T01:00:00Z"));
+    const { next } = await readList(env.DB, "public", asked("sort=added"));
+    await countThemes(env, Date.parse("2027-01-02T01:00:00Z"));
+    await countThemes(env, Date.parse("2027-01-03T01:00:00Z"));
+    await countThemes(env, Date.parse("2027-01-03T02:00:00Z"));
+    expect((await browse(`?sort=added&after=${encodeURIComponent(next ?? "")}`)).status).toBe(410);
+  });
+
+  it("refuses a question it does not know", async () => {
+    for (const query of ["?sort=old", "?mode=blue", "?after=x", "?after=a%7Cb", "?sort=added&after=a%7Cb%7Cc", `?q=${"x".repeat(101)}`, "?list=team"]) expect((await browse(query)).status, query).toBe(400);
+  });
+
+  it("finds a name from any of its words, once", async () => {
+    const ada = await person("ada");
+    for (const name of ["Tokyo Night Storm", "Dark Darker", "Café, über alles"]) await submit(ada, theme({ name }));
+    expect(await found("tokyo")).toEqual(["Tokyo Night Storm"]);
+    expect(await found("NIGHT st")).toEqual(["Tokyo Night Storm"]);
+    expect(await found("dark")).toEqual(["Dark Darker"]);
+    expect(await found("ÜBER")).toEqual(["Café, über alles"]);
+    expect(await found("okyo")).toEqual([]);
+    expect(await found("%")).toHaveLength(3);
+    expect(phrasesOf("Tokyo Night Storm")).toEqual(["tokyo night storm", "night storm", "storm"]);
+  });
+
+  it("a renamed theme is found under its new name only", async () => {
+    const ada = await person("ada");
+    const { id } = (await submit(ada, theme({ name: "Harbor" }))).body.listing;
+    await change(ada, id, theme({ name: "Lagoon" }));
+    expect((await browse("?q=harbor")).body.themes).toEqual([]);
+    expect((await browse("?q=lagoon")).body.themes).toMatchObject([{ id }]);
+  });
+});
+
+it("uses color roles the app knows", () => expect(THEME_COLOR_ROLES).toContain("canvas"));
