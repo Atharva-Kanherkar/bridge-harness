@@ -1579,6 +1579,7 @@ pub fn github_review(
             number,
             harnesses: Some(vec![harness.to_owned()]),
             trigger: None,
+            fresh: None,
         },
     )?;
     let with = job.harnesses.join(" and ");
@@ -12684,6 +12685,43 @@ pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPrefer
         crate::cloud_sync::notify_local_change(core);
     }
     Ok(record)
+}
+pub fn list_themes(core: &Arc<BridgeCore>) -> Result<wire::ThemeLibrary, BridgeError> {
+    if let Some(library) = core.with_read(crate::themes::library)? {
+        return Ok(library);
+    }
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    crate::themes::repair(&db)?;
+    Ok(crate::themes::library(&db)?.unwrap_or_default())
+}
+pub fn save_theme(core: &Arc<BridgeCore>, params: &wire::SaveThemeParams) -> Result<wire::ThemeWriteResult, BridgeError> {
+    write_themes(core, |db| crate::themes::save(db, params.expected_revision, &params.theme, params.replace))
+}
+pub fn remove_theme(core: &Arc<BridgeCore>, params: &wire::RemoveThemeParams) -> Result<wire::ThemeWriteResult, BridgeError> {
+    write_themes(core, |db| crate::themes::remove(db, params.expected_revision, &params.theme_id))
+}
+pub fn select_themes(core: &Arc<BridgeCore>, params: &wire::SelectThemesParams) -> Result<wire::ThemeWriteResult, BridgeError> {
+    write_themes(core, |db| crate::themes::select(db, params.expected_revision, params.light.as_deref(), params.dark.as_deref()))
+}
+pub fn save_theme_pack(core: &Arc<BridgeCore>, params: &wire::SaveThemePackParams) -> Result<wire::ThemeWriteResult, BridgeError> {
+    write_themes(core, |db| crate::themes::save_pack(db, params.expected_revision, &params.collection_id, &params.themes))
+}
+pub fn search_open_vsx(params: &wire::SearchOpenVsxParams) -> Result<wire::OpenVsxSearchResult, BridgeError> {
+    let extensions = crate::themes::open_vsx::open_vsx().and_then(|open_vsx| open_vsx.search(&params.query, params.sort)).map_err(BridgeError::Invalid)?;
+    Ok(wire::OpenVsxSearchResult { extensions })
+}
+pub fn download_open_vsx_pack(params: &wire::DownloadOpenVsxPackParams) -> Result<wire::OpenVsxPack, BridgeError> {
+    crate::themes::open_vsx::open_vsx().and_then(|open_vsx| open_vsx.download(&params.extension_id)).map_err(BridgeError::Invalid)
+}
+pub fn get_theme_draft(core: &Arc<BridgeCore>, params: &wire::GetThemeDraftParams) -> Result<wire::ThemeDraft, BridgeError> {
+    core.with_read(|db| crate::themes::draft::get(db, params))
+}
+fn write_themes(core: &Arc<BridgeCore>, write: impl FnOnce(&Connection) -> Result<wire::ThemeWriteResult, BridgeError>) -> Result<wire::ThemeWriteResult, BridgeError> {
+    let result = write(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
+    if result.outcome == wire::ThemeWriteOutcome::Applied {
+        core.events.publish(CoreEvent::ThemesChanged);
+    }
+    Ok(result)
 }
 /// Only reads, and builds every adapter descriptor (a harness's `--version`
 /// or a Keychain read each), so it runs on a read connection.

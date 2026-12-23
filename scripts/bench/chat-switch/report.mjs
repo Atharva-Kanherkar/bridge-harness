@@ -141,6 +141,20 @@ if (hasIdle) {
     }
   }
 }
+if ([...runs.base, ...runs.head].some(run => run.mentions)) {
+  lines.push("", "Clicking a chat in the same checkout and typing `@`: click to usable file suggestions, and the scans of the checkout behind them.", "");
+  lines.push("| Mentions | Side | n | p50 | p95 | max | timeouts | scans / switch | file list KB / switch |");
+  lines.push("|---|---|---:|---:|---:|---:|---:|---:|---:|");
+  for (const side of ["base", "head"]) {
+    for (const [index, run] of runs[side].entries()) {
+      const point = run.mentions;
+      if (point?.error) { lines.push(`- mentions ${side} pass ${index + 1}: ${point.error}`); continue; }
+      if (!point) continue;
+      const shown = point.samples.filter(value => typeof value === "number");
+      lines.push(`| pass ${index + 1} | ${side} | ${point.samples.length} | ${ms(percentile(shown, 50))} | ${ms(percentile(shown, 95))} | ${ms(percentile(shown, 100))} | ${point.samples.length - shown.length} | ${(point.scans / point.samples.length).toFixed(2)} | ${kb(point.bytes / 1024 / point.samples.length)} |`);
+    }
+  }
+}
 if ([...runs.base, ...runs.head].some(run => run.hover)) {
   const loads = ["quiet", "+writer"];
   lines.push("", "Pointing at a cold chat before the click, with a real pointer. `none` is the same chats clicked without pointing. Reused: the click used a page asked for before it, with no newest-page read of its own. Ready: that page had already landed at the click; the rest were taken over while still out. Pooled over every pass.", "");

@@ -32,8 +32,8 @@ findings parser and the session loop), and is committed before any of that code.
 - **Errors map to the runner:** rate limits, overload and timeouts are transient. A start
   failure, the process ending, a provider error or the wall clock all move the pass to a fallback
   harness. The tool cap or a contract failure after the repair turn is fatal.
-- **No session rows and no resume.** Harness transcripts stay wherever the harness keeps them;
-  Bridge never resumes them.
+- **No session rows.** A re-review can continue the reviewer's earlier session
+  (`feat-review-resume-session.md`); a full review never does.
 - Posting stays unavailable until #1119.
 
 ## Amendments after review 6023548164

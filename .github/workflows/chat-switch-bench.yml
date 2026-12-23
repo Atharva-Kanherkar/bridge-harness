@@ -23,6 +23,7 @@ on:
       - 'src/sessionHistory.ts'
       - 'src/chatPrefetch.ts'
       - 'src/forestCache.ts'
+      - 'src/workspaceFiles.ts'
       - 'src/forestPoll.ts'
       - 'src/polling.ts'
       - 'src/earlierHistory.ts'

@@ -19,6 +19,10 @@ struct Script {
     turns: Mutex<VecDeque<Vec<Step>>>,
     start_error: Mutex<Option<String>>,
     starts: Mutex<Vec<(String, Option<String>, Option<String>, String)>>,
+    /// The thread each start continued, if any.
+    resumed: Mutex<Vec<Option<String>>>,
+    /// Why a start that continues a session fails.
+    resume_error: Mutex<Option<String>>,
     sent: Mutex<Vec<String>>,
     declined: Mutex<Vec<Value>>,
     allowed: Mutex<Vec<Value>>,
@@ -36,6 +40,10 @@ struct ScriptedTransport(Arc<Script>);
 impl Transport for ScriptedTransport {
     fn start(&self, harness: &str, start: &SessionStart<'_>) -> Result<Box<dyn Session>, String> {
         if let Some(error) = self.0.start_error.lock().unwrap().clone() {
+            return Err(error);
+        }
+        self.0.resumed.lock().unwrap().push(start.resume.map(|kept| kept.thread.clone()));
+        if let Some(error) = self.0.resume_error.lock().unwrap().clone().filter(|_| start.resume.is_some()) {
             return Err(error);
         }
         self.0.starts.lock().unwrap().push((
@@ -125,7 +133,7 @@ fn script(turns: Vec<Vec<Step>>) -> Arc<Script> {
 }
 
 fn start(cwd: &Path) -> SessionStart<'_> {
-    SessionStart { cwd, model: Some("m"), effort: Some("high"), instructions: "stable", activity: None }
+    SessionStart { cwd, model: Some("m"), effort: Some("high"), instructions: "stable", activity: None, resume: None, keep: None }
 }
 
 #[test]
@@ -344,6 +352,10 @@ const PATCH: &str = "diff --git a/src/a.rs b/src/a.rs
 ";
 
 fn job(core: &BridgeCore) -> crate::reviews::store::JobRow {
+    job_since(core, None)
+}
+
+fn job_since(core: &BridgeCore, from: Option<&str>) -> crate::reviews::store::JobRow {
     let db = super::super::lock_db(core);
     let (job, _) = crate::reviews::store::insert(
         &db,
@@ -355,7 +367,7 @@ fn job(core: &BridgeCore) -> crate::reviews::store::JobRow {
             number: 42,
             head_sha: "h".into(),
             base_sha: None,
-            incremental_from_sha: None,
+            incremental_from_sha: from.map(str::to_owned),
             trigger: Default::default(),
             post_mode: Default::default(),
             harnesses: vec!["claude".into()],
@@ -517,7 +529,7 @@ fn live_review_on_a_fixture_pr() {
     }
     let transport = RegistryTransport { registry };
     let instructions = instructions(&conventions_in(&placed), REVIEW_INSTRUCTIONS, false);
-    let start = SessionStart { cwd: &repo, model: model.as_deref(), effort: Some("medium"), instructions: &instructions, activity: None };
+    let start = SessionStart { cwd: &repo, model: model.as_deref(), effort: Some("medium"), instructions: &instructions, activity: None, resume: None, keep: None };
     let pr = read_json(&placed.join("pr.json")).unwrap();
     let started = Instant::now();
     let (result, usage) = run_answered(&transport, &harness, &start, &prompt(&pr, &context_name), &CancelToken::new(), Limits::default());
@@ -578,7 +590,7 @@ fn live_incremental_review_on_a_fixture_pr() {
     std::thread::sleep(Duration::from_secs(wait));
     let transport = RegistryTransport { registry };
     let instructions = instructions(&conventions_in(&placed), REVIEW_INSTRUCTIONS, false);
-    let start = SessionStart { cwd: repo, model: model.as_deref(), effort: Some("medium"), instructions: &instructions, activity: None };
+    let start = SessionStart { cwd: repo, model: model.as_deref(), effort: Some("medium"), instructions: &instructions, activity: None, resume: None, keep: None };
     let pr = read_json(&placed.join("pr.json")).unwrap();
     let started = Instant::now();
     let (result, usage) = run_answered(&transport, &harness, &start, &prompt(&pr, &context_name), &CancelToken::new(), Limits::default());
@@ -960,6 +972,150 @@ fn a_re_review_pass_drops_repeats_and_reports_what_the_new_commits_fixed() {
     assert!(outcome.summary.ends_with("Not in the re-review's patch of the new commits (too large to include): huge.rs."), "{}", outcome.summary);
 }
 
+const THREAD: &str = "019a1b2c-3d4e-7000-8000-000000000429";
+
+/// A PR's prepared checkout and a session kept from its review at `kept_head`.
+struct ReReview {
+    core: BridgeCore,
+    job: crate::reviews::store::JobRow,
+    prepared: Prepared,
+    meter: crate::reviews::steps::UsageMeter,
+    _scratch: tempfile::TempDir,
+}
+
+fn re_review(from: Option<&str>, kept_head: &str, head: &str, checkout: Option<PathBuf>) -> ReReview {
+    let scratch = tempfile::tempdir().unwrap();
+    let core = BridgeCore::for_tests(scratch.path());
+    let checkout = checkout.unwrap_or_else(|| scratch.path().join("checkout"));
+    let context = scratch.path().join("context");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::create_dir_all(&context).unwrap();
+    let mut pr = json!({"number": 42, "title": "Parse input", "changedFiles": 1, "omittedFiles": []});
+    if let Some(from) = from {
+        pr["incremental"] = json!({"from": from, "to": head, "fellBack": false, "omittedFiles": []});
+    }
+    std::fs::write(context.join("pr.json"), pr.to_string()).unwrap();
+    std::fs::write(context.join("files.json"), "[]").unwrap();
+    std::fs::write(context.join("diff.patch"), PATCH).unwrap();
+    std::fs::write(context.join("threads.json"), "[]").unwrap();
+    let job = job_since(&core, from);
+    let home = scratch.path().join("earlier/.claude");
+    std::fs::create_dir_all(home.join("projects/-earlier")).unwrap();
+    std::fs::write(home.join("projects/-earlier").join(format!("{THREAD}.jsonl")), "{}\n").unwrap();
+    let sessions = super::super::prepare::Layout::for_core(&core).sessions;
+    Slot::of(&sessions, super::super::store::PrKey::of(&job), "claude").unwrap().save(&home, THREAD, kept_head, None).unwrap();
+    let prepared = Prepared { worktree: Some(checkout), context: Some(context), head_sha: head.into(), ..Prepared::default() };
+    ReReview { core, job, prepared, meter: Default::default(), _scratch: scratch }
+}
+
+impl ReReview {
+    fn pass(&self, script: &Arc<Script>) -> Result<PassOutcome, StepError> {
+        let request = PassRequest { job: &self.job, prepared: &self.prepared, pass_id: "p", harness: "claude", usage: &self.meter };
+        review_pass_with(&self.core, &ScriptedTransport(script.clone()), request, &CancelToken::new(), Limits::default())
+    }
+}
+
+#[test]
+fn a_re_review_continues_the_kept_session_and_says_what_changed() {
+    let again = re_review(Some("aaaaaaaaaaaaaaaa"), "aaaaaaaaaaaaaaaa", "h", None);
+    let script = script(vec![good_turn()]);
+    again.pass(&script).unwrap();
+    assert_eq!(script.resumed.lock().unwrap().as_slice(), [Some(THREAD.to_owned())]);
+    let sent = script.sent.lock().unwrap();
+    assert!(sent[0].starts_with("You reviewed this pull request before") && sent[0].contains("`aaaaaaaaaaaa`"), "{}", sent[0]);
+    assert!(sent[0].contains("Files you read before may have changed"));
+    assert!(sent[0].contains("Review pull request #42: Parse input") && sent[0].contains("This is a re-review."), "and the whole turn after it");
+    assert!(!sent[0].contains("Another review covered commits after yours"));
+}
+
+#[test]
+fn a_full_review_does_not_continue_the_kept_session() {
+    let full = re_review(None, "aaaaaaaaaaaaaaaa", "h", None);
+    let script = script(vec![good_turn()]);
+    full.pass(&script).unwrap();
+    assert_eq!(script.resumed.lock().unwrap().as_slice(), [None]);
+    assert!(script.sent.lock().unwrap()[0].starts_with("Review pull request #42"));
+}
+
+#[test]
+fn a_session_that_will_not_continue_runs_fresh_in_the_same_pass() {
+    // It does not start at all.
+    let again = re_review(Some("aaaa"), "aaaa", "h", None);
+    let refused = script(vec![good_turn()]);
+    *refused.resume_error.lock().unwrap() = Some(format!("no conversation found with session ID {THREAD}"));
+    again.pass(&refused).unwrap();
+    assert_eq!(refused.resumed.lock().unwrap().as_slice(), [Some(THREAD.to_owned()), None]);
+    assert!(refused.sent.lock().unwrap()[0].starts_with("Review pull request #42"), "a fresh reviewer is not told it was here before");
+
+    // It starts, spends, and ends: both attempts are on the meter.
+    let again = re_review(Some("aaaa"), "aaaa", "h", None);
+    let ended = script(vec![
+        vec![
+            Step::Events(vec![event("turn.started"), with_data("usage.updated", json!({"usage": {"input_tokens": 100, "output_tokens": 10}, "totalCostUsd": 0.002}))]),
+            Step::End,
+        ],
+        good_turn(),
+    ]);
+    again.pass(&ended).unwrap();
+    assert_eq!(ended.resumed.lock().unwrap().as_slice(), [Some(THREAD.to_owned()), None]);
+    let spent = again.meter.total();
+    assert_eq!((spent.tokens_in, spent.tokens_out, spent.cost_microusd), (1300, 310, 14_500));
+}
+
+#[test]
+fn a_failure_a_fresh_session_would_meet_too_is_not_run_twice() {
+    for message in ["usage limit reached", "Not logged in", "429 rate limit reached"] {
+        let again = re_review(Some("aaaa"), "aaaa", "h", None);
+        let script = script(vec![vec![Step::Events(vec![event("turn.started"), NormalizedEvent { text: Some(message.into()), ..event("error") }])], good_turn()]);
+        assert!(again.pass(&script).is_err(), "{message}");
+        assert_eq!(script.resumed.lock().unwrap().len(), 1, "{message}");
+    }
+}
+
+#[test]
+fn a_session_that_saw_a_newer_head_is_not_continued() {
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = crate::git::git_command(repo.path()).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    let commit = |message: &str| {
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", message]);
+        git(&["rev-parse", "HEAD"])
+    };
+    let (older, newer) = (commit("older"), commit("newer"));
+    assert!(follows(repo.path(), &older, &newer) && follows(repo.path(), &older, &older));
+    assert!(!follows(repo.path(), &newer, &older));
+
+    let back = re_review(Some(&newer), &newer, &older, Some(repo.path().to_path_buf()));
+    let script = script(vec![good_turn()]);
+    back.pass(&script).unwrap();
+    assert_eq!(script.resumed.lock().unwrap().as_slice(), [None]);
+}
+
+#[test]
+fn a_continued_reviewer_is_told_when_others_covered_commits_since() {
+    let pr = json!({"number": 42, "title": "t", "changedFiles": 1, "incremental": {"from": "bbbb", "to": "cccc", "fellBack": false}});
+    assert!(resumed_prompt(&pr, "ctx", "aaaa").contains("Another review covered commits after yours"));
+    assert!(!resumed_prompt(&pr, "ctx", "bbbb").contains("Another review covered commits after yours"));
+    let same = json!({"number": 42, "title": "t", "changedFiles": 1, "incremental": {"from": "cccc", "to": "cccc", "fellBack": false, "secondLook": true}});
+    let turn = prompt(&same, "ctx");
+    assert!(turn.contains("This is a second look.") && turn.contains("ctx/prior_findings.json"), "{turn}");
+    assert!(!turn.contains("incremental.patch") && !turn.contains("`fixed`"), "no new commits to read or to fix anything");
+}
+
+#[test]
+fn usage_a_continued_session_replays_is_not_counted() {
+    let mut replaying = true;
+    let usage = || with_data("usage.updated", json!({"usage": {"input_tokens": 9}}));
+    assert!(without_replayed_usage(&mut replaying, vec![usage()]).is_empty(), "the last turn of an earlier pass");
+    assert_eq!(without_replayed_usage(&mut replaying, vec![event("turn.started"), usage()]).len(), 2);
+    assert_eq!(without_replayed_usage(&mut replaying, vec![usage()]).len(), 1);
+    assert_eq!(without_replayed_usage(&mut false, vec![usage()]).len(), 1, "a new session reports only its own");
+}
+
 /// Two real harnesses review one fixture PR at once and their findings go
 /// through the real merge (#1123's acceptance, by hand). The PR has one obvious
 /// bug (`get` checks `index <= len`, so it panics at `len`) and one style issue
@@ -1000,7 +1156,7 @@ fn live_second_opinion_on_a_fixture_pr() {
                     let registry = Arc::new(AdapterRegistry::built_in().unwrap());
                     std::thread::sleep(Duration::from_secs(wait));
                     let transport = RegistryTransport { registry };
-                    let start = SessionStart { cwd: repo, model: model.as_deref(), effort: Some("medium"), instructions, activity: None };
+                    let start = SessionStart { cwd: repo, model: model.as_deref(), effort: Some("medium"), instructions, activity: None, resume: None, keep: None };
                     let begun = Instant::now();
                     let (result, usage) = run_answered(&transport, harness, &start, &prompt(pr, context_name), &CancelToken::new(), Limits::default());
                     (harness.clone(), model, result, usage, begun.elapsed())
@@ -1078,7 +1234,7 @@ fn live_review_follows_taste_rules() {
             pr["tasteRules"] = json!(1);
         }
         let instructions = instructions(&conventions_in(&repo.join(&context_name)), REVIEW_INSTRUCTIONS, false);
-        let start = SessionStart { cwd: &repo, model: model.as_deref(), effort: Some("medium"), instructions: &instructions, activity: None };
+        let start = SessionStart { cwd: &repo, model: model.as_deref(), effort: Some("medium"), instructions: &instructions, activity: None, resume: None, keep: None };
         let (result, _) = run_answered(&transport, &harness, &start, &prompt(&pr, &context_name), &CancelToken::new(), Limits::default());
         let (review, _) = result.expect("a valid findings set");
         let changed = ["src/lib.rs".to_owned()].into_iter().collect();

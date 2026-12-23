@@ -93,7 +93,7 @@ impl Harnesses for RegistryHarnesses {
     fn advisor(&self, model: &BenchModel, cwd: &Path, instructions: &str) -> Result<Box<dyn Session>, String> {
         RegistryTransport { registry: self.registry.clone() }.start(
             &model.harness,
-            &SessionStart { cwd, model: Some(&model.model), effort: None, instructions, activity: None },
+            &SessionStart { cwd, model: Some(&model.model), effort: None, instructions, activity: None, resume: None, keep: None },
         )
     }
 }

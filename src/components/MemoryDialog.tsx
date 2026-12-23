@@ -69,7 +69,7 @@ function memoryModelLabel(adapters: AdapterDescriptor[], harness: string, model?
 const MODES = [
   { id: "remember", label: "Manual only", description: "No extraction runs; existing active memory stays active, and new memory is saved only when you ask." },
   { id: "propose", label: "Review first", description: "Each validated extraction that fits the memory budget waits below for your decision." },
-  { id: "auto_apply", label: "Automatic", description: "Promotes only 90%+ candidates that cite and match a stable user message from the same chat, with no likely conflict or forgotten match; other validated candidates that fit the budget stay here for review." },
+  { id: "auto_apply", label: "Automatic", description: "Bridge saves memories for you. Each night it reviews what waits here and saves what cites your own message, isn't temporary, and doesn't clash with a memory you have or one you forgot. You can undo each one. The rest stay here for you." },
 ] as const;
 /** Mirrors the contract cap in bridge-protocol's memory messages. */
 export const MAX_MEMORY_BODY_CHARS = 4000;

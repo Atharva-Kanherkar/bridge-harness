@@ -33,6 +33,9 @@ pub const TOOLS: [&str; 2] = [READ_TOOL, CHANGE_TOOL];
 /// with every refusal, so the agent can tell the person where to go.
 pub const NOT_HERE: &str = "Default access (Ask or Full access), permissions, API keys, accounts, budgets, worker limits and approvals are not settings you can change: an agent must never widen its own authority. Tell the person to change those in Bridge Settings.";
 
+/// A color theme replaces every color, so a chat only proposes one.
+const THEMES: &str = " If you have themes_draft, call it for a color theme: it shows the person a draft.";
+
 /// Most models a harness lists before `search` is needed to see the rest.
 const MODEL_LIST_CAP: usize = 40;
 
@@ -79,7 +82,9 @@ pub fn keys() -> Vec<&'static str> {
 fn setting(key: &str) -> Result<Setting, ToolError> {
     catalog().into_iter().find(|setting| setting.key == key).ok_or_else(|| {
         let keys: Vec<&str> = catalog().iter().map(|setting| setting.key).collect();
-        bad(format!("There is no setting \"{key}\" you can change. The settings are: {}. {NOT_HERE}", keys.join(", ")))
+        let lower = key.to_lowercase();
+        let themes = if ["theme", "color", "palette"].iter().any(|word| lower.contains(word)) { THEMES } else { "" };
+        bad(format!("There is no setting \"{key}\" you can change.{themes} The settings are: {}. {NOT_HERE}", keys.join(", ")))
     })
 }
 
@@ -198,7 +203,10 @@ fn switch(key: &str, value: &Value) -> Result<bool, ToolError> {
 
 fn choice<T: serde::de::DeserializeOwned>(key: &str, values: &[&str], value: &Value) -> Result<T, ToolError> {
     let text = value.as_str().map(str::to_lowercase).unwrap_or_default();
-    serde_json::from_value(json!(text)).map_err(|_| bad(format!("{key} must be one of {}", values.join(", "))))
+    serde_json::from_value(json!(text)).map_err(|_| {
+        let themes = if key.starts_with("appearance.") { THEMES } else { "" };
+        bad(format!("{key} must be one of {}.{themes}", values.join(", ")))
+    })
 }
 
 /// Turn a model value into a choice: `{harness, model}`, a harness id (its

@@ -1230,6 +1230,12 @@ pub(crate) fn merge_proposals(
         .max()
         .unwrap_or(at)
         .to_string();
+    // A merge holds the agent's words too, so it stays the agent's suggestion.
+    let provenance = if sources.iter().any(|source| source.provenance == PROVENANCE_AGENT_PROPOSAL) {
+        PROVENANCE_AGENT_PROPOSAL
+    } else {
+        PROVENANCE_MODEL_PROPOSAL
+    };
     let id = Uuid::new_v4().to_string();
     with_savepoint(db, || {
         db.execute(
@@ -1242,7 +1248,7 @@ pub(crate) fn merge_proposals(
                 first.scope_key,
                 kind,
                 body,
-                PROVENANCE_MODEL_PROPOSAL,
+                provenance,
                 first.source_session_id,
                 confidence.map(i64::from),
                 first.rationale,
@@ -1265,6 +1271,22 @@ pub(crate) fn merge_proposals(
         Ok(())
     })?;
     Ok(id)
+}
+
+/// Whether a proposal, or any record it was built from, was an agent's
+/// suggestion. Reading the records it replaced also catches merges and updates
+/// stored as [`PROVENANCE_MODEL_PROPOSAL`] whatever went into them.
+pub(crate) fn has_agent_source(db: &Connection, record_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "WITH RECURSIVE source(id) AS (
+             SELECT ?1
+             UNION
+             SELECT record.id FROM memory_records AS record JOIN source ON record.superseded_by = source.id
+         )
+         SELECT EXISTS(SELECT 1 FROM memory_records WHERE provenance=?2 AND id IN (SELECT id FROM source))",
+        params![record_id, PROVENANCE_AGENT_PROPOSAL],
+        |row| row.get(0),
+    )?)
 }
 
 /// The active record a waiting proposal would replace on approval, if any.

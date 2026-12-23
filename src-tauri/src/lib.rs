@@ -1295,11 +1295,12 @@ async fn start_review(
     number: u64,
     harnesses: Option<Vec<String>>,
     trigger: Option<bridge_protocol::messages::ReviewTrigger>,
+    fresh: Option<bool>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::ReviewJobResult, BridgeError> {
     let core = state.inner().clone();
     blocking("Review", move || {
-        api::start_review(&core, &bridge_protocol::messages::StartReviewParams { workspace_id, number, harnesses, trigger })
+        api::start_review(&core, &bridge_protocol::messages::StartReviewParams { workspace_id, number, harnesses, trigger, fresh })
     })
     .await
 }
@@ -2131,6 +2132,48 @@ async fn reset_phone_link(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_pr
 async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::get_app_preferences(state.inner()) }
 #[tauri::command]
 async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceValues, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::save_app_preferences(state.inner(), &bridge_protocol::messages::SaveAppPreferencesParams { values }) }
+#[tauri::command]
+async fn list_themes(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeLibrary, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme list", move || api::list_themes(&core)).await
+}
+#[tauri::command]
+async fn save_theme(expected_revision: u64, theme: serde_json::Value, replace: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::SaveThemeParams { expected_revision, theme, replace: replace.unwrap_or_default() };
+    blocking("Theme save", move || api::save_theme(&core, &params)).await
+}
+#[tauri::command]
+async fn remove_theme(expected_revision: u64, theme_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme removal", move || api::remove_theme(&core, &bridge_protocol::messages::RemoveThemeParams { expected_revision, theme_id })).await
+}
+#[tauri::command]
+async fn select_themes(expected_revision: u64, light: Option<String>, dark: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme choice", move || api::select_themes(&core, &bridge_protocol::messages::SelectThemesParams { expected_revision, light, dark })).await
+}
+
+#[tauri::command]
+async fn save_theme_pack(expected_revision: u64, collection_id: String, themes: Vec<serde_json::Value>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme pack save", move || api::save_theme_pack(&core, &bridge_protocol::messages::SaveThemePackParams { expected_revision, collection_id, themes })).await
+}
+
+#[tauri::command]
+async fn search_open_vsx(query: String, sort: Option<bridge_protocol::messages::OpenVsxSort>) -> Result<bridge_protocol::messages::OpenVsxSearchResult, BridgeError> {
+    blocking("Theme search", move || api::search_open_vsx(&bridge_protocol::messages::SearchOpenVsxParams { query, sort: sort.unwrap_or_default() })).await
+}
+
+#[tauri::command]
+async fn get_theme_draft(draft_id: String, content_hash: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeDraft, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme draft", move || api::get_theme_draft(&core, &bridge_protocol::messages::GetThemeDraftParams { draft_id, content_hash })).await
+}
+#[tauri::command]
+async fn download_open_vsx_pack(extension_id: String) -> Result<bridge_protocol::messages::OpenVsxPack, BridgeError> {
+    blocking("Theme download", move || api::download_open_vsx_pack(&bridge_protocol::messages::DownloadOpenVsxPackParams { extension_id })).await
+}
 #[tauri::command]
 async fn resolve_chat_settings(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:Option<bridge_protocol::messages::ChatDefaultsRevision>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ResolvedChatSettings, BridgeError> { api::resolve_chat_settings(state.inner(),&bridge_protocol::messages::ResolveChatSettingsParams {workspace_id,overrides,expected_revision}) }
 #[tauri::command]
@@ -5891,6 +5934,14 @@ pub fn run() -> i32 {
             reset_phone_link,
             get_app_preferences,
             save_app_preferences,
+            list_themes,
+            save_theme,
+            remove_theme,
+            select_themes,
+            save_theme_pack,
+            get_theme_draft,
+            search_open_vsx,
+            download_open_vsx_pack,
             resolve_chat_settings,
             create_configured_chat,
             create_configured_chat_session,

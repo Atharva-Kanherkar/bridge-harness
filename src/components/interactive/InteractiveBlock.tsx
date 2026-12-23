@@ -22,6 +22,7 @@ import { FRAME_VERSION, HTML_FRAME_PATH, HTML_POLICY, relayDocument } from "../.
 import { themeVariables } from "../../html-render/themeVariables";
 import { styleVariables } from "../../mcp-apps/styleVariables";
 import { useLatest } from "../../useLatest";
+import { useAppearance } from "../../appearance";
 import { appDocument, isJsonRpc, startAppHost, type AppHooks, type AppHost } from "./appHost";
 import { answer, type BlockFile, type BlockStorage, type HostHooks } from "./rpc";
 import { widgetDocument, type FrameTheme } from "./widget";
@@ -208,6 +209,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
   const [offer, setOffer] = useState<BlockFile | null>(null);
   const consentWaiters = useRef<((ok: boolean) => void)[]>([]);
   const offerWaiter = useRef<((saved: boolean) => void) | null>(null);
+  const colors = useAppearance();
   const latest = useLatest({ storage, consent, theme, save, app });
   const appHost = useRef<AppHost | null>(null);
   const isApp = app !== undefined;
@@ -381,7 +383,7 @@ function BlockFrameView({ html, blockId, relay, guardKey, storage, consent, them
   useEffect(() => {
     port.current?.postMessage({ bridge: 1, type: "theme", theme: { theme, variables: blockVariables(iframe.current) } });
     appHost.current?.setTheme({ theme, variables: styleVariables(iframe.current) });
-  }, [theme]);
+  }, [theme, colors]);
 
   return (
     <div className={cn(fill ? "h-full" : "my-3", className)} data-interactive-block={blockId} data-fill={fill ? "" : undefined}>

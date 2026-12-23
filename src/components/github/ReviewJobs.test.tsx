@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
 import type { ReviewJob, ReviewJobDetail } from "../../protocol/generated/protocol";
-import { formatElapsed, ReviewJobs, ReviewStatusLine, type PullRequestReviews } from "./ReviewJobs";
+import { formatElapsed, LastReviewLine, ReviewJobs, ReviewStatusLine, type PullRequestReviews } from "./ReviewJobs";
 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
@@ -165,8 +165,11 @@ describe("ReviewJobs", () => {
     vi.spyOn(bridgeApi, "listReviews").mockResolvedValue({ jobs: [
       reviewJob({ id: "again", status: "reviewing", trigger: "push", incrementalFromSha: "abcdef1234567890" }),
       reviewJob({ id: "whole", status: "reviewing", createdAt: "2026-11-24T09:00:00.000Z" }),
+      reviewJob({ id: "second", status: "reviewing", headSha: "abc", incrementalFromSha: "abc", createdAt: "2026-11-24T08:00:00.000Z" }),
     ] });
     await mount(<ReviewJobs workspaceId="w" number={7} />);
+    expect(row("second")!.textContent).toContain("Second look");
+    expect(row("second")!.textContent).not.toContain("Re-review");
     expect(row("again")!.textContent).toContain("On push");
     expect(row("again")!.textContent).toContain("Re-review since abcdef1");
     expect(row("whole")!.textContent).not.toContain("Re-review");
@@ -225,5 +228,43 @@ describe("ReviewStatusLine", () => {
   it("says nothing when no review is running, waiting or newly failed", async () => {
     await mount(<ReviewStatusLine onShow={vi.fn()} reviews={reviews([reviewJob({ status: "posted" })])} />);
     expect(line()).toBeNull();
+  });
+});
+
+describe("LastReviewLine", () => {
+  const reviews = (jobs: ReviewJob[]): PullRequestReviews => ({ jobs, loaded: true, error: undefined, now: Date.parse("2026-11-24T12:00:00.000Z"), update: vi.fn() });
+  const posted = (over: Partial<ReviewJob> = {}) => reviewJob({ id: "last", status: "posted", headSha: "abc1234def", harnesses: ["codex"], finishedAt: "2026-11-24T10:00:00.000Z", ...over });
+  const line = () => host!.querySelector<HTMLElement>("[data-last-review]");
+  const show = (jobs: ReviewJob[], commits: string[], onStart = vi.fn()) =>
+    mount(<LastReviewLine reviews={reviews(jobs)} commits={commits.map(oid => ({ oid }))} busy={false} onStart={onStart} />);
+
+  it.each([
+    [["base", "abc1234def", "one", "two"], "2 new commits"],
+    [["abc1234def", "one"], "1 new commit"],
+    [["base", "abc1234def"], "no new commits"],
+    [["rewritten"], "the branch has changed since"],
+  ])("says when the PR was reviewed and what came since (%s)", async (commits, since) => {
+    await show([posted()], commits);
+    expect(line()!.textContent).toContain(`Last reviewed at abc1234 by Codex 2h ago · ${since}`);
+  });
+
+  it("starts either kind of review with the last review's harnesses", async () => {
+    const onStart = vi.fn();
+    await show([posted({ harnesses: ["claude", "codex"] })], ["abc1234def"], onStart);
+    act(() => button(line()!, "Re-review").click());
+    expect(onStart).toHaveBeenLastCalledWith(["claude", "codex"], false);
+    act(() => button(line()!, "Fresh review").click());
+    expect(onStart).toHaveBeenLastCalledWith(["claude", "codex"], true);
+  });
+
+  it("shows after a failed review, and not while one runs, waits, or none was posted", async () => {
+    await show([reviewJob({ id: "bad", status: "failed" }), posted()], ["abc1234def"]);
+    expect(line()).not.toBeNull();
+    for (const jobs of [[reviewJob({ id: "run", status: "reviewing" }), posted()], [reviewJob({ id: "draft", status: "drafted" }), posted()], [reviewJob({ status: "cancelled" })]]) {
+      act(() => root?.unmount());
+      host!.remove();
+      await show(jobs, ["abc1234def"]);
+      expect(line()).toBeNull();
+    }
   });
 });

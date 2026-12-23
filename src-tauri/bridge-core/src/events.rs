@@ -170,6 +170,8 @@ pub enum CoreEvent {
     ProjectLayoutChanged,
     /// Refetch hint: the app preferences record moved.
     AppPreferencesChanged,
+    /// Refetch hint: a saved theme or the chosen one moved.
+    ThemesChanged,
     /// Refetch hint: who is signed in to Bridge changed, or a sign-in started
     /// or ended. Carries nothing, so it can never carry a token.
     AccountChanged,
@@ -232,6 +234,7 @@ impl CoreEvent {
             CoreEvent::ChatLayoutChanged => NotificationName::ChatLayoutChanged,
             CoreEvent::ProjectLayoutChanged => NotificationName::ProjectLayoutChanged,
             CoreEvent::AppPreferencesChanged => NotificationName::AppPreferencesChanged,
+            CoreEvent::ThemesChanged => NotificationName::ThemesChanged,
             CoreEvent::AccountChanged => NotificationName::AccountChanged,
             CoreEvent::SyncChanged => NotificationName::SyncChanged,
             CoreEvent::WorkflowsChanged { .. } => NotificationName::WorkflowsChanged,
@@ -245,7 +248,7 @@ impl CoreEvent {
     /// The wire payload, exactly as today's `app.emit` serializes it.
     pub fn payload(&self) -> Value {
         match self {
-            CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::ChatLayoutChanged | CoreEvent::ProjectLayoutChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
+            CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::ChatLayoutChanged | CoreEvent::ProjectLayoutChanged | CoreEvent::AppPreferencesChanged | CoreEvent::ThemesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
             CoreEvent::StateChangedScoped(scope) => serde_json::json!({ "scope": scope.as_str() }),
             CoreEvent::Agent(event) => serde_json::to_value(event).expect("agent event serializes"),
             CoreEvent::LearningJobChanged(payload) => payload.clone(),
@@ -354,6 +357,7 @@ struct ReconciliationState {
     chat_layout_changed: bool,
     project_layout_changed: bool,
     app_preferences_changed: bool,
+    themes_changed: bool,
     account_changed: bool,
     sync_changed: bool,
     /// Which workflows changed while a subscriber was lagging. Same shape, for
@@ -437,6 +441,9 @@ impl EventReceiver {
         }
         if state.app_preferences_changed {
             events.push(CoreEvent::AppPreferencesChanged);
+        }
+        if state.themes_changed {
+            events.push(CoreEvent::ThemesChanged);
         }
         if state.account_changed {
             events.push(CoreEvent::AccountChanged);
@@ -576,6 +583,7 @@ impl EventBus {
                 CoreEvent::ChatLayoutChanged => state.chat_layout_changed = true,
                 CoreEvent::ProjectLayoutChanged => state.project_layout_changed = true,
                 CoreEvent::AppPreferencesChanged => state.app_preferences_changed = true,
+                CoreEvent::ThemesChanged => state.themes_changed = true,
                 CoreEvent::AccountChanged => state.account_changed = true,
                 CoreEvent::SyncChanged => state.sync_changed = true,
                 CoreEvent::WorkflowsChanged { workflow_id } => {
@@ -885,6 +893,7 @@ mod tests {
             CoreEvent::ChatLayoutChanged,
             CoreEvent::ProjectLayoutChanged,
             CoreEvent::AppPreferencesChanged,
+            CoreEvent::ThemesChanged,
             CoreEvent::AccountChanged,
             CoreEvent::SyncChanged,
             CoreEvent::WorkflowsChanged { workflow_id: "w1".into() },
@@ -1158,11 +1167,14 @@ mod tests {
 
         let mut lagging = bus.subscribe();
         bus.publish(CoreEvent::MemoryChanged { scope_key: "account:local".into() });
+        bus.publish(CoreEvent::ThemesChanged);
         for index in 0..=EVENT_BUS_CAPACITY {
             bus.publish(CoreEvent::SessionOutput { session_id: "s".into(), terminal_id: "t1".into(), data: index.to_string() });
         }
         assert!(matches!(lagging.try_recv(), Err(broadcast::error::TryRecvError::Lagged(_))));
-        assert!(lagging.reconciliation_events().iter().any(|event| matches!(event, CoreEvent::AppsChanged)));
+        let missed = lagging.reconciliation_events();
+        assert!(missed.iter().any(|event| matches!(event, CoreEvent::AppsChanged)));
+        assert!(missed.iter().any(|event| matches!(event, CoreEvent::ThemesChanged)));
     }
 
     #[test]
