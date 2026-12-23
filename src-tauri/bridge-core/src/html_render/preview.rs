@@ -116,10 +116,15 @@ pub fn capture(_document: &str, _width: u32, _appearance: Appearance) -> Result<
     Err("the preview browser is only available on macOS".to_owned())
 }
 
+#[cfg(all(test, not(target_os = "macos")))]
+pub(crate) fn capture_measured(document: &str, width: u32, appearance: Appearance, _limit: std::time::Duration, _measure: &dyn Fn(&str) -> String) -> Result<(Capture, serde_json::Value), String> {
+    capture(document, width, appearance).map(|shot| (shot, serde_json::Value::Null))
+}
+
 #[cfg(target_os = "macos")]
 pub use mac::capture;
 #[cfg(all(test, target_os = "macos"))]
-pub(crate) use mac::capture_within;
+pub(crate) use mac::{capture_measured, capture_within};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -183,6 +188,19 @@ mod mac {
 
     /// [`capture`] with its two time limits given, so a test can shorten one.
     pub(crate) fn capture_within(document: &str, width: u32, appearance: Appearance, start: Duration, page_limit: Duration) -> Result<Capture, String> {
+        run(document, width, appearance, start, page_limit, None).map(|(shot, _)| shot)
+    }
+
+    /// A capture, and what the expression `measure` makes from its PNG (base64)
+    /// answers in the page right after it: the page as pictured, not as loaded.
+    #[cfg(test)]
+    pub(crate) fn capture_measured(document: &str, width: u32, appearance: Appearance, limit: Duration, measure: &dyn Fn(&str) -> String) -> Result<(Capture, Value), String> {
+        run(document, width, appearance, limit, limit, Some(measure))
+    }
+
+    type Measure<'a> = Option<&'a dyn Fn(&str) -> String>;
+
+    fn run(document: &str, width: u32, appearance: Appearance, start: Duration, page_limit: Duration, measure: Measure) -> Result<(Capture, Value), String> {
         let binary = browser().ok_or("no Chrome, Brave or Chromium is installed in /Applications")?;
         let dir = tempfile::Builder::new()
             .prefix("bridge-html-preview-")
@@ -193,7 +211,7 @@ mod mac {
         fs::create_dir(&profile).map_err(|error| format!("could not make a temporary profile: {error}"))?;
         fs::write(&page, document).map_err(|error| format!("could not write the page: {error}"))?;
         let (mut child, pipe) = browser_clone::launch(&binary, &launch_args(&profile)).map_err(|error| error.to_string())?;
-        let result = drive(&pipe, &page, width, appearance, start, page_limit);
+        let result = drive(&pipe, &page, width, appearance, start, page_limit, measure);
         // The browser runs in its own process group (pgid = its pid). The
         // group kill ends it; kill and wait then reap the child.
         browser_clone::kill_group_now(child.id());
@@ -280,7 +298,7 @@ mod mac {
         json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false})
     }
 
-    fn drive(pipe: &Arc<CdpPipe>, page: &Path, width: u32, appearance: Appearance, start: Duration, page_limit: Duration) -> Result<Capture, String> {
+    fn drive(pipe: &Arc<CdpPipe>, page: &Path, width: u32, appearance: Appearance, start: Duration, page_limit: Duration, measure: Measure) -> Result<(Capture, Value), String> {
         let clock = Clock::new(start, NOT_STARTED);
         let target = page_target(pipe, &clock)?;
         let attached = pipe
@@ -330,8 +348,12 @@ mod mac {
         evaluate(pipe, &session, REPAINT_EXPRESSION, &clock)?;
         let shot = call(&clock, "Page.captureScreenshot", json!({"format": "png"}))?;
         let png_base64 = shot.get("data").and_then(Value::as_str).ok_or("the browser returned no image")?.to_owned();
+        let measured = match measure {
+            Some(measure) => evaluate(pipe, &session, &measure(&png_base64), &clock)?,
+            None => Value::Null,
+        };
         let console = console.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-        Ok(Capture { png_base64, width, content_height, captured_height, console })
+        Ok((Capture { png_base64, width, content_height, captured_height, console }, measured))
     }
 
     /// The end of the page's address that is only its own: its temporary
