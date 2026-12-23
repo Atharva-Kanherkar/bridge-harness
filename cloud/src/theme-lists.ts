@@ -18,7 +18,7 @@ import { ipKey, rateLimit } from "./rate-limit";
 import type { Context } from "./routes";
 import { listAccess } from "./theme-access";
 import { checkSubmission, MAX_THEME_BYTES, phrasesOf, searchText, type CheckedTheme, type ThemeCard } from "./theme-body";
-import { needPicture, sweepThemePictures } from "./theme-pictures";
+import { holdPicture, needPicture } from "./theme-pictures";
 import { OWNER_ID, readJson, strictObject, strictQuery } from "./validate";
 
 export const THEME_PAGE = 24;
@@ -280,6 +280,16 @@ async function write(db: D1Database, statements: D1PreparedStatement[]): Promise
   }
 }
 
+/** [`write`] for a theme that needs its picture on the list, in the same step. */
+async function writeTheme(db: D1Database, listId: string, { picture }: CheckedTheme, at: string, statements: D1PreparedStatement[]): Promise<void> {
+  try {
+    await db.batch([...holdPicture(db, listId, picture, at), ...statements]);
+  } catch (error) {
+    await needPicture(db, listId, picture);
+    throw whyNot(error);
+  }
+}
+
 const keepCopy = (db: D1Database, theme: CheckedTheme, at: string) =>
   db.prepare("INSERT INTO theme_copies (hash, body, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (hash) DO NOTHING").bind(theme.hash, theme.body, at);
 
@@ -367,9 +377,8 @@ export async function submitThemeHandler(ctx: Context): Promise<Response> {
   const db = primary(ctx.env);
   const at = iso(ctx.now);
   const id = newId("thl");
-  await needPicture(db, list, theme.picture);
   await refuseCopy(db, list, id, theme);
-  await write(db, [
+  await writeTheme(db, list, theme, at, [
     countSubmission(db, ctx.caller.personId, at),
     keepCopy(db, theme, at),
     db.prepare("INSERT INTO theme_listings (id, list_id, author_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)").bind(id, list, ctx.caller.personId, at),
@@ -389,9 +398,8 @@ export async function changeThemeHandler(ctx: Context): Promise<Response> {
   if (row.withdrawn_at || row.removed_at) throw new HttpError(409, "theme_moved", "This theme is no longer on the list.");
   const db = primary(ctx.env);
   const at = iso(ctx.now);
-  await needPicture(db, row.list_id, theme.picture);
   await refuseCopy(db, row.list_id, row.id, theme);
-  await write(db, [
+  await writeTheme(db, row.list_id, theme, at, [
     stillAs(db, row),
     countSubmission(db, ctx.caller.personId, at),
     keepCopy(db, theme, at),
@@ -616,7 +624,7 @@ export async function countThemes(env: Env, now: number): Promise<void> {
     db.prepare("UPDATE theme_listings SET counted_before = counted, counted = adds WHERE counted_before != counted OR counted != adds"),
     db.prepare("UPDATE theme_count_days SET day_before = day, day = ?1").bind(day),
     db.prepare("DELETE FROM theme_submissions WHERE day < ?1").bind(day),
+    db.prepare("DELETE FROM theme_picture_days WHERE day < ?1").bind(day),
     db.prepare("DELETE FROM theme_copies WHERE hash NOT IN (SELECT live_hash FROM theme_listings WHERE live_hash IS NOT NULL UNION SELECT pending_hash FROM theme_listings WHERE pending_hash IS NOT NULL)"),
   ]);
-  await sweepThemePictures(env, now);
 }

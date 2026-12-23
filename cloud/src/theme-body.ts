@@ -7,7 +7,8 @@ import { themeText } from "../../src/themes/file";
 import { sha256Hex } from "./bytes";
 import { HttpError } from "./http";
 
-export const MAX_THEME_BYTES = 64 * 1024;
+/** Room for 64 KB of CSS, which JSON writes longer, and all the colors. */
+export const MAX_THEME_BYTES = 192 * 1024;
 /** Licenses that let a theme be copied: the list Open VSX imports go by (`open_vsx/pack.rs` LICENSES). */
 export const THEME_LICENSES: readonly string[] = ["0BSD", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "ISC", "MIT", "MPL-2.0", "Unlicense"];
 /** Listed themes carry no id: every copy gets its own. */
@@ -59,7 +60,7 @@ export async function checkSubmission(value: unknown, mine: unknown, open: boole
   const file: ThemeCard & Pick<ThemeFile, "syntax"> = JSON.parse(themeText({ ...theme, collection: undefined })) as ThemeFile;
   Reflect.deleteProperty(file, "id");
   const body = JSON.stringify(file);
-  if (encoder.encode(body).length > MAX_THEME_BYTES) throw refuse("theme_too_large", "A listed theme is 64 KB or smaller.");
+  if (encoder.encode(body).length > MAX_THEME_BYTES) throw refuse("theme_too_large", "A listed theme is 192 KB or smaller.");
   const halves = { [file.appearance]: file.colors, ...file.variants };
   const { syntax, ...card } = file;
   const look = { light: halves.light, dark: halves.dark, canvas: file.canvas, accent: file.accent, code: syntax, picture: file.picture, css: file.css };

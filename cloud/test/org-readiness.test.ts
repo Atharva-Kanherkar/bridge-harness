@@ -718,7 +718,7 @@ describe("the schema C5 proves", () => {
     // The name of a listed theme's author: one nullable column. Additive.
     { name: "0007_theme_authors.sql", sha256: "596f5252a0e257388b5a2635c2a3f94fdf512af79ae4421359daec2a3621231d" },
     // Pictures on a team's list of themes: one new table and a view. Additive.
-    { name: "0008_theme_pictures.sql", sha256: "bc1a8a6550bc5d1d152e13836e97fda9f69c2c1643a5c042ce07a95684d0b4cd" },
+    { name: "0008_theme_pictures.sql", sha256: "3d7260c398316901a1326331cd0d1b643b4fcbe77e4be8bf081da0ca22622f99" },
   ];
   const OWNER_STORE_SCHEMA_SHA256 = "00cd7f40455f9c03fc7a188f2cdd2de7dc4be2a2407eed83ae793e7ebe380ab9";
 

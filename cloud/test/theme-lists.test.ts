@@ -9,7 +9,7 @@ import { linkCounts } from "../src/page-access";
 import type { OrgPolicy } from "../src/directory";
 import { publicPolicy } from "../src/policy";
 import { runArtifactGc } from "../src/gc";
-import { MAX_THEME_PICTURE_BYTES, THEME_PICTURES_PER_DAY } from "../src/theme-pictures";
+import { MAX_THEME_PICTURE_BYTES, MAX_UNUSED_BYTES, sweepThemePictures, THEME_PICTURES_PER_DAY } from "../src/theme-pictures";
 import { countThemes, readList, THEME_PAGE, THEMES_PER_DAY, type ThemeState } from "../src/theme-lists";
 import { phrasesOf } from "../src/theme-body";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
@@ -30,7 +30,7 @@ beforeEach(() => {
   workos.install();
   new WorkosDirectoryFake().install(workos);
 });
-const empty = () => env.DB.batch(["theme_adds", "theme_reports", "theme_names", "theme_listings", "theme_copies", "theme_submissions", "theme_pictures"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
+const empty = () => env.DB.batch(["theme_adds", "theme_reports", "theme_names", "theme_listings", "theme_copies", "theme_submissions", "theme_pictures", "theme_picture_days"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
 afterEach(async () => {
   vi.restoreAllMocks();
   await empty();
@@ -109,9 +109,6 @@ describe("the public list", () => {
       expect([answer.status, answer.body.error], JSON.stringify(file)).toEqual([400, "theme_refused"]);
       expect(answer.body.detail).toMatch(new RegExp(`^${detail.replace(".", "\\.")}: `));
     }
-    const tokens = Object.fromEntries(Array.from({ length: 256 }, (_, i) => [`t${i}`.padEnd(64, "x"), { color: "#12345678", font_style: "italic", font_weight: 700 }]));
-    const big = theme({ syntax: { dark: tokens, light: tokens } });
-    expect((await submit(ada, big)).body.error).toBe("theme_too_large");
     expect((await browse()).body.themes).toEqual([]);
   });
 
@@ -307,8 +304,12 @@ const orgWithTeam = async () => {
   await join(org, org.member, org.teamA);
   return org;
 };
-/** Lets the day's count run once more. */
-const countAgain = () => env.DB.prepare("UPDATE theme_count_days SET day = ''").run();
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const picturesLeft = async (list: string) => (await env.DB.prepare("SELECT name FROM theme_pictures WHERE list_id = ?1").bind(list).all<{ name: string }>()).results.map(({ name }) => name).toSorted();
+const queued = async () => (await env.DB.prepare("SELECT count(*) AS n FROM r2_gc_queue WHERE r2_key LIKE 'themes/%'").first<{ n: number }>())?.n;
+/** Makes the pictures of a list look older. */
+const age = (list: string, by: number) => env.DB.prepare("UPDATE theme_pictures SET sent_at = ?2, created_at = ?2 WHERE list_id = ?1").bind(list, new Date(Date.now() - by).toISOString()).run();
 
 describe("a picture and CSS of somebody's own on a team's list", () => {
   it("only its admins see the picture until one of them approved the theme, then every member does", async () => {
@@ -378,8 +379,8 @@ describe("a picture and CSS of somebody's own on a team's list", () => {
     expect(answers.map(({ status }) => status).toSorted()).toEqual([200, 200, 201]);
     expect((await sendPicture(org.teamAdmin, org.teamA, bytes)).status).toBe(200);
     expect(await usedBytes(org.teamA)).toBe(1_000);
-    await runArtifactGc(env, Date.now());
-    expect([await usedBytes(org.teamA), await picturesInR2(org.teamA)]).toEqual([1_000, 1]);
+    await runArtifactGc(env, Date.now() + 2 * HOUR);
+    expect([await usedBytes(org.teamA), await picturesInR2(org.teamA), await queued()]).toEqual([1_000, 1, 0]);
   });
 
   it("stops at the owner's space and at a day's pictures", async () => {
@@ -389,9 +390,71 @@ describe("a picture and CSS of somebody's own on a team's list", () => {
     expect((await sendPicture(org.member, org.teamA, png(60))).body.error).toBe("quota_exceeded");
     expect(await usedBytes(org.teamA)).toBe(60);
     await env.DB.prepare("DELETE FROM owner_quotas WHERE owner_id = ?1").bind(org.teamA).run();
-    for (let i = 1; i < THEME_PICTURES_PER_DAY; i += 1) expect((await sendPicture(org.member, org.teamA)).status).toBe(201);
-    expect((await sendPicture(org.member, org.teamA)).body.error).toBe("theme_picture_day_limit");
+    // One went up. Of those that come at once, the day has room for the rest only.
+    const answers = await Promise.all(Array.from({ length: THEME_PICTURES_PER_DAY + 5 }, () => sendPicture(org.member, org.teamA)));
+    expect(answers.filter(({ status }) => status === 201)).toHaveLength(THEME_PICTURES_PER_DAY - 1);
+    expect(new Set(answers.filter(({ status }) => status !== 201).map(({ body }) => body.error))).toEqual(new Set(["theme_picture_day_limit"]));
+    // Nothing was stored for those that were refused, not even for a while.
+    expect(await picturesInR2(org.teamA)).toBe(THEME_PICTURES_PER_DAY);
     expect((await sendPicture(org.teamAdmin, org.teamA)).status).toBe(201);
+  });
+
+  it("does not let one person fill a list with pictures no theme uses", async () => {
+    const org = await orgWithTeam();
+    const { name } = await sendPicture(org.member, org.teamA);
+    await env.DB.prepare("UPDATE theme_pictures SET size_bytes = ?2 WHERE list_id = ?1").bind(org.teamA, MAX_UNUSED_BYTES - 10).run();
+    const refused = await sendPicture(org.member, org.teamA);
+    expect([refused.status, refused.body.error, await picturesInR2(org.teamA)]).toEqual([429, "theme_pictures_unused", 1]);
+    expect((await sendPicture(org.teamAdmin, org.teamA)).status).toBe(201);
+    // One that a theme uses does not count.
+    await submit(org.member, overPicture(name), org.teamA);
+    expect((await sendPicture(org.member, org.teamA)).status).toBe(201);
+  });
+
+  it("collects bytes that got no row, and never those that have one", async () => {
+    const org = await orgWithTeam();
+    // The bytes are up, and then the database fails.
+    await env.DB.prepare("CREATE TRIGGER lost BEFORE INSERT ON theme_pictures BEGIN SELECT RAISE(ABORT, 'lost'); END").run();
+    expect((await sendPicture(org.member, org.teamA)).status).toBe(500);
+    await env.DB.prepare("DROP TRIGGER lost").run();
+    expect([await picturesInR2(org.teamA), await usedBytes(org.teamA), await queued()]).toEqual([1, 0, 1]);
+    await runArtifactGc(env, Date.now());
+    expect(await picturesInR2(org.teamA), "an upload may still be on its way").toBe(1);
+    await runArtifactGc(env, Date.now() + 2 * HOUR);
+    expect([await picturesInR2(org.teamA), await queued()]).toEqual([0, 0]);
+
+    const { status } = await sendPicture(org.member, org.teamA);
+    expect(status).toBe(201);
+    await env.DB.prepare("INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at) SELECT r2_key, list_id, 'asset', size_bytes, sent_at, sent_at FROM theme_pictures").run();
+    // Queued already, it is still taken off the list.
+    await runArtifactGc(env, Date.now() + 2 * HOUR);
+    expect([await picturesInR2(org.teamA), await queued()]).toEqual([1, 0]);
+  });
+
+  it("a picture sent again is not kept longer, and one a theme was just listed with is", async () => {
+    const org = await orgWithTeam();
+    const again = await sendPicture(org.member, org.teamA);
+    const used = await sendPicture(org.member, org.teamA);
+    await age(org.teamA, 2 * DAY);
+    expect((await sendPicture(org.member, org.teamA, again.bytes)).status).toBe(200);
+    const { id } = (await submit(org.member, overPicture(used.name), org.teamA)).body.listing;
+    await post(org.member, `/v1/themes/${id}/withdraw`);
+    // Queued by a run that did not get further.
+    await env.DB.prepare("INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at) SELECT r2_key, list_id, 'asset', size_bytes, sent_at, sent_at FROM theme_pictures WHERE name = ?1").bind(again.name).run();
+    await sweepThemePictures(env, Date.now());
+    expect(await picturesLeft(org.teamA)).toEqual([used.name]);
+    // The sweep came between the picture and its theme: nothing is listed without it.
+    const late = await submit(org.member, overPicture(again.name), org.teamA);
+    expect([late.status, late.body.error]).toEqual([409, "theme_picture_missing"]);
+    expect((await callJson<Answer>("/v1/me/themes", as(org.member))).body.listings.map(({ state }) => state)).toEqual(["withdrawn"]);
+  });
+
+  it("lists a theme with all the CSS a theme may have", async () => {
+    const org = await orgWithTeam();
+    const css = ".a{color:red}\n".repeat(5_000).slice(0, 64 * 1024 - 14).replace(/[^\n]*$/, "");
+    expect((await submit(org.teamAdmin, theme({ css }), org.teamA)).status).toBe(201);
+    // JSON writes this one six times as long.
+    expect((await submit(org.teamAdmin, theme({ css: "\u0001".repeat(64 * 1024) }), org.teamA)).body.error).toBe("theme_too_large");
   });
 
   it("a picture no theme uses goes after a day, with its bytes; one in use or waiting stays", async () => {
@@ -402,24 +465,19 @@ describe("a picture and CSS of somebody's own on a team's list", () => {
     await listed(org.member, waiting?.name);
     await post(org.teamAdmin, `/v1/themes/${await listed(org.teamAdmin, removed?.name)}/remove`, { reason: "Old" });
     await post(org.member, `/v1/themes/${await listed(org.member, withdrawn?.name)}/withdraw`);
-    const left = async () => (await env.DB.prepare("SELECT name FROM theme_pictures WHERE list_id = ?1").bind(org.teamA).all<{ name: string }>()).results.map(({ name }) => name).toSorted();
-    const day = 24 * 60 * 60 * 1000;
-    await countAgain();
-    await countThemes(env, Date.now());
-    expect(await left()).toHaveLength(5);
-    await countAgain();
-    await countThemes(env, Date.now() + day + 60_000);
-    expect(await left()).toEqual([shown?.name, waiting?.name, removed?.name].toSorted());
+    await sweepThemePictures(env, Date.now());
+    expect(await picturesLeft(org.teamA)).toHaveLength(5);
+    await sweepThemePictures(env, Date.now() + DAY + 60_000);
+    expect(await picturesLeft(org.teamA)).toEqual([shown?.name, waiting?.name, removed?.name].toSorted());
     expect(await usedBytes(org.teamA)).toBe(300);
-    await runArtifactGc(env, Date.now() + day + 60_000);
+    await runArtifactGc(env, Date.now() + DAY + 60_000);
     expect([await usedBytes(org.teamA), await picturesInR2(org.teamA)]).toEqual([300, 3]);
     // Sent again, the picture is there again.
     expect((await sendPicture(org.member, org.teamA, unused?.bytes)).status).toBe(201);
     // A list that is gone keeps none.
     await env.DB.prepare("UPDATE owners SET deleted_at = '2026-12-23T00:00:00.000Z' WHERE id = ?1").bind(org.teamA).run();
-    await countAgain();
-    await countThemes(env, Date.now() + 3 * day);
-    expect(await left()).toEqual([]);
+    await sweepThemePictures(env, Date.now() + 3 * DAY);
+    expect(await picturesLeft(org.teamA)).toEqual([]);
   });
 });
 

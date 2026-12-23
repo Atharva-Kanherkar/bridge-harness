@@ -11,11 +11,20 @@ CREATE TABLE theme_pictures (
   r2_key TEXT NOT NULL UNIQUE,
   person_id TEXT NOT NULL REFERENCES persons (id),
   created_at TEXT NOT NULL,
-  -- When it was last sent. One that no theme uses goes a day after that.
+  -- When it was sent, or a theme with it last was. One that no theme uses goes a day after that.
   sent_at TEXT NOT NULL,
   PRIMARY KEY (list_id, name)
 ) WITHOUT ROWID;
-CREATE INDEX theme_pictures_person ON theme_pictures (person_id, created_at);
+CREATE INDEX theme_pictures_person ON theme_pictures (person_id);
+
+-- How many pictures a person sent on a day, counted before any of them is stored.
+CREATE TABLE theme_picture_days (
+  person_id TEXT NOT NULL REFERENCES persons (id),
+  day TEXT NOT NULL,
+  used INTEGER NOT NULL,
+  PRIMARY KEY (person_id, day),
+  CONSTRAINT theme_picture_day_limit CHECK (used <= 20)
+) WITHOUT ROWID;
 
 -- The pictures a list still needs: those of what it shows, may show again, or waits to decide about.
 CREATE VIEW theme_pictures_used AS

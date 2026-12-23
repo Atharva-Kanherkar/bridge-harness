@@ -247,6 +247,7 @@ async function drain(env: Env, now: number, report: GcReport): Promise<void> {
              SELECT 1 FROM artifacts a
              WHERE a.id = substr(q.r2_key, 11, instr(substr(q.r2_key, 11), '/') - 1) AND a.deleted_at IS NULL
                AND q.r2_key = 'artifacts/' || a.id || '/og/' || a.og_image_hash || '.png')
+           WHEN q.r2_key LIKE 'themes/%' THEN EXISTS (SELECT 1 FROM theme_pictures p WHERE p.r2_key = q.r2_key)
            WHEN q.kind = 'asset' THEN EXISTS (
              SELECT 1 FROM owner_assets o
              WHERE o.owner_id = substr(q.r2_key, 8, instr(substr(q.r2_key, 8), '/') - 1)

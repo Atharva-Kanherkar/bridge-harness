@@ -776,7 +776,7 @@ them; Notes shows the rail beside a synced page and nothing on others.
 
 One public list, and one for each team and organization. They are not made of
 artifacts: a page always shows its newest version, and a list shows only the
-version that was checked. The text of a theme is at most 64 KB and is kept in
+version that was checked. The text of a theme is at most 192 KB and is kept in
 D1 by its SHA-256 (`theme_copies`).
 
 | Route | Purpose |
@@ -787,7 +787,7 @@ D1 by its SHA-256 (`theme_copies`).
 | `PUT /v1/themes/:id`, `POST .../withdraw` | A new version, or off the list for good, by its author |
 | `GET /v1/me/themes` | What the caller submitted, with its state and the reason it was refused |
 | `GET /v1/owners/:owner_id/themes`, `.../themes/:id`, `.../themes/waiting` | A team's or organization's list, for members; what waits, for its admins |
-| `PUT /v1/owners/:owner_id/themes/pictures/:sha256` | The bytes of a picture, by any member, before the theme that uses it: JPEG, PNG or WebP, 10 MB, 20 new ones a person a day |
+| `PUT /v1/owners/:owner_id/themes/pictures/:sha256` | The bytes of a picture, by any member, before the theme that uses it: JPEG, PNG or WebP, 10 MB, 20 new ones a person a day, 50 MB a person that no theme uses |
 | `GET /v1/owners/:owner_id/themes/pictures/:name` | The picture a theme calls `assets/<name>.<ending>`: of a theme on the list, for members; any, for its admins |
 | `POST /v1/themes/:id/approve`, `.../reject` | `{hash}`, `{hash, reason}`: a decision on one version. `409 theme_moved` when it changed since |
 | `POST /v1/themes/:id/remove`, `.../restore` | An admin of a team's or organization's list |
@@ -805,8 +805,10 @@ person submits five a day.
 
 A picture is in R2 under `themes/<owner>/<sha256>/<random>` and in
 `theme_pictures`, and counts toward the owner's space. A theme that names one
-the list does not have is refused with `409 theme_picture_missing`. The daily
-count takes away the ones no theme has used for a day, through `r2_gc_queue`.
+the list does not have is refused with `409 theme_picture_missing`. An hourly
+run takes away the ones no theme has used for a day, through `r2_gc_queue`. A
+key is in that queue before its bytes are stored and leaves it with the row, so
+an upload that breaks off leaves nothing behind.
 
 What a list shows is one column, `shown`, kept by triggers on every change of a
 listing, of an organization's policy and of who manages a person. Each order
