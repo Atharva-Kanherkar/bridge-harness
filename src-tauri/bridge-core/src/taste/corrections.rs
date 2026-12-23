@@ -396,14 +396,14 @@ fn wording(a: &str, b: &str) -> Wording {
     }
 }
 
-/// The rules of this scope and those for every repository, newest first:
+/// The rules of this scope, then those for every repository, newest first:
 /// `(id, body, removed)`.
 fn rules_here(db: &Connection, scope: &str) -> Result<Vec<(String, String, bool)>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT id, body, status IN ('rejected','deleted') FROM memory_records
          WHERE layer='taste' AND visibility='private' AND scope_key IN (?1,?2)
            AND status IN ('active','proposed','paused','rejected','deleted')
-         ORDER BY updated_at DESC, id",
+         ORDER BY scope_key=?1 DESC, updated_at DESC, id",
     )?;
     let rows = statement.query_map(params![scope, ACCOUNT_MEMORY_SCOPE], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -556,6 +556,12 @@ fn outcome(
     if taught.iter().any(|(id, body)| names(id) || wording(body, &accepted.rule) == Wording::Same) {
         return Ok(Outcome::Known);
     }
+    // Repeating a rule that holds elsewhere does not end the one it goes
+    // against here, so the chat's own scope gets a rule that does. Unless the
+    // rule it repeats already waits to do just that.
+    let repeat = repeat.filter(|rule| {
+        replaced.as_ref().is_none_or(|old| old.id == rule.id || (rule.status == "proposed" && rule.supersedes.as_deref() == Some(&old.id)))
+    });
     let (scope, body, replaces) = match repeat {
         Some(rule) if rule.scope_key == scope || rule.scope_key == ACCOUNT_MEMORY_SCOPE => return Ok(Outcome::Again(rule)),
         // Said in a second repository: now one rule for all of them.

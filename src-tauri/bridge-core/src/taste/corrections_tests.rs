@@ -810,3 +810,41 @@ fn a_removed_rule_about_one_language_does_not_hide_another() {
     let back = step_in(&db, "shop", "u3", "use C++ for backend services", serde_json::json!({"rule": "Use C++ for backend services."}));
     assert_eq!((back.saved.len(), back.known), (0, 1), "the removed one stays removed");
 }
+
+#[test]
+fn a_repository_can_go_back_to_the_rule_for_every_one() {
+    for named in [true, false] {
+        let (_dir, db) = open();
+        let everywhere = step_in(&db, "loose", "u1", "use spaces for indentation", serde_json::json!({"rule": "Indent with spaces."})).saved.remove(0);
+        let tabs = step_in(&db, "shop", "u2", "tabs in this repository", serde_json::json!({"rule": "Indent with tabs.", "replaces": alias(&db, SHOP, &everywhere)})).saved.remove(0);
+        assert_eq!(rules(&db, SHOP, "active"), ["Indent with tabs."]);
+        let same = named.then(|| alias(&db, SHOP, &everywhere));
+        let back = step_in(&db, "shop", "u3", "go back to spaces here", serde_json::json!({"rule": "Indent with spaces.", "replaces": alias(&db, SHOP, &tabs), "same": same}));
+        assert_eq!((back.saved.len(), back.confirmed), (1, 0), "named {named}");
+        assert_eq!(record(&db, &tabs).status, "superseded");
+        let given: Vec<String> = crate::taste::chat_rules::for_chat(&db, "shop").unwrap().into_iter().map(|rule| rule.body).collect();
+        assert!(!given.is_empty() && given.iter().all(|body| body == "Indent with spaces."), "{given:?}");
+        assert_eq!(rules(&db, ACCOUNT_MEMORY_SCOPE, "active").len(), 1);
+    }
+}
+
+#[test]
+fn going_back_still_waits_for_a_rule_you_wrote() {
+    let (_dir, db) = open();
+    step_in(&db, "loose", "u1", "use spaces for indentation", serde_json::json!({"rule": "Indent with spaces."}));
+    let mine = memory_ledger::save_taste_rule(&db, SHOP, KIND_CODE_PREFER, "Indent with tabs.", None).unwrap();
+    let back = step_in(&db, "shop", "u2", "go back to spaces here", serde_json::json!({"rule": "Indent with spaces.", "replaces": alias(&db, SHOP, &mine.id)})).saved.remove(0);
+    assert_eq!((record(&db, &mine.id).status.as_str(), record(&db, &back).status.as_str()), ("active", "proposed"));
+    let again = step_in(&db, "shop", "u3", "spaces, please", serde_json::json!({"rule": "Indent with spaces.", "replaces": alias(&db, SHOP, &mine.id), "same": alias(&db, SHOP, &back)}));
+    assert_eq!((again.saved.len(), again.confirmed), (0, 1), "one suggestion is enough");
+}
+
+#[test]
+fn another_repositorys_rule_does_not_keep_this_ones_opposite() {
+    let (_dir, db) = open();
+    let spaces = step_in(&db, "shop", "u1", "use spaces for indentation", serde_json::json!({"rule": "Indent with spaces."})).saved.remove(0);
+    let tabs = step_in(&db, "docs", "u2", "use tabs for indentation", serde_json::json!({"rule": "Indent with tabs."})).saved.remove(0);
+    let both = serde_json::json!({"rule": "Indent with spaces.", "same": alias(&db, DOCS, &spaces), "replaces": alias(&db, DOCS, &tabs)});
+    step_in(&db, "docs", "u3", "no, spaces here too", both);
+    assert_eq!((rules(&db, DOCS, "active"), rules(&db, SHOP, "active")), (vec!["Indent with spaces.".to_string()], vec!["Indent with spaces.".to_string()]));
+}
