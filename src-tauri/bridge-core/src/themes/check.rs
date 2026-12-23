@@ -204,9 +204,10 @@ fn css(value: &Value) -> Result<String, ThemeFault> {
         return fault("css", "use 64 KB of CSS or less");
     }
     // A letter or a digit after a backslash can spell one of the words below another way.
+    // Each backslash is looked at by itself, as `cssFault` does: a second one is no excuse for what follows it.
     let mut signs = css.chars();
     while let Some(sign) = signs.next() {
-        if sign == '\\' && signs.next().is_none_or(|next| next.is_ascii_alphanumeric() || matches!(next, '\n' | '\r' | '\x0c')) {
+        if sign == '\\' && signs.clone().next().is_none_or(|next| next.is_ascii_alphanumeric() || matches!(next, '\n' | '\r' | '\x0c')) {
             return fault("css", "a backslash can only stand before a sign such as : or /");
         }
     }

@@ -98,6 +98,7 @@ for (const [id, css] of Object.entries({
   empty: "", null: null, number: 1, list: ["a{}"], url: "a{background:url(https://example.com/x)}", "url-in-capitals": "a{background:URL(x)}", import: "@import 'x.css';", "import-in-capitals": "@IMPORT 'x.css';",
   src: "a{background:src('x')}", image: "a{background:image('x')}", "image-set": "a{background:-webkit-image-set('x' 1x)}", "cross-fade": "a{background:cross-fade(red, blue)}", "url-in-a-comment": "/* url( */",
   "spelled-another-way": "a{background:\\75 rl(x)}", "spelled-with-a-letter": "a{background:u\\rl(x)}", "backslash-at-the-end": "a{}\\", "backslash-before-a-new-line": "a{content:'\\\n'}",
+  "two-backslashes-before-a-letter": "a{content:'\\\\a'}", "two-backslashes-before-a-new-line": "a{content:'\\\\\n'}", "two-backslashes-at-the-end": "a{}\\\\",
 })) bad(`css-${id}`, "css", { ...base(), css });
 for (const [id, css] of Object.entries({
   rules: "body{display:none}", spaces: " \n", "escaped-sign": ".hover\\:shadow-lg\\/50{color:red}", "escaped-accent": ".\\é{color:red}", variable: ":root{--mine:#fff} a{color:var(--mine)}", "end-of-a-style": "</style><script>alert(1)</script>",
