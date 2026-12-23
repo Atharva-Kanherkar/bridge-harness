@@ -403,8 +403,8 @@ fn subject(accepted: &Accepted) -> String {
     format!("{}:{}", accepted.entry, &digest[..12])
 }
 
-/// Write a rule with its evidence. `at_once` makes it active, unless it would
-/// end a rule the person wrote or pinned.
+/// Write a rule with its evidence, said at `at`. `at_once` makes it active,
+/// unless it would end a rule the person wrote or pinned, or taught later.
 fn save(
     db: &Connection,
     scope: &str,
@@ -414,14 +414,25 @@ fn save(
     replaces: Option<&MemoryRecord>,
     at_once: bool,
 ) -> Result<String, BridgeError> {
-    let id = memory_ledger::insert_taste_proposal(db, scope, KIND_CODE_PREFER, rule, None, None, &[(signal.to_string(), 1.0)], at)?;
+    // The rule starts now, and with it its time in review. The evidence keeps
+    // the day the person said it.
+    let now = chrono::Utc::now().to_rfc3339();
+    let id = memory_ledger::insert_taste_proposal(db, scope, KIND_CODE_PREFER, rule, None, None, &[], &now)?;
+    memory_ledger::add_evidence(db, &id, signal, 1.0, at)?;
     if let Some(old) = replaces {
         db.execute("UPDATE memory_records SET supersedes=?2 WHERE id=?1", params![id, old.id])?;
     }
     // Ending a waiting rule also ends the one that would have made way for it.
     let mut protected = false;
     for (ended, _) in memory_ledger::ended_by(db, &id)? {
-        protected |= memory_ledger::load_record(db, &ended)?.is_some_and(|old| old.pinned || old.provenance == "user_explicit");
+        let Some(old) = memory_ledger::load_record(db, &ended)? else { continue };
+        // An older message, read late, does not overrule a newer one.
+        let taught_later: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memory_evidence WHERE record_id=?1 AND julianday(added_at) > julianday(?2))",
+            params![ended, at],
+            |row| row.get(0),
+        )?;
+        protected |= old.pinned || old.provenance == "user_explicit" || (old.scope_key == scope && taught_later);
     }
     if at_once && !protected && !crate::memory_consolidation::scope_full(db, scope)? {
         memory_ledger::approve(db, &id)?;

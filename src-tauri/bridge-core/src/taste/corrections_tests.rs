@@ -389,6 +389,35 @@ fn review_first_leaves_the_rule_waiting() {
 }
 
 #[test]
+fn a_rule_from_an_old_chat_gets_its_full_time_in_review() {
+    let (_dir, db) = open();
+    entry(&db, "shop", "u1", "user.message", "no em dashes please");
+    let now = chrono::Utc::now();
+    let said = (now - chrono::Duration::days(8)).to_rfc3339();
+    db.execute("UPDATE session_entries SET created_at=?1 WHERE id='u1'", params![said]).unwrap();
+    let model_text = answer(serde_json::json!([{"entry": "u1", "quote": "no em dashes please", "rule": "Never use em dashes."}]));
+    let id = learn(&db, "shop", false, &[], &model_text).unwrap().saved.remove(0);
+    let wait = chrono::Duration::days(7);
+    assert!(memory_ledger::sweep_proposals_older_than(&db, now, wait).unwrap().is_empty());
+    assert_eq!(rules(&db, SHOP, "proposed"), ["Never use em dashes."]);
+    let evidence = memory_ledger::taste_evidence(&db, &id).unwrap();
+    assert_eq!(evidence.signals[0].at[..10], said[..10], "the day it was said");
+    assert_eq!(memory_ledger::sweep_proposals_older_than(&db, now + wait + chrono::Duration::minutes(1), wait).unwrap(), [id], "and no more than that");
+}
+
+#[test]
+fn an_older_message_read_late_does_not_overrule_a_newer_one() {
+    let (_dir, db) = open();
+    let newer = step_in(&db, "shop", "u1", "use spaces for indentation", serde_json::json!({"rule": "Indent with spaces."})).saved.remove(0);
+    chat(&db, "earlier", Some("shop"));
+    entry(&db, "earlier", "u2", "user.message", "use tabs for indentation");
+    db.execute("UPDATE session_entries SET created_at='2026-10-01T10:00:00+00:00' WHERE id='u2'", []).unwrap();
+    let late = reread(&db, "earlier", "u2", serde_json::json!({"quote": "use tabs for indentation", "rule": "Indent with tabs.", "replaces": alias(&db, SHOP, &newer)}));
+    assert_eq!((late.saved.len(), rules(&db, SHOP, "active")), (1, vec!["Indent with spaces.".to_string()]));
+    assert_eq!(rules(&db, SHOP, "proposed"), ["Indent with tabs."]);
+}
+
+#[test]
 fn an_answer_without_a_readable_second_block_teaches_nothing() {
     let (_dir, db) = open();
     for text in ["```bridge-memory-proposals\n[]\n```".to_string(), format!("```{FENCE_TAG}\nnot json\n```"), format!("```{FENCE_TAG}\n[]")] {
