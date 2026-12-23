@@ -1928,12 +1928,11 @@ pub(crate) fn resume_while_typing(core: &Arc<BridgeCore>, session_id: &str) -> R
             && row.head_mode.as_deref() != Some(RestorationMode::NativeFork.as_str())
             && row.cwd.as_deref().is_some_and(|cwd| Path::new(cwd).is_dir())
             && !crate::incognito::is_incognito(session_id)
-            && core.adapter_registry.supports_native_resume(&row.harness)
     });
-    if resumes {
-        start_chat_claimed(core, session_id.to_owned())?;
+    if !resumes {
+        return Ok(false);
     }
-    Ok(resumes)
+    start_chat_claimed_when(core, session_id.to_owned(), StartWhen::ResumesNatively)
 }
 
 /// Where one cold chat launch spent its time before the provider process
@@ -2562,8 +2561,23 @@ fn launch_settings(
     Ok(LaunchSettings { account, speed: draft.speed.clone(), tools })
 }
 
+/// Which chat starts go ahead.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartWhen {
+    Always,
+    /// Only one whose planned backend can resume the chat's own thread. Any
+    /// other start projects history into a new thread, which is the send's to
+    /// ask for.
+    ResumesNatively,
+}
+
 /// The caller owns the session lifecycle across a cancellation and continuation.
 fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), BridgeError> {
+    start_chat_claimed_when(core, session_id, StartWhen::Always).map(|_| ())
+}
+
+/// [`start_chat_claimed`], and whether the start went ahead.
+fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: StartWhen) -> Result<bool, BridgeError> {
     let state = core;
     let mut timing = LaunchTiming::start();
     ensure_session_not_archived(core, &session_id)?;
@@ -2655,6 +2669,9 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         auto_section,
         hot_check_prompt,
     } = derive_chat_launch(state, &session_id, &row, &mut timing)?;
+    if when == StartWhen::ResumesNatively && !state.adapter_registry.supports_native_resume(&dispatch_id) {
+        return Ok(false);
+    }
     let LaunchRow { harness, provider_id, head_mode, purpose, draft, .. } = row;
     let adapter_id: &str = harness.as_str();
     let process_is_hot = state.adapters.lock().unwrap().contains_key(&session_id);
@@ -2707,7 +2724,7 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
                 root_chat_reuse_marker(&db, &session_id, adapter_id),
                 &hot_check_prompt,
             )?;
-            return Ok(());
+            return Ok(true);
         }
         invalidate_reader_launch(state, &session_id)?;
         if let Some(mut runtime) = state.adapters.lock().unwrap().remove(&session_id) {
@@ -3292,7 +3309,7 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     timing.mark("persist");
     core.events.publish(CoreEvent::StateChanged);
     timing.record(&state.db.lock().unwrap(), &session_id, adapter_id);
-    Ok(())
+    Ok(true)
 }
 
 fn invalidate_reader_launch(core: &BridgeCore, session_id: &str) -> Result<(), BridgeError> {
