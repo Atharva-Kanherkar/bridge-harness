@@ -61,9 +61,9 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
         scope_key,
         session_id,
         lease_owner,
-        mode,
         harness,
         model,
+        ..
     } = claimed;
 
     let digest = {
@@ -111,6 +111,7 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
 
     let to_check = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mode = memory_extraction::mode_of(&db, &run_id);
         memory_extraction::corrections_to_check(&db, &scope_key, &session_id, &mode, &digest, &output.text)
     };
     // A check that fails passes nothing: its rules wait for the person.
@@ -130,7 +131,9 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
 
     let report = {
         let db = core.db.lock().unwrap();
-        memory_extraction::gate_and_insert(&db, &scope_key, &session_id, &mode, &output.text, &digest.known).map(|report| {
+        let mode = memory_extraction::mode_of(&db, &run_id);
+        let asked = memory_extraction::asked_for(&db, &run_id).unwrap_or(true);
+        memory_extraction::gate(&db, &scope_key, &session_id, &mode, &output.text, &digest.known, asked).map(|report| {
             // Taste is a second job on the same answer: a fault in it never
             // costs the chat its memories.
             let taste = memory_extraction::learn_corrections(&db, &scope_key, &session_id, &mode, &digest, &output.text, &passed)
@@ -166,6 +169,9 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
                 // The watermark lands with the completion, under one lock, so
                 // a failed run is read again and a completed one never is.
                 let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Err(error) = crate::memory_learn::record(&db, &run_id, &lease_owner, &report, &taste, digest.more) {
+                    eprintln!("[memory] extraction run {run_id} could not record what it learned: {error}");
+                }
                 if let Err(error) = memory_extraction::record_coverage(&db, &run_id, &lease_owner, &digest.through_entry_id, report.known as i64) {
                     eprintln!("[memory] extraction run {run_id} could not record its watermark: {error}");
                 }
@@ -183,7 +189,7 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
             );
             if digest.more {
                 let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Err(error) = memory_extraction::enqueue_follow_up(&db, &session_id, Utc::now()) {
+                if let Err(error) = memory_extraction::enqueue_follow_up(&db, &session_id, &digest.through_entry_id, Utc::now()) {
                     eprintln!("[memory] extraction for {session_id} could not queue the rest of its backlog: {error}");
                 }
             }

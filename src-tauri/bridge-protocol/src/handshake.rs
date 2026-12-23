@@ -636,10 +636,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.135 adds pictures to color themes**: `picture` on a theme file and on a
 /// theme draft. Additive: a 1.134 client still pairs and shows the colors; a
 /// 1.134 daemon refuses a 1.135 client, as it would drop the picture.
+///
+/// **1.136 adds learning from one chat on request**: `memory/learn_from_chat`
+/// and `memory/get_chat_learning`. Additive: a 1.135 client still pairs and
+/// never calls them; a 1.135 daemon refuses a 1.136 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: THEME_PICTURES_MINOR,
+    minor: LEARN_FROM_CHAT_MINOR,
 };
+
+/// The minor that added learning from one chat on request.
+pub const LEARN_FROM_CHAT_MINOR: u32 = 136;
 
 /// The minor that added pictures to color themes.
 pub const THEME_PICTURES_MINOR: u32 = 135;
@@ -2400,6 +2407,19 @@ mod tests {
         assert!(open_vsx.accepts(before), "a 1.128 client never looks for themes");
         assert!(!before.accepts(open_vsx), "a 1.129 client calls config/search_open_vsx");
         for method in ["config/search_open_vsx", "config/download_open_vsx_pack", "config/save_theme_pack"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn learning_from_a_chat_is_additive_over_1_135() {
+        let before = ProtocolVersion { major: 1, minor: THEME_PICTURES_MINOR };
+        let learning = ProtocolVersion { major: 1, minor: LEARN_FROM_CHAT_MINOR };
+        assert_eq!(LEARN_FROM_CHAT_MINOR, THEME_PICTURES_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(learning));
+        assert!(learning.accepts(before), "a 1.135 client never asks for a chat to be read");
+        assert!(!before.accepts(learning), "a 1.136 client calls memory/learn_from_chat");
+        for method in ["memory/learn_from_chat", "memory/get_chat_learning"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }

@@ -158,6 +158,15 @@ describe("TasteRules", () => {
     expect(said.querySelector("time")?.getAttribute("datetime")).toBe("2026-12-01T10:00:00Z");
   });
 
+  it("offers to learn from a chat only when it is given chats", async () => {
+    mockRules();
+    await mount();
+    expect(button(host!, "Learn from a chat")).toBeUndefined();
+    await act(async () => { root!.render(<TasteRules onError={vi.fn()} chats={[{ id: "c", title: "Checkout page" }]} />); await flush(); });
+    await act(async () => { button(host!, "Learn from a chat").click(); await flush(); });
+    expect(document.body.querySelector('[aria-label="Chats to learn from"]')!.textContent).toContain("Checkout page");
+  });
+
   it("shows a rule learned while the tab is open", async () => {
     let changed = () => {};
     vi.spyOn(bridgeApi, "onMemoryChanged").mockImplementation(async handler => { changed = handler as () => void; return () => {}; });

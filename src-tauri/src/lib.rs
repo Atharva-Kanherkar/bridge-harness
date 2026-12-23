@@ -4745,6 +4745,25 @@ async fn move_memory_record(
 }
 
 #[tauri::command]
+async fn learn_from_chat(
+    session_id: String,
+    rest_of: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ChatLearning, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Learn from chat", move || api::learn_from_chat(&core, &session_id, rest_of.as_deref())).await
+}
+
+#[tauri::command]
+async fn get_chat_learning(
+    run_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ChatLearning, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get chat learning", move || api::get_chat_learning(&core, &run_id)).await
+}
+
+#[tauri::command]
 async fn get_memory_model(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::MemoryModelSettings, BridgeError> {
@@ -6294,6 +6313,8 @@ pub fn run() -> i32 {
             get_topics,
             list_memory_projects,
             move_memory_record,
+            learn_from_chat,
+            get_chat_learning,
             interrupt_turn,
             retry_worker_task,
             refresh_account_usage,

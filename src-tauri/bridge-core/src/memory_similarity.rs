@@ -61,7 +61,7 @@ pub fn normalize(body: &str) -> String {
 /// with wrapping quotes and brackets and trailing sentence punctuation
 /// trimmed, so "C++", "C#", ".NET" and "don't" survive as words. Stop words
 /// and words without a letter or digit are out.
-fn content_words(body: &str) -> Vec<String> {
+pub(crate) fn content_words(body: &str) -> Vec<String> {
     body.to_lowercase()
         .replace('\u{2019}', "'")
         .split_whitespace()
@@ -101,10 +101,20 @@ pub fn jaccard_bps(left: &BTreeSet<String>, right: &BTreeSet<String>) -> u32 {
     ((shared * 10_000) / union) as u32
 }
 
+/// Whether the terms two claims share come in the same order in both. However
+/// long the rest, "tabs over spaces" is not "spaces over tabs".
+fn same_order(left: &[String], right: &[String]) -> bool {
+    let shared = |words: &[String], other: &[String]| {
+        let mut seen = BTreeSet::new();
+        words.iter().filter(|word| other.contains(word) && seen.insert(*word)).cloned().collect::<Vec<_>>()
+    };
+    shared(left, right) == shared(right, left)
+}
+
 /// Whether two bodies make the same claim: the same normal form, or, when
 /// both carry enough terms to compare, the same negations, a term overlap at
-/// or above [`NEAR_DUPLICATE_BPS`] and an ordered-pair overlap at or above
-/// [`ORDER_BPS`].
+/// or above [`NEAR_DUPLICATE_BPS`], an ordered-pair overlap at or above
+/// [`ORDER_BPS`] and their shared terms in the same order.
 pub fn near_duplicate(left: &str, right: &str) -> bool {
     let (left_normal, right_normal) = (normalize(left), normalize(right));
     if !left_normal.is_empty() && left_normal == right_normal {
@@ -118,6 +128,7 @@ pub fn near_duplicate(left: &str, right: &str) -> bool {
         && negations(&left_words) == negations(&right_words)
         && jaccard_bps(&left_terms, &right_terms) >= NEAR_DUPLICATE_BPS
         && jaccard_bps(&ordered_pairs(&left_words), &ordered_pairs(&right_words)) >= ORDER_BPS
+        && same_order(&left_words, &right_words)
 }
 
 #[cfg(test)]
@@ -164,6 +175,10 @@ mod tests {
         assert!(!near_duplicate(
             "Prefers tabs over spaces for all production Rust code",
             "Prefers spaces over tabs for all production Rust code"
+        ));
+        assert!(!near_duplicate(
+            "Prefers tabs over spaces in every source file of the whole project repository including generated code and test fixtures",
+            "Prefers spaces over tabs in every source file of the whole project repository including generated code and test fixtures"
         ));
         assert!(!near_duplicate(
             "Uses Conventional Commits for every commit",
@@ -237,6 +252,17 @@ mod tests {
             let forward = words.join(" ");
             let backward = words.iter().rev().cloned().collect::<Vec<_>>().join(" ");
             prop_assert!(!near_duplicate(&forward, &backward));
+        }
+
+        #[test]
+        fn swapping_two_words_is_never_a_duplicate(words in prop::collection::btree_set("[b-y]{3,8}", 4..30), at in any::<prop::sample::Index>(), to in any::<prop::sample::Index>()) {
+            let words: Vec<String> = words.into_iter().filter(|word| !STOP_WORDS.contains(&word.as_str()) && !NEGATIONS.contains(&word.as_str())).collect();
+            prop_assume!(words.len() >= 4);
+            let (at, to) = (at.index(words.len()), to.index(words.len()));
+            prop_assume!(at != to);
+            let mut swapped = words.clone();
+            swapped.swap(at, to);
+            prop_assert!(!near_duplicate(&words.join(" "), &swapped.join(" ")));
         }
 
         #[test]
