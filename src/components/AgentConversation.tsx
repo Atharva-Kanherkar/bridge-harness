@@ -1,5 +1,5 @@
 import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
-import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
@@ -48,7 +48,7 @@ import { RowButton } from "@/components/ui/row";
 import { Skeleton, SkeletonRegion, SkeletonDot } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { Tip } from "@/components/ui/tooltip";
-import { MOTION_DURATION, useMotionStagger, useMotionTransition } from "../motion";
+import { MOTION_DURATION, useEntrance, useMotionStagger, useMotionTransition } from "../motion";
 import { bridgeApi } from "../api";
 import { SelectionActions } from "./SelectionActions";
 import { computeTurnLiveState, type TurnLiveView } from "../startupNarration";
@@ -80,6 +80,7 @@ import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
 import { READING_FROM, chatViewState } from "../chatViewState";
+import { fitHeight, imageSize } from "../imageSize";
 
 /** What the transcript needs to page in history past the snapshot window. */
 export type EarlierHistoryControl = Pick<EarlierHistory, "available" | "loading" | "failed" | "load">;
@@ -165,6 +166,7 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, 
   // slightly longer settle are what make it read as an interruption without
   // resorting to a shake, which this design system would wear badly.
   const alert = tone === "alert";
+  const enter = useEntrance();
   const transition = useMotionTransition(alert ? MOTION_DURATION.reveal * 1.5 : MOTION_DURATION.reveal);
   return (
     <motion.div
@@ -173,7 +175,7 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, 
       data-anchor-entry={anchorEntryId}
       data-row-key={rowKey}
       className={className}
-      initial={instant ? false : { opacity: 0, y: alert ? 12 : 6 }}
+      initial={instant ? false : enter({ opacity: 0, y: alert ? 12 : 6 })}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -4 }}
       transition={transition}
@@ -188,13 +190,14 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, 
 /// The one thing CSS genuinely cannot do here: `height: auto` is not an
 /// animatable value, so tool output and activity groups used to snap.
 function Disclosure({ open, className, children }: { open: boolean; className?: string; children: ReactNode }) {
+  const enter = useEntrance();
   const transition = useMotionTransition();
   return (
     <AnimatePresence initial={false}>
       {open && (
         <motion.div
           className={cn("overflow-hidden", className)}
-          initial={{ height: 0, opacity: 0 }}
+          initial={enter({ height: 0, opacity: 0 })}
           animate={{ height: "auto", opacity: 1 }}
           exit={{ height: 0, opacity: 0 }}
           transition={transition}
@@ -212,6 +215,7 @@ function Disclosure({ open, className, children }: { open: boolean; className?: 
 /// spinner giving way to the tick, rather than one glyph being overwritten by
 /// another between two frames.
 function StatusGlyph({ live, failed, succeeded }: { live: boolean; failed: boolean; succeeded: boolean }) {
+  const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick);
   const state = live ? "live" : failed ? "failed" : succeeded ? "ok" : "idle";
   return (
@@ -220,7 +224,7 @@ function StatusGlyph({ live, failed, succeeded }: { live: boolean; failed: boole
         <motion.span
           key={state}
           className="flex shrink-0 items-center"
-          initial={{ opacity: 0, scale: 0.7 }}
+          initial={enter({ opacity: 0, scale: 0.7 })}
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.7 }}
           transition={transition}
@@ -386,9 +390,10 @@ const CHECK_STATE: Record<CheckState, { word: string; tone: string }> = {
 };
 
 function CheckGlyph({ state }: { state: CheckState }) {
+  const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick);
   return <AnimatePresence mode="wait" initial={false}>
-    <motion.span key={state} className="flex size-3 shrink-0 items-center justify-center" initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.7 }} transition={transition} aria-hidden="true">
+    <motion.span key={state} className="flex size-3 shrink-0 items-center justify-center" initial={enter({ opacity: 0, scale: 0.7 })} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.7 }} transition={transition} aria-hidden="true">
       {state === "running" && <SkeletonDot />}
       {state === "passed" && <Check size={12} className="text-success"/>}
       {state === "failed" && <X size={12} className="text-destructive"/>}
@@ -476,6 +481,7 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
           <Button variant="quiet" size="sm" className="ml-auto shrink-0"
             disabled={!body}
             aria-label={open ? "Collapse tool output" : "Expand tool output"}
+            aria-expanded={body ? open : undefined}
             onClick={() => body && setToggled(!open)}
           >
             {call.verb === "edit" && call.additions !== undefined && (
@@ -579,6 +585,7 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, openRun =
     setToggled(true);
     setFailuresOnly(!active && needsAgent);
   };
+  const enter = useEntrance();
   // Rows revealed together arrive one after another at the same 40ms cadence the
   // CSS entrance used, so an expanding group unfolds instead of appearing whole.
   const stagger = useMotionStagger();
@@ -652,7 +659,7 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, openRun =
       <Disclosure open={expanded}>
         <motion.div
           className="grid min-w-0 gap-px pb-1"
-          initial="hidden"
+          initial={enter("hidden")}
           animate="shown"
           variants={{ hidden: {}, shown: {} }}
           transition={stagger}
@@ -1460,7 +1467,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   heldPlacement.current = cut.placed;
   const blocks = keepStableBlocks(heldBlocks, cut.blocks);
   /* oxlint-enable react/refs */
-  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><ViewStateChat.Provider value={session?.id}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} live={turnActive} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
+  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><ViewStateChat.Provider value={session?.id}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} live={turnActive} sending={optimisticBubbles.length} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
     // a tile is narrow at any viewport width, so compact padding cannot key off `sm:`.
     density === "compact" ? "overflow-x-hidden px-3 pb-6 pt-3" : "px-4 py-5 pb-16 sm:px-8 sm:py-6", besideOverview && OVERVIEW_INSET)}>
     {/* `data-rows` and `data-head-key` say what the transcript holds whether or
@@ -1512,7 +1519,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
         <div className={BUBBLE}>
           {bubble.text ? <UserText text={bubble.text} onRevealEntry={onRevealEntry}/> : null}
           {bubble.attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
-            {bubble.attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Image you attached, still sending ${index + 1}`} className="max-h-40 rounded-panel"/>)}
+            {bubble.attachments.map((dataUri, index) => <AttachedImage key={index} src={dataUri} alt={`Image you attached, still sending ${index + 1}`}/>)}
           </div>}
         </div>
       </TranscriptRow>)}
@@ -1622,8 +1629,11 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
 /// whatever has arrived since rather than at a stale offset. `anchor` is the
 /// row the reader was on and how far its top sat from the viewport's: rows
 /// that arrive above it while the chat is away (a turn finishing, an earlier
-/// page) move every pixel offset, but not that row.
-interface ReadPosition { top: number; pinned: boolean; anchor?: { key: string; offset: number; entryId?: string } }
+/// page) move every pixel offset, but not that row. `next` is the row under it,
+/// for when that one is gone: an earlier page can complete the group of tool
+/// calls at the top of the chat, which then goes by its new first call.
+interface RowPlace { key: string; offset: number }
+interface ReadPosition { top: number; pinned: boolean; anchor?: RowPlace & { entryId?: string; next?: RowPlace } }
 const readPositions = new Map<string, ReadPosition>();
 const READ_POSITION_LIMIT = 64;
 
@@ -1662,19 +1672,27 @@ function readingAnchor(el: HTMLElement): ReadPosition["anchor"] {
   const named = (item: HTMLElement) => item.dataset.entryId ?? item.dataset.anchorEntry;
   let entryId = named(row) ?? row.querySelector<HTMLElement>("[data-entry-id]")?.dataset.entryId;
   for (let next = low + 1; !entryId && next < rows.length; next += 1) entryId = named(rows[next]!);
-  return key ? { key, offset: rect.top - top, entryId } : undefined;
+  if (!key) return undefined;
+  const under = rows[low + 1];
+  const next = under?.dataset.rowKey ? { key: under.dataset.rowKey, offset: under.getBoundingClientRect().top - top } : undefined;
+  return { key, offset: rect.top - top, entryId, next };
 }
 
 /// Where a remembered anchor row now sits, as a scroll offset; undefined when
-/// the row is not drawn (an unloaded page, another branch).
+/// neither it nor the row under it is drawn (an unloaded page, another branch).
 function anchorTop(el: HTMLElement, anchor: NonNullable<ReadPosition["anchor"]>): number | undefined {
+  let under: HTMLElement | undefined;
   for (const row of el.querySelectorAll<HTMLElement>("[data-row-key]")) {
-    if (row.dataset.rowKey !== anchor.key) continue;
-    const rect = row.getBoundingClientRect();
-    if (!rect.height) return undefined;
-    return el.scrollTop + rect.top - el.getBoundingClientRect().top - anchor.offset;
+    if (anchor.next && row.dataset.rowKey === anchor.next.key) under = row;
+    if (row.dataset.rowKey === anchor.key) return offsetHolding(el, row, anchor.offset);
   }
-  return undefined;
+  return anchor.next && under ? offsetHolding(el, under, anchor.next.offset) : undefined;
+}
+
+/// The scroll offset that puts `row` at `offset` below the top of the viewport.
+function offsetHolding(el: HTMLElement, row: HTMLElement, offset: number): number | undefined {
+  const rect = row.getBoundingClientRect();
+  return rect.height ? el.scrollTop + rect.top - el.getBoundingClientRect().top - offset : undefined;
 }
 
 function rememberReadPosition(key: string, position: ReadPosition) {
@@ -1686,11 +1704,14 @@ function rememberReadPosition(key: string, position: ReadPosition) {
   }
 }
 
-/// How close to the bottom still counts as following along.
+/// How close to the bottom a jump to a row still lands on the newest message.
 const PIN_SLACK = 80;
-/// How long after a scroll of ours the layout still counts as settling. Long
-/// enough for an image to decode or a code block to be highlighted, short
-/// enough that expanding a group an hour later is the reader's move, not ours.
+/// How close to the bottom a reader scrolling down starts following again. A
+/// line or two, for a reply that grows as they come down; more would pull back
+/// someone who is only lining up what they read.
+const FOLLOW_SLACK = 32;
+/// How long after a click a row that grows is one the reader opened, and how
+/// long rows trimmed above the reader may take to leave.
 const SETTLE_MS = 1200;
 /// How many screens above the reader the next earlier page is asked for. Far
 /// enough that it usually lands before they reach the top.
@@ -1707,14 +1728,44 @@ function scrollInstantly(el: HTMLElement, top: number): number {
   return target;
 }
 
+/// Whether the reader has scrolled since the viewport was at `top`. A viewport
+/// resting on the end of a transcript too short for `top` has not been
+/// scrolled: the browser cut its offset when the transcript got shorter.
+function readerLeft(el: HTMLElement, top: number): boolean {
+  if (Math.abs(el.scrollTop - top) <= 1) return false;
+  const end = el.scrollHeight - el.clientHeight;
+  return top <= end + 1 || el.scrollTop < end - 1;
+}
+
+/// Whether a wheel turned up over `target` scrolls something inside the
+/// transcript (a tool's output, a long code block) and not the transcript. At
+/// its top, a block that contains its scrolling still keeps the wheel.
+function scrollsInside(target: EventTarget | null, el: HTMLElement): boolean {
+  for (let node = target instanceof Element ? target : null; node && node !== el; node = node.parentElement) {
+    const { overflowY, overscrollBehaviorY } = getComputedStyle(node);
+    if (!/auto|scroll/.test(overflowY)) continue;
+    if (node.scrollTop > 0) return true;
+    if (node.scrollHeight > node.clientHeight && /contain|none/.test(overscrollBehaviorY)) return true;
+  }
+  return false;
+}
+
 /// What the transcript's scroller lets the rows inside it do: the window of
 /// mounted blocks reads the scroller, holds the reader's row when it changes
 /// what is mounted above them, and brings a jumped-to entry on screen.
 interface ScrollerHandle {
   /** The scroller, once it is attached. */
   element(): HTMLDivElement | null;
+  /** Read the offset before a commit that swaps rows touches the page. React
+   *  removes the rows that leave before it puts the new ones in, and a layout
+   *  read in between (a leaving row's cleanup) makes WebKit cut the offset to
+   *  what is left at that moment. */
+  beforeSwap(): void;
+  /** Put that offset back, unless the commit placed the viewport itself. */
+  afterSwap(): void;
   /** Put the first row on screen back where it was before the layout above it
-   *  moved. False when there is no row to hold (no layout, nothing drawn). */
+   *  moved, or the newest message while the reader follows it. False when there
+   *  is nothing to hold (no layout, nothing drawn). */
   holdView(): boolean;
   /** How far the first row on screen has moved down since it was read, in
    *  pixels; undefined when there is no row to hold or the reader is following
@@ -1729,7 +1780,7 @@ interface ScrollerHandle {
 }
 const ScrollerContext = createContext<ScrollerHandle | null>(null);
 
-function ScrollFollow({ sessionKey, populated, signature, live = false, windowStart, total, headKey, compensate, onNearTop, className, children }: { sessionKey: string; populated: boolean; signature: string; /** True while a turn is actively running so ResizeObserver keeps re-pinning past SETTLE_MS. */ live?: boolean; windowStart: number; total: number; /** The first row's key, mounted or not: when it changes while rows only grew, history arrived above. */ headKey?: string; compensate: boolean; /** The reader is within a few screens of the top: fetch what is above. */ onNearTop?: () => void; className?: string; children: React.ReactNode }) {
+function ScrollFollow({ sessionKey, populated, signature, live = false, sending = 0, windowStart, total, headKey, compensate, onNearTop, className, children }: { sessionKey: string; populated: boolean; signature: string; /** A turn is running: rows grow by themselves. */ live?: boolean; /** The reader's own messages still on their way: one more, and they follow it. */ sending?: number; windowStart: number; total: number; /** The first row's key, mounted or not: when it changes while rows only grew, history arrived above. */ headKey?: string; compensate: boolean; /** The reader is within a few screens of the top: fetch what is above. */ onNearTop?: () => void; className?: string; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const pinned = useRef(true);
   // The first row on screen and where its top sat, read at the last scroll,
@@ -1746,8 +1797,15 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   // The offset the last programmatic scroll asked for. The `scroll` event it
   // produces is the app moving the viewport, not the reader leaving the bottom.
   const placedTop = useRef<number | null>(null);
-  // How long a scroll counts as still settling, and so as still ours to finish.
-  const settleUntil = useRef(0);
+  // The offset last placed or scrolled to: which way the next scroll goes.
+  const lastTop = useRef(0);
+  // The size of the scroller and of what it holds at that moment.
+  const lastBox = useRef({ width: 0, height: 0, content: 0 });
+  // The offset before the commit in progress, until something is placed.
+  const beforeCommit = useRef<number | undefined>(undefined);
+  // The row the reader last clicked in, and its height then. Growing right
+  // after the click means they opened something there.
+  const clicked = useRef<{ row: HTMLElement; height: number; until: number } | null>(null);
   // The previous commit's head window and height. Hydration adds rows above
   // the reader; scroll anchoring is off (WebKit does not implement it), so the
   // height that arrived is added to `scrollTop` before paint.
@@ -1757,9 +1815,11 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   // or the reader scrolls, the row they are on is put back in place whenever
   // the transcript's height moves.
   const heldAnchor = useRef<{ anchor: NonNullable<ReadPosition["anchor"]>; until: number } | null>(null);
-  // `pinned`, mirrored into state so the jump button can render. The ref stays
-  // the source of truth: placement reads it synchronously, mid-commit.
+  // `pinned`, following the newest message, mirrored into state so the jump
+  // button can render. The ref stays the source of truth: placement reads it
+  // synchronously, mid-commit.
   const [away, setAway] = useState(false);
+  const enter = useEntrance();
   const jumpTransition = useMotionTransition(MOTION_DURATION.tick);
 
   // Read at scroll time without re-binding the handler on every change.
@@ -1773,9 +1833,11 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   const place = useCallback((el: HTMLDivElement, top: number, pin: boolean) => {
     pinned.current = pin;
     setAway(!pin);
-    settleUntil.current = Date.now() + SETTLE_MS;
     const target = scrollInstantly(el, top);
     placedTop.current = target;
+    lastTop.current = target;
+    lastBox.current = { width: el.clientWidth, height: el.clientHeight, content: el.scrollHeight };
+    beforeCommit.current = undefined;
     // Following the newest message again: no row up the chat needs keeping.
     if (pin && chatViewState.get(sessionKey, READING_FROM) !== undefined) chatViewState.set(sessionKey, READING_FROM, undefined);
     viewAnchor.current = readView(el);
@@ -1794,17 +1856,74 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     chatViewState.set(sessionKey, READING_FROM, view.anchor.entryId);
   }, [sessionKey]);
 
+  const drift = useCallback((): number | undefined => {
+    const el = ref.current;
+    const view = viewAnchor.current;
+    if (!el || !view || pinned.current || trackedFor.current !== sessionKey) return undefined;
+    // Moved since it was read: the reader's scroll, nothing to put back.
+    if (readerLeft(el, view.top)) return undefined;
+    const top = anchorTop(el, view.anchor);
+    return top === undefined ? undefined : top - el.scrollTop;
+  }, [sessionKey]);
+
+  const release = useCallback(() => { viewAnchor.current = null; }, []);
+
+  const beforeSwap = useCallback(() => { beforeCommit.current = ref.current?.scrollTop; }, []);
+  const afterSwap = useCallback(() => {
+    const el = ref.current;
+    const top = beforeCommit.current;
+    beforeCommit.current = undefined;
+    if (!el || top === undefined || Math.abs(el.scrollTop - top) <= 1) return;
+    const target = scrollInstantly(el, top);
+    // Back where it was last read: nothing the reader did. Otherwise their
+    // scroll is still to be reported, and its event says so.
+    if (Math.abs(top - lastTop.current) <= 1) placedTop.current = target;
+  }, []);
+
+  /// Follow the newest message from its real end: the height floor a scroll
+  /// leaves behind can be taller than the rows.
+  const toNewest = useCallback((el: HTMLDivElement) => {
+    if (el.firstElementChild instanceof HTMLElement) el.firstElementChild.style.minHeight = "";
+    return place(el, el.scrollHeight, true);
+  }, [place]);
+
+  /// Stop following the newest message: the view stays on what is on screen.
+  const stay = useCallback((el: HTMLDivElement) => {
+    pinned.current = false;
+    setAway(true);
+    reread(el);
+  }, [reread]);
+
+  /// Keep the newest message on screen, unless the reader just opened something
+  /// that pushed it off: then what they opened stays where they clicked it.
+  const follow = useCallback((el: HTMLDivElement) => {
+    const at = clicked.current;
+    if (at && (Date.now() > at.until || !at.row.isConnected)) clicked.current = null;
+    else if (at && at.row.getBoundingClientRect().height - at.height > 1 && el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+      clicked.current = null;
+      stay(el);
+      return;
+    }
+    toNewest(el);
+  }, [toNewest, stay]);
+
   /// The view held across a layout change above it. Our own scroll, like any
   /// placement, so the `scroll` event it raises does not read as the reader's.
   const holdView = useCallback((): boolean => {
     const el = ref.current;
     if (!el || trackedFor.current !== sessionKey) return false;
+    if (pinned.current) {
+      if (!landed.current || readerLeft(el, lastTop.current)) return false;
+      const floor = el.firstElementChild instanceof HTMLElement && el.firstElementChild.style.minHeight;
+      if (floor || el.scrollHeight - el.scrollTop - el.clientHeight > 1) follow(el);
+      return true;
+    }
     const view = viewAnchor.current;
     // Nothing was on screen to hold (the viewport was over a spacer), or the
     // viewport moved since the row was read: a scroll whose event has not
     // arrived yet (WebKit delivers a programmatic scroll's event late). That
     // move is the reader's; hold whatever is on screen now from here on.
-    if (!view || Math.abs(el.scrollTop - view.top) > 1) {
+    if (!view || readerLeft(el, view.top)) {
       reread(el);
       return false;
     }
@@ -1816,23 +1935,12 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     if (Math.abs(top - el.scrollTop) <= 1) return true;
     const target = scrollInstantly(el, top);
     placedTop.current = target;
+    lastTop.current = target;
     // Clamped at an end: the row could not go back all the way, so the view
     // is held from where it now is.
     viewAnchor.current = Math.abs(target - top) > 1 ? readView(el) : { anchor: view.anchor, top: target };
     return true;
-  }, [sessionKey, reread]);
-
-  const drift = useCallback((): number | undefined => {
-    const el = ref.current;
-    const view = viewAnchor.current;
-    if (!el || !view || pinned.current || trackedFor.current !== sessionKey) return undefined;
-    // Moved since it was read: the reader's scroll, nothing to put back.
-    if (Math.abs(el.scrollTop - view.top) > 1) return undefined;
-    const top = anchorTop(el, view.anchor);
-    return top === undefined ? undefined : top - el.scrollTop;
-  }, [sessionKey]);
-
-  const release = useCallback(() => { viewAnchor.current = null; }, []);
+  }, [sessionKey, reread, follow]);
 
   /// The opening placement: the last-read position when this chat has one, the
   /// latest message otherwise.
@@ -1876,6 +1984,8 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
       placedTop.current = null;
       previousFrame.current = null;
       viewAnchor.current = null;
+      beforeCommit.current = undefined;
+      clicked.current = null;
       setAway(false);
     }
     if (populated && !landed.current) land(el);
@@ -1929,47 +2039,75 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   // The opening placement's second chance, and live follow after it: while the
   // reader is at the bottom, every new item and every streamed character pins
   // before the browser paints so new lines do not flash un-scrolled for a frame.
+  // Sending a message follows it from wherever they were reading.
+  const sent = useRef({ key: sessionKey, sending });
   useIsomorphicLayoutEffect(() => {
     const el = ref.current;
     if (!el || trackedFor.current !== sessionKey) return;
+    const more = sent.current.key === sessionKey && sending > sent.current.sending;
+    sent.current = { key: sessionKey, sending };
     if (!landed.current) { if (populated) land(el); return; }
-    if (pinned.current) place(el, el.scrollHeight, true);
-  }, [land, place, sessionKey, populated, signature]);
+    if (more) {
+      clicked.current = null;
+      heldAnchor.current = null;
+      rememberReadPosition(sessionKey, { top: toNewest(el), pinned: true });
+    } else if (pinned.current) follow(el);
+  }, [land, toNewest, follow, sessionKey, populated, signature, sending]);
 
-  const liveRef = useRef(live);
-  useEffect(() => { liveRef.current = live; }, [live]);
-  // Rows can grow after they commit: an image decodes, a code block is
-  // highlighted, or a live tool card expands after a multi-second thinking
-  // gap. Re-pin while the reader is still at the bottom so the landing holds
-  // instead of drifting up by the height that arrived late. When idle, bounded
-  // to the settle window so growth the reader caused themselves, like
-  // expanding a group, is left exactly where they put it.
+  // The layout can change with no commit here: an image decodes, a diagram
+  // draws, a tool card expands, the window or the message box takes another
+  // size. A reader at the bottom stays there; anyone else keeps their row.
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (trackedFor.current !== sessionKey) return;
-      if (!pinned.current) {
-        // Rows above the reader finished leaving: hold their row again.
-        const held = heldAnchor.current;
-        if (held && Date.now() <= held.until) {
-          const top = anchorTop(el, held.anchor);
-          if (top !== undefined && Math.abs(top - el.scrollTop) > 1) place(el, top, false);
-          return;
-        }
-        // Anything else that moved above the reader: an image decoding, a
-        // block of rows mounting at its real height, a narrower window.
-        holdView();
+      // Until it has landed, the rows here are still the chat being left.
+      if (trackedFor.current !== sessionKey || !landed.current) return;
+      if (pinned.current) {
+        if (!readerLeft(el, lastTop.current)) follow(el);
         return;
       }
-      // Growth the reader caused at the bottom stays where they put it; growth
-      // above them still must not push them off the bottom.
-      if (!liveRef.current && Date.now() > settleUntil.current) { holdView(); return; }
-      place(el, el.scrollHeight, true);
+      // Rows above the reader finished leaving: hold their row again.
+      const held = heldAnchor.current;
+      if (held && Date.now() <= held.until) {
+        const top = anchorTop(el, held.anchor);
+        if (top !== undefined && Math.abs(top - el.scrollTop) > 1) place(el, top, false);
+        return;
+      }
+      holdView();
     });
     observer.observe(el.firstElementChild ?? el);
+    observer.observe(el);
     return () => observer.disconnect();
-  }, [place, holdView, sessionKey]);
+  }, [place, follow, holdView, sessionKey]);
+
+  // A wheel turned up stops following at once, before the scroll it makes
+  // reaches the page: a line streaming in between would undo it. And a click
+  // is where the reader opens things, by mouse or keyboard. While a turn runs
+  // only a control that opens something counts, because rows grow by
+  // themselves then.
+  const liveRef = useRef(live);
+  useEffect(() => { liveRef.current = live; }, [live]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!pinned.current || event.defaultPrevented || event.ctrlKey || event.deltaY > -1 || Math.abs(event.deltaX) > -event.deltaY) return;
+      if (el.scrollTop > 0 && !scrollsInside(event.target, el)) stay(el);
+    };
+    const onClick = (event: MouseEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const row = target && [...el.firstElementChild?.children ?? []].find(child => child.contains(target));
+      const opens = liveRef.current ? target?.closest("[aria-expanded], [data-show-all-steps], summary") : target;
+      clicked.current = opens && row instanceof HTMLElement ? { row, height: row.getBoundingClientRect().height, until: Date.now() + SETTLE_MS } : null;
+    };
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("click", onClick, true);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("click", onClick, true);
+    };
+  }, [stay]);
 
   // The reader may already be up there when the next page becomes askable:
   // parked on the placeholder while rows hydrated, or in a chat too short to
@@ -1984,14 +2122,15 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
   const jump = useCallback(() => {
     const el = ref.current;
     if (!el) return;
-    const top = place(el, el.scrollHeight, true);
+    clicked.current = null;
+    const top = toNewest(el);
     // Our own move never reaches the scroll handler, so forget the row the
     // reader left here: a return lands on the newest message, and history
     // retention no longer keeps that row.
     heldAnchor.current = null;
     rememberReadPosition(sessionKey, { top, pinned: true });
     chatViewState.set(sessionKey, READING_FROM, undefined);
-  }, [place, sessionKey]);
+  }, [toNewest, sessionKey]);
 
   // A jump to an entry (search, a reply card) whose row was not mounted: it is
   // centred at once, so the smooth scroll the caller asks for next has nowhere
@@ -2003,6 +2142,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     const top = el.scrollTop + rect.top - el.getBoundingClientRect().top - Math.max(0, (el.clientHeight - rect.height) / 2);
     const pin = top >= el.scrollHeight - el.clientHeight - PIN_SLACK;
     heldAnchor.current = null;
+    clicked.current = null;
     const target = place(el, top, pin);
     const anchor = pin ? undefined : viewAnchor.current?.anchor;
     rememberReadPosition(sessionKey, { top: target, pinned: pin, anchor });
@@ -2013,7 +2153,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     placedListeners.current.add(listener);
     return () => { placedListeners.current.delete(listener); };
   }, []);
-  const handle = useMemo<ScrollerHandle>(() => ({ element: () => ref.current, holdView, drift, release, reveal, subscribe }), [holdView, drift, release, reveal, subscribe]);
+  const handle = useMemo<ScrollerHandle>(() => ({ element: () => ref.current, beforeSwap, afterSwap, holdView, drift, release, reveal, subscribe }), [beforeSwap, afterSwap, holdView, drift, release, reveal, subscribe]);
 
   return <><div ref={attach} className={className} onScroll={event => {
     const el = event.currentTarget;
@@ -2021,9 +2161,31 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     placedTop.current = null;
     // Our own move, arriving back as an event. Leave `pinned` alone: this is
     // what used to disarm live follow halfway through its own animation.
-    if (placed !== null && Math.abs(el.scrollTop - placed) <= 2) return;
+    if (placed !== null && Math.abs(el.scrollTop - placed) <= 1) return;
+    const last = lastBox.current;
+    lastBox.current = { width: el.clientWidth, height: el.clientHeight, content: el.scrollHeight };
+    const laidOutAgain = el.clientWidth !== last.width || el.clientHeight !== last.height || el.scrollHeight !== last.content;
+    if (landed.current && el.scrollTop < lastTop.current) {
+      // The pane or the rows took another size since, and the offset was cut
+      // on the way (a visual that shrinks and grows again between two frames):
+      // the newest message is still what is read. A wheel turned up has
+      // stopped following before it gets here.
+      if (pinned.current && laidOutAgain) { follow(el); return; }
+      // The transcript got shorter under a reader further up: their row goes
+      // back in place, and they are not at the bottom because of it.
+      if (!pinned.current && !readerLeft(el, lastTop.current) && holdView() && el.scrollHeight - el.scrollTop - el.clientHeight > 1) return;
+    }
     heldAnchor.current = null;
-    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < PIN_SLACK;
+    clicked.current = null;
+    // Any move up stops following, unless it is the browser keeping a chat that
+    // got shorter at its bottom. That never starts it, except with the whole
+    // chat on screen. Coming back down to the bottom does.
+    const moved = el.scrollTop - lastTop.current;
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+    lastTop.current = el.scrollTop;
+    const fits = el.scrollHeight - el.clientHeight <= 1;
+    if (moved < 0) pinned.current = fits || (pinned.current && below <= 1);
+    else if (moved > 0) pinned.current ||= below < FOLLOW_SLACK;
     setAway(!pinned.current);
     const reading = readingAnchor(el);
     viewAnchor.current = reading ? { anchor: reading, top: el.scrollTop } : null;
@@ -2040,7 +2202,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
       type="button"
       aria-label="Jump to latest message"
       title="Jump to latest"
-      initial={{ opacity: 0, y: 6 }}
+      initial={enter({ opacity: 0, y: 6 })}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 6 }}
       transition={jumpTransition}
@@ -2226,7 +2388,7 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
         <UserText text={item.text} onRevealEntry={onRevealEntry}/>
         {actions && <div data-reply-actions className="absolute bottom-0 right-full mr-1 flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">{actions}</div>}
         {attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
-          {attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Attached image ${index + 1}`} className="max-h-40 rounded-panel"/>)}
+          {attachments.map((dataUri, index) => <AttachedImage key={index} src={dataUri} alt={`Attached image ${index + 1}`}/>)}
         </div>}
       </div>
     </>;
@@ -2259,6 +2421,22 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
     >{actions}</div>}
   </div>;
 }, (previous, next) => previous.latest === next.latest && previous.delivery === next.delivery && previous.onRemember === next.onRemember && previous.onReply === next.onReply && previous.onRevealEntry === next.onRevealEntry && previous.onForkSession === next.onForkSession && previous.onRewind === next.onRewind && previous.rewindable === next.rewindable && previous.turnEnd === next.turnEnd && previous.onReviewChanges === next.onReviewChanges && sameItem(previous.item, next.item));
+
+/** The tallest an attached picture is drawn, in pixels. */
+const ATTACHED_IMAGE_HEIGHT = 160;
+
+/// A picture on a message, at its final size before it has decoded, so it
+/// never pushes the text under it down. One whose header does not give a size
+/// is only held to the same height.
+function AttachedImage({ src, alt }: { src: string; alt: string }) {
+  const box = useMemo(() => {
+    const size = imageSize(src);
+    return size && fitHeight(size, ATTACHED_IMAGE_HEIGHT);
+  }, [src]);
+  return box
+    ? <img src={src} alt={alt} width={box.width} height={box.height} className="h-auto max-w-full self-start rounded-panel"/>
+    : <img src={src} alt={alt} className="max-h-40 self-start rounded-panel"/>;
+}
 
 /// What the user wrote. A reply draws the message it answers as a card on
 /// top, not the raw quote the agent received; anything else is the text as is.
@@ -2471,7 +2649,7 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     if (first >= 0) range = { first, last };
     else {
       const remembered = readPositions.get(chatKey);
-      const around = remembered && !remembered.pinned && remembered.anchor ? rowBlock.get(remembered.anchor.key) : undefined;
+      const around = remembered && !remembered.pinned && remembered.anchor ? rowBlock.get(remembered.anchor.key) ?? rowBlock.get(remembered.anchor.next?.key ?? "") : undefined;
       range = initialWindow(extents, lastTranscriptViewport(), around);
     }
   }
@@ -2559,6 +2737,7 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
   const seen = useRef<{ chat: string; keys: Set<string> }>({ chat: chatKey, keys: new Set() });
   const contiguous = useRef<WindowRange | null>(null);
   const revealed = useRef<string | null>(null);
+  const readOffset = useCallback(() => scroller?.beforeSwap(), [scroller]);
 
   /** The mounted rows by key, and every row of a newly drawn block measured. */
   const measure = (el: HTMLElement, content: HTMLElement): Map<string, HTMLElement> => {
@@ -2614,6 +2793,7 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     const content = el?.firstElementChild;
     if (!el || !(content instanceof HTMLElement)) return false;
     content.style.minHeight = "";
+    scroller?.afterSwap();
     const rows = measure(el, content);
     if (!observer.current) {
       observer.current = new ResizeObserver(entries => {
@@ -2777,7 +2957,7 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
   }, [virtual, scroller, schedule, refresh]);
 
   /* oxlint-disable react/refs -- `seen` only decides a block's entrance, which its first render alone reads; `topAdjust` mirrors a height settle already drew */
-  return <>{parts.map(part => part.kind === "spacer"
+  return <><BeforeCommit read={readOffset}/>{parts.map(part => part.kind === "spacer"
     ? <div key={`spacer:${blocks[part.from]!.key}`} aria-hidden="true" data-transcript-spacer="" className="shrink-0" style={{ height: Math.max(0, part.height + (part.from === 0 && topAdjust.current.chat === chatKey ? topAdjust.current.value : 0)) }}/>
     : <TranscriptBlockRows
       key={`${presenceKey}:${blocks[part.index]!.key}`}
@@ -2787,6 +2967,16 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     />)}</>;
   /* oxlint-enable react/refs */
 });
+
+/** Calls `read` before each commit that draws the rows changes the page. */
+class BeforeCommit extends Component<{ read: () => void }> {
+  getSnapshotBeforeUpdate() {
+    this.props.read();
+    return null;
+  }
+  componentDidUpdate() {}
+  render() { return null; }
+}
 
 /** Calls `mark` after each commit that drew the rows. */
 function MarkDrawn({ mark }: { mark: () => void }) {
@@ -2858,6 +3048,7 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
   const described = failure ? describeFailure(failure, item.text, describeOptions) : describeError(item.text, describeOptions);
   const degraded = item.status === "degraded";
   const tone = degraded ? "fault" : described.tone;
+  const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick, MOTION_DURATION.reveal);
   // A resend can wait on a shortcut lookup before its bubble lands; a second
   // click in that gap must not send the message twice.
@@ -2875,7 +3066,7 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
   return <div role="alert" data-failure-kind={degraded ? undefined : described.kind} className={`my-4 flex min-w-0 select-text gap-2.5 rounded-panel border p-3 ${ERROR_TONE_CLASS[tone]}`}>
     <motion.span
       className="mt-0.5 flex shrink-0"
-      initial={{ opacity: 0, scale: 0.6 }}
+      initial={enter({ opacity: 0, scale: 0.6 })}
       animate={{ opacity: 1, scale: 1 }}
       transition={transition}
     >
@@ -3286,6 +3477,7 @@ function approvalWriteMode(value: unknown): string {
 }
 
 function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: ResolvePermission }) {
+  const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick);
   const [busy, setBusy] = useState<ApprovalDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -3334,7 +3526,7 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
         ? <motion.div
             key="actions"
             className="flex flex-wrap justify-end gap-1.75 px-3.5 py-3 sm:px-4"
-            initial={{ opacity: 0 }}
+            initial={enter({ opacity: 0 })}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={transition}
@@ -3346,7 +3538,7 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
         : <motion.div
             key="resolved"
             className="flex items-center gap-1.5 px-3.5 pb-3 pt-2.5 text-muted-foreground text-meta sm:px-4"
-            initial={{ opacity: 0, y: 4 }}
+            initial={enter({ opacity: 0, y: 4 })}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
             transition={transition}
@@ -3514,7 +3706,7 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
   // back to that agent; its delegation's fan-out card is what counts them.
   return <div className={nested ? "min-w-0" : "my-3 min-w-0"}>
     <div className="flex min-w-0 items-center gap-1 -ml-2">
-      <RowButton tone="muted" className="@container flex-1" onClick={() => item.text && setOpen(value => !value)}>
+      <RowButton tone="muted" className="@container flex-1" aria-expanded={item.text ? open : undefined} onClick={() => item.text && setOpen(value => !value)}>
         {isResult ? <CornerDownRight size={13} className="shrink-0" aria-hidden="true" /> : <GitFork size={13} className="shrink-0" aria-hidden="true" />}
         <span className={facts ? "min-w-0 shrink truncate" : "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis"}>{item.data.harnessSubagent === true ? "Subagent" : isResult ? "Worker finished" : "Delegated"}{titleAddsInfo(item, isResult) && <b className="text-muted-foreground font-medium"> · {rowTitle(item, isResult)}</b>}</span>
         {facts && <Tip label={nodeText(facts)}><span data-worker-result-facts className="min-w-[3ch] flex-1 truncate text-caption text-muted-foreground">{facts}</span></Tip>}

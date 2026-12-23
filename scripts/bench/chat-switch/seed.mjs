@@ -13,13 +13,15 @@
 //   fixture.json  session ids by fixture name and the size of each
 //
 // Fixtures: `long` (many turns of tool-heavy history), `medium-NN`, `busy`
-// (moderate history; the runner streams into it) and `new` (no messages).
+// (moderate history; the runner streams into it), `new` (no messages) and
+// `media` (attached images, diagrams and visuals that take their height late).
 // Every chat's newest assistant reply carries a `[[bench:<name>:last]]` marker
 // the runner waits for, and nothing else in it means anything.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { startDaemon, stopDaemon } from "./rpc.mjs";
 
@@ -129,6 +131,68 @@ function heavyTurnEntries(name) {
   return entries;
 }
 
+/** A PNG of this size, one flat color with a lighter band, as a data URI. */
+function png(width, height, [red, green, blue]) {
+  const chunk = (type, body) => {
+    const data = Buffer.concat([Buffer.from(type, "latin1"), body]);
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(body.length);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc32(data));
+    return Buffer.concat([size, data, sum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const line = 1 + width * 3;
+  const pixels = Buffer.alloc(line * height);
+  for (let y = 0; y < height; y += 1) {
+    const lift = Math.floor(y / 24) % 2 ? 24 : 0;
+    for (let x = 0; x < width; x += 1) pixels.set([Math.min(255, red + lift), Math.min(255, green + lift), Math.min(255, blue + lift)], y * line + 1 + x * 3);
+  }
+  const bytes = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(pixels)), chunk("IEND", Buffer.alloc(0))]);
+  return `data:image/png;base64,${bytes.toString("base64")}`;
+}
+
+/** A visual whose content arrives late, so its height does too. */
+const lateVisual = turn => `<!doctype html><html><body style="margin:0;font:14px system-ui"><h3 style="margin:0 0 8px">Visual ${turn}</h3><div id="rows"></div><script>setTimeout(()=>{document.getElementById("rows").innerHTML=Array.from({length:${6 + turn % 5}},(_,i)=>'<p style="margin:0;padding:12px;border-top:1px solid #8884">Row '+(i+1)+'</p>').join("")},400)</script></body></html>`;
+
+const lateDiagram = turn => `\`\`\`mermaid\nflowchart TD\n${Array.from({ length: 4 + turn % 4 }, (_, index) => `  s${index}["${VOCAB[(turn * 5 + index) % VOCAB.length]} ${turn}"] --> s${index + 1}["${VOCAB[(turn * 5 + index + 1) % VOCAB.length]} ${turn}"]`).join("\n")}\n\`\`\``;
+
+/** One turn whose content takes its height late: an attached image, then a
+ *  diagram, a visual or code. The last turn is a group of plain commands and a
+ *  short reply, so the group is folded and on screen with the newest message. */
+function mediaTurnEntries(name, turn, last) {
+  const turnId = `${name}-turn-${turn}`;
+  const sizes = [[640, 360], [300, 520], [1200, 500], [420, 420]];
+  const [width, height] = sizes[turn % sizes.length];
+  const attachments = last ? [] : [{ dataUri: png(width, height, [60 + (turn * 37) % 140, 80 + (turn * 53) % 120, 120 + (turn * 29) % 100]) }];
+  const entries = [
+    ["turn.started", { status: "working", data: { turnId, turnIndex: turn } }],
+    ["user.message", { role: "user", status: "completed", text: `${sentence(12)} [[bench:${name}:u${turn}]]`, data: { delivery: "direct", attachments } }],
+  ];
+  for (let index = 0; index < (last ? 8 : 2); index += 1) {
+    const callId = `${turnId}-cmd-${index}`;
+    const name = VOCAB[(turn + index) % VOCAB.length];
+    const command = last ? `./scripts/${name}.sh --all` : `bun run check --filter ${name}`;
+    entries.push(["command.started", { itemId: callId, status: "inProgress", title: command, data: { type: "tool_use", id: callId, name: "Bash", input: { command }, phase: "running", command } }]);
+    entries.push(["command.completed", { itemId: callId, status: "completed", text: "", data: { tool_use_id: callId, type: "tool_result", content: "", is_error: false, durationMs: 800, command, aggregatedOutput: output(20) } }]);
+  }
+  if (!last && turn % 3 === 1) {
+    const callId = `${turnId}-visual`;
+    const call = { type: "tool_use", id: callId, name: "mcp__bridge__html_render", input: { title: `Visual ${turn}`, height: 160, html: lateVisual(turn) } };
+    entries.push(["tool.started", { itemId: callId, status: "inProgress", title: "html_render", data: { ...call, phase: "running" } }]);
+    entries.push(["tool.completed", { itemId: callId, status: "completed", text: "", data: { ...call, tool_use_id: callId, content: "Shown.", is_error: false } }]);
+  }
+  const middle = last ? "" : turn % 3 === 0 ? `\n\n${lateDiagram(turn)}` : turn % 3 === 2 ? `\n\n${codeBlock(12)}` : "";
+  entries.push(["assistant.message", { itemId: `${turnId}-reply`, role: "assistant", status: "completed", text: `${prose(last ? 5 : 3)}${middle}${last ? "" : `\n\n${prose(2)}`} [[bench:${name}:t${turn}]]${last ? ` [[bench:${name}:last]]` : ""}`, data: {} }]);
+  entries.push(["turn.completed", { status: "completed", data: { result: "success" } }]);
+  return entries;
+}
+
+const TURN_ENTRIES = { heavy: heavyTurnEntries, media: mediaTurnEntries };
+
 function writeHistory(db, sessionId, name, turns, columns) {
   const start = Date.parse("2026-12-01T00:00:00.000Z");
   let sequence = 0;
@@ -137,7 +201,7 @@ function writeHistory(db, sessionId, name, turns, columns) {
   const insert = db.prepare(`INSERT INTO session_entries (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`);
   db.exec("BEGIN");
   for (let turn = 1; turn <= turns; turn += 1) {
-    for (const [kind, body] of name === "heavy" ? heavyTurnEntries(name) : turnEntries(name, turn, turn === turns)) {
+    for (const [kind, body] of (TURN_ENTRIES[name] ?? turnEntries)(name, turn, turn === turns)) {
       sequence += 1;
       const id = `${name}-e${sequence}`;
       const payload = JSON.stringify({ protocolVersion: 2, itemId: null, role: null, title: null, text: null, providerMeta: { adapter: "claude" }, ...body });
@@ -180,7 +244,7 @@ async function main() {
   // Chats are written straight into the store, the way the daemon's own tests
   // seed them: creating one through the daemon needs a working provider, and
   // the bench must never start one. `claude` is only a label here.
-  const names = ["long", ...Array.from({ length: MEDIUM }, (_, index) => `medium-${String(index + 1).padStart(2, "0")}`), "busy", "new", "heavy"];
+  const names = ["long", ...Array.from({ length: MEDIUM }, (_, index) => `medium-${String(index + 1).padStart(2, "0")}`), "busy", "new", "heavy", "media"];
   const ids = Object.fromEntries(names.map(name => [name, `bench-${name}`]));
   const harness = "claude";
   const db = new DatabaseSync(join(dataDir, "bridge.db"));
@@ -197,14 +261,14 @@ async function main() {
   const insertSession = db.prepare(`INSERT INTO sessions (${known.join(",")}) VALUES (${known.map(() => "?").join(",")})`);
   // Oldest first. The sidebar folds a project's oldest chats under "Show
   // more"; `busy` is the one the runner never clicks.
-  const age = ["heavy", "busy", "new", ...names.filter(name => name.startsWith("medium-")), "long"];
+  const age = ["heavy", "media", "busy", "new", ...names.filter(name => name.startsWith("medium-")), "long"];
   names.forEach(name => {
     const values = sessionValues(name, age.indexOf(name));
     insertSession.run(...known.map(column => values[column]));
   });
   const columns = db.prepare("PRAGMA table_info(session_entries)").all().map(row => row.name);
   const sizes = {};
-  const turnsFor = name => name === "long" ? LONG_TURNS : name === "busy" ? BUSY_TURNS : name === "new" ? 0 : name === "heavy" ? 1 : MEDIUM_TURNS;
+  const turnsFor = name => name === "long" ? LONG_TURNS : name === "busy" ? BUSY_TURNS : name === "new" ? 0 : name === "heavy" ? 1 : name === "media" ? 30 : MEDIUM_TURNS;
   for (const name of names) {
     sizes[name] = turnsFor(name) ? writeHistory(db, ids[name], name, turnsFor(name), columns) : { entries: 0, payloadBytes: 0, turns: 0 };
     console.log(`${name.padEnd(10)} ${String(sizes[name].entries).padStart(6)} entries ${(sizes[name].payloadBytes / 1e6).toFixed(2)} MB`);

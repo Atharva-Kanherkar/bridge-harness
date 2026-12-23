@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogPopup } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -14,7 +14,8 @@ import { DiagramFigure, isValidDiagramSpec, type DiagramSpec } from "./DiagramFi
 import { ExpandButton, VisualFullscreen } from "./VisualFullscreen";
 import { StoragePlanCard } from "./StoragePlanCard";
 import { useInViewport } from "./useInViewport";
-import { currentAppearance, useAppearance, useDarkTheme } from "../appearance";
+import { drawnDiagrams } from "../drawnDiagrams";
+import { currentAppearance, namedAppearance, useAppearance, useDarkTheme } from "../appearance";
 import { SNAPSHOT_FENCE, splitSnapshot } from "../diskSpace";
 import { NOTES_CONTEXT_FENCE, splitNotesContext } from "../notesBrief";
 import { placeholderReference, SECRET_PLACEHOLDER } from "../apiKeys";
@@ -571,6 +572,8 @@ function DiagramBlock({ spec }: { spec: string }) {
   );
 }
 
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
 let mermaidSequence = 0;
 
 /** The narrowest readable render of a Mermaid drawing: `containerWidth /
@@ -606,7 +609,10 @@ export function mermaidColors(dark: boolean, themed: boolean): { theme: "dark" |
 
 function MermaidBlock({ code }: { code: string }) {
   const colors = useAppearance();
-  const [rendered, setRendered] = useState<{ code: string; svg: string } | null>(null);
+  const [rendered, setRendered] = useState<{ code: string; svg: string } | null>(() => {
+    const svg = drawnDiagrams.get(code, colors);
+    return svg === undefined ? null : { code, svg };
+  });
   const [failed, setFailed] = useState<{ code: string; colors: string } | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [containerWidth, setContainerWidth] = useState(0);
@@ -614,7 +620,8 @@ function MermaidBlock({ code }: { code: string }) {
   const [id] = useState(() => `bridge-mermaid-${++mermaidSequence}`);
   const holder = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  // Before paint: a wide drawing takes its clamped height in its first frame.
+  useIsomorphicLayoutEffect(() => {
     const element = holder.current;
     if (!element) return;
     const measure = () => setContainerWidth(element.clientWidth);
@@ -628,15 +635,23 @@ function MermaidBlock({ code }: { code: string }) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      const drawn = drawnDiagrams.get(code, colors);
+      if (drawn !== undefined) {
+        setRendered(previous => previous?.code === code && previous.svg === drawn ? previous : { code, svg: drawn });
+        return;
+      }
       try {
         const mermaid = (await import("mermaid")).default;
         await mermaid.parse(code);
         if (cancelled) return;
         // Read as late as possible, and with nothing awaited before the
         // drawing starts: every diagram on the page shares this one setting.
+        const drawnIn = namedAppearance();
         const [mode, , palette] = currentAppearance().split(" ");
         mermaid.initialize({ startOnLoad: false, ...mermaidColors(mode === "dark", !!palette), securityLevel: "strict" });
         const result = await mermaid.render(id, code);
+        // Another diagram may have set other colors while this one was drawn.
+        if (drawnIn !== null && namedAppearance() === drawnIn) drawnDiagrams.set(code, drawnIn, result.svg);
         if (!cancelled) setRendered({ code, svg: result.svg });
       } catch {
         if (!cancelled) setFailed({ code, colors });

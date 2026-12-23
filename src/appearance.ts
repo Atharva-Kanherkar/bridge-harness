@@ -7,6 +7,9 @@ import { useSyncExternalStore } from "react";
 /** The attribute that names the painted theme. Set by src/themes/active.ts and index.html. */
 export const PALETTE_ATTRIBUTE = "data-palette";
 
+/** There while a theme's color is dragged: the colors on the page are ahead of the palette's name. Set by src/themes/active.ts. */
+export const UNNAMED_ATTRIBUTE = "data-unnamed";
+
 const listeners = new Set<() => void>();
 let observer: MutationObserver | undefined;
 
@@ -17,6 +20,11 @@ export function currentAppearance(): string {
   // Omarchy's skin wins over a theme, whose rules never apply under it.
   const palette = dataset.skin === "omarchy" ? "" : dataset.palette;
   return [classList.contains("dark") ? "dark" : "light", dataset.skin ?? "", palette ?? ""].join(" ");
+}
+
+/** The same key, to keep a drawing under: null while the colors on the page have no name of their own yet. */
+export function namedAppearance(): string | null {
+  return document.documentElement.hasAttribute(UNNAMED_ATTRIBUTE) ? null : currentAppearance();
 }
 
 /** Calls back after the colors changed, once the new ones can be read. */

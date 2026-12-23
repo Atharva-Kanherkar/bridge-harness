@@ -170,6 +170,7 @@ function setColors(painted: Painted | null): boolean {
 function nameColors(): void {
   const { dataset } = document.documentElement;
   const key = onPage?.key ?? null;
+  delete dataset.unnamed;
   if ((dataset.palette ?? null) === key) return;
   if (key !== null) dataset.palette = key;
   else delete dataset.palette;
@@ -190,6 +191,7 @@ export function paint(painted: Painted | null, dragged = false): void {
     settling = setTimeout(() => { delete root.dataset.still; nameColors(); }, SETTLE_MS);
   }
   if (!dragged || !painted || !root.dataset.palette) nameColors();
+  else if (root.dataset.palette !== painted.key) root.dataset.unnamed = "";
 }
 
 /** Another window painted: wear the same. */
