@@ -16,7 +16,8 @@ person's own words as its evidence.
    - its entry is not a user message of this chat, or no agent message came
      before it;
    - the message is longer than 1,000 characters;
-   - the quote has fewer than two words, or is not in the message word for word
+   - the quote has fewer than two words (four characters in a language written
+     without spaces), or is not in the message word for word
      (whitespace aside), or only appears in a quoted line or a code block. A
      block opens with three or more backticks or tildes and closes only with the
      same character, at least as many of them;

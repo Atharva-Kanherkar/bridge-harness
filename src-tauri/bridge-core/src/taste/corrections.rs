@@ -251,6 +251,13 @@ fn answering_message(db: &Connection, session_id: &str, entry: &str) -> Result<O
         .optional()?)
 }
 
+/// Whether a quote is more than one word. A language written without spaces
+/// has no words to count, so there it is four characters.
+fn says_enough(quote: &str) -> bool {
+    let words = quote.split(' ').filter(|word| word.chars().any(char::is_alphanumeric)).count();
+    words >= 2 || quote.chars().filter(|letter| ('\u{3040}'..='\u{9fff}').contains(letter) || ('\u{0e00}'..='\u{0e7f}').contains(letter)).count() >= 4
+}
+
 /// A correction that passed the gate.
 struct Accepted {
     entry: String,
@@ -265,7 +272,7 @@ fn accept(db: &Connection, session_id: &str, correction: &Correction) -> Result<
     let quote = squeeze(&correction.quote);
     let rule = squeeze(&correction.rule);
     let ok = message.chars().count() <= MAX_MESSAGE_CHARS
-        && quote.split(' ').filter(|word| word.chars().any(char::is_alphanumeric)).count() >= 2
+        && says_enough(&quote)
         && own_words(&message).contains(&quote)
         && !rule.is_empty()
         && rule.chars().count() <= MAX_RULE_CHARS

@@ -150,6 +150,13 @@ fn only_words_outside_every_kind_of_code_block_are_yours() {
 }
 
 #[test]
+fn a_language_without_spaces_can_correct_too() {
+    let (_dir, db) = open();
+    assert_eq!(step_in(&db, "shop", "u1", "返信は短くしてください", serde_json::json!({"rule": "Keep replies short."})).saved.len(), 1);
+    assert_eq!(step_in(&db, "shop", "u2", "短く", serde_json::json!({"rule": "Keep commits short."})).refused, 1);
+}
+
+#[test]
 fn at_most_five_a_run() {
     let (_dir, db) = open();
     let topics = ["replies", "commits", "tables", "diagrams", "tests", "branches"];
