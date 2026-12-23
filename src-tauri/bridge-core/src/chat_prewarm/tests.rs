@@ -12,7 +12,7 @@ use serde_json::json;
 pub(crate) mod fake {
     use crate::adapters::{
         AdapterRegistry, AdapterRuntime, HarnessAdapter, LaunchFingerprint, ResumeRequest,
-        ShutdownReason, StartRequest, StartedAdapter, StartupPhase, WarmStart,
+        ShutdownReason, StartRequest, StartedAdapter, StartupPhase, UnopenedChat, WarmProcess, WarmStart,
     };
     use crate::harness_lifecycle::PreparedLaunch;
     use crate::model::AdapterDescriptor;
@@ -97,6 +97,10 @@ pub(crate) mod fake {
         pub boot: Vec<Value>,
         /// The next warm spawn fails.
         pub fail_warm: bool,
+        /// The requests an unopened warm process opened a conversation for.
+        pub opened: Vec<Req>,
+        /// The next open of an unopened warm process fails.
+        pub fail_open: bool,
         /// The prewarm verb answers `None` (a harness with no warm verb).
         pub no_warm_verb: bool,
     }
@@ -180,6 +184,9 @@ pub(crate) mod fake {
     }
 
     pub(crate) struct FakeClaude {
+        /// The harness it stands for. Claude warms its whole launch, any other
+        /// one its process alone.
+        pub id: &'static str,
         pub log: Shared,
         pub gate: Arc<Gate>,
         /// The settings stamp both fingerprints read.
@@ -239,7 +246,7 @@ pub(crate) mod fake {
         }
         fn descriptor(&self) -> AdapterDescriptor {
             serde_json::from_value(json!({
-                "id": "claude", "label": "Claude", "available": true, "authState": "unknown",
+                "id": self.id, "label": self.id, "available": true, "authState": "unknown",
                 "capabilities": ["messages", "briefings"],
                 "sandboxModes": ["read_only", "workspace_write", "danger_full_access"],
                 "defaultModel": "sonnet",
@@ -300,7 +307,12 @@ pub(crate) mod fake {
             let (provider, mut started) = self.spawn("warm", boot);
             started.startup_messages = vec![Self::ready(&provider, &request)];
             let fingerprint = fingerprint(&request, tools, &self.stamp.lock().unwrap());
-            Ok(Some(WarmStart { started, fingerprint, keep_early_frames: false }))
+            let process = if self.id == "claude" {
+                WarmProcess::Started { started, keep_early_frames: false }
+            } else {
+                WarmProcess::Unopened(Box::new(FakeWaiting { provider, started: Some(started), log: self.log.clone() }))
+            };
+            Ok(Some(WarmStart { process, fingerprint }))
         }
         fn chat_fingerprint(
             &self,
@@ -309,6 +321,40 @@ pub(crate) mod fake {
         ) -> Result<Option<LaunchFingerprint>, BridgeError> {
             self.log.lock().unwrap().fingerprinted.push((Req::of(&request), tools.cloned()));
             Ok(Some(fingerprint(&request, tools, &self.stamp.lock().unwrap())))
+        }
+    }
+
+    /// A warm process with no conversation: it stops when dropped.
+    struct FakeWaiting {
+        provider: String,
+        started: Option<StartedAdapter>,
+        log: Shared,
+    }
+
+    impl Drop for FakeWaiting {
+        fn drop(&mut self) {
+            if let Some(mut started) = self.started.take() {
+                started.runtime.stop(ShutdownReason::Replaced);
+            }
+        }
+    }
+
+    impl UnopenedChat for FakeWaiting {
+        fn process_id(&self) -> u32 {
+            std::process::id()
+        }
+        fn exited(&mut self) -> bool {
+            !self.log.lock().unwrap().feeds.contains_key(&self.provider)
+        }
+        fn open(mut self: Box<Self>, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+            {
+                let mut log = self.log.lock().unwrap();
+                log.opened.push(Req::of(&request));
+                if std::mem::take(&mut log.fail_open) {
+                    return Err(BridgeError::Adapter("no conversation".into()));
+                }
+            }
+            Ok(self.started.take().unwrap())
         }
     }
 
@@ -379,9 +425,10 @@ pub(crate) mod fake {
         let gate = Arc::new(Gate::default());
         let stamp = Arc::new(Mutex::new("stamp-1".to_owned()));
         let mut registry = AdapterRegistry::empty();
-        registry
-            .register(Box::new(FakeClaude { log: log.clone(), gate: gate.clone(), stamp: stamp.clone() }))
-            .unwrap();
+        for id in ["claude", "codex", "opencode"] {
+            let fake = FakeClaude { id, log: log.clone(), gate: gate.clone(), stamp: stamp.clone() };
+            registry.register(Box::new(fake)).unwrap();
+        }
         core.adapter_registry = Arc::new(registry);
         let workspace = dir.path().join("project");
         std::fs::create_dir_all(&workspace).unwrap();
@@ -750,7 +797,8 @@ fn a_dead_warm_process_at_the_start_launches_cold() {
     {
         let state = world.core.chat_prewarm.shared.lock();
         world.log.lock().unwrap().feeds.remove("warm-1");
-        let pump = state.warm.as_ref().unwrap().pump.shared.clone();
+        let Process::Started { pump, .. } = &state.warm.as_ref().unwrap().process else { panic!("Claude warms its whole launch") };
+        let pump = pump.shared.clone();
         drop(state);
         eventually("the pump sees the exit", || pump.exited.load(Ordering::SeqCst));
     }
@@ -799,8 +847,7 @@ fn an_owner_release_stops_only_its_own() {
 fn prewarm_refuses_what_it_cannot_warm() {
     let world = world();
     let cases = [
-        (direct().with("model", json!({"harness": "codex", "model": "gpt-5"})), PrewarmSkipReason::NotClaude),
-        (direct().with("model", json!({"harness": "opencode", "model": "anything"})), PrewarmSkipReason::NotClaude),
+        (direct().with("model", json!({"harness": "cursor", "model": "gpt-5"})), PrewarmSkipReason::NotClaude),
         (direct().with("target", json!({"kind": "agent", "agentId": "reviewer"})), PrewarmSkipReason::Agent),
         (Draft { workspace: Some("w"), ..direct() }.with("createWorktree", json!(true)), PrewarmSkipReason::Worktree),
     ];

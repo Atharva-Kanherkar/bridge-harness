@@ -514,7 +514,7 @@ fn other_launchers_never_consult_the_slot() {
 fn the_gate_reports_a_dead_candidate_without_fingerprinting_it() {
     let world = world();
     let id = warm(&world, &direct());
-    let candidate = world.core.chat_prewarm.take(&id).unwrap();
+    let mut candidate = world.core.chat_prewarm.take(&id).unwrap();
     world.log.lock().unwrap().feeds.remove("warm-1");
     eventually("the pump sees the exit", || candidate.exited());
     let cwd = world.dir.path().to_string_lossy().into_owned();

@@ -872,6 +872,34 @@ pub struct LaunchFingerprint {
 }
 
 impl LaunchFingerprint {
+    /// What `command` runs: `program`, `args`, `currentDir`, `account` (the
+    /// variables the account sets and removes) and `env` (every other one).
+    /// `minted` names the variables that hold a fresh value on every launch.
+    pub(crate) fn of_command(command: &Command, account: Option<&crate::provider_accounts::AccountLaunch>, minted: &[&str]) -> Self {
+        let mut fingerprint = Self::default();
+        let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy()).collect();
+        fingerprint.insert("program", command.get_program().to_string_lossy().as_ref());
+        fingerprint.insert("args", args.join("\0"));
+        let folder = command.get_current_dir().map(|folder| folder.to_string_lossy().into_owned());
+        fingerprint.insert("currentDir", folder.unwrap_or_default());
+        let names: Vec<&str> =
+            account.into_iter().flat_map(|account| account.set().map(|(name, _)| name).chain(account.removed())).collect();
+        let (mut accounts, mut others) = (Vec::new(), Vec::new());
+        for (name, value) in command.get_envs() {
+            let name = name.to_string_lossy();
+            if minted.contains(&name.as_ref()) {
+                continue;
+            }
+            let line = format!("{name}={:?}", value.map(|value| value.to_string_lossy()));
+            if names.contains(&name.as_ref()) { accounts.push(line) } else { others.push(line) }
+        }
+        accounts.sort();
+        others.sort();
+        fingerprint.insert("account", accounts.join("\n"));
+        fingerprint.insert("env", others.join("\n"));
+        fingerprint
+    }
+
     /// Set one component to the hash of `value`.
     pub fn insert(&mut self, component: &str, value: impl AsRef<[u8]>) {
         use sha2::{Digest, Sha256};
@@ -899,13 +927,68 @@ impl LaunchFingerprint {
 /// A warm chat launch: the process a chat start would spawn, spawned before
 /// the chat exists and sent nothing, with the fingerprint of what it runs.
 pub struct WarmStart {
-    pub started: StartedAdapter,
+    pub process: WarmProcess,
     pub fingerprint: LaunchFingerprint,
-    /// Keep what the process says before adoption and hand it to the chat,
-    /// instead of dropping it. Only for a harness that says nothing a chat
-    /// must not see before its first prompt (an ACP agent's command list and
-    /// config options).
-    pub keep_early_frames: bool,
+}
+
+/// What a warm-up leaves running until its chat starts.
+pub enum WarmProcess {
+    /// The whole launch: nothing is left to do but send the first message.
+    Started {
+        started: StartedAdapter,
+        /// Keep what the process says before adoption and hand it to the
+        /// chat, instead of dropping it. Only for a harness that says nothing
+        /// a chat must not see before its first prompt (an ACP agent's
+        /// command list and config options).
+        keep_early_frames: bool,
+    },
+    /// The process alone, with no conversation in it.
+    Unopened(Box<dyn UnopenedChat>),
+}
+
+/// An agent process that is up and has no conversation yet, for an agent that
+/// writes to its own history or settings when one opens: a draft never sent
+/// must leave nothing there. The start that adopts it opens the conversation.
+/// Dropping it stops the process.
+pub trait UnopenedChat: Send {
+    fn process_id(&self) -> u32;
+    fn exited(&mut self) -> bool;
+    /// Open the conversation of `request` in it, as a cold launch does right
+    /// after its own spawn. An error leaves no process behind.
+    fn open(self: Box<Self>, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError>;
+}
+
+/// The size and modification time of each of `files`, for a fingerprint: an
+/// agent reads them when it starts, so a change after a warm-up makes the warm
+/// process a different launch.
+pub(crate) fn files_stamp(files: &[PathBuf]) -> String {
+    files
+        .iter()
+        .map(|path| match std::fs::metadata(path) {
+            Ok(metadata) => {
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |since| since.as_nanos());
+                format!("{}\t{}\t{modified}\n", path.display(), metadata.len())
+            }
+            Err(_) => format!("{}\tmissing\n", path.display()),
+        })
+        .collect()
+}
+
+/// `folder` and each folder above it, up to the checkout it is in: where an
+/// agent looks for a project's settings.
+pub(crate) fn project_folders(folder: &Path) -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    for folder in folder.ancestors() {
+        folders.push(folder.to_path_buf());
+        if folder.join(".git").exists() {
+            break;
+        }
+    }
+    folders
 }
 
 /// A `BufRead` over lines handed through a frame queue: the reader a session
@@ -994,8 +1077,8 @@ pub trait HarnessAdapter: Send + Sync + Any {
         self.resume(request)
     }
     /// Spawn exactly what [`Self::start_chat`] would spawn for `request`,
-    /// write nothing to it, and say what it runs. `None` for a harness that
-    /// cannot be warmed, which is every harness but Claude.
+    /// say nothing of the person's to it, and say what it runs. `None` for a
+    /// harness that cannot be warmed.
     fn prewarm_chat(&self, _request: StartRequest<'_>, _tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
         Ok(None)
     }
@@ -2082,33 +2165,28 @@ impl HarnessAdapter for OpenCodeAdapter {
     fn start_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
         self.ensure_model_is_selectable(request.model)?;
         let settings = self.settings();
-        let started = opencode_adapter::start_chat_with_settings(request, &settings, tools)?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime),
-            reader: Box::new(started.reader),
-            startup_messages: started.startup_messages,
-            skills_dropped: false,
-        })
+        opencode_adapter::start_chat_with_settings(request, &settings, tools).map(StartedAdapter::from)
+    }
+    /// The server with no session in it ([`opencode_adapter::Server`]).
+    fn prewarm_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
+        self.ensure_model_is_selectable(request.model)?;
+        let warmed = opencode_adapter::prewarm_chat(request, &self.settings(), tools)?;
+        Ok(warmed.map(|(server, fingerprint)| WarmStart { process: WarmProcess::Unopened(Box::new(server)), fingerprint }))
+    }
+    fn chat_fingerprint(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<LaunchFingerprint>, BridgeError> {
+        self.ensure_model_is_selectable(request.model)?;
+        opencode_adapter::chat_fingerprint(request, &self.settings(), tools)
     }
     fn start_app_courier(&self, request: StartRequest<'_>, permission: &str, server: &str) -> Result<StartedAdapter, BridgeError> {
-        let started = opencode_adapter::start_courier_with_settings(request, &self.settings(), permission, server)?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime), reader: Box::new(started.reader), startup_messages: started.startup_messages, skills_dropped: false,
-        })
+        opencode_adapter::start_courier_with_settings(request, &self.settings(), permission, server).map(StartedAdapter::from)
     }
     fn start_reviewer(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         self.ensure_model_is_selectable(request.model)?;
-        let started = opencode_adapter::start_reviewer_with_settings(request, &self.settings())?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime), reader: Box::new(started.reader), startup_messages: started.startup_messages, skills_dropped: false,
-        })
+        opencode_adapter::start_reviewer_with_settings(request, &self.settings()).map(StartedAdapter::from)
     }
     fn start_completion(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         self.ensure_model_is_selectable(request.model)?;
-        let started = opencode_adapter::start_completion_with_settings(request, &self.settings())?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime), reader: Box::new(started.reader), startup_messages: started.startup_messages, skills_dropped: false,
-        })
+        opencode_adapter::start_completion_with_settings(request, &self.settings()).map(StartedAdapter::from)
     }
     fn resume(&self, request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         self.resume_chat(request, None)
@@ -2116,13 +2194,7 @@ impl HarnessAdapter for OpenCodeAdapter {
     fn resume_chat(&self, request: ResumeRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
         self.ensure_model_is_selectable(request.model)?;
         let settings = self.settings();
-        let started = opencode_adapter::resume_chat_with_settings(request, &settings, tools)?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime),
-            reader: Box::new(started.reader),
-            startup_messages: started.startup_messages,
-            skills_dropped: false,
-        })
+        opencode_adapter::resume_chat_with_settings(request, &settings, tools).map(StartedAdapter::from)
     }
     fn supports_native_resume(&self) -> bool {
         self.catalog.read().unwrap().is_some()
@@ -2429,25 +2501,21 @@ impl HarnessAdapter for CodexAdapter {
         self.start_chat(request, None)
     }
     fn start_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
-        let started = codex_adapter::start_chat(request, tools)?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime),
-            reader: Box::new(started.reader),
-            startup_messages: started.startup_messages,
-            skills_dropped: started.skills_dropped,
-        })
+        codex_adapter::start_chat(request, tools).map(StartedAdapter::from)
+    }
+    /// The process with no thread in it ([`codex_adapter::WarmCodex`]).
+    fn prewarm_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
+        let warmed = codex_adapter::prewarm_chat(request, tools)?;
+        Ok(warmed.map(|(warm, fingerprint)| WarmStart { process: WarmProcess::Unopened(Box::new(warm)), fingerprint }))
+    }
+    fn chat_fingerprint(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<LaunchFingerprint>, BridgeError> {
+        codex_adapter::chat_fingerprint(request, tools)
     }
     fn resume(&self, request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         self.resume_chat(request, None)
     }
     fn resume_chat(&self, request: ResumeRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
-        let started = codex_adapter::resume_chat(request, tools)?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime),
-            reader: Box::new(started.reader),
-            startup_messages: started.startup_messages,
-            skills_dropped: started.skills_dropped,
-        })
+        codex_adapter::resume_chat(request, tools).map(StartedAdapter::from)
     }
     fn supports_native_resume(&self) -> bool {
         codex_adapter::supports_native_resume()
@@ -2626,14 +2694,16 @@ impl HarnessAdapter for ClaudeAdapter {
     fn prewarm_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
         let (started, fingerprint) = claude_adapter::prewarm_chat(request, tools)?;
         Ok(Some(WarmStart {
-            started: StartedAdapter {
-                runtime: Box::new(started.runtime),
-                reader: Box::new(started.reader),
-                startup_messages: started.startup_messages,
-                skills_dropped: false,
+            process: WarmProcess::Started {
+                started: StartedAdapter {
+                    runtime: Box::new(started.runtime),
+                    reader: Box::new(started.reader),
+                    startup_messages: started.startup_messages,
+                    skills_dropped: false,
+                },
+                keep_early_frames: false,
             },
             fingerprint,
-            keep_early_frames: false,
         }))
     }
     fn chat_fingerprint(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<LaunchFingerprint>, BridgeError> {

@@ -534,11 +534,29 @@ impl<'a> Launcher<'a> {
         }
         Ok(server)
     }
+
+    /// The adoption key of a warm server (`crate::chat_prewarm`): the command
+    /// without the port and the password of this launch, the session it will
+    /// open, and `settings` ([`settings_stamp`]).
+    fn fingerprint(&self, settings: &str) -> Result<crate::adapters::LaunchFingerprint, BridgeError> {
+        let request = &self.request;
+        let mut fingerprint = crate::adapters::LaunchFingerprint::of_command(&self.command(0, "")?, request.account, &[SERVER_PASSWORD_ENV]);
+        let (model, variant) = model_and_variant(request);
+        fingerprint.insert("session", session_body(self.kind, model.as_ref(), variant.as_deref(), request.write_mode).to_string());
+        fingerprint.insert("model", request.model.unwrap_or_default());
+        fingerprint.insert("effort", variant.unwrap_or_default());
+        fingerprint.insert("instructions", request.instructions.unwrap_or_default());
+        fingerprint.insert("incognito", crate::incognito::launch_is_incognito(request.session_id).to_string());
+        fingerprint.insert("settingsStamp", settings);
+        Ok(fingerprint)
+    }
 }
 
 const SERVER_PASSWORD_ENV: &str = "OPENCODE_SERVER_PASSWORD";
 
-/// An OpenCode server that answers. Dropping it stops the server.
+/// An OpenCode server that answers, with no session of Bridge's in it:
+/// OpenCode writes a session to its history the moment it is created. Dropping
+/// it stops the server.
 pub struct Server {
     /// `None` once a session owns it.
     running: Option<Running>,
@@ -758,6 +776,79 @@ fn launch(
         validate_path_id("session id", session_id)?;
     }
     Launcher::new(request, settings, kind, tools)?.start()?.open_session(&request, resume_session_id, kind)
+}
+
+/// The server [`start_chat_with_settings`] would start for `request`, with no
+/// session in it, and its fingerprint. `None` for a read-only worker.
+pub fn prewarm_chat(
+    request: StartRequest<'_>,
+    settings: &OpenCodeSettings,
+    tools: Option<&ToolLaunch>,
+) -> Result<Option<(Server, crate::adapters::LaunchFingerprint)>, BridgeError> {
+    if request.read_only_sandbox.is_some() {
+        return Ok(None);
+    }
+    let launcher = Launcher::new(request, settings, SessionKind::Chat, tools)?;
+    // Before the server reads them.
+    let fingerprint = launcher.fingerprint(&settings_stamp(&request))?;
+    Ok(Some((launcher.start()?, fingerprint)))
+}
+
+/// The fingerprint of the launch [`start_chat_with_settings`] would make.
+/// Spawns nothing.
+pub fn chat_fingerprint(
+    request: StartRequest<'_>,
+    settings: &OpenCodeSettings,
+    tools: Option<&ToolLaunch>,
+) -> Result<Option<crate::adapters::LaunchFingerprint>, BridgeError> {
+    if request.read_only_sandbox.is_some() {
+        return Ok(None);
+    }
+    Launcher::new(request, settings, SessionKind::Chat, tools)?.fingerprint(&settings_stamp(&request)).map(Some)
+}
+
+/// The config files and the login OpenCode reads as it starts: the person's
+/// (the account's own login, when the chat has one) and the project's.
+fn settings_stamp(request: &StartRequest<'_>) -> String {
+    const NAMES: [&str; 3] = ["opencode.json", "opencode.jsonc", "config.json"];
+    let config_home = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+    let mut folders: Vec<PathBuf> = config_home.into_iter().map(|home| home.join("opencode")).collect();
+    folders.extend(env::var_os("OPENCODE_CONFIG_DIR").map(PathBuf::from));
+    for folder in crate::adapters::project_folders(Path::new(request.cwd)) {
+        folders.push(folder.join(".opencode"));
+        folders.push(folder);
+    }
+    let mut files: Vec<PathBuf> = folders.iter().flat_map(|folder| NAMES.map(|name| folder.join(name))).collect();
+    files.extend(env::var_os("OPENCODE_CONFIG").map(PathBuf::from));
+    files.extend(host_opencode_data(request.account).map(|data| data.join("auth.json")));
+    crate::adapters::files_stamp(&files)
+}
+
+impl crate::adapters::UnopenedChat for Server {
+    fn process_id(&self) -> u32 {
+        self.running.as_ref().map_or(0, |running| running.child.id())
+    }
+
+    fn exited(&mut self) -> bool {
+        self.running.as_mut().is_none_or(|running| !matches!(running.child.try_wait(), Ok(None)))
+    }
+
+    fn open(self: Box<Self>, request: StartRequest<'_>) -> Result<crate::adapters::StartedAdapter, BridgeError> {
+        self.open_session(&request, None, SessionKind::Chat).map(Into::into)
+    }
+}
+
+impl From<StartedOpenCode> for crate::adapters::StartedAdapter {
+    fn from(started: StartedOpenCode) -> Self {
+        Self {
+            runtime: Box::new(started.runtime),
+            reader: Box::new(started.reader),
+            startup_messages: started.startup_messages,
+            skills_dropped: false,
+        }
+    }
 }
 
 /// The sandbox modes OpenCode can start in. A read-only worker runs its
@@ -3140,6 +3231,72 @@ fn auth_state_from_data_dir(dir: Option<PathBuf>) -> AuthState {
 mod tests {
     use super::*;
 
+    fn chat_request(cwd: &str) -> StartRequest<'_> {
+        StartRequest {
+            session_id: Some("chat"),
+            cwd,
+            model: Some("zen/big"),
+            effort: Some("high"),
+            speed: None,
+            instructions: Some("Be brief."),
+            write_mode: Some(WriteMode::Isolated),
+            read_only_sandbox: None,
+            briefing: None,
+            interactive: true,
+            account: None,
+            on_progress: None,
+        }
+    }
+
+    fn launcher(request: StartRequest<'_>) -> Launcher<'_> {
+        Launcher {
+            request,
+            kind: SessionKind::Chat,
+            tools: None,
+            binary: "/bin/opencode".into(),
+            api: ServerApi::V1,
+            sandbox_homes: None,
+            commit_rules: None,
+        }
+    }
+
+    #[test]
+    fn a_warm_server_is_the_launch_of_the_same_request_and_of_no_other() {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().to_str().unwrap();
+        let request = chat_request(cwd);
+        let key = |request| launcher(request).fingerprint("stamp").unwrap();
+        let warm = key(request);
+        assert!(warm.diff(&key(request)).is_empty(), "the port and the password of a launch are not part of it");
+        assert_eq!(warm.diff(&launcher(request).fingerprint("other").unwrap()), ["settingsStamp"]);
+        assert_eq!(warm.diff(&key(StartRequest { write_mode: Some(WriteMode::Full), ..request })), ["session"]);
+        assert_eq!(warm.diff(&key(StartRequest { instructions: None, ..request })), ["instructions"]);
+        assert_eq!(warm.diff(&key(StartRequest { model: Some("zen/small"), ..request })), ["model", "session"]);
+        let work = crate::provider_accounts::AccountLaunch::for_tests("opencode", &[("XDG_DATA_HOME", "/work")]);
+        assert_eq!(warm.diff(&key(StartRequest { account: Some(&work), ..request })), ["account"]);
+    }
+
+    #[test]
+    fn a_changed_config_or_login_changes_the_settings_stamp() {
+        let folder = tempfile::tempdir().unwrap();
+        let data = folder.path().join("data");
+        let project = folder.path().join("project/sub");
+        std::fs::create_dir_all(folder.path().join("project/.git")).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(data.join("opencode")).unwrap();
+        let work = crate::provider_accounts::AccountLaunch::for_tests("opencode", &[("XDG_DATA_HOME", data.to_str().unwrap())]);
+        let request = StartRequest { account: Some(&work), ..chat_request(project.to_str().unwrap()) };
+        let mut stamps = vec![settings_stamp(&request)];
+        for file in [project.join("opencode.json"), folder.path().join("project/opencode.jsonc"), data.join("opencode/auth.json")] {
+            std::fs::write(file, "{}").unwrap();
+            stamps.push(settings_stamp(&request));
+        }
+        std::fs::write(folder.path().join("opencode.json"), "{}").unwrap();
+        assert_eq!(stamps.last(), Some(&settings_stamp(&request)), "a file above the project's checkout is not read");
+        stamps.dedup();
+        assert_eq!(stamps.len(), 4);
+    }
+
     /// A server on `base_url` whose process only sleeps.
     fn sleeping_server(api: ServerApi, base_url: String) -> Server {
         let mut child = Command::new("sleep").arg("60").stderr(Stdio::piped()).spawn().unwrap();
@@ -3195,8 +3352,10 @@ mod tests {
 
     #[test]
     fn a_dropped_server_stops_its_process() {
-        let server = sleeping_server(ServerApi::V1, "http://127.0.0.1:9".into());
-        let pid = server.running.as_ref().unwrap().child.id();
+        use crate::adapters::UnopenedChat;
+        let mut server = sleeping_server(ServerApi::V1, "http://127.0.0.1:9".into());
+        let pid = server.process_id();
+        assert!(pid > 0 && !server.exited());
         drop(server);
         // SAFETY: signal 0 only asks whether the process exists.
         assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1, "stopped and reaped");

@@ -52,7 +52,12 @@ pub fn is_shared(rule: &MemoryRecord) -> bool {
 /// repository or the chat's own: locked (Required) ones first, then the
 /// organization's before a team's, then the newest. Never capped here.
 pub fn team_for_chat(db: &Connection, session_id: &str) -> Result<Vec<MemoryRecord>, BridgeError> {
-    let repository = super::repository::scope_of_session(db, session_id)?;
+    team_for_repository(db, super::repository::scope_of_session(db, session_id)?)
+}
+
+/// [`team_for_chat`] by the scope of the chat's repository, for a chat that
+/// has no row yet.
+pub fn team_for_repository(db: &Connection, repository: Option<String>) -> Result<Vec<MemoryRecord>, BridgeError> {
     let account = crate::memory_ledger::account_memory_scope();
     // The person's own rules go in too: an unlocked team rule they paused or
     // rewrote resolves to theirs, which [`for_chat`] then speaks for.

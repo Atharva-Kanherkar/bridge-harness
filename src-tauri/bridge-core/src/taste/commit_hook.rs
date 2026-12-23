@@ -153,6 +153,20 @@ pub(crate) fn prepare_for_launch(db: &crate::runtime::DbLock, session_id: &str, 
     prepare(&file, rules.map(|rules| rules.commit_rules));
 }
 
+/// [`prepare_for_launch`] for a draft whose agent starts ahead of its first
+/// message (`crate::chat_prewarm`): the chat it becomes gets the same file.
+pub(crate) fn prepare_for_draft(db: &crate::runtime::DbLock, reserved_id: &str, harness: &str, workspace_id: Option<&str>) {
+    if !matches!(harness, "codex" | "opencode") {
+        return;
+    }
+    let Some(file) = RulesFile::for_session(Some(reserved_id)) else { return };
+    let rules = {
+        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::taste::rule_reminders::commit_rules_for_draft(&db, workspace_id)
+    };
+    prepare(&file, rules);
+}
+
 fn prepare(file: &RulesFile, rules: Result<Vec<Value>, BridgeError>) {
     let rules = rules.unwrap_or_else(|error| {
         eprintln!("[bridge] team rules for {} not read, launching without the hook: {error}", file.path.display());
@@ -320,6 +334,8 @@ mod tests {
         assert!(launch(&db), "a team account with a rule with paths: the first chat gets the hook");
         let written: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("chat.json")).unwrap()).unwrap();
         assert_eq!(written[0]["id"], "pbk_tsx_rule");
+        let draft = crate::taste::rule_reminders::commit_rules_for_draft;
+        assert_eq!(Value::Array(draft(&db, Some("w")).unwrap()), written, "a draft in the same project gets the same file");
 
         crate::bridge_account::clear_user(&db).unwrap();
         assert!(!launch(&db), "signed out: the file a past launch left is removed, so no hook");
@@ -328,6 +344,7 @@ mod tests {
         assert!(launch(&db));
         crate::memory_packet::set_injection(&db, bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE, false).unwrap();
         assert!(!launch(&db), "Use in new chats off: no hook");
+        assert!(draft(&db, Some("w")).unwrap().is_empty(), "nor for a draft");
 
         let file = RulesFile::under(&dir, "chat").unwrap();
         prepare(&file, Err(BridgeError::Invalid("broken".into())));

@@ -412,7 +412,7 @@ A `useChatPrewarm` hook owned by `App.tsx`:
 | Forest append-only, persist-then-publish ordering. | `session_forest::tests::*`, `live_turn::tests::*` unchanged; P1 asserts nothing is persisted before adoption |
 | A second send on a live chat takes the hot return and starts nothing. | `live_turn::tests::hot_prompt_reuse_rejects_a_changed_effective_prefix` (`live_turn.rs:776`) and the hot-path tests unchanged; N8 |
 | Workers, briefings, connector runs, workflows and the suggestion engine launch exactly as today. | W1, W2, `suggestion_engine::tests::an_engine_starts_its_warm_session_with_its_own_profile` unchanged |
-| Codex and OpenCode launches unchanged. | `prewarm_chat` refusal test (R3), existing adapter tests unchanged |
+| Codex and OpenCode cold launches unchanged. | Existing adapter tests unchanged; U1 |
 | An older client against the new daemon works; result shapes unchanged. | PR1 to PR3 |
 | Process ledger recovery semantics. | `process_ledger::tests::recover_kills_only_dead_supervisor_identity_matches`, `..::recover_skips_live_supervisor`, `..::record_launch_writes_and_guard_removes` unchanged |
 | Every launch still writes one `latency.launch` row (one new optional field). | C1 asserts the row and its existing keys |
@@ -538,7 +538,8 @@ pids, fixed clock.
 - **T3** `cancel_chat_prewarm` with the reserved id stops it; with another id
   is a no-op; on a consumed reservation is a no-op.
 - **T4** Claude harness config save, harness disable, `set_account_api_key`
-  for Claude, and Bridge sign-out each stop it; a Codex config save does not.
+  for Claude, and Bridge sign-out each stop it; a Codex config save does not
+  (U4 is the same for the other harnesses).
 - **T5** the owning connection closing stops it; another connection closing
   does not (bridged test).
 - **T6** daemon shutdown and `BridgeCore::retire` stop it; the embedded exit
@@ -622,8 +623,33 @@ pids, fixed clock.
   regeneration.
 - **PR5** `src/api.test.ts`: `prewarmChat` against a daemon that answers
   "method not found" resolves `skipped` and does not throw.
-- **R3** `prewarm_chat` refuses Codex, OpenCode, an agent target, a worktree
+- **R3** `prewarm_chat` refuses a harness with no warm verb, an agent target, a worktree
   draft and a disabled harness with the named reason and spawns nothing.
+
+### Codex and OpenCode (`live_turn::tests::prewarm_unopened`, adapter tests)
+
+Codex marks the folder trusted in the person's `config.toml` when a thread
+starts there, and OpenCode writes a session to its history as it is created.
+So a draft warms only the process, past its handshake, and the start that
+adopts it opens the thread or session.
+
+- **U1** nothing is opened or recorded before Send; the start opens the
+  conversation in the warm process with the request a cold start makes, for
+  each access, an account and a project.
+- **U2** a cancelled draft and a changed setting stop the process with nothing
+  opened in it.
+- **U3** a process that cannot open the conversation is stopped and the chat
+  launches cold (`dead`).
+- **U4** the kill switch covers them, and a settings save of the harness stops
+  its own warm process only.
+- **U5** a process that exited before Send costs the start nothing.
+- **U6** `codex_adapter::tests::a_warm_process_opens_its_thread_when_the_chat_starts`:
+  the process hears `initialize` and `initialized` only, until the chat starts.
+- **U7** each adapter's fingerprint names what differs: model, access,
+  instructions, account, tools, config files and login; not OpenCode's port and
+  password.
+- **U8** a draft gets the team rules file its chat gets
+  (`taste::commit_hook::tests`).
 
 ### Workers and other launchers
 
@@ -658,8 +684,8 @@ pids, fixed clock.
 - **F7** selecting another chat, leaving the workspace view, and unmount each
   cancel once with the `reservedId`.
 - **F8** Auto mode on cancels and stops calls; off resumes them.
-- **F9** Codex/OpenCode model, agent target, worktree on, carry or trail
-  drafts: no call; switching back to Claude calls.
+- **F9** a Codex draft calls, and switching it to Claude calls again; a harness
+  with no warm verb, an agent target, worktree on, carry or trail drafts: no call.
 - **F10** touches: typing for 2.5 minutes touches twice; no typing, no touch.
 - **F11** mock mode: no `reservedId` reaches the create.
 - **F12** a rejected prewarm shows no error and the Send still works; after

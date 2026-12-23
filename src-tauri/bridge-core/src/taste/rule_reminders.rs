@@ -108,6 +108,16 @@ pub fn read(db: &Connection, session_id: &str) -> Result<TurnRules, BridgeError>
     Ok(TurnRules { candidates, commit_rules, folder })
 }
 
+/// The commit hook's rules of a chat not created yet, in `workspace_id`: what
+/// [`read`] will list for it.
+pub fn commit_rules_for_draft(db: &Connection, workspace_id: Option<&str>) -> Result<Vec<serde_json::Value>, BridgeError> {
+    if !crate::memory_packet::injection_enabled(db, bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE)? {
+        return Ok(Vec::new());
+    }
+    let repository = workspace_id.map(|workspace| super::repository::scope_of_workspace(db, workspace)).transpose()?.flatten();
+    Ok(chat_rules::commit_rules(&chat_rules::team_for_repository(db, repository)?))
+}
+
 /// The chat's folder, as its turn snapshots are taken in it.
 fn folder_of(db: &Connection, session_id: &str) -> Option<PathBuf> {
     db.query_row(
