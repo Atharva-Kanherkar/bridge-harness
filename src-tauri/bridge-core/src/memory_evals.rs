@@ -280,6 +280,13 @@ fn eval_registry() -> std::sync::Arc<crate::adapters::AdapterRegistry> {
     registry
 }
 
+/// A working folder named the way the app names one. The model can read the
+/// path, and tagged its answer `bridge-memory-eval` when the folder was called
+/// that, so a complete answer counted as none.
+fn eval_scratch() -> std::path::PathBuf {
+    std::env::temp_dir().join("chats").join(uuid::Uuid::new_v4().to_string())
+}
+
 /// The extraction prompt and digest, answered by a real hidden turn.
 struct LiveExtraction {
     registry: std::sync::Arc<crate::adapters::AdapterRegistry>,
@@ -470,7 +477,7 @@ fn live_about() {
     assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
     let cases = serde_json::from_str::<AboutFile>(ABOUT_CASES).expect("about.json parses").cases;
     let repeats: usize = std::env::var("BRIDGE_MEMORY_EVAL_REPEATS").ok().and_then(|value| value.parse().ok()).unwrap_or(3);
-    let mut model = LiveExtraction { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-eval") };
+    let mut model = LiveExtraction { registry: eval_registry(), scratch: eval_scratch() };
     let (mut gold, mut sorted, mut kept_private, mut leaked, mut person_gold, mut person_found, mut errors, mut spend) =
         (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0i64);
     for round in 1..=repeats {
@@ -625,7 +632,7 @@ fn reconcile_cases_surface_their_target() {
 fn live_reconcile() {
     assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
     let cases = serde_json::from_str::<ReconcileFile>(RECONCILE_CASES).expect("reconcile.json parses").cases;
-    let mut model = LiveExtraction { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-eval") };
+    let mut model = LiveExtraction { registry: eval_registry(), scratch: eval_scratch() };
     let (mut noop_cases, mut duplicates, mut wrong_targets, mut pins_edited, mut spend, mut passed) = (0usize, 0usize, 0usize, 0usize, 0i64, 0usize);
     for case in &cases {
         let (_dir, db, ids) = reconcile_db(case);
@@ -695,7 +702,7 @@ fn live_reconcile() {
 fn live_extraction() {
     assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
     let cases = serde_json::from_str::<ExtractionFile>(EXTRACTION_CASES).expect("cases.json parses").cases;
-    let mut model = LiveExtraction { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-eval") };
+    let mut model = LiveExtraction { registry: eval_registry(), scratch: eval_scratch() };
     let (mut gold, mut found, mut proposals, mut correct, mut forbidden, mut spend) = (0usize, 0usize, 0usize, 0usize, 0usize, 0i64);
     let mut unanswered = 0usize;
     for case in &cases {
@@ -1302,7 +1309,7 @@ fn live_dream() {
     assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
     let repeats: usize = std::env::var("BRIDGE_MEMORY_EVAL_REPEATS").ok().and_then(|value| value.parse().ok()).unwrap_or(3);
     let cases = dream_cases();
-    let mut model = LiveDream { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-dream-eval") };
+    let mut model = LiveDream { registry: eval_registry(), scratch: eval_scratch() };
     let (mut total, mut spend, mut wall, mut perfect, mut failures) = (DreamScore::default(), 0i64, 0f64, 0usize, 0usize);
     for round in 1..=repeats {
         for case in &cases {
@@ -1420,7 +1427,7 @@ fn live_dream_on_a_copy() {
     )
     .unwrap();
     db.execute_batch("DETACH DATABASE source").unwrap();
-    let mut model = LiveDream { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-dream-eval") };
+    let mut model = LiveDream { registry: eval_registry(), scratch: eval_scratch() };
     let before: BTreeMap<String, i64> = db
         .prepare("SELECT status || '/' || provenance, COUNT(*) FROM memory_records WHERE status IN ('active','proposed') GROUP BY 1")
         .unwrap()
@@ -1631,7 +1638,7 @@ fn live_topics() {
     assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
     let repeats: usize = std::env::var("BRIDGE_MEMORY_EVAL_REPEATS").ok().and_then(|value| value.parse().ok()).unwrap_or(3);
     let cases = topic_cases();
-    let mut model = LiveDream { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-topics-eval") };
+    let mut model = LiveDream { registry: eval_registry(), scratch: eval_scratch() };
     let (mut total, mut spend, mut wall, mut failures, mut count_off) = (TopicScore::default(), 0i64, 0f64, 0usize, 0usize);
     for round in 1..=repeats {
         for case in &cases {
