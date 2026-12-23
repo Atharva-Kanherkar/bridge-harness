@@ -893,7 +893,7 @@ describe("a shared color theme", () => {
         team: () => grant(org.teamAdmin, id, "team", org.teamB, "viewer"),
         organization: () => grant(org.teamAdmin, id, "organization", org.id, "viewer"),
         public_link: () => send(org.teamAdmin, `/v1/artifacts/${id}`, "PATCH", { public_link_role: "viewer" }),
-      }[audience]!;
+      }[audience as keyof typeof wants];
       const answer = await shared();
       expect(answer.status, `${audience}: ${JSON.stringify(answer.body)}`).toBe(200);
       const token = answer.body.artifact.links.public_url?.split("/p/")[1];
