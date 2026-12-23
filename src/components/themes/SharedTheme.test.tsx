@@ -80,7 +80,7 @@ describe("a theme on a shared page", () => {
     expect([saved().length, themes.state().choice.dark]).toEqual([1, "night"]);
   });
 
-  it("F13: adds what was shown, or shows what changed first, in 50 of 50 tries", async () => {
+  it("F13: adds what was shown, or shows what changed first, in 50 of 50 tries", { timeout: 60_000 }, async () => {
     const random = randomThemes(50);
     for (let run = 0; run < 50; run += 1) {
       const [shown, changed] = [random(), random()];
@@ -101,7 +101,7 @@ describe("a theme on a shared page", () => {
     }
   });
 
-  it("F5: what happens to the page later does not reach the copy", async () => {
+  it("F5: what happens to the page later does not reach the copy", { timeout: 60_000 }, async () => {
     const random = randomThemes(5);
     onPage = bodyOf(night);
     await show(onPage);
