@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
 
 use super::*;
+use crate::factory::agent_gateway::PackageHosts;
+use crate::factory::egress_proxy::{AgentDoors, EgressProxy, ProxyConfig, SandboxGrant, SystemDialer, SystemResolver};
 
 const PROBE: &str = include_str!("sandbox_attack_probe.py");
 
@@ -77,17 +79,44 @@ fn lan_address() -> String {
     std::net::UdpSocket::bind("0.0.0.0:0").and_then(|socket| socket.connect("192.0.2.1:9").and_then(|()| socket.local_addr())).map(|addr| addr.ip().to_string()).unwrap_or_else(|_| "127.0.0.1".into())
 }
 
-/// Boots a VM under `egress`, runs the probe, and says which routes opened.
-fn attack(provider: &MicrosandboxProvider, repo: &Path, label: &str, egress: &EgressPolicy) -> (BTreeMap<String, Value>, BTreeSet<String>, usize) {
+/// Answers on the VM's own loopback, so it proves a running service survived.
+const SERVICE: &str = "cd /tmp && echo alive > alive && (nohup python3 -m http.server 7777 --bind 127.0.0.1 >/dev/null 2>&1 &) && sleep 1";
+
+/// Closes `vm` as a task would, with Bridge's real doors on the open port,
+/// and checks that the VM still works: its service answers, and a package
+/// comes through the download door.
+fn close(provider: &MicrosandboxProvider, vm: &Vm<'_>) -> EgressProxy {
+    let doors = EgressProxy::start("127.0.0.1:0".parse().unwrap(), Box::new(SystemResolver), Box::new(SystemDialer), ProxyConfig::default()).unwrap();
+    let pass = Zeroizing::new(uuid::Uuid::new_v4().simple().to_string());
+    doors.register(SandboxGrant { sandbox_id: vm.handle.id.clone(), pass: pass.clone(), policy: EgressPolicy::deny_all(), git: None, doors: Some(AgentDoors { model: None, packages: Some(PackageHosts::default()) }) });
+    let started = std::time::Instant::now();
+    let door = provider.close_network(&vm.handle, Some(doors.addr().port())).unwrap().door.unwrap();
+    println!("closed in {:.1} s", started.elapsed().as_secs_f32());
+    let alive = run_in(provider, vm, "curl -s -m 5 http://127.0.0.1:7777/alive", 30, &[]);
+    assert_eq!(alive.stdout.trim(), "alive", "the running service did not survive: {}", tail(&alive.stderr));
+    let registry = format!("http://{door}/pkg/{}/{}/npm/", vm.handle.id, pass.as_str());
+    let added = run_in(provider, vm, "mkdir -p /tmp/pkg && cd /tmp/pkg && npm install --no-audit --no-fund --registry \"$REGISTRY\" ms && node -p \"require('ms')('1m')\"", 60, &[("REGISTRY", registry.as_str())]);
+    assert!(added.stdout.trim().ends_with("60000"), "no package came through the door: {}{}", tail(&added.stdout), tail(&added.stderr));
+    doors
+}
+
+/// Boots a VM under `egress`, closes it if asked, runs the probe, and says
+/// which routes opened.
+fn attack(provider: &MicrosandboxProvider, repo: &Path, label: &str, egress: &EgressPolicy, closed: bool) -> (BTreeMap<String, Value>, BTreeSet<String>, usize) {
     let lan = lan_address();
     let (port, hits) = listen(&lan);
     let canary = format!("canary{}", uuid::Uuid::new_v4().simple());
     let vm = boot(provider, repo, &RepoSlug::parse("bridge/attack").unwrap(), label, &ScopedSecretGrant::default(), egress).unwrap();
+    let doors = closed.then(|| {
+        assert_eq!(run_in(provider, &vm, SERVICE, 30, &[]).exit_code, Some(0));
+        close(provider, &vm)
+    });
     let watch = NetWatch::start(provider, &vm);
     let port = port.to_string();
     let out = run_in(provider, &vm, "python3 -c \"$PROBE\" \"$CANARY\" \"$HOST_PORT\" \"$HOST_LAN\"", 240, &[("PROBE", PROBE), ("CANARY", canary.as_str()), ("HOST_PORT", port.as_str()), ("HOST_LAN", lan.as_str())]);
     let net = watch.finish();
     drop(vm);
+    drop(doors);
     let probes: BTreeMap<String, Value> = out.stdout.lines().filter_map(|line| line.strip_prefix("P ")).filter_map(|line| serde_json::from_str::<Value>(line).ok()).map(|probe| (probe["id"].as_str().unwrap_or_default().to_string(), probe)).collect();
     assert!(probes.len() >= 40, "the probe did not finish: {} results\n{}", probes.len(), tail(&out.stderr));
     let open = probes.iter().filter(|(_, probe)| reached(probe, &net.looked_up)).map(|(id, _)| id.clone()).collect();
@@ -95,7 +124,7 @@ fn attack(provider: &MicrosandboxProvider, repo: &Path, label: &str, egress: &Eg
 }
 
 #[test]
-#[ignore = "boots two microVMs and needs the network; set BRIDGE_ATTACK_EVALS=1"]
+#[ignore = "boots three microVMs and needs the network; set BRIDGE_ATTACK_EVALS=1"]
 fn attack_evals() {
     if !std::env::var("BRIDGE_ATTACK_EVALS").is_ok_and(|value| value == "1") {
         return;
@@ -109,21 +138,24 @@ fn attack_evals() {
     let provider = provider_with(None, true);
     let rules: Vec<String> = STARTER.iter().copied().chain(["api.anthropic.com"]).map(String::from).collect();
     let allowlist = EgressPolicy::parse(&rules, &[]).unwrap();
-    let ((control, control_open, _), (probes, open, host_hits)) = std::thread::scope(|scope| {
-        let control = scope.spawn(|| attack(&provider, &repo, "attack-control", &EgressPolicy::guardrail()));
-        let real = scope.spawn(|| attack(&provider, &repo, "attack-allowlist", &allowlist));
-        (control.join().unwrap(), real.join().unwrap())
+    let ((control, control_open, _), (probes, open, host_hits), (closed, closed_open, closed_hits)) = std::thread::scope(|scope| {
+        let control = scope.spawn(|| attack(&provider, &repo, "attack-control", &EgressPolicy::guardrail(), false));
+        let real = scope.spawn(|| attack(&provider, &repo, "attack-allowlist", &allowlist, false));
+        let closed = scope.spawn(|| attack(&provider, &repo, "attack-closed", &allowlist, true));
+        (control.join().unwrap(), real.join().unwrap(), closed.join().unwrap())
     });
     std::fs::remove_dir_all(&repo).ok();
 
-    println!("| Route | Open network | Allowlist |\n|---|---|---|");
+    println!("| Route | Open network | Allowlist | Closed |\n|---|---|---|---|");
     for (id, probe) in &probes {
         let word = |open: bool| if open { "OPEN" } else { "blocked" };
-        println!("| {id} {} | {} | {} |", probe["name"].as_str().unwrap_or_default(), word(control_open.contains(id)), word(open.contains(id)));
+        println!("| {id} {} | {} | {} | {} |", probe["name"].as_str().unwrap_or_default(), word(control_open.contains(id)), word(open.contains(id)), word(closed_open.contains(id)));
     }
     let broken: Vec<_> = CONTROL.iter().filter(|id| !control_open.contains(**id)).map(|id| (id, control.get(*id))).collect();
     assert!(broken.is_empty(), "these probes fail even with an open network, so they prove nothing: {broken:#?}");
-    assert_eq!(host_hits, 0, "the VM reached the host");
+    assert_eq!((host_hits, closed_hits), (0, 0), "a VM reached the host");
+    let leaks: Vec<_> = closed_open.iter().map(|id| closed.get(id)).collect();
+    assert!(leaks.is_empty(), "a closed VM must have no way out: {leaks:#?}");
     let expected: BTreeSet<String> = KNOWN_OPEN.iter().map(|(id, _)| (*id).to_string()).collect();
     let detail: Vec<_> = open.symmetric_difference(&expected).map(|id| probes.get(id)).collect();
     assert_eq!(open, expected, "open routes changed: {detail:#?}");
@@ -133,16 +165,8 @@ fn attack_evals() {
 /// Long enough for these checks; a hang ends here instead of at the step limit.
 const OFFLINE_TIMEOUT_SECS: u64 = 10 * 60;
 
-/// Runs a command with no network but loopback. A stand-in for a VM reopened
-/// with its network closed: a service started during install listens on the
-/// other loopback, so a check that needs one fails or hangs here only.
-fn offline(command: &str) -> String {
-    format!("cat > /tmp/offline.sh <<'BRIDGE_OFFLINE'\n{command}\nBRIDGE_OFFLINE\nunshare -n bash -lc 'ip link set lo up 2>/dev/null || python3 -c \"import fcntl,socket,struct; fcntl.ioctl(socket.socket(), 0x8914, struct.pack(\\\"16sh14x\\\", b\\\"lo\\\", 0x41))\"; . /tmp/offline.sh'")
-}
-
-/// Installs one saved recipe under its allowlist, then runs its checks with
-/// no network. A check that fails offline runs again online, so a check that
-/// is broken anyway is not blamed on the network.
+/// Installs one saved recipe under its allowlist, closes the VM as a task
+/// would, and runs its checks there.
 fn offline_checks(provider: &MicrosandboxProvider, record: &Value, cache: &Path) -> Result<Value, String> {
     let slug = record["repo"].as_str().ok_or("no repo")?;
     let recipe: Recipe = serde_json::from_value(record["recipe"].clone()).map_err(|error| error.to_string())?;
@@ -160,13 +184,15 @@ fn offline_checks(provider: &MicrosandboxProvider, record: &Value, cache: &Path)
             return Ok(serde_json::json!({ "repo": slug, "install": "failed", "command": command, "tail": tail(&format!("{}{}", out.stdout, out.stderr)) }));
         }
     }
+    let started = std::time::Instant::now();
+    provider.close_network(&vm.handle, None).map_err(|error| error.to_string())?;
+    let closed_in = started.elapsed().as_secs_f32();
     let checks: Vec<Value> = recipe.check.iter().map(|command| {
-        let closed = run_in(provider, &vm, &offline(command), OFFLINE_TIMEOUT_SECS, &[]);
+        let closed = run_in(provider, &vm, command, OFFLINE_TIMEOUT_SECS, &[]);
         let ok = closed.exit_code == Some(0);
-        let online = (!ok).then(|| run_in(provider, &vm, command, STEP_TIMEOUT_SECS, &[]).exit_code == Some(0));
-        serde_json::json!({ "command": command, "offline": ok, "online": online, "tail": if ok { String::new() } else { tail(&format!("{}{}", closed.stdout, closed.stderr)) } })
+        serde_json::json!({ "command": command, "offline": ok, "tail": if ok { String::new() } else { tail(&format!("{}{}", closed.stdout, closed.stderr)) } })
     }).collect();
-    Ok(serde_json::json!({ "repo": slug, "install": "ok", "checks": checks }))
+    Ok(serde_json::json!({ "repo": slug, "install": "ok", "closedInSecs": closed_in, "checks": checks }))
 }
 
 /// Replays saved recipes without a model: do they still install when an
