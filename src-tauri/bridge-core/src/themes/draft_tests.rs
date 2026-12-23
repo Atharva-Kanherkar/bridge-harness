@@ -388,6 +388,24 @@ fn a_hundred_drafts_are_answered_in_time() {
     assert!(times[94].as_millis() <= 100);
 }
 
+#[test]
+fn a_chat_is_told_about_themes_only_when_it_has_the_tools() {
+    let (_dir, core) = core();
+    let db = core.db.lock().unwrap();
+    for (id, parent) in [("chat", None), ("worker", Some("chat"))] {
+        db.execute(
+            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,parent_session_id) VALUES(?1,NULL,'claude',?1,'ready','none','direct',?2)",
+            params![id, parent],
+        )
+        .unwrap();
+    }
+    assert_eq!(guidance_when(&db, "chat", |harness| harness == "claude"), Some(SESSION_GUIDANCE));
+    assert_eq!(guidance_when(&db, "chat", |harness| harness == "codex"), None, "an agent without the tools");
+    assert_eq!(guidance_when(&db, "worker", |_| true), None, "a worker has no theme tools");
+    assert_eq!(guidance_when(&db, "ghost", |_| true), None);
+    assert!(SESSION_GUIDANCE.contains(DRAFT_TOOL) && SESSION_GUIDANCE.len() <= 1_000, "{} bytes", SESSION_GUIDANCE.len());
+}
+
 // D6
 #[test]
 fn the_tools_are_cheap_for_every_other_chat() {
