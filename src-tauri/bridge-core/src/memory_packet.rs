@@ -29,8 +29,8 @@ pub(crate) const MAX_PACKET_LINE_CHARS: usize = 320;
 /// Ends a clipped body. The agent tools can return the full text.
 pub(crate) const CLIPPED_MARKER: &str = " ... (clipped; memory_search returns the full text)";
 const EXCLUDE_UNSAFE: &str = "unsafe_body";
-/// Why a taste rule is in a packet: the person approved it for this code.
-const TASTE_REASON: &str = "your code taste";
+/// Why a taste rule is in a packet: the person taught or wrote it.
+const TASTE_REASON: &str = "your taste";
 /// Why a team or organization rule is in a packet: an admin of theirs set it.
 pub(crate) const TEAM_REASON: &str = "your team's rule";
 /// Why an item about the chat's own repository is in a packet.

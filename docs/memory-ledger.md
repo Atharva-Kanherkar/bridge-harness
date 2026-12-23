@@ -43,9 +43,65 @@ A project shelf follows the account's memory mode and cleanup setting. It does n
 
 `memory_evals::live_about` scores the sorting against `testing/evals/memory-extraction/about.json`. A personal claim on a project shelf fails it.
 
+## Taste: what you correct
+
+The run that reads a quiet chat for memory answers a second question: did the
+person correct how the agent works or what it makes? Each correction becomes a
+taste rule for the chat's repository, with the person's own words as its
+evidence. In Automatic it is active at once; in Review first it waits in the
+Taste tab.
+
+- **The gate is code.** The quote has to be in a message the person sent, word
+  for word, after an agent spoke, outside quoted lines and code blocks, and in a
+  message of at most 1,000 characters. Longer ones are mostly pasted.
+- **A quote is not enough.** It proves the words were said, not that they ask
+  for the rule. Before a rule applies by itself, a second small turn sees only
+  the message, what it answered and the rule, and says whether the message asks
+  for it. Any other rule waits in the Taste tab, also when that turn fails. Its
+  pass counts only for what it saw: the wording, the scope and the rule it ends.
+- **Said again,** a correction strengthens its rule, once per message. Said in
+  a second repository, the rule applies to every one. A changed mind replaces
+  the rule in its own repository only, and waits when the person wrote or
+  pinned the old one, or when a newer message taught it, also when the old one
+  is for every repository.
+- **A waiting rule goes against what holds now.** When the rule it would replace
+  is edited, replaced, rejected or expires, it goes against the one that stands
+  there instead, so approving it never leaves two answers active.
+- **Removed rules stay removed.** The model sees them so it does not suggest
+  them again, and the gate compares the words before anything else.
+- **Approval is not taste.** Keeping a review finding or resolving a thread
+  teaches nothing. Editing, dropping and later fixing one does.
+- **A rule with a correction behind it does not expire,** because one that works
+  is never said again.
+
+At most 12 rules reach a chat, the most trusted first. The code is
+`taste/corrections.rs`; `memory_evals::live_corrections` and
+`live_correction_support` measure it.
+
+## Learning from a chat on request
+
+`memory/learn_from_chat` reads one chat at once, from the chat's menu or the
+Taste tab, and `memory/get_chat_learning` tells what came of it. It is the
+automatic run with `asked=1`: same prompt, gate and spend record. What differs:
+
+- It reads the latest part of the chat even if a run has read it. The rest of a
+  long chat goes on from the reading before (`restOf`), and a part where only
+  the agent speaks is passed over without a model turn. A rest that was read
+  already, by the automatic run or an earlier click, is answered from that run.
+- It runs in Manual only, where what it finds waits for the person. It keeps the
+  strictest setting it met from the click to the answer, also one that was
+  changed back.
+- A memory the person removed is dropped, not suggested again. Its opposite is
+  not: that comparison keeps the order of the words.
+
+A click joins a reading under way, and takes over one that a crash cut off, so
+one chat is never read twice at once. A result shows each record as it is now:
+a removed one is gone, and a paused rule says so and can still be removed. The
+code is `memory_learn.rs`.
+
 ## One claim, one record
 
-`memory_similarity` is the single definition of "the same claim": equal normal forms, or, when both sides have at least three content terms, a Jaccard overlap of 80% or more. Extraction and agent proposals refuse a candidate that repeats an active, proposed or rejected record (a rejected claim does not come back with a word changed) or another candidate in the same batch. It is lexical on purpose, so every writer and the packet agree and a test can pin it; paraphrases need a model and are not claimed.
+`memory_similarity` is the single definition of "the same claim": equal normal forms, or, when both sides have at least three content terms, a Jaccard overlap of 80% or more with the shared terms in the same order ("tabs over spaces" is not "spaces over tabs"). Extraction and agent proposals refuse a candidate that repeats an active, proposed or rejected record (a rejected claim does not come back with a word changed) or another candidate in the same batch. It is lexical on purpose, so every writer and the packet agree and a test can pin it; paraphrases need a model and are not claimed.
 
 ## Validity is an interval, not a flag
 

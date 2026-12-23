@@ -179,6 +179,7 @@ pub mod memory_consolidation_live;
 pub mod memory_dream;
 pub mod memory_extraction;
 pub mod memory_extraction_live;
+pub mod memory_learn;
 pub mod memory_ledger;
 pub mod memory_model;
 pub mod memory_insights;

@@ -264,6 +264,8 @@ methods![
     // what is about a repository rather than about the person
     (ListMemoryProjects, "memory", "list_memory_projects"),
     (MoveMemoryRecord, "memory", "move_memory_record"),
+    (LearnFromChat, "memory", "learn_from_chat"),
+    (GetChatLearning, "memory", "get_chat_learning"),
     // taste — rules learned from what a person keeps, edits and drops; they
     // are memory records, approved and edited through the memory methods
     (ListTasteRules, "taste", "list_taste_rules"),

@@ -152,14 +152,14 @@ fn at_most_five_learned_proposals_a_fortnight() {
 }
 
 #[test]
-fn findings_kept_again_and_again_teach_how_code_should_be_written() {
+fn findings_edited_again_and_again_teach_how_code_should_be_written() {
     let (_scratch, db) = open();
     {
         let conn = db.lock().unwrap();
         for (index, number) in (201..=203).enumerate() {
             let at = fixture::day(10.0 + index as f64);
             let (job, ids) = fixture::review(&conn, "repo", number, &format!("sha-{number}"), at, vec![fixture::finding("src/load.rs", ReviewSeverity::Major, "Return the error with `?` instead of `unwrap()`")], vec![]);
-            fixture::decide(&conn, &job, at + chrono::Duration::hours(1), &[(ids[0].as_str(), Decision::Kept, None)]);
+            fixture::decide(&conn, &job, at + chrono::Duration::hours(1), &[(ids[0].as_str(), Decision::Edited, Some("Return the error with `?`, never `unwrap()`."))]);
         }
     }
     let mut model = Scripted::says(serde_json::json!([
@@ -168,10 +168,26 @@ fn findings_kept_again_and_again_teach_how_code_should_be_written() {
     ]));
     let report = run(|| db.lock().unwrap(), &mut model, SCOPE, fixture::day(14.0)).unwrap();
     assert_eq!(report.proposed.len(), 2, "{report:?}");
-    // The three keeps join the fixture's two edits of the same `?` advice.
-    assert!(model.prompts[0].contains("Group 2 (kept, edited or fixed 5 times on #101, #102, #201, #202, #203)"), "{}", model.prompts[0]);
+    // These three join the fixture's two edits of the same `?` advice.
+    assert!(model.prompts[0].contains("Group 2 (edited or fixed 5 times on #101, #102, #201, #202, #203)"), "{}", model.prompts[0]);
     let kinds: Vec<String> = taste_records(&db.lock().unwrap(), "proposed").into_iter().map(|record| record.kind).collect();
     assert!(kinds.contains(&KIND_CODE_PREFER.to_string()) && kinds.contains(&KIND_REVIEW_AVOID.to_string()));
+}
+
+#[test]
+fn pressing_keep_teaches_nothing() {
+    let (_scratch, db) = open();
+    {
+        let conn = db.lock().unwrap();
+        for (index, number) in (301..=305).enumerate() {
+            let at = fixture::day(10.0 + index as f64);
+            let (job, ids) = fixture::review(&conn, "repo", number, &format!("sha-{number}"), at, vec![fixture::finding("src/cache.rs", ReviewSeverity::Major, "Bound the cache so it cannot grow forever")], vec![]);
+            fixture::decide(&conn, &job, at + chrono::Duration::hours(1), &[(ids[0].as_str(), Decision::Kept, None)]);
+        }
+    }
+    let conn = db.lock().unwrap();
+    let found = groups(&conn, SCOPE).unwrap();
+    assert!(found.iter().all(|group| group.polarity == Polarity::Avoid), "five keeps are no group: {found:?}");
 }
 
 #[test]
