@@ -49,10 +49,17 @@ fn read(db: &Connection, rules: serde_json::Value) -> (String, wire::ChatLearnin
     let run_id = ask(db).unwrap();
     let run = memory_extraction::claim(db, Utc::now(), &model(db), Some(&run_id)).unwrap().expect("claimed");
     assert_eq!(learning(db, &run_id).unwrap().status, wire::ChatLearningStatus::Reading);
+    finish(db, &run, rules)
+}
+
+/// The rest of a claimed run, from its digest to the settled row.
+fn finish(db: &Connection, run: &memory_extraction::ClaimedExtraction, rules: serde_json::Value) -> (String, wire::ChatLearning) {
+    let run_id = run.run_id.clone();
     let digest = memory_extraction::digest_for_run(db, &run.scope_key, "chat", &run_id, &run.lease_owner).unwrap().expect("a digest");
     let answer = format!("```bridge-memory-proposals\n[]\n```\n\n```{}\n{rules}\n```\n", corrections::FENCE_TAG);
-    let report = memory_extraction::gate_and_insert(db, &run.scope_key, "chat", &run.mode, &answer, &digest.known).unwrap();
-    let taste = memory_extraction::learn_corrections(db, &run.scope_key, "chat", &run.mode, &digest, &answer, &std::collections::BTreeSet::from([1])).unwrap();
+    let mode = memory_extraction::mode_of(db, &run_id);
+    let report = memory_extraction::gate_and_insert(db, &run.scope_key, "chat", &mode, &answer, &digest.known).unwrap();
+    let taste = memory_extraction::learn_corrections(db, &run.scope_key, "chat", &mode, &digest, &answer, &std::collections::BTreeSet::from([1])).unwrap();
     record(db, &run_id, &run.lease_owner, &report, &taste, digest.more).unwrap();
     memory_extraction::record_coverage(db, &run_id, &run.lease_owner, &digest.through_entry_id, 0).unwrap();
     memory_extraction::settle(db, &run_id, &run.lease_owner, "completed", None, None, None, None, 0, 0, 0).unwrap();
@@ -101,6 +108,25 @@ fn review_first_and_manual_only_wait_for_the_person() {
         let (_, result) = read(&db, correction());
         assert_eq!(result.rules[0].record.status, "proposed", "{mode}");
         assert_eq!(runs(&db, "queued"), 0, "{mode}");
+    }
+}
+
+#[test]
+fn a_click_under_a_stricter_setting_keeps_that_reading_for_review() {
+    let set = |db: &Connection, mode: &str| memory_extraction::update_settings(db, ACCOUNT_MEMORY_SCOPE, mode).unwrap();
+    for strict in [MODE_REMEMBER, MODE_PROPOSE] {
+        for under_way in [false, true] {
+            let (_dir, db) = open(MODE_AUTO_APPLY);
+            memory_extraction::enqueue_after_turn(&db, "chat", &model(&db), Utc::now() - chrono::Duration::hours(1)).unwrap();
+            let claimed = under_way.then(|| memory_extraction::claim_due(&db, Utc::now(), &model(&db)).unwrap().unwrap());
+            set(&db, strict);
+            let run_id = ask(&db).unwrap();
+            let run = claimed.unwrap_or_else(|| memory_extraction::claim(&db, Utc::now(), &model(&db), Some(&run_id)).unwrap().unwrap());
+            assert_eq!(run.run_id, run_id);
+            set(&db, MODE_AUTO_APPLY);
+            let (_, result) = finish(&db, &run, correction());
+            assert_eq!(result.rules[0].record.status, "proposed", "{strict}, under way {under_way}");
+        }
     }
 }
 

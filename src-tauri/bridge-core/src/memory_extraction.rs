@@ -320,6 +320,7 @@ pub fn ask(db: &Connection, session_id: &str, memory: &MemoryModelSettings, now:
         return refuse("The review queue is full. Approve or reject some memories first.");
     }
     let at = now.to_rfc3339();
+    let current = settings(db, ACCOUNT_MEMORY_SCOPE)?.mode;
     let open: Option<(String, String)> = db
         .query_row(
             "SELECT id, status FROM memory_extraction_runs
@@ -330,14 +331,20 @@ pub fn ask(db: &Connection, session_id: &str, memory: &MemoryModelSettings, now:
         )
         .optional()?;
     match open {
-        Some((id, status)) if status == "running" => Ok(id),
-        Some((id, _)) => {
-            db.execute("UPDATE memory_extraction_runs SET due_at=?2, updated_at=?2, asked=1 WHERE id=?1", params![id, at])?;
+        Some((id, status)) => {
+            // As in [`enqueue_after_turn`], the stricter mode stays, on a
+            // reading under way too: it is read again when the answer comes.
+            db.execute(
+                "UPDATE memory_extraction_runs
+                 SET updated_at=?2, asked=1, due_at = CASE WHEN ?3='queued' THEN ?2 ELSE due_at END,
+                     mode = CASE WHEN mode=?4 AND ?5=?4 THEN ?4 ELSE ?6 END
+                 WHERE id=?1",
+                params![id, at, status, MODE_AUTO_APPLY, current, MODE_PROPOSE],
+            )?;
             Ok(id)
         }
         None => {
-            let mode = settings(db, ACCOUNT_MEMORY_SCOPE)?.mode;
-            let mode = if extraction_enabled(&mode) { mode } else { MODE_PROPOSE.to_string() };
+            let mode = if extraction_enabled(&current) { current } else { MODE_PROPOSE.to_string() };
             let id = Uuid::new_v4().to_string();
             db.execute(
                 "INSERT INTO memory_extraction_runs(
@@ -348,6 +355,14 @@ pub fn ask(db: &Connection, session_id: &str, memory: &MemoryModelSettings, now:
             Ok(id)
         }
     }
+}
+
+/// The mode a run holds now. A person may have asked for it since it was
+/// claimed, under a stricter setting; a run that cannot be read is held to
+/// review.
+pub fn mode_of(db: &Connection, run_id: &str) -> String {
+    db.query_row("SELECT mode FROM memory_extraction_runs WHERE id=?1", params![run_id], |row| row.get(0))
+        .unwrap_or_else(|_| MODE_PROPOSE.to_string())
 }
 
 #[derive(Debug, Clone)]

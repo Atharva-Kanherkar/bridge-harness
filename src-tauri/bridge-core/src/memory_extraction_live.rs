@@ -61,9 +61,9 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
         scope_key,
         session_id,
         lease_owner,
-        mode,
         harness,
         model,
+        ..
     } = claimed;
 
     let digest = {
@@ -111,6 +111,7 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
 
     let to_check = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mode = memory_extraction::mode_of(&db, &run_id);
         memory_extraction::corrections_to_check(&db, &scope_key, &session_id, &mode, &digest, &output.text)
     };
     // A check that fails passes nothing: its rules wait for the person.
@@ -130,6 +131,7 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
 
     let report = {
         let db = core.db.lock().unwrap();
+        let mode = memory_extraction::mode_of(&db, &run_id);
         memory_extraction::gate_and_insert(&db, &scope_key, &session_id, &mode, &output.text, &digest.known).map(|report| {
             // Taste is a second job on the same answer: a fault in it never
             // costs the chat its memories.
