@@ -135,7 +135,7 @@ async function revise(agent, item, bridge) {
 /** Bridge's own color functions, so the score and the app never disagree. */
 async function loadBridge() {
   const { createServer } = await import("vite");
-  const server = await createServer({ root, configFile: join(root, "vite.config.ts"), server: { middlewareMode: true }, appType: "custom", logLevel: "error" });
+  const server = await createServer({ root, configFile: join(root, "vite.config.ts"), server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "error" });
   const [{ drawDraft }, { completeColors }, { parseThemeColor }] = await Promise.all(["chatDraft", "tokens", "color"].map(name => server.ssrLoadModule(`/src/themes/${name}.ts`)));
   return {
     colors: draft => completeColors(drawDraft(draft).theme, FIRST.appearance),
@@ -154,12 +154,13 @@ const daemon = spawn(BRIDGED_BIN, ["--data-dir", data, "--health-addr", "none"],
 const bridge = await loadBridge();
 try {
   let health;
+  const ready = agent => !!health?.adapters?.some(({ id, available }) => id === agent && available);
   for (let tries = 0; tries < 120; tries += 1) {
     health = await call("health/health").catch(() => null);
-    if (health && agents.every(agent => health.harnesses?.[agent])) break;
+    if (agents.every(ready)) break;
     await new Promise(resolve => setTimeout(resolve, 500));
   }
-  const missing = agents.filter(agent => !health?.harnesses?.[agent]);
+  const missing = agents.filter(agent => !ready(agent));
   if (missing.length) throw new Error(`Not available here: ${missing.join(", ")}`);
 
   const jobs = agents.flatMap(agent => {

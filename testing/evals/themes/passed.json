@@ -1,1 +1,3 @@
-{}
+{
+  "claude": { "model": "claude-sonnet-5-5", "on": "2026-12-23", "used": 39, "leftAlone": 60, "changed": 19 }
+}
