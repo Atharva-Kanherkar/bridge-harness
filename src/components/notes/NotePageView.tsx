@@ -115,6 +115,8 @@ export interface NotePageViewProps {
   /** Drawn in the dock beside a chat (A15): the page and its comments, without
    *  properties, passes, tasks and backlinks, which stay in Notes. */
   beside?: boolean;
+  /** False while the page is mounted out of sight (a closed dock). */
+  visible?: boolean;
   /** Sends a broken block's error to the chat that wrote the page. */
   blockFix?: NoteBlockFix;
 }
@@ -136,10 +138,10 @@ function moveTargetsOf(notes: Note[] | undefined, self: string): Note[] {
 }
 
 export function NotePageView(props: NotePageViewProps) {
-  const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy, blocksOutside = false, beside = false, blockFix } = props;
+  const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy, blocksOutside = false, visible = true, beside = false, blockFix } = props;
   const { note } = page;
   const propertiesId = useId();
-  const presence = useLivePage(note.id);
+  const presence = useLivePage(note.id, visible);
   const draft = useNoteDraft(page, onSaved, onError, presence.live === "live");
   const editor = useRef<NoteEditorHandle>(null);
   const comments = usePageComments(note.id);
