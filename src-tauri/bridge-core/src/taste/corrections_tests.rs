@@ -149,6 +149,44 @@ fn said_again_makes_the_rule_stronger_and_a_second_reading_changes_nothing() {
     assert_eq!(record(&db, &first).evidence_count, 3);
 }
 
+/// Read entry `id` again, with another part of it quoted.
+fn reread(db: &Connection, session: &str, id: &str, correction: serde_json::Value) -> Report {
+    let mut correction = correction;
+    correction["entry"] = id.into();
+    let (_, known) = known_rules(db, &scope_of(db, session).unwrap()).unwrap();
+    learn(db, session, true, &known, &answer(serde_json::json!([correction]))).unwrap()
+}
+
+#[test]
+fn another_part_of_the_same_message_is_not_new_evidence() {
+    let (_dir, db) = open();
+    let said = "Please keep replies short. and stop using tables";
+    let short = step_in(&db, "shop", "u1", said, serde_json::json!({"quote": "Please keep replies short", "rule": "Keep replies short."})).saved.remove(0);
+    let named = alias(&db, SHOP, &short);
+    for again in [
+        serde_json::json!({"quote": "keep replies short", "rule": "Be brief.", "same": named}),
+        serde_json::json!({"quote": "replies short", "rule": "Keep replies short"}),
+        serde_json::json!({"quote": "keep replies short", "rule": "Write brief replies.", "replaces": named}),
+    ] {
+        let report = reread(&db, "shop", "u1", again);
+        assert_eq!((report.saved.len(), report.confirmed, report.known), (0, 0, 1));
+    }
+    assert_eq!(record(&db, &short).evidence_count, 1);
+    assert_eq!(reread(&db, "shop", "u1", serde_json::json!({"quote": "stop using tables", "rule": "Do not use tables."})).saved.len(), 1, "its other correction still teaches");
+    assert_eq!(step_in(&db, "shop", "u2", "keep replies short", serde_json::json!({"rule": "Keep replies short."})).confirmed, 1, "another message is new evidence");
+}
+
+#[test]
+fn an_old_message_read_again_does_not_bring_its_rule_back() {
+    let (_dir, db) = open();
+    let tabs = step_in(&db, "shop", "u1", "please use tabs for indentation", serde_json::json!({"rule": "Use tabs for indentation."})).saved.remove(0);
+    let replaces = alias(&db, SHOP, &tabs);
+    let spaces = step_in(&db, "shop", "u2", "no, use spaces now", serde_json::json!({"rule": "Indent with spaces.", "replaces": replaces})).saved.remove(0);
+    let back = serde_json::json!({"quote": "use tabs for indentation", "rule": "Use tabs for indentation.", "replaces": alias(&db, SHOP, &spaces)});
+    assert_eq!(reread(&db, "shop", "u1", back).known, 1);
+    assert_eq!(rules(&db, SHOP, "active"), ["Indent with spaces."]);
+}
+
 #[test]
 fn the_same_correction_in_a_second_repository_applies_everywhere() {
     let (_dir, db) = open();

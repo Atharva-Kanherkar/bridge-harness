@@ -288,6 +288,24 @@ fn worded_alike(db: &Connection, scope: &str, rule: &str, reversed: Option<&str>
     found.map_or(Ok(None), |(id, ..)| memory_ledger::load_record(db, &id))
 }
 
+/// Whether this message already taught or strengthened one of `rules`, or a
+/// rule worded like `rule`, whichever part of it was quoted then.
+fn already_said(db: &Connection, entry: &str, rule: &str, rules: &[Option<&MemoryRecord>]) -> Result<bool, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT DISTINCT r.id, r.body FROM taste_signals s
+         JOIN memory_evidence e ON e.signal_id=s.id JOIN memory_records r ON r.id=e.record_id
+         WHERE s.source='chat_correction' AND substr(s.subject_id, 1, length(?1)+1)=?1||':'",
+    )?;
+    let taught = statement.query_map(params![entry], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+    for row in taught {
+        let (id, body) = row?;
+        if rules.iter().flatten().any(|known| known.id == id) || wording(&body, rule) == Wording::Same {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// How close `rule` comes to one the person removed. Not at all when they
 /// have the same rule again: they put it back themselves.
 fn removed(db: &Connection, scope: &str, rule: &str) -> Result<Wording, BridgeError> {
@@ -323,6 +341,12 @@ pub fn learn(db: &Connection, session_id: &str, automatic: bool, known: &[KnownR
         let becomes = repeat.as_ref().map_or(accepted.rule.as_str(), |rule| rule.body.as_str());
         let taken_out = removed(db, &scope, &accepted.rule)?.max(removed(db, &scope, becomes)?);
         if taken_out == Wording::Same || repeat.as_ref().is_some_and(|rule| matches!(rule.status.as_str(), "deleted" | "rejected")) {
+            report.known += 1;
+            continue;
+        }
+        // One message is one piece of evidence for a rule, and it does not go
+        // against what it taught itself.
+        if already_said(db, &accepted.entry, &accepted.rule, &[repeat.as_ref(), replaced.as_ref()])? {
             report.known += 1;
             continue;
         }
