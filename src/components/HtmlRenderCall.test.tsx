@@ -74,6 +74,34 @@ describe("a shown page", () => {
     expect(box.style.height).toBe("413px");
   });
 
+  it("seen again, keeps its height while the page draws itself again", () => {
+    vi.useFakeTimers();
+    try {
+      const row = shown();
+      const height = () => container.querySelector<HTMLElement>("[data-html-render-state=shown]")!.style.height;
+      const report = (value: number) => fromPage(frameOf(), { jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: value } });
+      render(row);
+      report(420);
+      act(() => root.render(null));
+      render(row);
+      expect(height()).toBe("420px");
+      report(60);
+      expect(height()).toBe("420px");
+      report(420);
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(height()).toBe("420px");
+      // A page that really is shorter now gets its new height.
+      act(() => root.render(null));
+      render(row);
+      report(200);
+      expect(height()).toBe("420px");
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(height()).toBe("200px");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("opens web links outside Bridge only while the reader is in the frame", () => {
     render(shown());
     const frame = frameOf();

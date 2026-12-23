@@ -33,6 +33,9 @@ export const ZOOM_MIN = 50;
 export const ZOOM_MAX = 200;
 export const ZOOM_STEP = 25;
 
+/** How long a page shown before may take to draw itself again. Until then a
+ *  height under the one it had is a page still loading, not a shorter page. */
+const REDRAW_MS = 1500;
 const MAX_REMEMBERED = 200;
 /** The height each page last reported, so a remounted frame opens at it. */
 const rememberedHeights = new Map<string, number>();
@@ -187,10 +190,23 @@ function ShownPage({ id, html, title, agentHeight }: { id: string; html: string;
   const [expanded, setExpanded] = useState(false);
   const [ref, near] = useNearViewport<HTMLDivElement>();
   const height = frameHeight(agentHeight, contentHeight);
+  // Null while a page seen before has yet to report a height this time: when it
+  // mounts again, and when it comes back near the viewport.
+  const redrawnBy = useRef<number | null>(contentHeight === undefined ? 0 : null);
+  const shorter = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => near ? () => { clearTimeout(shorter.current); redrawnBy.current = null; } : undefined, [near]);
+  const fit = (next: number) => {
+    clearTimeout(shorter.current);
+    redrawnBy.current ??= Date.now() + REDRAW_MS;
+    const apply = () => { remember(id, next); setContentHeight(next); };
+    const wait = redrawnBy.current - Date.now();
+    if (wait > 0 && contentHeight !== undefined && next < contentHeight) shorter.current = setTimeout(apply, wait);
+    else apply();
+  };
   return (
     <div ref={ref} data-html-render-state="shown" className="rich-block min-w-0" style={{ height }}>
       {near
-        ? <HtmlRenderFrame html={html} title={title} className="h-full" onContentHeight={next => { remember(id, next); setContentHeight(next); }} />
+        ? <HtmlRenderFrame html={html} title={title} className="h-full" onContentHeight={fit} />
         : <div aria-hidden="true" className="h-full" />}
       <div className="rich-block-actions">
         <Tip label="Open full screen"><BlockAction floating onClick={() => setExpanded(true)} aria-label="Open full screen">
