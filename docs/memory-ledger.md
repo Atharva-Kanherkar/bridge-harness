@@ -82,10 +82,17 @@ At most 12 rules reach a chat, the most trusted first. The code is
 
 `memory/learn_from_chat` reads one chat at once, from the chat's menu or the
 Taste tab, and `memory/get_chat_learning` tells what came of it. It is the
-automatic run with `asked=1`: same prompt, gate and spend record. Two things
-differ. It reads the latest part of the chat even if a run has read it, and it
-runs in Manual only, where what it finds waits for the person. The code is
-`memory_learn.rs`.
+automatic run with `asked=1`: same prompt, gate and spend record. What differs:
+
+- It reads the latest part of the chat even if a run has read it. The rest of a
+  long chat goes on from the reading before (`restOf`), and a part where only
+  the agent speaks is passed over without a model turn.
+- It runs in Manual only, where what it finds waits for the person. It keeps the
+  strictest setting it met from the click to the answer.
+- A memory the person removed is dropped, not suggested again.
+
+A click joins a reading under way, and takes over one that a crash cut off, so
+one chat is never read twice at once. The code is `memory_learn.rs`.
 
 ## One claim, one record
 
