@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
-import { CHAT_PAGES_KEY, chatOfActor, MAX_CHAT_PAGES, pageOpenings, parseChatPages, readChatPage, rememberChatPage, resetChatPagesCache } from "./chatPages";
+import { CHAT_PAGES_KEY, chatOfActor, MAX_CHAT_PAGES, pageOpenings, pageRequests, parseChatPages, readChatPage, rememberChatPage, resetChatPagesCache } from "./chatPages";
 
 beforeEach(() => {
   const store = new Map<string, string>();
@@ -43,4 +43,12 @@ it("lets a page open once in each of a chat's turns", () => {
   const may = pageOpenings();
   expect([may("a", "t1", "p"), may("a", "t1", "p"), may("a", "t1", "q"), may("b", "t1", "p")]).toEqual([true, false, true, true]);
   expect([may("a", "t2", "p"), may("a", "t2", "p")]).toEqual([true, false]);
+});
+
+it("knows only the newest request of each chat as current", () => {
+  const ask = pageRequests();
+  const [first, other] = [ask("a"), ask("b")];
+  expect([first(), other()]).toEqual([true, true]);
+  const second = ask("a");
+  expect([first(), second(), other()]).toEqual([false, true, true]);
 });

@@ -216,7 +216,7 @@ import { NOTES_CHAT_PURPOSE, NOTES_CHAT_TITLE, notesPanelChats, readAskOriginCha
 import { NotesCopilot } from "./components/notes/NotesCopilot";
 import { NotePageSkeleton } from "./components/notes/NotesSkeleton";
 import { blockFixMessage, fixChat, type NoteBlockFix } from "./blockFix";
-import { chatOfActor, pageOpenings, readChatPage, rememberChatPage, useChatPage } from "./chatPages";
+import { chatOfActor, pageOpenings, pageRequests, readChatPage, rememberChatPage, useChatPage } from "./chatPages";
 import { StorageCopilot, type StorageCopilotHost } from "./components/settings/StorageCopilot";
 import { repoCloneTarget, selectedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
 import { FLUSH_WINDOW_EVENT, isFlushWindowDocument, notifyLayoutFullscreen, setLayoutFullscreenDocument } from "./windowChrome";
@@ -1353,34 +1353,37 @@ function AppContent() {
   // The note this chat writes, beside it (A15). A change names the chat that
   // made it, so the page opens for the chat on screen and waits in its tab for
   // any other.
-  const [chatPage, showChatPage] = useChatPage(session?.id);
+  const [chatPage, setChatPage] = useChatPage(session?.id);
+  const [askForPage] = useState(pageRequests);
+  const showChatPage = useCallback((page: string) => {
+    if (session?.id) askForPage(session.id);
+    setChatPage(page);
+  }, [askForPage, session?.id, setChatPage]);
   const chatOnScreen = !!session && view === "workspace" && paradigm !== "grid";
   const [mayOpenPage] = useState(pageOpenings);
-  const pageHost = useLatest({ chat: chatOnScreen && !fullscreen && !dockSheet ? session?.id : undefined, turn: session?.activeTurnId ?? null, browsing: dock.open && dock.pane === "browser", dispatchDock });
+  const pageHost = useLatest({ chat: chatOnScreen ? session?.id : undefined, mayOpen: !fullscreen && !dockSheet, turn: session?.activeTurnId ?? null, browsing: dock.open && dock.pane === "browser", dispatchDock });
   useEffect(() => {
     let alive = true;
     let unlisten: (() => void) | undefined;
-    const newest = new Map<string, number>();
     void bridgeApi.onNotesPageChanged(async ({ pageId, actor }) => {
       const chat = chatOfActor(actor);
       if (!chat) return;
-      const change = (newest.get(chat) ?? 0) + 1;
-      newest.set(chat, change);
+      const newest = askForPage(chat);
       // A row is shown in its database, not as a page of its own.
       const page = pageId === readChatPage(chat) ? pageId : await bridgeApi.readNotePage(pageId).then(read => read.databaseId ?? pageId, () => pageId);
-      if (!alive || newest.get(chat) !== change) return;
-      const { chat: shown, turn, browsing, dispatchDock: dispatch } = pageHost.current;
+      if (!alive || !newest()) return;
+      const { chat: shown, mayOpen, turn, browsing, dispatchDock: dispatch } = pageHost.current;
       const inPane = chat === shown && !!document.activeElement?.closest("[data-page-pane]");
       // The page the person is working in is not swapped under them.
       if (!inPane || !readChatPage(chat)) rememberChatPage(chat, page);
       addPaneToChat(chat, "page");
       // A browser tab is its own webview: typing in it leaves this document
       // with no focus rather than an element inside the dock.
-      if (chat !== shown || document.activeElement?.closest("aside[aria-label='Dock']") || (browsing && !document.hasFocus())) return;
+      if (chat !== shown || !mayOpen || document.activeElement?.closest("aside[aria-label='Dock']") || (browsing && !document.hasFocus())) return;
       if (mayOpenPage(chat, turn, page)) dispatch({ type: "open-pane", pane: "page" });
     }).then(stop => { if (alive) unlisten = stop; else stop(); });
     return () => { alive = false; unlisten?.(); };
-  }, [pageHost, mayOpenPage]);
+  }, [pageHost, mayOpenPage, askForPage]);
   const dockExpandedVisible = dock.open && dock.expanded && !fullscreen;
   // The overview card floats over the conversation, whose scroll runs under it.
   const overviewShown = overviewPreferred && !dock.open && !dockSheet && !fullscreen;

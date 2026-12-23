@@ -7,7 +7,7 @@ import { bridgeApi } from "./api";
 import { resetChatPagesCache } from "./chatPages";
 import { resetAddedPanesCache } from "./dockVisibility";
 import { installExternalLinkHandler } from "./externalLinks";
-import { mockCreatePage, mockNotesAgentWrite, resetMockNotes } from "./notesMock";
+import { mockCreatePage, mockMarkShared, mockNotesAgentWrite, resetMockNotes } from "./notesMock";
 import type { BridgeState, Session, SessionEntry, SessionForestSnapshot } from "./types";
 
 // The note a chat writes, beside it (A15 slice 3): from an agent's write to
@@ -16,10 +16,11 @@ import type { BridgeState, Session, SessionEntry, SessionForestSnapshot } from "
 vi.mock("@xterm/xterm", () => ({ Terminal: class { options = {}; open() {} loadAddon() {} dispose() {} onData() { return { dispose() {} }; } write() {} writeln() {} } }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 
+let width = 1280;
 class WideResizeObserver {
   callback: ResizeObserverCallback;
   constructor(callback: ResizeObserverCallback) { this.callback = callback; }
-  observe() { this.callback([{ contentRect: { width: 1280 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+  observe() { this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
   unobserve() {}
   disconnect() {}
 }
@@ -65,7 +66,7 @@ const agentWrites = async (page: string | null, text: string, by = "Alpha") => {
 };
 const closeDock = async () => { await act(async () => container.querySelector<HTMLButtonElement>("aside[aria-label='Dock'] button[aria-label='Close dock']")!.click()); };
 
-beforeEach(async () => {
+const start = async () => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal("ResizeObserver", WideResizeObserver);
   const store = new Map<string, string>();
@@ -96,7 +97,7 @@ beforeEach(async () => {
   if (recommended) { await act(async () => recommended.click()); await settle(); }
   await act(async () => row("Alpha").click());
   await settle();
-});
+};
 
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -105,7 +106,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+beforeEach(() => { width = 1280; });
+
 it("opens the note this chat writes, and stays closed for the rest of the turn once closed", { timeout: 20_000 }, async () => {
+  await start();
   expect(tabs()).not.toContain("Page");
   const id = await agentWrites(null, "How caching works\n");
   await until(() => pane() !== null && pane()!.textContent!.includes("How caching works"));
@@ -119,6 +123,7 @@ it("opens the note this chat writes, and stays closed for the rest of the turn o
 });
 
 it("keeps another chat's note in that chat's own tab", { timeout: 20_000 }, async () => {
+  await start();
   await agentWrites(null, "Beta's page\n", "Beta");
   await settle(100);
   expect(pane()).toBeNull();
@@ -126,6 +131,7 @@ it("keeps another chat's note in that chat's own tab", { timeout: 20_000 }, asyn
 });
 
 it("leaves the pane alone while the person is working in the dock", { timeout: 20_000 }, async () => {
+  await start();
   await agentWrites(null, "First page\n");
   await until(() => pane()?.textContent?.includes("First page") ?? false);
   const field = pane()!.querySelector<HTMLTextAreaElement>("textarea[aria-label='Title']")!;
@@ -136,7 +142,59 @@ it("leaves the pane alone while the person is working in the dock", { timeout: 2
   expect(pane()!.textContent).not.toContain("Second page");
 });
 
+const chatLink = () => container.querySelector<HTMLAnchorElement>(`[data-conversation-content] a[href="bridge://p/${linked}"]`);
+
+it("leaves the page being edited alone when the dock is a sheet", { timeout: 20_000 }, async () => {
+  width = 650;
+  await start();
+  await until(() => chatLink() !== null);
+  await act(async () => { chatLink()!.click(); });
+  await until(() => title() === "Linked page");
+  await act(async () => pane()!.querySelector<HTMLTextAreaElement>("textarea[aria-label='Title']")!.focus());
+  await agentWrites(null, "Second page\n");
+  await settle(100);
+  expect(title()).toBe("Linked page");
+  expect(pane()!.contains(document.activeElement)).toBe(true);
+});
+
+it("keeps the link the person opened over an agent's page still being looked up", { timeout: 20_000 }, async () => {
+  await start();
+  await until(() => chatLink() !== null);
+  const real = bridgeApi.readNotePage;
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(bridgeApi, "readNotePage").mockImplementation(async id => {
+    if (id !== linked) await held;
+    return real(id);
+  });
+  await agentWrites(null, "Slow page\n");
+  await act(async () => { chatLink()!.click(); });
+  await until(() => title() === "Linked page");
+  await act(async () => { release(); await held; });
+  await settle(100);
+  expect(title()).toBe("Linked page");
+});
+
+it("keeps a shared copy's block paused through Open in Notes, its organization unknown", { timeout: 30_000 }, async () => {
+  await start();
+  await act(async () => { mockNotesAgentWrite(linked, "```html\n<p>theirs</p>\n```\n", "Beta"); });
+  mockMarkShared(linked);
+  await until(() => chatLink() !== null);
+  await act(async () => { chatLink()!.click(); });
+  const paused = () => container.querySelector("[data-paused]")?.getAttribute("data-paused");
+  await until(() => paused() === "outside");
+  expect(pane()!.querySelector("[data-paused='outside']")).not.toBeNull();
+  await act(async () => { [...pane()!.querySelectorAll("button")].find(button => button.textContent?.trim() === "Open in Notes")!.click(); });
+  await until(() => container.querySelector("aside[aria-label='Notes list']") !== null && paused() !== undefined);
+  expect(paused()).toBe("outside");
+  expect(container.querySelector("[data-interactive-block]:not([data-paused])")).toBeNull();
+  const notes = container.querySelector("main article")!.closest("main")!;
+  expect(notes.textContent).toContain("A shared page.");
+  expect([...container.querySelectorAll("button")].some(button => button.textContent?.trim() === "Share")).toBe(false);
+});
+
 it("opens a note link from the chat beside it, and in Notes with Command", { timeout: 30_000 }, async () => {
+  await start();
   const link = () => container.querySelector<HTMLAnchorElement>(`[data-conversation-content] a[href="bridge://p/${linked}"]`);
   await until(() => link() !== null);
   const press = async (init: MouseEventInit = {}) => { await act(async () => { link()!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init })); }); };

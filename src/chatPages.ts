@@ -91,6 +91,17 @@ export function pageOpenings(): (chat: string, turn: string | null, page: string
   };
 }
 
+/** Orders what sets a chat's page, an agent's write or the person's click:
+ *  each answers whether it is still the newest for that chat. */
+export function pageRequests(): (chat: string) => () => boolean {
+  const newest = new Map<string, number>();
+  return chat => {
+    const request = (newest.get(chat) ?? 0) + 1;
+    newest.set(chat, request);
+    return () => newest.get(chat) === request;
+  };
+}
+
 /** Tests only: forget the cached read. */
 export function resetChatPagesCache() {
   cache = null;
