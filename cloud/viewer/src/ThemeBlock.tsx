@@ -15,7 +15,8 @@ import { openSharedTheme } from "@/themes/shared";
 export function ThemeBlock({ body, image }: { body: string; image?: (shortHash: string) => string | null }) {
   const theme = useMemo(() => openSharedTheme(body), [body]);
   if (!theme) return <Markdown text={themeCode(body)} />;
-  const picture = image?.(/^assets\/([0-9a-f]{16})\./.exec(theme.picture?.id ?? "")?.[1] ?? "");
+  const ownPicture = /^assets\/([0-9a-f]{16})\./.exec(theme.picture?.id ?? "")?.[1];
+  const picture = ownPicture && image?.(ownPicture);
   const save = () => {
     const file = asSaved(theme, null);
     download(`${file.id}.json`, "application/json;charset=utf-8", themeText(file));
@@ -30,7 +31,7 @@ export function ThemeBlock({ body, image }: { body: string; image?: (shortHash: 
           <Download aria-hidden="true" />
           Download theme file
         </Button>
-        <p className="text-meta text-muted-foreground">To use it, open this page in Bridge and press Add. The file works too: Settings, Appearance, Open a theme file.</p>
+        <p className="text-meta text-muted-foreground">To use it, open this page in Bridge and press Add. The file works too{ownPicture ? ", without its picture" : ""}: Settings, Themes, Open a theme file.</p>
       </div>
     </section>
   );

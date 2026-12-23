@@ -204,6 +204,7 @@ describe("reading a page", () => {
     for (let tries = 0; tries < 50 && !host.querySelector("[data-theme-half]"); tries += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(host.querySelector("[data-theme-half] img")?.getAttribute("src")).toBe(`/p/pub_token/assets/${sha256}`);
     expect(host.querySelector("[data-theme-css-text] pre")?.textContent).toBe(css);
+    expect(host.textContent).toContain("The file works too, without its picture: Settings, Themes, Open a theme file.");
     expect(host.querySelector("style")).toBeNull();
   });
 
