@@ -18,6 +18,7 @@ import { bundleApp, runsBlock, splitPieces, type Bundle, type BundleDatabase, ty
 import type { Blocks } from "./blocks";
 
 const DrawingPreview = lazy(() => import("@/components/notes/editor/drawingCanvas").then((module) => ({ default: module.DrawingPreview })));
+const ThemeBlock = lazy(() => import("./ThemeBlock").then((module) => ({ default: module.ThemeBlock })));
 
 function Drawing({ body }: { body: string }) {
   const scene = useMemo(() => parseScene(body), [body]);
@@ -169,6 +170,12 @@ function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pie
             return <Markdown key={key} text={piece.text} />;
           case "drawing":
             return <Drawing key={key} body={piece.body} />;
+          case "theme":
+            return (
+              <Suspense key={key} fallback={<div className="skeleton-shimmer h-56 rounded-lg" aria-busy="true" />}>
+                <ThemeBlock body={piece.body} />
+              </Suspense>
+            );
           case "image": {
             const image = bundle.images.find((candidate) => candidate.shortHash === piece.shortHash);
             if (!image) return null;

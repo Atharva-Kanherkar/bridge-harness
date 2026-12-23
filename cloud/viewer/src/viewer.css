@@ -7,6 +7,7 @@
 @source "../../../src/components/DiagramFigure.tsx";
 @source "../../../src/components/VisualFullscreen.tsx";
 @source "../../../src/components/notes/editor/drawingCanvas.tsx";
+@source "../../../src/components/themes/ThemeSample.tsx";
 @source "./";
 /* The skeleton index.html draws before the script runs. */
 @source "../index.html";

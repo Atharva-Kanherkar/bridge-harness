@@ -191,6 +191,14 @@ pub struct GetThemeDraftParams {
     pub content_hash: String,
 }
 
+/// Puts a saved theme on its page in Notes and publishes that page. Who can
+/// open it is chosen with `artifacts/share_artifact`, as for any page.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShareThemeParams {
+    pub theme_id: String,
+}
+
 /// One change to a draft. Each color is hex, or `darker` or `lighter` than it was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

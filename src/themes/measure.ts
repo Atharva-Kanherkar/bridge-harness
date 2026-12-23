@@ -1,5 +1,8 @@
 // For tests: how readable a palette is on every surface Bridge draws.
+import type { ThemeFile } from "../protocol/generated/protocol";
+import { checkTheme } from "./check";
 import fades from "./fades.json";
+import { THEME_COLOR_ROLES } from "./roles";
 import { STATUS_INKS, type Palette } from "./tokens";
 
 // The checks measure on their own: nothing here comes from readable.ts.
@@ -78,4 +81,41 @@ export function colorsOnPage(): Record<string, string> | null {
   const { style } = document.documentElement;
   const names = Array.from(style).filter(name => /^--(light|dark)-/.test(name));
   return names.length ? Object.fromEntries(names.map(name => [name, style.getPropertyValue(name)])) : null;
+}
+
+/** Seeded, so a failure comes back. */
+export function dice(seed: number) {
+  let state = seed;
+  const below = (limit: number) => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % limit;
+  };
+  const hex = (length: number) => Array.from({ length }, () => below(16).toString(16)).join("");
+  return { below, hex, color: () => `#${hex(below(6) ? 6 : 8)}`, some: <T,>(values: readonly T[], share: number) => values.filter(() => below(100) < share) };
+}
+
+/** Themes with every part a file may have, in every combination. */
+export function randomThemes(seed: number): () => ThemeFile {
+  const { below, hex, color, some } = dice(seed);
+  const NAMES = ["Ocean 2", "夜の海", "Ünïcode – dash", "\"quoted\" \\ back", "🌊", "a".repeat(48)];
+  const TOKENS = ["comment", "keyword", "string.regex", "variable.parameter", "diff.plus", "constructor", "a_b-c.9"];
+  const colors = (): Record<string, string> => {
+    const roles = some(THEME_COLOR_ROLES, [5, 50, 100][below(3)]);
+    return Object.fromEntries((roles.length ? roles : ["text"]).sort(() => below(3) - 1).map(role => [role, color()]));
+  };
+  const style = () => ({ ...(below(3) ? { color: color() } : {}), ...(below(3) ? {} : { font_style: ["italic", "normal"][below(2)] }), ...(below(3) ? {} : { font_weight: [400, 700][below(2)] }) });
+  return () => {
+    const appearance = (["light", "dark"] as const)[below(2)];
+    const styles = () => Object.fromEntries(some(TOKENS, 50).map(token => [token, style()]));
+    return checkTheme({
+      version: 1, id: `t${hex(6)}`, name: NAMES[below(NAMES.length)], appearance, colors: colors(),
+      ...(below(2) ? { canvas: color() } : {}), ...(below(2) ? { accent: color() } : {}),
+      ...(below(3) ? { variants: below(5) ? { [appearance === "light" ? "dark" : "light"]: colors() } : {} } : {}),
+      ...(below(3) ? {} : { collection: { id: "open-vsx:a.b", label: NAMES[below(5)] } }),
+      ...(below(2) ? { syntax: Object.fromEntries(some((["light", "dark"] as const), 70).map(half => [half, styles()])) } : {}),
+      ...(below(2) ? { source: Object.fromEntries(some([["publisher", "Ana"], ["license", "MIT"], ["copyright", "Copyright (c)\nAna"], ["url", "https://a.b/c"]] as const, 60)) } : {}),
+    });
+  };
 }

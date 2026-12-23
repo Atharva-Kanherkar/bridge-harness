@@ -10,6 +10,7 @@ import { useIsolatedPreviews } from "../interactive/useIsolation";
 import { createPortal } from "react-dom";
 import { ChevronDown, FileCode, FileDown, FileUp, FolderInput, FolderOpen, History, Link2, MessageSquare, Printer, SlidersHorizontal, Spline, Trash2 } from "lucide-react";
 import { exportPage, type ExportFormat } from "../../pageExport";
+import { questionForPage } from "../../themes/shareQuestion";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
@@ -247,7 +248,7 @@ export function NotePageView(props: NotePageViewProps) {
     {/* The screen's toolbar holds the page's actions; the page keeps them,
         because publishing and moving store what was typed first. */}
     {toolbar && createPortal(<>
-      {!page.database && !sharedCopy && <PublishPanel pageId={note.id} flush={flush} onChanged={onChanged} />}
+      {!page.database && !sharedCopy && <PublishPanel pageId={note.id} flush={flush} onChanged={onChanged} publicQuestion={questionForPage(page.markdown)} />}
       {comments.comments && <Button variant="ghost" aria-pressed={commentsOpen} onClick={() => setCommentsOpen(open => !open)}>
         <MessageSquare aria-hidden="true" />Comments{openThreads > 0 && <span className="text-muted-foreground">{openThreads}</span>}
       </Button>}

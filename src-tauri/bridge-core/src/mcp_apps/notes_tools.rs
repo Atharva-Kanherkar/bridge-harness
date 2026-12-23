@@ -553,9 +553,9 @@ pub fn all_definitions() -> Vec<Value> {
                 "name": {"type": "string"},
                 "base": {"type": "string", "description": "What to change: a draftId, a theme id, or current. Then pass only what changes. Omit for a new theme."},
                 "appearance": {"type": "string", "enum": ["light", "dark"]},
-                "background": {"type": "string", "description": "#rrggbb; with base also darker or lighter."},
+                "background": {"type": "string", "description": "#rrggbb; with base also the word darker or lighter."},
                 "accent": {"type": "string"},
-                "colors": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Single colors, only if asked for: text, mutedForeground, sidebar, sidebarRowSelected, surface (cards), surfaceRaised (message box), surfaceOverlay (menus), border, input (field edges), secondary (quiet buttons), accentSurface (selected text), messageSurface (sent messages), codeBackground."}
+                "colors": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Only the ones asked for, each #rrggbb. Asked for darker or lighter, pass that word, not a guess. text, mutedForeground, sidebar, sidebarRowSelected, surface (cards), surfaceRaised (message box), surfaceOverlay (menus), border, input (field edges), secondary (quiet buttons), accentSurface (selected text), messageSurface (sent messages), codeBackground."}
             }, "additionalProperties": false}),
             false,
         ),

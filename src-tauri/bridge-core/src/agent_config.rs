@@ -513,8 +513,9 @@ pub fn reset_all(db: &Connection) -> Result<ConfigState, BridgeError> {
     // preferences must not erase the policy an existing chat runs under. The
     // tool choice of a chat belongs to that chat, so it stays too. Themes are
     // the person's own work, and the reset names agents, models and instructions.
+    let themes = vec!["?"; crate::themes::KINDS.len()].join(",");
     transaction.execute(
-        "DELETE FROM configuration_entries WHERE kind NOT IN ('chat_session_settings_v1','chat_agent_snapshot_v1','chat_tool_selection_v1',?1,?2,?3,?4)",
+        &format!("DELETE FROM configuration_entries WHERE kind NOT IN ('chat_session_settings_v1','chat_agent_snapshot_v1','chat_tool_selection_v1',{themes})"),
         crate::themes::KINDS,
     )?;
     transaction.commit()?;

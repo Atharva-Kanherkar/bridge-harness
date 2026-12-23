@@ -34,13 +34,15 @@ interface PublishPanelProps {
   /** Store what was typed first, so the version holds it. False: not stored. */
   flush: () => Promise<boolean>;
   onChanged: () => void;
+  /** Asked before the public link goes on. */
+  publicQuestion?: string;
 }
 
 export function PublishPanel(props: PublishPanelProps) {
   return <PublishPanelInner key={props.pageId} {...props} />;
 }
 
-function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
+function PublishPanelInner({ pageId, flush, onChanged, publicQuestion }: PublishPanelProps) {
   const [open, setOpen] = useState(false);
   const [artifact, setArtifact] = useState<Artifact | null>(null);
   const [versions, setVersions] = useState<ArtifactVersion[]>([]);
@@ -229,6 +231,6 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
         </>}
       </div>
     </Popover>
-    {sharing && artifact && <ShareDialog artifact={artifact} onClose={() => setSharing(false)} onChanged={setArtifact} />}
+    {sharing && artifact && <ShareDialog artifact={artifact} onClose={() => setSharing(false)} onChanged={setArtifact} publicQuestion={publicQuestion} />}
   </div>;
 }

@@ -1,8 +1,8 @@
 // Published pages outside the desktop app (the dev server, component tests):
 // one artifact per page, versions that hash their words, and a link that
 // moves the way Bridge Cloud moves it. Nothing leaves the browser.
-import type { AgentArtifactChange, OrgChange, Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, CopySharedPageResult, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./protocol/generated/protocol";
-import { mockCreatePage, mockDeleteNote, mockMarkShared, mockReadPage, mockStoreAsset } from "./notesMock";
+import type { AgentArtifactChange, OrgChange, Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, CopySharedPageResult, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage, ThemeFile } from "./protocol/generated/protocol";
+import { mockCreatePage, mockDeleteNote, mockEditPage, mockMarkShared, mockReadPage, mockStoreAsset } from "./notesMock";
 import { parseArtifactLink } from "./artifactLinks";
 
 interface Stored { artifact: Artifact; versions: ArtifactVersion[]; words: Map<string, string> }
@@ -49,6 +49,17 @@ export function mockPublishArtifact(params: PublishArtifactParams, words: string
   if (stored.artifact.currentVersion === hash) return { outcome: "unchanged", artifact: stored.artifact, version: { ...version, isCurrent: true } };
   stored.artifact = { ...stored.artifact, currentVersion: hash, currentVersionRoomSeq: version.roomSeq, title, lastPublishedAt: now(), updatedAt: now() };
   return { outcome: "published", artifact: stored.artifact, version: { ...version, isCurrent: true } };
+}
+
+const themePages = new Map<string, string>();
+/** A theme on its page, as src-tauri/bridge-core/src/themes/share.rs writes it. */
+export function mockShareTheme({ id, ...theme }: ThemeFile): Artifact {
+  const content = `A color theme for Bridge. Open this page in Bridge to add it.\n\n\`\`\`bridge-theme\n${JSON.stringify(theme)}\n\`\`\`\n`;
+  const known = themePages.get(id);
+  const pageId = known ?? mockCreatePage({ title: theme.name, content }).id;
+  if (known) mockEditPage({ id: known, text: content });
+  themePages.set(id, pageId);
+  return mockPublishArtifact({ pageId }, content, theme.name).artifact;
 }
 
 export function mockListPageArtifacts(pageId: string): ArtifactList {

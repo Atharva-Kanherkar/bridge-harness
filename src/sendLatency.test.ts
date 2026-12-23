@@ -66,6 +66,28 @@ describe("send latency", () => {
     expect(second.flow).toBe("send");
   });
 
+  it("places the core's own timestamp between the submit and the arrival", () => {
+    const reports = capture();
+    const now = performance.now();
+    const send = beginSend("chat-5", now);
+    markSubmitted(send, now + 10);
+    const createdAt = new Date(send.startedWall + 700).toISOString();
+    observeSendLatency({ ...event("chat-5", "message.delta"), createdAt }, now + 760);
+    const at = (name: string) => reports[0].steps.find(step => step.name === name)?.atMs;
+    expect(Math.abs((at("first_output_published") ?? 0) - 700)).toBeLessThanOrEqual(1);
+    expect(at("first_output_received")).toBe(760);
+  });
+
+  it("leaves out a timestamp from another machine's clock", () => {
+    const reports = capture();
+    const now = performance.now();
+    const send = beginSend("chat-6", now);
+    markSubmitted(send, now + 10);
+    const createdAt = new Date(send.startedWall + 90_000).toISOString();
+    observeSendLatency({ ...event("chat-6", "message.delta"), createdAt }, now + 50);
+    expect(reports[0].steps.map(step => step.name)).not.toContain("first_output_published");
+  });
+
   it("drops a send that waited past the abandon window", () => {
     const reports = capture();
     const send = beginSend("chat-4", 0);

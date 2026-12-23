@@ -57,6 +57,22 @@ pub fn offered(harness: &str) -> bool {
     offers(&PASSED, harness, cfg!(debug_assertions) && std::env::var_os("BRIDGE_THEME_EVALS").is_some())
 }
 
+/// One line for the session-context frame of a chat that has these tools, for
+/// the reason of [`crate::memory_tools::SESSION_GUIDANCE`]. In the live runs an
+/// agent asked about "this app" looked for a project, and said there is none.
+pub const SESSION_GUIDANCE: &str = "Bridge themes: this chat runs inside Bridge, a desktop app. When the person wants Bridge, or the app or window they are typing in, in other colors or with another feeling, call themes_draft right away; do not look for files first. In a chat without a project, \"this app\" and \"the app\" are Bridge, also with an empty folder. In a chat with a project, a request that names neither Bridge nor this app or window (\"change the theme\", \"I want a light theme\") is about the project: edit its files. Only switching between light, dark and system is settings_change, never a theme. Colors of a website or of any source code are never a draft, and a question about colors is answered in words.";
+
+/// [`SESSION_GUIDANCE`] for `session_id`, when the chat will have the tools.
+pub fn session_guidance(db: &Connection, session_id: &str) -> Option<&'static str> {
+    let served = crate::notes::tool::listener_url().is_some() && crate::mcp_apps::helper_binary().is_some();
+    guidance_when(db, session_id, |harness| served && offered(harness))
+}
+
+fn guidance_when(db: &Connection, session_id: &str, has_tools: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let harness: String = db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get(0)).ok()?;
+    (crate::chat_defaults::is_top_level_chat(db, session_id).unwrap_or(false) && has_tools(&harness)).then_some(SESSION_GUIDANCE)
+}
+
 fn offers(passed: &HashMap<String, Passed>, harness: &str, measuring: bool) -> bool {
     measuring || passed.get(harness).is_some_and(Passed::holds)
 }
@@ -208,7 +224,7 @@ fn make(db: &Connection, args: &Value) -> Result<Value, ToolError> {
             let last = from.steps.last().map(|step| step.appearance);
             last.or(from.base.map(|theme| theme.appearance)).unwrap_or(ThemeAppearance::Dark)
         }
-        (None, Some(_), _) => return Err(bad("appearance: Bridge follows the system here, so say light or dark")),
+        (None, Some(_), _) => return Err(bad("appearance: Bridge follows the system here. Do not ask which: call again with dark, and say that you can do light too")),
         (None, None, _) => return Err(bad("appearance: use light or dark")),
     };
     let mut content = started(db, base, appearance)?;
@@ -245,7 +261,7 @@ fn make(db: &Connection, args: &Value) -> Result<Value, ToolError> {
     let id = format!("draft-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let content_hash = content.hash().map_err(internal)?;
     keep(db, &id, &content).map_err(internal)?;
-    Ok(json!({"draftId": id, "contentHash": content_hash, "name": content.name, "note": "Shown as a card with Try it and Save. Nothing in Bridge has changed: only the person can apply it. To change this draft pass its draftId as base."}))
+    Ok(json!({"draftId": id, "contentHash": content_hash, "name": content.name, "note": "Shown as a card with Try it and Save. Nothing in Bridge has changed: only the person can apply it. To change this draft pass its draftId as base and only the colors asked for. For a darker or lighter one pass the word darker or lighter: Bridge knows the color it has now, you do not."}))
 }
 
 fn keep(db: &Connection, id: &str, content: &Content) -> Result<(), BridgeError> {

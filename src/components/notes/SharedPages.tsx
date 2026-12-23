@@ -8,7 +8,7 @@ import { ChevronRight, CloudOff, Copy, ExternalLink, FileText, Lock, RotateCw, T
 import { Pin, Pinned } from "../pinIcons";
 import { clsx } from "clsx";
 import { bridgeApi } from "../../api";
-import { onlyHtmlBlock, pieceKeys, splitBundlePieces, type BundlePiece } from "../../artifactBundle";
+import { onlyHtmlBlock, pieceKeys, splitBundlePieces, themeCode, type BundlePiece } from "../../artifactBundle";
 import { isAppArtifactLink, pagesOrigin } from "../../artifactLinks";
 import { errorMessage, friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
@@ -34,6 +34,7 @@ import { parseScene } from "./editor/drawingScene";
 import { NoteOutline } from "./NoteOutline";
 import { Pill, PrimaryButton } from "./NotesUi";
 
+const SharedTheme = lazy(() => import("../themes/SharedTheme").then(module => ({ default: module.SharedThemeBlock })));
 const DrawingPreview = lazy(() => import("./editor/drawingCanvas").then(module => ({ default: module.DrawingPreview })));
 
 /** How often the Shared list re-reads while Notes is open. */
@@ -373,7 +374,7 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
           }
         } : undefined}
       >
-        <ReadingBody pieces={parts} reading={reading} blocks={blocks} page={onlyHtmlBlock(parts) !== null} />
+        <ReadingBody pieces={parts} reading={reading} blocks={blocks} onChanged={() => void load(true)} page={onlyHtmlBlock(parts) !== null} />
       </div>
     </article>
   </div>;
@@ -479,7 +480,7 @@ function ReadingApp({ blockId, reading, blocks }: { blockId: string; reading: Ar
   </div>;
 }
 
-function ReadingBody({ pieces, reading, blocks, page = false }: { pieces: BundlePiece[]; reading: ArtifactReading; blocks: ReadingBlocks; /** The pieces are one HTML block, which fills the reading area. */ page?: boolean }) {
+function ReadingBody({ pieces, reading, blocks, onChanged, page = false }: { pieces: BundlePiece[]; reading: ArtifactReading; blocks: ReadingBlocks; onChanged: () => void; /** The pieces are one HTML block, which fills the reading area. */ page?: boolean }) {
   const keys = pieceKeys(pieces);
   return <>
     {pieces.map((piece, index) => {
@@ -491,6 +492,10 @@ function ReadingBody({ pieces, reading, blocks, page = false }: { pieces: Bundle
           return <SharedImage key={key} artifactId={reading.artifact.id} alt={piece.alt} sha256={reading.images.find(image => image.shortHash === piece.shortHash)?.sha256} />;
         case "drawing":
           return <SharedDrawing key={key} body={piece.body} />;
+        case "theme":
+          return <Suspense key={key} fallback={<SkeletonRegion label="Opening the theme"><Skeleton className="h-56 w-full" /></SkeletonRegion>}>
+            <SharedTheme body={piece.body} artifactId={reading.artifact.id} onChanged={onChanged} />
+          </Suspense>;
         case "page":
           return <div key={key} className="font-sans">
             <Button variant="outline" className="max-w-full no-underline" render={<a href={`bridge://a/${piece.artifactId}`} data-note-link="" />}>
@@ -504,7 +509,7 @@ function ReadingBody({ pieces, reading, blocks, page = false }: { pieces: Bundle
               {piece.summary || "Toggle"}
             </summary>
             <div className="note-md mt-3 pl-5">
-              <ReadingBody pieces={piece.pieces} reading={reading} blocks={blocks} />
+              <ReadingBody pieces={piece.pieces} reading={reading} blocks={blocks} onChanged={onChanged} />
             </div>
           </details>;
         case "database":
@@ -624,6 +629,7 @@ export function SharedCopyLocked({ page, ownerKind, busy, onCopy, onRemove, onBa
         const key = `${piece.kind}-${index}`;
         if (piece.kind === "markdown") return <Markdown key={key} text={piece.text} />;
         if (piece.kind === "drawing") return <SharedDrawing key={key} body={piece.body} />;
+        if (piece.kind === "theme") return <Markdown key={key} text={themeCode(piece.body)} />;
         if (piece.kind === "image") return <LocalImage key={key} path={paths.get(piece.shortHash)} alt={piece.alt} />;
         if (piece.kind === "toggle") return <Markdown key={key} text={`**${piece.summary || "Toggle"}**`} />;
         if (piece.kind === "database") return <Markdown key={key} text={`**${piece.title || "Database"}**`} />;

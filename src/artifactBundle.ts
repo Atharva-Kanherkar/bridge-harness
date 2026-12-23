@@ -1,11 +1,13 @@
 // How a published page's Markdown splits into Markdown runs and the Notes-only
-// blocks between them (drawings, images, child-page links, toggles, databases,
+// blocks between them (drawings, color themes, images, child-page links, toggles, databases,
 // and web-only notices). Shared by Notes' shared-page reader and the web viewer
 // (`cloud/viewer/src/bundle.ts`) so both recognize the exact same syntax.
 
 export type BundlePiece =
   | { kind: "markdown"; text: string }
   | { kind: "drawing"; body: string }
+  /** A color theme (`themes/share.rs`), not checked yet. */
+  | { kind: "theme"; body: string }
   | { kind: "image"; alt: string; shortHash: string }
   | { kind: "toggle"; summary: string; pieces: BundlePiece[] }
   | { kind: "database"; blockId: string; title: string }
@@ -14,6 +16,9 @@ export type BundlePiece =
   | { kind: "notice"; block: "html" | "app"; blockId?: string }
   | { kind: "html"; blockId: string; html: string }
   | { kind: "app"; blockId: string; appId: string; snapshot: boolean };
+
+/** The first word of a color theme's fence. */
+export const THEME_FENCE = "bridge-theme";
 
 /** A block id: what an interactive block's storage is keyed by (A9). */
 export const BLOCK_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -126,6 +131,9 @@ function splitLines(lines: string[], notices: boolean, blocks: HtmlCount): Bundl
       if (lang === "excalidraw") {
         flush();
         pieces.push({ kind: "drawing", body });
+      } else if (lang === THEME_FENCE) {
+        flush();
+        pieces.push({ kind: "theme", body });
       } else if (blocks.interactive && lang === "html" && isHtmlInfo(info)) {
         flush();
         blocks.position += 1;
@@ -242,3 +250,6 @@ export function pieceKeys(pieces: BundlePiece[]): string[] {
     return block;
   });
 }
+
+/** A theme block nobody can draw, as the code block it is. */
+export const themeCode = (body: string) => `\`\`\`json\n${body}\n\`\`\``;

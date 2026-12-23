@@ -52,6 +52,26 @@ describe("public links", () => {
     expect(again.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=30, must-revalidate, no-transform");
   });
 
+  it("lets the edge keep a shared color theme whole, so a popular one runs nothing here", async () => {
+    // The largest theme Bridge shares.
+    const body = JSON.stringify({ version: 1, name: "Night", appearance: "dark", colors: { canvas: "#101418" } }).padEnd(64 * 1024);
+    const seeded = await seedArtifact({ title: "Night" });
+    const version = await seedVersion(seeded, { current: true, markdown: `\`\`\`bridge-theme\n${body}\n\`\`\`\n` });
+    for (const path of [`/p/${seeded.token}`, `/p/${seeded.token}/bundle/${version}.json`]) {
+      const response = await get(path);
+      expect(response.status).toBe(200);
+      // Shared caches keep it, no cookie or Vary splits it, and a tag stops it.
+      expect(response.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=30, must-revalidate, no-transform");
+      expect([response.headers.has("set-cookie"), response.headers.get("vary")]).toEqual([false, null]);
+      expect(response.headers.get("cache-tag")).toContain(`a:${seeded.artifactId}`);
+      await response.text();
+    }
+    // Shared, but not in public: signed out there is no page, and nothing says so.
+    const shut = await seedArtifact({ title: "Secret theme", link: false });
+    expect((await get(`/p/${shut.token}`)).status).toBe(404);
+    expect(await (await get(`/a/${shut.artifactId}`)).text()).not.toContain("Secret theme");
+  });
+
   it("sends a query string to the bare path once, so it never splits the cache", async () => {
     const seeded = await seedArtifact();
     const response = await get(`/p/${seeded.token}?utm_source=abc&fbclid=xyz`, { redirect: "manual" });

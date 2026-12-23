@@ -513,6 +513,20 @@ describe("rich fences", () => {
     await settle();
   };
 
+  it("shows a color theme, to look at and to put on, and keeps its text", async () => {
+    const text = 'Night\n\n```bridge-theme\n{"version":1,"name":"Night","appearance":"dark","colors":{"canvas":"#101418","text":"#f0f0f0"}}\n```\n';
+    const { onChange } = await mount(text);
+    for (let tries = 0; tries < 50 && !host.querySelector("[data-theme-half]"); tries += 1) await settle(20);
+    expect(host.querySelector("[data-theme-block] section")?.getAttribute("aria-label")).toBe("Theme Night");
+    expect([...host.querySelectorAll("[data-theme-block] button")].map(button => button.textContent)).toEqual(["Add and use"]);
+    expect([source().hidden, figure()]).toEqual([true, null]);
+    await enterFence();
+    expect([source().hidden, host.querySelector("[data-theme-block]")]).toEqual([false, null]);
+    await typeAfter("Night", "!");
+    await commit();
+    expect(onChange.mock.calls.at(-1)?.[0]).toBe(text.replace("Night", "Night!"));
+  });
+
   it("runs an HTML fence with its block id only when the page allows it, and keeps the fence text", async () => {
     const text = "Intro\n\n```html id=calc\n<button>+1</button>\n```\n\n```html\n<i></i>\n```\n";
     const { onChange, props, rerender } = await mount(text);

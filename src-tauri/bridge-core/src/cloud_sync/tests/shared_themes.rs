@@ -1,0 +1,228 @@
+//! Sharing a color theme: the page a theme is put on, what of it
+//! leaves this Mac, and that nothing anybody else does changes a theme here,
+//! against the fake cloud.
+
+use bridge_protocol::messages as wire;
+use serde_json::{json, Value};
+
+use super::fake::FakeCloud;
+use super::{cloud_with, Install};
+use crate::cloud_sync::shared::{self, Reach};
+use crate::notes::service::{CreatePage, PERSON};
+use crate::themes::share::{share_with, FENCE};
+use crate::themes::tests::Random;
+use crate::themes::{self, check};
+
+fn runs(usual: usize) -> usize {
+    std::env::var("THEME_SHARES").ok().and_then(|count| count.parse().ok()).unwrap_or(usual)
+}
+
+fn library(mac: &Install) -> wire::ThemeLibrary {
+    mac.core.with_read(themes::library).unwrap().unwrap()
+}
+
+fn save(mac: &Install, theme: &Value) {
+    let revision = library(mac).state.revision;
+    let saved = themes::save(&mac.core.db.lock().unwrap(), revision, theme, true).unwrap();
+    assert_eq!(saved.outcome, wire::ThemeWriteOutcome::Applied);
+}
+
+fn remove(mac: &Install, id: &str) {
+    let revision = library(mac).state.revision;
+    themes::remove(&mac.core.db.lock().unwrap(), revision, id).unwrap();
+}
+
+fn share(mac: &Install, cloud: &FakeCloud, id: &str) -> crate::artifacts::Result<wire::Artifact> {
+    share_with(&mac.core, &cloud.config, &mac.auth, &wire::ShareThemeParams { theme_id: id.into() })
+}
+
+fn pages(mac: &Install) -> i64 {
+    mac.core.notes.with_db(|db| Ok(db.query_row("SELECT count(*) FROM pages WHERE deleted_at IS NULL", [], |row| row.get(0))?)).unwrap()
+}
+
+fn grant(cloud: &FakeCloud, person: &str, artifact: &str) {
+    cloud.with(|state| state.readers.insert((person.into(), artifact.into())));
+}
+
+fn revoke(cloud: &FakeCloud, person: &str, artifact: &str) {
+    cloud.with(|state| state.readers.remove(&(person.to_owned(), artifact.to_owned())));
+}
+
+/// The theme on a shared page as someone else reads it, with an id of theirs.
+fn read(mac: &Install, cloud: &FakeCloud, artifact: &str) -> Option<wire::ThemeFile> {
+    let at = Reach { core: &mac.core, config: &cloud.config, auth: &mac.auth, pages: None };
+    let (reading, _) = shared::read_with(&at, &wire::ReadArtifactParams { artifact_id: artifact.into() }).ok()?;
+    let mut lines = reading.markdown.lines().skip_while(|line| *line != format!("```{FENCE}"));
+    let mut theme: Value = serde_json::from_str(lines.nth(1)?).unwrap();
+    assert_eq!(lines.next(), Some("```"));
+    theme["id"] = "theirs".into();
+    Some(check::check(&theme).unwrap())
+}
+
+#[test]
+fn someone_else_gets_exactly_the_theme_that_was_shared() {
+    let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
+    let (ana, ben) = (Install::new(Some("ana"), "tok_ana"), Install::new(Some("ben"), "tok_ben"));
+    let mut random = Random(1690);
+    for index in 0..runs(60) {
+        let id = format!("theme-{index}");
+        save(&ana, &random.theme(&id));
+        let mine = library(&ana).themes.into_iter().find(|theme| theme.id == id).unwrap();
+        let artifact = share(&ana, &cloud, &id).unwrap();
+        assert!(read(&ben, &cloud, &artifact.id).is_none(), "published is not shared: nobody else reads it yet");
+        grant(&cloud, "ben", &artifact.id);
+        let mut theirs = read(&ben, &cloud, &artifact.id).unwrap();
+        theirs.id = id.clone();
+        assert_eq!(theirs, mine, "{index}");
+        remove(&ana, &id);
+    }
+}
+
+#[test]
+fn sharing_again_brings_the_same_page_up_to_date() {
+    let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
+    let (ana, ben) = (Install::new(Some("ana"), "tok_ana"), Install::new(Some("ben"), "tok_ben"));
+    let theme = |name: &str, canvas: &str| json!({ "version": 1, "id": "night", "name": name, "appearance": "dark", "colors": { "canvas": canvas } });
+    let before = pages(&ana);
+    save(&ana, &theme("Night", "#101010"));
+    let first = share(&ana, &cloud, "night").unwrap();
+    grant(&cloud, "ben", &first.id);
+    assert_eq!(pages(&ana), before + 1);
+
+    // Edited here: the page keeps the theme as it was shared until Share is pressed again.
+    save(&ana, &theme("Late night", "#202020"));
+    assert_eq!(read(&ben, &cloud, &first.id).unwrap().name, "Night");
+    let again = share(&ana, &cloud, "night").unwrap();
+    assert_eq!((again.id.as_str(), again.page_id.as_str(), pages(&ana)), (first.id.as_str(), first.page_id.as_str(), before + 1));
+    assert_eq!(ana.core.notes.read(&again.page_id).unwrap().note.title.as_deref(), Some("Late night"));
+    let now = read(&ben, &cloud, &first.id).unwrap();
+    assert_eq!((now.name.as_str(), now.colors["canvas"].as_str()), ("Late night", "#202020"));
+
+    // Another theme under the id of a deleted one is not put on its page.
+    remove(&ana, "night");
+    save(&ana, &theme("Night", "#303030"));
+    let other = share(&ana, &cloud, "night").unwrap();
+    assert_ne!(other.page_id, first.page_id);
+    assert_eq!(read(&ben, &cloud, &first.id).unwrap().name, "Late night");
+
+    // Its page in the trash: it is shared on a new one.
+    ana.core.notes.with_db(|db| Ok(db.execute("UPDATE pages SET deleted_at='now' WHERE id=?1", [&other.page_id])?)).unwrap();
+    assert_ne!(share(&ana, &cloud, "night").unwrap().page_id, other.page_id);
+}
+
+#[test]
+fn without_a_press_on_share_the_cloud_hears_of_no_theme() {
+    for person in [None, Some("ana")] {
+        let cloud = cloud_with(&[("ana", "tok_ana")]);
+        let mac = Install::new(person, "tok_ana");
+        let before = pages(&mac);
+        let mut random = Random(9);
+        for index in 0..runs(100) {
+            let id = format!("theme-{}", index % 50);
+            save(&mac, &random.theme(&id));
+            if index % 3 == 0 {
+                remove(&mac, &id);
+            }
+            if person.is_some() && index % 20 == 0 {
+                mac.sync(&cloud).unwrap();
+            }
+        }
+        assert_eq!(pages(&mac), before, "no page is made for a theme");
+        let heard = cloud.with(|state| (state.bundles.len(), state.rooms.len(), state.artifacts.len()));
+        assert_eq!(heard, (0, 0, 0), "{person:?}");
+        assert_eq!(cloud.requests_matching("/v1/pages/"), 0);
+    }
+}
+
+#[test]
+fn a_theme_that_cannot_be_shared_leaves_no_page_behind() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    let before = pages(&mac);
+    let mut theme = json!({ "version": 1, "id": "night", "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" }, "syntax": { "dark": { "my-project": {} } } });
+    save(&mac, &theme);
+    assert!(share(&mac, &cloud, "night").unwrap_err().to_string().contains("my-project"));
+    assert!(share(&mac, &cloud, "gone").unwrap_err().to_string().contains("not saved"));
+    theme.as_object_mut().unwrap().remove("syntax");
+    save(&mac, &theme);
+    mac.sign_out();
+    assert!(share(&mac, &cloud, "night").unwrap_err().to_string().contains("Sign in"));
+    assert_eq!((pages(&mac), cloud.requests_matching("/v1/pages/")), (before, 0));
+}
+
+#[test]
+fn what_is_published_names_nothing_else_on_this_mac() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    let night = json!({ "version": 1, "id": "marker-0-id", "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" } });
+    let mut other = night.clone();
+    (other["id"], other["name"]) = ("marker-1-id".into(), "marker-2-name".into());
+    other["source"] = json!({ "publisher": "marker-3-publisher" });
+    save(&mac, &night);
+    save(&mac, &other);
+    for marker in 4..20 {
+        mac.core.notes.create(CreatePage { title: Some(format!("marker-{marker}-title")), content: Some(format!("marker-{marker}-text")), ..CreatePage::default() }, PERSON).unwrap();
+    }
+    share(&mac, &cloud, "marker-0-id").unwrap();
+    let (bundles, rooms) = cloud.with(|state| (state.bundles.clone(), state.rooms.clone()));
+    assert_eq!((bundles.len(), rooms.len()), (1, 1), "one version of one page");
+    let mut sent: Vec<Vec<u8>> = bundles.into_values().collect();
+    for update in rooms.into_values().flat_map(|(_, updates)| updates) {
+        sent.push(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, update["bytes"].as_str().unwrap()).unwrap());
+    }
+    let folder = mac._dir.path().to_string_lossy().into_owned();
+    for bytes in sent {
+        let text = String::from_utf8_lossy(&bytes);
+        for private in ["marker-", "ana@example.com", "Test Person", folder.as_str()] {
+            assert!(!text.contains(private), "{private} in {text}");
+        }
+    }
+}
+
+#[test]
+fn nobody_else_can_change_the_themes_on_this_mac() {
+    let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
+    let (ana, ben) = (Install::new(Some("ana"), "tok_ana"), Install::new(Some("ben"), "tok_ben"));
+    let mut random = Random(10);
+    // Ben has Ana's theme, wears it, and does nothing from here on.
+    save(&ana, &random.theme("shared"));
+    let artifact = share(&ana, &cloud, "shared").unwrap().id;
+    grant(&cloud, "ben", &artifact);
+    let added = read(&ben, &cloud, &artifact).unwrap();
+    save(&ben, &serde_json::to_value(&added).unwrap());
+    let half = if added.appearance == wire::ThemeAppearance::Dark { (None, Some("theirs")) } else { (Some("theirs"), None) };
+    let revision = library(&ben).state.revision;
+    themes::select(&ben.core.db.lock().unwrap(), revision, half.0, half.1).unwrap();
+    let start = library(&ben);
+    for step in 0..runs(300) {
+        match random.below(8) {
+            0 => save(&ana, &random.theme("shared")),
+            1 => drop(share(&ana, &cloud, "shared").unwrap()),
+            2 => revoke(&cloud, "ben", &artifact),
+            3 => {
+                grant(&cloud, "ben", &artifact);
+                cloud.with(|state| state.artifacts.get_mut(&artifact).unwrap()["viewer_role"] = json!("owner"));
+            }
+            4 => cloud.with(|state| {
+                let role = ["viewer", "commenter", "editor", "owner"][step % 4];
+                state.artifacts.get_mut(&artifact).unwrap()["viewer_role"] = json!(role);
+            }),
+            5 => {
+                // A page of an admin's, shared with Ben too, with a theme under the id he wears.
+                save(&ana, &random.theme("theirs"));
+                let other = share(&ana, &cloud, "theirs").unwrap().id;
+                grant(&cloud, "ben", &other);
+                read(&ben, &cloud, &other);
+            }
+            6 => drop(read(&ben, &cloud, &artifact)),
+            _ => drop(ben.sync(&cloud)),
+        }
+        cloud.with(|state| {
+            // Ana shares as the owner, whatever Ben's role was made.
+            if step % 4 == 3 {
+                state.artifacts.get_mut(&artifact).unwrap()["viewer_role"] = json!("owner");
+            }
+        });
+        assert_eq!(library(&ben), start, "step {step}");
+    }
+}
