@@ -2938,8 +2938,9 @@ Left out: the production sandbox domain and the check on staging's own
   private page, in an embed, or with no sandbox; a one-block page fills, a
   mixed page does not.
 - `SharedPages.test.tsx`: a one-block page fills, a mixed page does not.
-- After review: a page that gains or loses words after its one block keeps the
-  same running frame (viewer, shared reader, Notes editor), and a paused lone
+- After review: a page that gains, moves or loses words above or below a block
+  keeps the same running frame, neither remounted nor moved (viewer, also in a
+  toggle, shared reader, Notes editor), and a paused lone
   block takes its card's height until it runs.
 - `cloud/pages/test/public-cache.test.ts`: the public routes answer with
   `PAGE_ROOM` and `PURGE_QUEUE` bindings that throw when touched.
