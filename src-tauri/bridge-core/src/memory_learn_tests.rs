@@ -68,7 +68,11 @@ fn finish_with(db: &Connection, run: &memory_extraction::ClaimedExtraction, memo
     let answer = format!("```bridge-memory-proposals\n{memories}\n```\n\n```{}\n{rules}\n```\n", corrections::FENCE_TAG);
     let mode = memory_extraction::mode_of(db, &run_id);
     let report = memory_extraction::gate(db, &run.scope_key, "chat", &mode, &answer, &digest.known, memory_extraction::asked_for(db, &run_id).unwrap()).unwrap();
-    let taste = memory_extraction::learn_corrections(db, &run.scope_key, "chat", &mode, &digest, &answer, &std::collections::BTreeSet::from([1])).unwrap();
+    let passed = memory_extraction::corrections_to_check(db, &run.scope_key, "chat", &mode, &digest, &answer)
+        .unwrap()
+        .map(|check| check.keep(&std::collections::BTreeSet::from([1])))
+        .unwrap_or_default();
+    let taste = memory_extraction::learn_corrections(db, &run.scope_key, "chat", &mode, &digest, &answer, &passed).unwrap();
     record(db, &run_id, &run.lease_owner, &report, &taste, digest.more).unwrap();
     memory_extraction::record_coverage(db, &run_id, &run.lease_owner, &digest.through_entry_id, 0).unwrap();
     memory_extraction::settle(db, &run_id, &run.lease_owner, "completed", None, None, None, None, 0, 0, 0).unwrap();
@@ -112,20 +116,19 @@ fn asking_again_reads_the_chat_again_and_saves_nothing_twice() {
 
 #[test]
 fn a_memory_you_removed_stays_removed_when_you_ask_again() {
-    let claim = |body: &str| serde_json::json!([{ "op": "add", "about": "person", "body": body, "kind": "preference", "confidenceBps": 9000, "rationale": "[e3] said so" }]);
     let body = "Prefers spaces for indentation in every Python file.";
     let memories = |db: &Connection, status: &str| db.query_row("SELECT count(*) FROM memory_records WHERE layer='memory' AND status=?1", params![status], |row| row.get::<_, i64>(0)).unwrap();
     for mode in [MODE_AUTO_APPLY, MODE_PROPOSE, MODE_REMEMBER] {
         let (_dir, db) = open(mode);
         entry(&db, "e3", "user.message", "I prefer spaces for indentation in every Python file");
-        let asked = |body: &str| {
-            let run_id = ask(&db).unwrap();
-            let run = memory_extraction::claim(&db, Utc::now(), &model(&db), Some(&run_id)).unwrap().unwrap();
-            finish_with(&db, &run, claim(body), serde_json::json!([])).1
-        };
+        let asked = |body: &str| asked_about(&db, body);
         let first = asked(body);
         assert_eq!(first.memories.len(), 1, "{mode}");
-        memory_ledger::forget(&db, &first.memories[0].id).unwrap();
+        let id = &first.memories[0].id;
+        if first.memories[0].status == "proposed" {
+            memory_ledger::approve(&db, id).unwrap();
+        }
+        memory_ledger::forget(&db, id).unwrap();
         for again in [body, "prefers spaces for indentation in every python file", "Prefers spaces, for indentation, in every Python file!"] {
             let result = asked(again);
             assert_eq!((result.memories.len(), result.already_known), (0, 1), "{mode}: {again}");
@@ -140,8 +143,52 @@ fn a_memory_you_removed_stays_removed_when_you_ask_again() {
     memory_ledger::forget(&db, &saved.id).unwrap();
     memory_extraction::enqueue_after_turn(&db, "chat", &model(&db), Utc::now() - chrono::Duration::hours(1)).unwrap();
     let run = memory_extraction::claim_due(&db, Utc::now(), &model(&db)).unwrap().unwrap();
-    finish_with(&db, &run, claim(body), serde_json::json!([]));
+    finish_with(&db, &run, preference(body), serde_json::json!([]));
     assert_eq!((memories(&db, "proposed"), memories(&db, "active")), (1, 0));
+}
+
+#[test]
+fn a_memory_you_rejected_stays_rejected_when_you_ask_again() {
+    let body = "Prefers spaces for indentation in every Python file.";
+    for mode in [MODE_PROPOSE, MODE_REMEMBER] {
+        let (_dir, db) = open(mode);
+        entry(&db, "e3", "user.message", "I prefer spaces for indentation in every Python file");
+        let first = asked_about(&db, body);
+        assert_eq!((first.memories.len(), first.memories[0].status.as_str()), (1, "proposed"), "{mode}");
+        memory_ledger::reject(&db, &first.memories[0].id).unwrap();
+        for again in [body, "prefers spaces for indentation in every python file"] {
+            assert!(asked_about(&db, again).memories.is_empty(), "{mode}: {again}");
+        }
+    }
+}
+
+#[test]
+fn the_opposite_of_a_memory_you_removed_is_not_dropped() {
+    for (removed, now) in [
+        ("Prefers tabs over spaces", "Prefers spaces over tabs"),
+        ("Prefers tabs over spaces in every source file of the whole project repository", "Prefers spaces over tabs in every source file of the whole project repository"),
+        ("Uses Postgres for every analytics service in the staging and production clusters", "Uses MySQL for every analytics service in the staging and production clusters"),
+        ("Uses C++ at work", "Uses C# at work"),
+    ] {
+        let (_dir, db) = open(MODE_AUTO_APPLY);
+        entry(&db, "e3", "user.message", now);
+        let old = memory_ledger::save(&db, removed, Some("preference"), None).unwrap();
+        memory_ledger::forget(&db, &old.id).unwrap();
+        let result = asked_about(&db, now);
+        assert_eq!((result.memories.len(), result.already_known), (1, 0), "{now}");
+        assert!(asked_about(&db, removed).memories.is_empty(), "{removed} is still the one removed");
+    }
+}
+
+/// Ask for a reading in which the model finds the one memory `body` in `e3`.
+fn asked_about(db: &Connection, body: &str) -> wire::ChatLearning {
+    let run_id = ask(db).unwrap();
+    let run = memory_extraction::claim(db, Utc::now(), &model(db), Some(&run_id)).unwrap().unwrap();
+    finish_with(db, &run, preference(body), serde_json::json!([])).1
+}
+
+fn preference(body: &str) -> serde_json::Value {
+    serde_json::json!([{ "op": "add", "about": "person", "body": body, "kind": "preference", "confidenceBps": 9000, "rationale": "[e3] said so" }])
 }
 
 #[test]
