@@ -584,12 +584,17 @@ fn correction_db(case: &CorrectionCase) -> (tempfile::TempDir, Connection) {
         person_items: Vec::new(),
         guarded: Vec::new(),
     });
-    let save = |body: &str| crate::memory_ledger::save_taste_rule(&db, "project:acme/storefront", "code_prefer", body, None).unwrap();
+    // Rules an earlier chat taught: one the person wrote would always wait.
+    let save = |body: &str| {
+        let id = crate::memory_ledger::insert_taste_proposal(&db, "project:acme/storefront", "code_prefer", body, None, None, &[], "2026-11-01T10:00:00Z").unwrap();
+        crate::memory_ledger::approve(&db, &id).unwrap();
+        id
+    };
     for body in &case.rules {
         save(body);
     }
     for body in &case.removed {
-        crate::memory_ledger::forget(&db, &save(body).id).unwrap();
+        crate::memory_ledger::forget(&db, &save(body)).unwrap();
     }
     (dir, db)
 }

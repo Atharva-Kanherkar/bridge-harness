@@ -381,14 +381,30 @@ fn removed(db: &Connection, scope: &str, rule: &str) -> Result<Wording, BridgeEr
     Ok(rules.iter().filter(|(.., removed)| *removed).map(|(_, body, _)| wording(rule, body)).max().unwrap_or(Wording::Different))
 }
 
+/// A rule the person wrote or pinned: only they end it.
+fn guarded(rule: &MemoryRecord) -> bool {
+    rule.pinned || rule.provenance == "user_explicit"
+}
+
+/// Whether something said after `at` taught `rule`: an older message, read
+/// late, does not overrule a newer one.
+fn taught_after(db: &Connection, rule: &MemoryRecord, at: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM memory_evidence WHERE record_id=?1 AND julianday(added_at) > julianday(?2))",
+        params![rule.id, at],
+        |row| row.get(0),
+    )?)
+}
+
 /// What a correction that passed the gate comes to.
 enum Outcome {
     /// Nothing: said before in this message, or a rule the person removed.
     Known,
     /// Evidence for a rule that already holds here.
     Again(MemoryRecord),
-    /// A rule to save. `waits` when it comes too close to a removed one, or
-    /// would end more than the rule it replaces.
+    /// A rule to save. `waits` when it comes too close to a removed one, goes
+    /// against one the person wrote, pinned or taught later, or would end more
+    /// than the rule it replaces.
     Rule { scope: String, body: String, replaces: Option<MemoryRecord>, waits: bool },
 }
 
@@ -400,7 +416,12 @@ fn outcome(db: &Connection, scope: &str, known: &[KnownRule], correction: &Corre
         None => worded_alike(db, scope, &accepted.rule, reversed.as_ref().map(|old| old.id.as_str()))?,
     };
     // A chat speaks for its own scope: another repository keeps its rule,
-    // and a rule for every repository still holds in the others.
+    // and a rule for every repository still holds in the others. It holds here
+    // too, so what guards it against ending guards it against an override.
+    let overrides = match &reversed {
+        Some(old) if old.scope_key == scope || old.scope_key == ACCOUNT_MEMORY_SCOPE => guarded(old) || taught_after(db, old, &accepted.at)?,
+        _ => false,
+    };
     let replaced = reversed.filter(|old| old.scope_key == scope);
     // What the person removed is settled on the words themselves, before
     // anything is recorded or ended and whatever the correction names.
@@ -420,11 +441,11 @@ fn outcome(db: &Connection, scope: &str, known: &[KnownRule], correction: &Corre
         Some(rule) => (ACCOUNT_MEMORY_SCOPE, rule.body.clone(), Some(rule)),
         None => (scope, accepted.rule.clone(), replaced),
     };
-    let mut waits = taken_out == Wording::Close;
+    let mut waits = taken_out == Wording::Close || overrides;
     if let Some(old) = &replaces {
         // Ending a waiting rule also ends the one it would have replaced. The
         // correction did not name that one, so the person decides.
-        waits |= !memory_ledger::ended_by(db, &old.id)?.is_empty();
+        waits |= guarded(old) || !memory_ledger::ended_by(db, &old.id)?.is_empty();
     }
     Ok(Outcome::Rule { scope: scope.to_string(), body, replaces, waits })
 }
@@ -526,8 +547,7 @@ fn subject(accepted: &Accepted) -> String {
     format!("{}:{}", accepted.entry, &digest[..12])
 }
 
-/// Write a rule with its evidence, said at `at`. `at_once` makes it active,
-/// unless it would end a rule the person wrote or pinned, or taught later.
+/// Write a rule with its evidence, said at `at`. `at_once` makes it active.
 fn save(
     db: &Connection,
     scope: &str,
@@ -545,19 +565,7 @@ fn save(
     if let Some(old) = replaces {
         db.execute("UPDATE memory_records SET supersedes=?2 WHERE id=?1", params![id, old.id])?;
     }
-    // Ending a waiting rule also ends the one that would have made way for it.
-    let mut protected = false;
-    for (ended, _) in memory_ledger::ended_by(db, &id)? {
-        let Some(old) = memory_ledger::load_record(db, &ended)? else { continue };
-        // An older message, read late, does not overrule a newer one.
-        let taught_later: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM memory_evidence WHERE record_id=?1 AND julianday(added_at) > julianday(?2))",
-            params![ended, at],
-            |row| row.get(0),
-        )?;
-        protected |= old.pinned || old.provenance == "user_explicit" || (old.scope_key == scope && taught_later);
-    }
-    if at_once && !protected && !crate::memory_consolidation::scope_full(db, scope)? {
+    if at_once && !crate::memory_consolidation::scope_full(db, scope)? {
         memory_ledger::approve(db, &id)?;
     }
     Ok(id)

@@ -620,7 +620,7 @@ fn a_hidden_message_is_neither_shown_nor_answered() {
     entry(&db, "shop", "u1", "user.message", "keep replies short");
     db.execute("UPDATE session_entries SET context_visibility='hidden' WHERE id='a2'", []).unwrap();
     let short = serde_json::json!([{"entry": "u1", "quote": "keep replies short", "rule": "Keep replies short."}]);
-    let (asked, _) = read_chat(&db, "shop", short.clone(), NONE_PASS);
+    let (asked, _) = read_chat(&db, "shop", short, NONE_PASS);
     assert!(asked[0].contains("Assistant had said: Done. I ran the mutation tests") && !asked[0].contains("private"), "{}", asked[0]);
     db.execute("UPDATE session_entries SET context_visibility='hidden' WHERE id='shop-a'", []).unwrap();
     entry(&db, "shop", "u2", "user.message", "no tables please");
@@ -644,4 +644,26 @@ fn a_check_never_ends_a_rule_it_was_not_shown() {
     assert!(asked.is_empty(), "it waits whatever a check says, so none is paid for");
     assert_eq!(rules(&db, SHOP, "active"), ["Always run unit tests."], "a rule nobody spoke about stays");
     assert_eq!(rules(&db, SHOP, "proposed").len(), 2);
+}
+
+#[test]
+fn an_older_chat_does_not_override_a_newer_rule_for_every_repository() {
+    let (_dir, db) = open();
+    let everywhere = step_in(&db, "loose", "u1", "use spaces for indentation", serde_json::json!({"rule": "Indent with spaces."})).saved.remove(0);
+    entry(&db, "shop", "u2", "user.message", "use tabs for indentation");
+    db.execute("UPDATE session_entries SET created_at='2026-10-01T10:00:00+00:00' WHERE id='u2'", []).unwrap();
+    let tabs = serde_json::json!({"quote": "use tabs for indentation", "rule": "Indent with tabs.", "replaces": alias(&db, SHOP, &everywhere)});
+    let late = reread(&db, "shop", "u2", tabs).saved.remove(0);
+    assert_eq!((record(&db, &late).status.as_str(), record(&db, &late).supersedes), ("proposed", None));
+    assert_eq!(rules(&db, ACCOUNT_MEMORY_SCOPE, "active"), ["Indent with spaces."], "and the newer rule is left as it was");
+    memory_ledger::approve(&db, &late).unwrap();
+    assert_eq!((rules(&db, SHOP, "active").len(), rules(&db, ACCOUNT_MEMORY_SCOPE, "active").len()), (1, 1), "the person may still want both");
+}
+
+#[test]
+fn a_chat_does_not_override_a_rule_you_wrote_for_every_repository() {
+    let (_dir, db) = open();
+    let mine = memory_ledger::save_taste_rule(&db, ACCOUNT_MEMORY_SCOPE, KIND_CODE_PREFER, "Indent with spaces.", None).unwrap();
+    step_in(&db, "shop", "u1", "use tabs for indentation", serde_json::json!({"rule": "Indent with tabs.", "replaces": alias(&db, SHOP, &mine.id)}));
+    assert_eq!((rules(&db, SHOP, "active").len(), rules(&db, SHOP, "proposed").len()), (0, 1));
 }
