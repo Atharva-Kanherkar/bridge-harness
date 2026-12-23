@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Radio } from "@base-ui/react/radio";
-import { Check, ChevronDown, ChevronRight, FileText, Lock, Pause, Pencil, Play, Plus, Send, Share2, Trash2, X } from "lucide-react";
+import { BookOpen, Check, ChevronDown, ChevronRight, FileText, Lock, Pause, Pencil, Play, Plus, Send, Share2, Trash2, X } from "lucide-react";
 import { Pin, PinOff } from "./pinIcons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -12,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tip } from "@/components/ui/tooltip";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
+import { LearnFromChatDialog, type LearnChat } from "./LearnFromChat";
 import { ProposeDialog, proposeTargets, TeamPlaybooks } from "./TeamPlaybooks";
 import type { CloudOwner, ExportTasteRulesResult, ImportTasteRulesResult, MemoryRecord, PermissionSuggestion, TasteEvidence } from "../protocol/generated/protocol";
 
@@ -256,7 +257,7 @@ function group(rules: MemoryRecord[]): [string, MemoryRecord[]][] {
   return [...byScope.entries()].sort(([a], [b]) => (a === "account:local" ? 1 : b === "account:local" ? -1 : a.localeCompare(b)));
 }
 
-export function TasteRules({ onError, onCount }: { onError: (message: string) => void; onCount?: (waiting: number) => void }) {
+export function TasteRules({ onError, onCount, chats }: { /** Chats that can be read on request, newest first. */ chats?: readonly LearnChat[]; onError: (message: string) => void; onCount?: (waiting: number) => void }) {
   const [waiting, setWaiting] = useState<MemoryRecord[]>();
   const [active, setActive] = useState<MemoryRecord[]>();
   const [paused, setPaused] = useState<MemoryRecord[]>([]);
@@ -281,6 +282,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
   const teams = tasteSync ? owners.filter(owner => owner.kind === "team") : [];
   const canPropose = proposeTargets(owners).length > 0;
 
+  const [learning, setLearning] = useState(false);
   const newestLoad = useRef(0);
   const load = async () => {
     const ticket = ++newestLoad.current;
@@ -394,6 +396,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
     <section>
       <div className="mb-2 flex items-center gap-2 px-0.5">
         <h2 className="flex-1 text-ui font-medium text-foreground">Active rules</h2>
+        {chats && <Button variant="outline" onClick={() => setLearning(true)}><BookOpen className="size-3" aria-hidden="true" /> Learn from a chat</Button>}
         {!writing && <Button variant="outline" onClick={() => setWriting(true)}><Plus className="size-3" aria-hidden="true" /> New rule</Button>}
       </div>
       {writing && <div aria-label="New taste rule" role="group" className="mb-3 grid gap-2 rounded-panel border border-border-card bg-card px-4 py-3">
@@ -415,7 +418,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
       </div>}
       {active.length === 0
         ? <p className="py-6 text-ui text-muted-foreground">
-            No rules yet. Correct an agent in a chat and the rule appears here once the chat has been quiet for a while. You can also write one.
+            No rules yet. Correct an agent in a chat and the rule appears here once the chat has been quiet for a while. You can also have a chat read now, or write a rule yourself.
           </p>
         : <div className="space-y-4">
             {group(active).map(([scope, rules]) => <div key={scope}>
@@ -461,6 +464,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
       </ul>
       <p className="mt-2 px-0.5 text-meta text-faint">A learned rule pauses itself when what it shapes keeps getting dropped. Paused rules reach no review and no chat.</p>
     </section>}
+    {learning && <LearnFromChatDialog chats={chats} onClose={() => setLearning(false)} />}
     <ProposeDialog rule={proposingRule} owners={owners} onClose={() => setProposingRule(undefined)}
       onDone={message => { setProposingRule(undefined); setShareNotice(message); setProposed(count => count + 1); }} />
     <Dialog open={Boolean(sharingRule)} onOpenChange={open => { if (!open && !sharing) closeShare(); }}>
