@@ -1751,8 +1751,13 @@ function scrollsInside(target: EventTarget | null, el: HTMLElement): boolean {
 interface ScrollerHandle {
   /** The scroller, once it is attached. */
   element(): HTMLDivElement | null;
-  /** Put the offset back to what it was before a commit that swapped rows. */
-  restore(top: number): void;
+  /** Read the offset before a commit that swaps rows touches the page. React
+   *  removes the rows that leave before it puts the new ones in, and a layout
+   *  read in between (a leaving row's cleanup) makes WebKit cut the offset to
+   *  what is left at that moment. */
+  beforeSwap(): void;
+  /** Put that offset back, unless the commit placed the viewport itself. */
+  afterSwap(): void;
   /** Put the first row on screen back where it was before the layout above it
    *  moved, or the newest message while the reader follows it. False when there
    *  is nothing to hold (no layout, nothing drawn). */
@@ -1789,8 +1794,10 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
   const placedTop = useRef<number | null>(null);
   // The offset last placed or scrolled to: which way the next scroll goes.
   const lastTop = useRef(0);
-  // The scroller's size at that moment.
-  const lastBox = useRef({ width: 0, height: 0 });
+  // The size of the scroller and of what it holds at that moment.
+  const lastBox = useRef({ width: 0, height: 0, content: 0 });
+  // The offset before the commit in progress, until something is placed.
+  const beforeCommit = useRef<number | undefined>(undefined);
   // The row the reader last clicked in, and its height then. Growing right
   // after the click means they opened something there.
   const clicked = useRef<{ row: HTMLElement; height: number; until: number } | null>(null);
@@ -1824,7 +1831,8 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     const target = scrollInstantly(el, top);
     placedTop.current = target;
     lastTop.current = target;
-    lastBox.current = { width: el.clientWidth, height: el.clientHeight };
+    lastBox.current = { width: el.clientWidth, height: el.clientHeight, content: el.scrollHeight };
+    beforeCommit.current = undefined;
     // Following the newest message again: no row up the chat needs keeping.
     if (pin && chatViewState.get(sessionKey, READING_FROM) !== undefined) chatViewState.set(sessionKey, READING_FROM, undefined);
     viewAnchor.current = readView(el);
@@ -1855,9 +1863,12 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
 
   const release = useCallback(() => { viewAnchor.current = null; }, []);
 
-  const restore = useCallback((top: number) => {
+  const beforeSwap = useCallback(() => { beforeCommit.current = ref.current?.scrollTop; }, []);
+  const afterSwap = useCallback(() => {
     const el = ref.current;
-    if (!el || Math.abs(el.scrollTop - top) <= 1) return;
+    const top = beforeCommit.current;
+    beforeCommit.current = undefined;
+    if (!el || top === undefined || Math.abs(el.scrollTop - top) <= 1) return;
     const target = scrollInstantly(el, top);
     // Back where it was last read: nothing the reader did. Otherwise their
     // scroll is still to be reported, and its event says so.
@@ -1968,6 +1979,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
       placedTop.current = null;
       previousFrame.current = null;
       viewAnchor.current = null;
+      beforeCommit.current = undefined;
       clicked.current = null;
       setAway(false);
     }
@@ -2132,7 +2144,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     placedListeners.current.add(listener);
     return () => { placedListeners.current.delete(listener); };
   }, []);
-  const handle = useMemo<ScrollerHandle>(() => ({ element: () => ref.current, restore, holdView, drift, release, reveal, subscribe }), [restore, holdView, drift, release, reveal, subscribe]);
+  const handle = useMemo<ScrollerHandle>(() => ({ element: () => ref.current, beforeSwap, afterSwap, holdView, drift, release, reveal, subscribe }), [beforeSwap, afterSwap, holdView, drift, release, reveal, subscribe]);
 
   return <><div ref={attach} className={className} onScroll={event => {
     const el = event.currentTarget;
@@ -2141,12 +2153,15 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     // Our own move, arriving back as an event. Leave `pinned` alone: this is
     // what used to disarm live follow halfway through its own animation.
     if (placed !== null && Math.abs(el.scrollTop - placed) <= 1) return;
-    const resized = el.clientWidth !== lastBox.current.width || el.clientHeight !== lastBox.current.height;
-    lastBox.current = { width: el.clientWidth, height: el.clientHeight };
+    const last = lastBox.current;
+    lastBox.current = { width: el.clientWidth, height: el.clientHeight, content: el.scrollHeight };
+    const laidOutAgain = el.clientWidth !== last.width || el.clientHeight !== last.height || el.scrollHeight !== last.content;
     if (landed.current && el.scrollTop < lastTop.current) {
-      // The pane took another size and WebKit cut the offset while the rows
-      // were being laid out again: the newest message is still what is read.
-      if (pinned.current && resized) { follow(el); return; }
+      // The pane or the rows took another size since, and the offset was cut
+      // on the way (a visual that shrinks and grows again between two frames):
+      // the newest message is still what is read. A wheel turned up has
+      // stopped following before it gets here.
+      if (pinned.current && laidOutAgain) { follow(el); return; }
       // The transcript got shorter under a reader further up: their row goes
       // back in place, and they are not at the bottom because of it.
       if (!pinned.current && !readerLeft(el, lastTop.current) && holdView() && el.scrollHeight - el.scrollTop - el.clientHeight > 1) return;
@@ -2711,12 +2726,7 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
   const seen = useRef<{ chat: string; keys: Set<string> }>({ chat: chatKey, keys: new Set() });
   const contiguous = useRef<WindowRange | null>(null);
   const revealed = useRef<string | null>(null);
-  // The scroll offset before the commit being drawn touched the page. React
-  // removes the rows that leave before it puts the new ones in, and a layout
-  // read in between (a leaving row's cleanup) makes WebKit cut the offset to
-  // what is left at that moment.
-  const offsetBefore = useRef<number | undefined>(undefined);
-  const readOffset = useCallback(() => { offsetBefore.current = scroller?.element()?.scrollTop; }, [scroller]);
+  const readOffset = useCallback(() => scroller?.beforeSwap(), [scroller]);
 
   /** The mounted rows by key, and every row of a newly drawn block measured. */
   const measure = (el: HTMLElement, content: HTMLElement): Map<string, HTMLElement> => {
@@ -2772,8 +2782,7 @@ const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, 
     const content = el?.firstElementChild;
     if (!el || !(content instanceof HTMLElement)) return false;
     content.style.minHeight = "";
-    if (offsetBefore.current !== undefined) scroller?.restore(offsetBefore.current);
-    offsetBefore.current = undefined;
+    scroller?.afterSwap();
     const rows = measure(el, content);
     if (!observer.current) {
       observer.current = new ResizeObserver(entries => {

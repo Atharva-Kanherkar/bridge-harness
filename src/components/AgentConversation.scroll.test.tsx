@@ -319,6 +319,17 @@ describe("AgentConversation scroll placement", () => {
       expect(el.scrollTop).toBe(bottom());
     });
 
+    // A visual above can shrink and grow back between two frames.
+    it("goes on when the offset was cut and the chat has grown since", async () => {
+      const session = chat("cut");
+      const el = await longer(session, "cut", 20);
+      const cut = el.scrollTop - 178;
+      contentHeight += 640;
+      await scrollTo(el, cut);
+      expect(el.scrollTop).toBe(bottom());
+      expect(jumpButton()).toBeNull();
+    });
+
     const wheel = async (target: Element, deltaY: number) => {
       await act(async () => { target.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true })); });
     };
