@@ -1867,7 +1867,7 @@ pub fn start_chat(core: &Arc<BridgeCore>, session_id: String) -> Result<BridgeSt
     // Exclusive with model switches (and other starts) on this session: the
     // switch flow tears the adapter down across an await, and a start
     // interleaving into that window would be orphaned by its commit.
-    let _lifecycle = state.claim_session_lifecycle(&session_id, "session start")?;
+    let _lifecycle = state.claim_session_lifecycle_after_warmup(&session_id, "session start")?;
     start_chat_claimed(core, session_id.clone())?;
     // Built after the launch, for the caller that shows it. Internal starts
     // (a resume for a send, a continuation) call `launch_chat` and never pay
@@ -1880,7 +1880,7 @@ pub fn start_chat_session(
     core: &Arc<BridgeCore>,
     session_id: String,
 ) -> Result<bridge_protocol::messages::StartChatSessionResult, BridgeError> {
-    let _lifecycle = core.claim_session_lifecycle(&session_id, "session start")?;
+    let _lifecycle = core.claim_session_lifecycle_after_warmup(&session_id, "session start")?;
     start_chat_claimed(core, session_id.clone())?;
     let db = core.try_db()?;
     let session = store::session(&db, &session_id)?
@@ -1894,8 +1894,40 @@ pub fn start_chat_session(
 /// [`start_chat`] without the app state: for callers that only need the
 /// runtime running.
 pub fn launch_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
-    let _lifecycle = core.claim_session_lifecycle(session_id, "session start")?;
+    let _lifecycle = core.claim_session_lifecycle_after_warmup(session_id, "session start")?;
     start_chat_claimed(core, session_id.to_owned())
+}
+
+/// Start an idle chat's stopped agent while the person types
+/// (`crate::chat_warmup`). Only the ordinary case is worth doing before the
+/// send: an idle top-level chat whose agent resumes its own saved thread in a
+/// folder that is still there. A fork, an incognito chat, a missing worktree
+/// and a first launch wait for the send, which is consent to more than this.
+/// Returns whether it started one.
+pub(crate) fn resume_while_typing(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
+    let _lifecycle = core.claim_session_lifecycle(session_id, crate::chat_warmup::OPERATION)?;
+    if core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(session_id) {
+        return Ok(false);
+    }
+    let row = core.with_read(|db| {
+        if ensure_not_archived_in(db, session_id).is_err()
+            || !crate::runtime_budget::idle_for_change(db, session_id, &["ready", "idle", "stopped"])
+        {
+            return Ok(None);
+        }
+        LaunchRow::read(db, session_id).map(Some)
+    })?;
+    let resumes = row.is_some_and(|row| {
+        row.provider_id.is_some()
+            && row.head_mode.as_deref() != Some(RestorationMode::NativeFork.as_str())
+            && row.cwd.as_deref().is_some_and(|cwd| Path::new(cwd).is_dir())
+            && !crate::incognito::is_incognito(session_id)
+            && core.adapter_registry.supports_native_resume(&row.harness)
+    });
+    if resumes {
+        start_chat_claimed(core, session_id.to_owned())?;
+    }
+    Ok(resumes)
 }
 
 /// Where one cold chat launch spent its time before the provider process
@@ -2441,8 +2473,9 @@ pub(crate) mod adoption_points {
     }
 }
 
-/// Adopt `candidate` when the launch `request` would make has exactly its
-/// fingerprint; otherwise stop it. Returns the adopted launch and its ledger
+/// Adopt `candidate` when the launch `request` would make has its
+/// fingerprint, apart from what `chat_prewarm::adoptable` lets differ;
+/// otherwise stop it. Returns the adopted launch and its ledger
 /// entry, or `None` for a cold launch. Records the outcome on `timing`.
 fn adopt_warm_launch(
     state: &Arc<BridgeCore>,
@@ -2468,8 +2501,8 @@ fn adopt_warm_launch(
         _ => adapters::LaunchFingerprint::default(),
     };
     let mismatch = candidate.fingerprint().diff(&cold);
-    if mismatch.is_empty() {
-        timing.prewarm = Some(candidate.report("adopted", Vec::new()));
+    if crate::chat_prewarm::adoptable(&mismatch) {
+        timing.prewarm = Some(candidate.report("adopted", mismatch));
         return Some(candidate.adopt());
     }
     timing.prewarm = Some(candidate.report("mismatch", mismatch));
@@ -13365,8 +13398,9 @@ fn deliver_prepared_input(
     session_id: &str,
     prepared: &PreparedInput,
     delivery: DeliveryMode,
+    timing: &mut crate::latency::Marks,
 ) -> Result<(), DeliveryFailure> {
-    let repository_state = send_prepared_input(core, session_id, prepared, delivery)
+    let repository_state = send_prepared_input(core, session_id, prepared, delivery, timing)
         .map_err(|error| DeliveryFailure { error, accepted: false })?;
     persist_delivered_turn(core, session_id, prepared, delivery, repository_state)
         .map_err(|error| DeliveryFailure { error, accepted: true })
@@ -13379,11 +13413,13 @@ fn send_prepared_input(
     session_id: &str,
     prepared: &PreparedInput,
     delivery: DeliveryMode,
+    timing: &mut crate::latency::Marks,
 ) -> Result<Option<crate::repo_stamp::Prepared>, BridgeError> {
     let state = core;
     let repository_state = delivery.persists_user_message()
-        .then(|| crate::repo_stamp::Prepared::for_session(&state.db, session_id))
+        .then(|| state.with_read(|db| store::repository_location_for_session(db, session_id)).map(crate::repo_stamp::Prepared::for_send))
         .transpose()?;
+    timing.mark("repo_stamp");
     // Read the owed frame and let the ledger lock go before the adapter map is
     // taken. Both delivery seams acquire in this order — ledger, then adapters
     // — and `arm` never reaches for the adapter map, so no pair can invert.
@@ -13393,8 +13429,16 @@ fn send_prepared_input(
     let shell_context = state.shell_runs.pending_context(session_id);
     // Team rules whose files this chat's changes reached since its packet,
     // and the list a commit hook checks (`taste::rule_reminders`). Read
-    // before the adapter map too; the git read inside holds no lock.
-    let (rule_reminder, commit_rules) = crate::taste::rule_reminders::for_turn(&state.db, session_id);
+    // before the adapter map too. Only a queued follow-up, delivered the
+    // moment a turn ends, waits for that turn's snapshot.
+    let snapshot_wait = if delivery == DeliveryMode::QueuedDelivery {
+        crate::taste::rule_reminders::QUEUED_WAIT
+    } else {
+        Duration::ZERO
+    };
+    let rules = state.with_read(|db| crate::taste::rule_reminders::read(db, session_id));
+    let (rule_reminder, commit_rules) = crate::taste::rule_reminders::for_rules(session_id, rules, snapshot_wait);
+    timing.mark("team_rules");
     let adapters = state.adapters.lock().unwrap();
     let runtime = adapters
         .get(session_id)
@@ -13495,6 +13539,7 @@ fn send_prepared_input(
         return Err(error);
     }
     drop(adapters);
+    timing.mark("provider_write");
     // Only now, and only for the exact frame this turn carried: a frame Bridge
     // failed to hand over is still owed, and a newer one armed while this send
     // was in flight is not this send's to acknowledge.
@@ -14334,7 +14379,9 @@ fn submit_input_internal(
             has_live_runtime,
         )
         .map_err(|refusal| BridgeError::Invalid(refusal.message().into()))?;
-    } else if needs_a_launch_for_send(core, &session_id) {
+    } else if core.wait_for_warmup(&session_id) | needs_a_launch_for_send(core, &session_id) {
+        // Typing already started the agent: this send waited for the rest of
+        // that start, and launches only if it failed.
         // A send into a session whose adapter is gone — the app restarted, or the
         // provider process died — is explicit consent to bring it back. Resume
         // through the same seam the UI uses before routing; without this the
@@ -14343,7 +14390,9 @@ fn submit_input_internal(
         // already refused a worker with no live runtime, because launching one is
         // the pool's decision, not a side effect of typing. A warm runtime with
         // an old tool choice relaunches too, so it never takes the turn.
-        resume_for_send(core, &session_id)?;
+        if needs_a_launch_for_send(core, &session_id) {
+            resume_for_send(core, &session_id)?;
+        }
         resumed = true;
         timing.mark("resume");
     }
@@ -14456,7 +14505,7 @@ fn submit_input_internal(
             if started_planning {
                 wrap_planning_input(core, &session_id, &mut prepared);
             }
-            deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Submitted).map_err(
+            deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Submitted, &mut timing).map_err(
                 |failure| {
                     if started_planning && !failure.accepted {
                         crate::auto_run::fail_undelivered_planning(
@@ -14478,7 +14527,7 @@ fn submit_input_internal(
             if started_planning {
                 wrap_planning_input(core, &session_id, &mut prepared);
             }
-            match deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Steered)
+            match deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Steered, &mut timing)
                 .map_err(|failure| {
                     fail_resumed_run(
                         core,
@@ -14539,7 +14588,7 @@ fn submit_input_internal(
     // keeps planning against the objective it issued and argues with guidance it
     // never saw. Told at submission time rather than at delivery: knowing a steer
     // is inbound is what stops the fight, and a queued one lands next boundary.
-    timing.mark("deliver");
+    timing.mark("persist");
     if worker.is_some() {
         notify_parent_worker_steered(core, &session_id, &prepared.display_text, delivered_route);
     }
@@ -14919,7 +14968,7 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
     if started_planning {
         wrap_planning_input(core, session_id, &mut prepared);
     }
-    match deliver_prepared_input(core, session_id, &prepared, DeliveryMode::QueuedDelivery) {
+    match deliver_prepared_input(core, session_id, &prepared, DeliveryMode::QueuedDelivery, &mut crate::latency::Marks::start()) {
         Ok(()) => {
             let db = state.db.lock().unwrap();
             let _ = session_input::mark_delivered(&db, &queued.id);

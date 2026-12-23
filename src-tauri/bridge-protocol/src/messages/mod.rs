@@ -641,6 +641,7 @@ typed_methods![
     (GetChatTools, GetChatToolsParams, GetChatToolsResult),
     (PrewarmChat, PrewarmChatParams, PrewarmChatResult),
     (CancelChatPrewarm, CancelChatPrewarmParams, CancelChatPrewarmResult),
+    (WarmChat, WarmChatParams, UnitResult),
     (UpdateChatTools, UpdateChatToolsParams, UpdateChatToolsResult),
     (GetReviewerSettings, _, ReviewerSettingsResult),
     (SaveReviewerSettings, SaveReviewerSettingsParams, ReviewerSettingsResult),

@@ -361,6 +361,28 @@ const CONFIG_COMPONENTS: &[&str] = &[
 /// The variable that picks the SDK module: its own component, `sdk`.
 const SDK_ENV: &str = "BRIDGE_CLAUDE_SDK_ENTRY";
 
+/// The plugins the person's organization syncs onto this Mac, apart from
+/// `plugins`, the ones installed here. Claude Code downloads, renames and
+/// removes the synced folders by itself while Bridge runs, so this component
+/// may differ between a warm process and the launch that adopts it: the chat
+/// runs the set of a moment ago, as every open chat does.
+pub(crate) const SYNCED_PLUGINS: &str = "syncedPlugins";
+
+/// The synced and the installed plugin paths of a launch's `plugins` list.
+fn split_synced_plugins(plugins: Option<&Value>) -> (String, String) {
+    let Some(paths) = plugins.and_then(Value::as_array) else {
+        let whole = plugins.map_or_else(|| "absent".to_owned(), Value::to_string);
+        return ("[]".to_owned(), whole);
+    };
+    let (synced, chosen): (Vec<&Value>, Vec<&Value>) = paths.iter().partition(|path| {
+        path.as_str().is_some_and(|path| {
+            let parts: Vec<_> = Path::new(path).components().map(|part| part.as_os_str()).collect();
+            parts.windows(2).any(|pair| pair[0] == "plugins" && pair[1] == "synced")
+        })
+    });
+    (serde_json::json!(synced).to_string(), serde_json::json!(chosen).to_string())
+}
+
 /// What a prepared sidecar command runs, component by component: `program`
 /// (node, or the watchdog wrapper and its arguments), `sidecar`, `sdk`, one
 /// component per config key, `account` (the variables the account sets and
@@ -383,6 +405,9 @@ pub(crate) fn launch_fingerprint(
     for key in CONFIG_COMPONENTS {
         fingerprint.insert(key, config.get(*key).map_or_else(|| "absent".to_owned(), Value::to_string));
     }
+    let (synced, chosen) = split_synced_plugins(config.get("plugins"));
+    fingerprint.insert("plugins", chosen);
+    fingerprint.insert(SYNCED_PLUGINS, synced);
     // A key this list does not name still counts, so a new config field can
     // never make two different launches look the same.
     if let Some(fields) = config.as_object() {
@@ -2561,6 +2586,14 @@ mod tests {
             config[key] = value;
             assert_eq!(changed(&fingerprint(&config, node, sidecar, &cwd, None)), [key], "{key}");
         }
+        // A synced plugin that comes or goes is its own component, and the
+        // only one a warm process may differ in.
+        let mut synced = base_config.clone();
+        synced["plugins"].as_array_mut().unwrap().push(json!("/home/me/.claude/plugins/synced/org/a800~g2"));
+        let differs = changed(&fingerprint(&synced, node, sidecar, &cwd, None));
+        assert_eq!(differs, [SYNCED_PLUGINS]);
+        assert!(crate::chat_prewarm::adoptable(&differs) && crate::chat_prewarm::adoptable(&[]));
+        assert!(!crate::chat_prewarm::adoptable(&[SYNCED_PLUGINS.to_owned(), "plugins".to_owned()]));
         let tools = chosen_launch(None);
         assert_eq!(
             changed(&fingerprint(&top_level_chat_config(None, Some(&tools)), node, sidecar, &cwd, None)),

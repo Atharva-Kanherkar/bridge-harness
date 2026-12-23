@@ -112,6 +112,11 @@ fn setup(repo: &Path) -> (tempfile::TempDir, DbLock) {
     (scratch, DbLock::new(db))
 }
 
+fn for_turn(lock: &DbLock, session_id: &str) -> (Option<Owed>, Vec<serde_json::Value>) {
+    let rules = read(&lock.lock().unwrap(), session_id);
+    for_rules(session_id, rules, std::time::Duration::ZERO)
+}
+
 fn remember(lock: &DbLock, owed: &Owed) {
     record(&lock.lock().unwrap(), "chat", &owed.ids).unwrap();
 }
@@ -176,7 +181,7 @@ fn use_in_new_chats_off_sends_no_reminder_and_clears_the_commit_rules() {
 }
 
 #[test]
-fn a_follow_up_sent_before_the_last_turns_snapshot_lands_waits_for_it() {
+fn a_sent_message_leaves_before_a_late_snapshot_and_a_queued_follow_up_waits_for_it() {
     let repo = repository();
     let (_scratch, lock) = setup(repo.path());
     team_rule(&lock.lock().unwrap(), "own_team", "pbk_tsx_rule", "Components export one default", false, &["src/**/*.tsx"], 1);
@@ -193,17 +198,23 @@ fn a_follow_up_sent_before_the_last_turns_snapshot_lands_waits_for_it() {
     });
     held.1.recv().unwrap();
     chat_changes::enqueue(chat_changes::Job { repo: repo.path().to_path_buf(), session_id: "chat".into(), phase: Phase::End, turn: Some("t1".into()) });
+
+    // The snapshot cannot land until `release`, so returning at all shows the
+    // send did not wait for it.
+    assert_eq!(for_turn(&lock, "chat").0, None, "matched without the late snapshot");
     assert!(!chat_changes::wait_for_end("chat", std::time::Duration::from_millis(100)), "the wait is bounded");
     let releaser = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(300));
         release.0.send(()).unwrap();
     });
 
-    let owed = for_turn(&lock, "chat").0;
-    assert_eq!(owed.map(|owed| owed.ids), Some(vec!["pbk_tsx_rule".to_owned()]), "the follow-up sees the edit of the turn before");
+    let rules = read(&lock.lock().unwrap(), "chat");
+    let owed = for_rules("chat", rules, QUEUED_WAIT).0;
+    assert_eq!(owed.map(|owed| owed.ids), Some(vec!["pbk_tsx_rule".to_owned()]), "the queued follow-up sees the edit of the turn before");
     releaser.join().unwrap();
     holder.join().unwrap();
     assert!(chat_changes::wait_for_end("chat", std::time::Duration::from_secs(5)), "nothing left pending");
+    assert!(for_turn(&lock, "chat").0.is_some(), "and so does the next sent message");
 }
 
 #[test]

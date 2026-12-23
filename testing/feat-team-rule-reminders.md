@@ -175,9 +175,11 @@ packet-only), shared skills (PR 2 and 3).
 - A reminder recorded at a send is undone when Codex rejects that
   `turn/start` afterwards (a JSON-RPC error to the turn-start request), so the
   retry still carries it. `turn.started` for the chat settles it.
-- A turn sent while this chat's end-of-turn snapshot is still being written
-  waits for it, up to 3 s, before reading the chat's changed paths, so a
-  queued "commit this" follow-up is reminded of the edit it follows.
+- A queued follow-up delivered while this chat's end-of-turn snapshot is
+  still being written waits for it, up to 3 s, before reading the chat's
+  changed paths, so a queued "commit this" is reminded of the edit it follows.
+  A message the person sends does not wait: it is matched without the late
+  snapshot, and the next turn carries the reminder.
 
 ## Tests
 
@@ -203,8 +205,8 @@ packet-only), shared skills (PR 2 and 3).
   commit rules; a runtime that had rules is sent an empty list.
 - A Codex turn-start rejection after a successful send undoes the reminder;
   the retry carries it; `turn.started` keeps it recorded.
-- `chat_changes`: a pending End snapshot is waited for (bounded); a reminder
-  computed while the snapshot worker is held still sees the edit.
+- `chat_changes`: a pending End snapshot is waited for (bounded) by a queued
+  follow-up, which sees the edit, and not by a sent message.
 - Launch: the chat's rules file is written before a Codex or OpenCode launch
   from the chat's current rules and removed when it has none (team account,
   then a personal one, then injection off).

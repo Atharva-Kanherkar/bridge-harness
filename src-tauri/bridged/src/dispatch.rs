@@ -1361,6 +1361,10 @@ pub fn dispatch(
             let p: wire::CancelChatPrewarmParams = decode(method, params)?;
             reply(api::cancel_chat_prewarm(core, &p))
         }
+        MethodName::WarmChat => {
+            let p: wire::WarmChatParams = decode(method, params)?;
+            reply(api::warm_chat(core, &p))
+        }
         MethodName::UpdateChatTools => { let p:wire::UpdateChatToolsParams=decode(method,params)?; reply(api::update_chat_tools(core,&p)) },
         MethodName::GetLimitRecoverySettings => reply(api::get_limit_recovery_settings(core)),
         MethodName::SaveLimitRecoverySettings => {

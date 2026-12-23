@@ -419,7 +419,7 @@ pub fn save(
     if let Some(reason) = busy_now(core, &*core.try_db()?, session_id)? {
         return Ok(SaveOutcome::Busy(reason));
     }
-    let Ok(claim) = core.claim_session_lifecycle(session_id, "tool selection") else {
+    let Ok(claim) = core.claim_session_lifecycle_after_warmup(session_id, "tool selection") else {
         return Ok(SaveOutcome::Busy(LIFECYCLE_BUSY));
     };
     let db = core.try_db()?;
