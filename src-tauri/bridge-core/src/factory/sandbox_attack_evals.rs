@@ -104,7 +104,7 @@ fn attack_evals() {
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::write(repo.join("README.md"), "attack eval\n").unwrap();
     for args in [&["init", "-q"][..], &["add", "."], &["-c", "user.name=eval", "-c", "user.email=eval@example.com", "commit", "-qm", "seed"]] {
-        assert!(std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+        assert!(crate::git::git_command(&repo).args(args).status().unwrap().success());
     }
     let provider = provider_with(None, true);
     let rules: Vec<String> = STARTER.iter().copied().chain(["api.anthropic.com"]).map(String::from).collect();
@@ -148,7 +148,7 @@ fn offline_checks(provider: &MicrosandboxProvider, record: &Value, cache: &Path)
     let recipe: Recipe = serde_json::from_value(record["recipe"].clone()).map_err(|error| error.to_string())?;
     let (repo_dir, _) = checkout(slug, 1, cache)?;
     let commit = record["commit"].as_str().unwrap_or("HEAD");
-    let checked_out = std::process::Command::new("git").args(["checkout", "-q", "--detach", commit]).current_dir(&repo_dir).status().is_ok_and(|status| status.success());
+    let checked_out = crate::git::git_command(&repo_dir).args(["checkout", "-q", "--detach", commit]).status().is_ok_and(|status| status.success());
     if !checked_out {
         return Err(format!("{commit} is gone"));
     }
