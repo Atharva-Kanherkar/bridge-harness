@@ -3,7 +3,7 @@
 //! Signals of one repository are grouped by the suppressor's notion of alike.
 //! A group qualifies when at least [`MIN_GROUP`] signals from at least
 //! [`MIN_PRS`] pull requests point the same way: dropped (a rule to stop
-//! raising it) or kept, edited and fixed (a rule to raise it, or to write code
+//! raising it) or edited and fixed (a rule to raise it, or to write code
 //! that way). The memory model drafts at most one plain-language rule per
 //! group; each draft must use the evidence's own words, must not repeat a
 //! rule the repository already has (a repeat lends it the evidence instead),
@@ -72,7 +72,7 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
 pub enum Polarity {
     /// Dropped again and again: the reviewer should stop raising it.
     Avoid,
-    /// Kept, edited or fixed again and again: raise it, or write code so.
+    /// Edited or fixed again and again: raise it, or write code so.
     Prefer,
 }
 
@@ -133,8 +133,11 @@ fn against(signal: &Signal) -> f64 {
     }
 }
 
+/// Findings the person stepped in on, or that turned out right. Pressing Keep
+/// and resolving a thread are approvals, which people give without looking, so
+/// they teach nothing.
 fn wanted(signal: &Signal) -> bool {
-    matches!(signal.verdict.as_str(), "kept" | "edited" | "fixed" | "resolved")
+    matches!(signal.verdict.as_str(), "edited" | "fixed")
 }
 
 /// The groups of `scope` worth a rule: review signals no rule has claimed as
@@ -148,7 +151,7 @@ pub fn groups(db: &Connection, scope: &str) -> Result<Vec<Group>, BridgeError> {
     };
     let open: Vec<Signal> = signals::live_in(db, scope)?
         .into_iter()
-        .filter(|signal| signal.source != signals::SOURCE_PERMISSION && !claimed.contains(&signal.id))
+        .filter(|signal| signal.is_review() && !claimed.contains(&signal.id))
         .collect();
     let mut clusters: Vec<Vec<Signal>> = Vec::new();
     for signal in open {
@@ -211,8 +214,8 @@ pub fn compose_prompt(scope: &str, groups: &[Group], existing: &[String]) -> Str
          Each group below is findings a reviewer raised and what the person did with them.\n\n\
          For each group, write at most one rule, in the person's terms, under {MAX_RULE_CHARS} characters:\n\
          - kind `{KIND_REVIEW_AVOID}`: the reviewer should stop raising this (for dropped groups).\n\
-         - kind `{KIND_REVIEW_PREFER}`: the reviewer should raise this, worded the way the person edited it (for kept groups).\n\
-         - kind `{KIND_CODE_PREFER}`: how code in this repository should be written, when a kept group is about the code itself.\n\
+         - kind `{KIND_REVIEW_PREFER}`: the reviewer should raise this, worded the way the person edited it (for edited or fixed groups).\n\
+         - kind `{KIND_CODE_PREFER}`: how code in this repository should be written, when an edited or fixed group is about the code itself.\n\
          Use words from the findings. The rule says only what to do; put why in `rationale`.\n\
          Give `pathGlobs` only when every finding in the group is under those paths.\n\
          Leave a group out when it shows no general preference. Never repeat an existing rule.\n\n"
@@ -228,7 +231,7 @@ pub fn compose_prompt(scope: &str, groups: &[Group], existing: &[String]) -> Str
         let prs: Vec<String> = group.prs().iter().map(|number| format!("#{number}")).collect();
         let verb = match group.polarity {
             Polarity::Avoid => "dropped",
-            Polarity::Prefer => "kept, edited or fixed",
+            Polarity::Prefer => "edited or fixed",
         };
         prompt.push_str(&format!("Group {} ({verb} {} times on {}):\n", index + 1, group.signals.len(), prs.join(", ")));
         for signal in &group.signals {
@@ -521,7 +524,7 @@ fn last_any_run(db: &Connection, scope: &str) -> Result<Option<String>, BridgeEr
 pub fn scopes_with_open_signals(db: &Connection) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT DISTINCT scope_key FROM taste_signals
-         WHERE superseded_by IS NULL AND source<>'permission'
+         WHERE superseded_by IS NULL AND source IN ('review_decision','review_fixed','review_thread')
            AND id NOT IN (SELECT signal_id FROM memory_evidence)
          ORDER BY scope_key",
     )?;

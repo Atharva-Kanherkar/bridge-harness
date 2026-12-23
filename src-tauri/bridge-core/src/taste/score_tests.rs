@@ -209,3 +209,20 @@ fn a_rule_confirmed_recently_elsewhere_is_not_expired() {
     let done = recompute(&db, fixture::day(151.0)).unwrap();
     assert_eq!(done.expired, [rule.clone()], "90 days after that confirmation it expires");
 }
+
+#[test]
+fn a_correction_raises_trust_and_its_rule_never_expires() {
+    let (_scratch, db) = open();
+    db.execute("INSERT INTO sessions(id,harness,label,status,metric_source,kind) VALUES('chat','claude','chat','idle','reported','direct')", []).unwrap();
+    let said = |entry: &str, day: f64| {
+        crate::taste::signals::record_correction(&db, SCOPE, "chat", entry, "no more mocks please", &fixture::day(day).to_rfc3339()).unwrap().unwrap()
+    };
+    let once = learned(&db, "code_prefer", "Test against the real database", fixture::day(0.0), &[said("e1", 0.0)]);
+    let twice = learned(&db, "code_prefer", "Keep review comments short", fixture::day(0.0), &[said("e2", 0.0), said("e3", 0.0)]);
+    let reviewed = learned(&db, "code_prefer", "Return errors early", fixture::day(0.0), &[]);
+    recompute(&db, fixture::day(0.0)).unwrap();
+    assert_eq!((status(&db, &once).2, status(&db, &twice).2), (1.0, 2.0));
+    let done = recompute(&db, fixture::day(400.0)).unwrap();
+    assert_eq!(done.expired, [reviewed]);
+    assert_eq!(status(&db, &once).0, "active");
+}

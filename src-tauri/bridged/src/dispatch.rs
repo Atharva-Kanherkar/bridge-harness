@@ -803,6 +803,14 @@ pub fn dispatch(
             let p: wire::MoveMemoryRecordParams = decode(method, params)?;
             reply(api::move_memory_record(core, &p.record_id, &p.scope_key))
         }
+        MethodName::LearnFromChat => {
+            let p: wire::LearnFromChatParams = decode(method, params)?;
+            reply(api::learn_from_chat(core, &p.session_id, p.rest_of.as_deref()))
+        }
+        MethodName::GetChatLearning => {
+            let p: wire::GetChatLearningParams = decode(method, params)?;
+            reply(api::get_chat_learning(core, &p.run_id))
+        }
         MethodName::GetMemoryModel => reply(api::get_memory_model(core)),
         MethodName::SetMemoryModel => {
             let p: wire::SetMemoryModelParams = decode(method, params)?;

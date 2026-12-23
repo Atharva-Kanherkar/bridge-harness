@@ -637,25 +637,32 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// theme draft. Additive: a 1.134 client still pairs and shows the colors; a
 /// 1.134 daemon refuses a 1.135 client, as it would drop the picture.
 ///
-/// **1.136 runs an Auto plan in a closed sandbox**: `sandbox` on
-/// `sessions/approve_auto_plan`. Additive: a 1.135 client still pairs and its
-/// approvals run on this computer; a 1.135 daemon refuses a 1.136 client.
+/// **1.136 adds learning from one chat on request**: `memory/learn_from_chat`
+/// and `memory/get_chat_learning`. Additive: a 1.135 client still pairs and
+/// never calls them; a 1.135 daemon refuses a 1.136 client.
 ///
-/// **1.137 proposes that sandbox's setup**: `sessions/get_auto_sandbox`.
-/// Additive: a 1.136 client still pairs; a 1.136 daemon refuses a 1.137 client.
+/// **1.137 runs an Auto plan in a closed sandbox**: `sandbox` on
+/// `sessions/approve_auto_plan`. Additive: a 1.136 client still pairs and its
+/// approvals run on this computer; a 1.136 daemon refuses a 1.137 client.
+///
+/// **1.138 proposes that sandbox's setup**: `sessions/get_auto_sandbox`.
+/// Additive: a 1.137 client still pairs; a 1.137 daemon refuses a 1.138 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: AUTO_SANDBOX_SETUP_MINOR,
 };
 
+/// The minor that added learning from one chat on request.
+pub const LEARN_FROM_CHAT_MINOR: u32 = 136;
+
 /// The minor that added pictures to color themes.
 pub const THEME_PICTURES_MINOR: u32 = 135;
 
 /// The minor that let an Auto plan run in a closed sandbox.
-pub const AUTO_SANDBOX_MINOR: u32 = 136;
+pub const AUTO_SANDBOX_MINOR: u32 = 137;
 
 /// The minor that proposes the sandbox of an Auto plan.
-pub const AUTO_SANDBOX_SETUP_MINOR: u32 = 137;
+pub const AUTO_SANDBOX_SETUP_MINOR: u32 = 138;
 
 /// The minor that added project knowledge.
 pub const PROJECT_KNOWLEDGE_MINOR: u32 = 134;
@@ -2418,6 +2425,19 @@ mod tests {
     }
 
     #[test]
+    fn learning_from_a_chat_is_additive_over_1_135() {
+        let before = ProtocolVersion { major: 1, minor: THEME_PICTURES_MINOR };
+        let learning = ProtocolVersion { major: 1, minor: LEARN_FROM_CHAT_MINOR };
+        assert_eq!(LEARN_FROM_CHAT_MINOR, THEME_PICTURES_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(learning));
+        assert!(learning.accepts(before), "a 1.135 client never asks for a chat to be read");
+        assert!(!before.accepts(learning), "a 1.136 client calls memory/learn_from_chat");
+        for method in ["memory/learn_from_chat", "memory/get_chat_learning"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn project_knowledge_is_additive_over_1_133() {
         let before = ProtocolVersion { major: 1, minor: THEME_LISTS_MINOR };
         let knowledge = ProtocolVersion { major: 1, minor: PROJECT_KNOWLEDGE_MINOR };
@@ -2441,22 +2461,22 @@ mod tests {
     }
 
     #[test]
-    fn auto_sandbox_setups_are_additive_over_1_136() {
+    fn auto_sandbox_setups_are_additive_over_1_137() {
         let before = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_MINOR };
         let setups = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_SETUP_MINOR };
         assert_eq!(AUTO_SANDBOX_SETUP_MINOR, AUTO_SANDBOX_MINOR + 1);
         assert!(PROTOCOL_VERSION.accepts(setups));
-        assert!(setups.accepts(before), "a 1.136 client writes its own setup");
-        assert!(!before.accepts(setups), "a 1.136 daemon has nothing to propose");
+        assert!(setups.accepts(before), "a 1.137 client writes its own setup");
+        assert!(!before.accepts(setups), "a 1.137 daemon has nothing to propose");
     }
 
     #[test]
-    fn auto_sandboxes_are_additive_over_1_135() {
-        let before = ProtocolVersion { major: 1, minor: THEME_PICTURES_MINOR };
+    fn auto_sandboxes_are_additive_over_1_136() {
+        let before = ProtocolVersion { major: 1, minor: LEARN_FROM_CHAT_MINOR };
         let sandboxes = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_MINOR };
-        assert_eq!(AUTO_SANDBOX_MINOR, THEME_PICTURES_MINOR + 1);
+        assert_eq!(AUTO_SANDBOX_MINOR, LEARN_FROM_CHAT_MINOR + 1);
         assert!(PROTOCOL_VERSION.accepts(sandboxes));
-        assert!(sandboxes.accepts(before), "a 1.135 client approves plans for this computer");
-        assert!(!before.accepts(sandboxes), "a 1.135 daemon cannot run a plan in a sandbox");
+        assert!(sandboxes.accepts(before), "a 1.136 client approves plans for this computer");
+        assert!(!before.accepts(sandboxes), "a 1.136 daemon cannot run a plan in a sandbox");
     }
 }
