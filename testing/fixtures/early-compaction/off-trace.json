@@ -2933,12 +2933,28 @@
             ]
           ],
           "route": "NewTurn",
-          "resumed": false
+          "resumed": false,
+          "harness": "claude"
         },
         "created_at": "<time>"
       },
       {
         "id": 2,
+        "source": "latency",
+        "kind": "latency.turn",
+        "entity_id": "claude-chat",
+        "body": {
+          "harness": "claude",
+          "totalMs": 0,
+          "firstFrameMs": 0,
+          "firstOutputMs": 0,
+          "firstOutputBridgeMs": 0,
+          "firstTextMs": 0
+        },
+        "created_at": "<time>"
+      },
+      {
+        "id": 3,
         "source": "latency",
         "kind": "latency.submit",
         "entity_id": "claude-chat",
@@ -2972,55 +2988,24 @@
             ]
           ],
           "route": "NewTurn",
-          "resumed": false
-        },
-        "created_at": "<time>"
-      },
-      {
-        "id": 3,
-        "source": "latency",
-        "kind": "latency.submit",
-        "entity_id": "codex-chat",
-        "body": {
-          "totalMs": 0,
-          "steps": [
-            [
-              "input_lease",
-              0,
-              0
-            ],
-            [
-              "gates",
-              0,
-              0
-            ],
-            [
-              "route",
-              0,
-              0
-            ],
-            [
-              "prepare",
-              0,
-              0
-            ],
-            [
-              "deliver",
-              0,
-              0
-            ]
-          ],
-          "route": "NewTurn",
-          "resumed": false
+          "resumed": false,
+          "harness": "claude"
         },
         "created_at": "<time>"
       },
       {
         "id": 4,
-        "source": "session",
-        "kind": "session.input.steered",
-        "entity_id": "codex-chat",
-        "body": "<id-7>",
+        "source": "latency",
+        "kind": "latency.turn",
+        "entity_id": "claude-chat",
+        "body": {
+          "harness": "claude",
+          "totalMs": 0,
+          "firstFrameMs": 0,
+          "firstOutputMs": 0,
+          "firstOutputBridgeMs": 0,
+          "firstTextMs": 0
+        },
         "created_at": "<time>"
       },
       {
@@ -3057,17 +3042,96 @@
               0
             ]
           ],
-          "route": "Queue",
-          "resumed": false
+          "route": "NewTurn",
+          "resumed": false,
+          "harness": "codex"
         },
         "created_at": "<time>"
       },
       {
         "id": 6,
+        "source": "latency",
+        "kind": "latency.turn",
+        "entity_id": "codex-chat",
+        "body": {
+          "harness": "codex",
+          "totalMs": 0,
+          "firstFrameMs": 0,
+          "firstOutputMs": 0,
+          "firstOutputBridgeMs": 0,
+          "firstTextMs": 0
+        },
+        "created_at": "<time>"
+      },
+      {
+        "id": 7,
+        "source": "session",
+        "kind": "session.input.steered",
+        "entity_id": "codex-chat",
+        "body": "<id-7>",
+        "created_at": "<time>"
+      },
+      {
+        "id": 8,
+        "source": "latency",
+        "kind": "latency.submit",
+        "entity_id": "codex-chat",
+        "body": {
+          "totalMs": 0,
+          "steps": [
+            [
+              "input_lease",
+              0,
+              0
+            ],
+            [
+              "gates",
+              0,
+              0
+            ],
+            [
+              "route",
+              0,
+              0
+            ],
+            [
+              "prepare",
+              0,
+              0
+            ],
+            [
+              "deliver",
+              0,
+              0
+            ]
+          ],
+          "route": "Queue",
+          "resumed": false,
+          "harness": "codex"
+        },
+        "created_at": "<time>"
+      },
+      {
+        "id": 9,
         "source": "session",
         "kind": "session.input.delivered",
         "entity_id": "codex-chat",
         "body": "<id-7>",
+        "created_at": "<time>"
+      },
+      {
+        "id": 10,
+        "source": "latency",
+        "kind": "latency.turn",
+        "entity_id": "codex-chat",
+        "body": {
+          "harness": "codex",
+          "totalMs": 0,
+          "firstFrameMs": 0,
+          "firstOutputMs": 0,
+          "firstOutputBridgeMs": 0,
+          "firstTextMs": 0
+        },
         "created_at": "<time>"
       }
     ],

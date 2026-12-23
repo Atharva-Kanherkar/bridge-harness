@@ -650,6 +650,8 @@ pub struct BridgeCore {
     /// The prewarm of a new Claude chat: its reservations and its one warm
     /// process. See [`crate::chat_prewarm`].
     pub chat_prewarm: crate::chat_prewarm::ChatPrewarm,
+    /// The running turn of each chat, timed for `latency.turn`.
+    pub turn_clocks: crate::latency::TurnClocks,
 }
 
 /// An exclusive per-session lifecycle claim; released on drop.
@@ -982,6 +984,7 @@ impl BridgeCore {
             bench: crate::bench::BenchRuntime::default(),
             devices: Arc::new(crate::devices::service::Devices::new(scratch)),
             chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
+            turn_clocks: crate::latency::TurnClocks::default(),
         }
     }
 
@@ -1222,6 +1225,7 @@ impl BridgeCore {
             bench: crate::bench::BenchRuntime::default(),
             devices: Arc::new(crate::devices::service::Devices::new(&config.data_dir)),
             chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
+            turn_clocks: crate::latency::TurnClocks::default(),
         })
     }
 }

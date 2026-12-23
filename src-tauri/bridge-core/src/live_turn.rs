@@ -3859,6 +3859,7 @@ fn handle_agent_value_timed(
     frame_timing: Option<FrameTiming>,
     expected_launch: Option<(&str, &str)>,
 ) {
+    let frame_received = std::time::Instant::now();
     if crate::voice::handle_codex_notification(core, session_id, value) { return; }
     // Codex account rate-limit frames (the reply to `account/rateLimits/read`
     // and its rolling push) are subscription telemetry, not conversation. Route
@@ -4999,6 +5000,7 @@ fn handle_agent_value_timed(
                         });
                     }
                     state.events.publish(CoreEvent::Agent(event));
+                    state.turn_clocks.published(session_id, &normalized_event.kind, frame_received, std::time::Instant::now());
                     if background_before.is_some_and(|before| {
                         crate::background_activity::open_count(&db, session_id).ok() != Some(before)
                     }) {
@@ -5019,6 +5021,11 @@ fn handle_agent_value_timed(
                         params![session_id, summary],
                     );
                 }
+            }
+        }
+        if turn_completed && !stale_turn {
+            if let Some(body) = state.turn_clocks.finish(session_id, &adapter_id, std::time::Instant::now()) {
+                crate::latency::record(&db, "latency.turn", session_id, &body);
             }
         }
         if turn_completed && checkpoint_prompt_after_turn.is_none() {
@@ -13463,6 +13470,11 @@ fn send_prepared_input(
     } else {
         text
     };
+    // Steered input joins the turn already being timed.
+    let starts_turn = delivery != DeliveryMode::Steered;
+    if starts_turn {
+        state.turn_clocks.start(session_id, std::time::Instant::now());
+    }
     let delivered = if delivery == DeliveryMode::Steered {
         runtime.steer_turn(provider_text, turn_context, &prepared.images)
     } else if has_images {
@@ -13472,6 +13484,9 @@ fn send_prepared_input(
     };
     if let Err(error) = delivered {
         drop(adapters);
+        if starts_turn {
+            state.turn_clocks.cancel(session_id);
+        }
         // A provider refusing this guidance says nothing about the turn it was
         // aimed at, which is still running. Only a transport failure does.
         if !(delivery == DeliveryMode::Steered && matches!(error, BridgeError::Invalid(_))) {
@@ -14531,12 +14546,15 @@ fn submit_input_internal(
     let mut body = timing.to_json();
     body["route"] = serde_json::json!(format!("{delivered_route:?}"));
     body["resumed"] = serde_json::json!(resumed);
-    crate::latency::record(
-        &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
-        "latency.submit",
-        &session_id,
-        &body,
-    );
+    {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The harness that takes this input. The chat may switch later, so
+        // the session row cannot say afterwards which one it was.
+        if let Ok(harness) = db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get::<_, String>(0)) {
+            body["harness"] = serde_json::json!(harness);
+        }
+        crate::latency::record(&db, "latency.submit", &session_id, &body);
+    }
     Ok(wire::SubmitInputResult {
         disposition,
         queued_input_id,
@@ -18334,6 +18352,32 @@ mod submit_input_tests {
         let entries = store::session_entries(&db, "chat").unwrap();
         assert!(!entries.iter().any(|entry| entry.kind == "turn.completed"));
         assert_eq!(entries.last().unwrap().payload["reason"], "app_shutdown");
+    }
+
+    #[test]
+    fn a_turn_of_any_harness_leaves_one_latency_row() {
+        let (_fixture, core, _managed_root) = core_with_chat("ready");
+        attach(&core, false);
+        core.db.lock().unwrap().execute("UPDATE sessions SET harness='codex' WHERE id='chat'", []).unwrap();
+        crate::api::submit_input(&core, "chat".into(), "hello".into()).unwrap();
+        let turn = Arc::new(Mutex::new(Some("turn-1".into())));
+        handle_agent_value(&core, "chat", &turn, &codex_agent_message("answer"));
+        handle_agent_value(&core, "chat", &turn, &codex_turn_completed());
+        handle_agent_value(&core, "chat", &turn, &codex_turn_completed());
+
+        let db = core.db.lock().unwrap();
+        let bodies = |kind: &str| -> Vec<serde_json::Value> {
+            let mut statement = db.prepare("SELECT body FROM events WHERE kind=?1").unwrap();
+            let rows = statement.query_map([kind], |row| row.get::<_, String>(0)).unwrap();
+            rows.map(|body| serde_json::from_str(&body.unwrap()).unwrap()).collect()
+        };
+        let turns = bodies("latency.turn");
+        assert_eq!(turns.len(), 1, "{turns:?}");
+        assert_eq!(turns[0]["harness"], "codex");
+        for name in ["totalMs", "firstFrameMs", "firstOutputMs", "firstOutputBridgeMs", "firstTextMs"] {
+            assert!(turns[0][name].is_u64(), "{name} is missing: {}", turns[0]);
+        }
+        assert_eq!(bodies("latency.submit")[0]["harness"], "codex");
     }
 
     #[test]

@@ -9,7 +9,8 @@ import type { AgentEvent } from "./types";
  * flight starts at the Send click, collects the time at each boundary
  * (`resolve_chat_settings`, `create_configured_chat`, `prepare_turn`,
  * `start_chat`, `submit_sent`, `submit_input`, `first_frame`,
- * `first_output_received`, `first_output_painted`), and is reported once as a
+ * `first_output_published`, `first_output_received`, `first_output_painted`),
+ * and is reported once as a
  * `latency.client` row. Only a send that started a new turn is reported: a
  * steered or queued one has no first output of its own to wait for.
  * Durations and step names only: never message text.
@@ -21,6 +22,8 @@ type Reporter = (sessionId: string, flow: LatencyFlow, steps: LatencyStep[]) => 
 export interface SendFlight {
   flow: LatencyFlow;
   started: number;
+  /** The wall clock at the click, to place the core's own timestamps. */
+  startedWall: number;
   steps: LatencyStep[];
   sessionId?: string;
   submitted: boolean;
@@ -48,7 +51,7 @@ export function setLatencyReporter(next: Reporter | undefined): void { reporter 
 export function setLatencyFrameScheduler(next: (callback: () => void) => void): void { nextFrame = next; }
 
 function flight(flow: LatencyFlow, now: number): SendFlight {
-  return { flow, started: now, steps: [], submitted: false, outputSeen: false, frameSeen: false, done: false };
+  return { flow, started: now, startedWall: Date.now() - (performance.now() - now), steps: [], submitted: false, outputSeen: false, frameSeen: false, done: false };
 }
 
 /** The Send click on a new-chat draft, before the chat exists. */
@@ -109,6 +112,13 @@ export function observeSendLatency(event: AgentEvent, now = performance.now()): 
   const kind = readWireKind(event.kind);
   if (!OUTPUT_KINDS.has(kind) || event.role === "user") return;
   target.outputSeen = true;
+  // When the core stamped this frame, on the wall clock both sides share on one
+  // machine. From here to `first_output_received` is the trip to the page. A
+  // stamp outside the send (another machine's clock) is left out.
+  const published = Date.parse(event.createdAt) - target.startedWall;
+  if (published >= 0 && published <= now - target.started + 1) {
+    markFlight(target, "first_output_published", target.started + published);
+  }
   markFlight(target, "first_output_received", now);
   // Two frames: the first lets React commit the batch this frame joined, the
   // second runs after that commit has been painted.

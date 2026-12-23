@@ -39,13 +39,14 @@ The latency rows in the `events` table carry durations, counters, and bounded na
 
 | Row | Producer and fields |
 | --- | --- |
-| `latency.client` | Webview milestones from the click to each RPC, the first frame, and the first painted output. Steps are offsets from the click. |
+| `latency.client` | Webview milestones from the click to each RPC, the first frame, the first output published by the core, received, and painted. Steps are offsets from the click. |
 | `latency.rpc` | One daemon send-path RPC, broken down into dispatch, serialization, and write time, with response bytes. |
 | `latency.rpc_window` | Per-minute counts, mean and maximum latency, and largest payload for state reads and slow requests. A window mean describes a batch of calls. |
 | `latency.create_chat` | Configured chat creation's state-build and wire-conversion steps, with the snapshot session count. |
 | `latency.launch` | Chat start's resolve, prompt, context, spawn, and persistence timings. |
 | `latency.submit` | Input submission's gates, resume when needed, routing, preparation, and delivery. |
 | `latency.harness` | Claude sidecar milestones from input on stdin through init, requesting, first byte, and first token. |
+| `latency.turn` | One row per turn of every harness: from the input handed to the provider to the first frame, first output, first text, and end. `firstOutputBridgeMs` is the time Bridge itself held the first output, from reading it to publishing it. |
 | `latency.db_lock` | Per-minute hold time of the database writer lock: the top call sites (`file:line`) by total hold, with calls, p99 and maximum. Holds of 50 ms or more are also logged to stderr. |
 
 Read a live Bridge data directory with a Node version that provides `node:sqlite`, such as Node 22. The report opens the databases read-only. Its `bridge.persist_gap_same_frame` is a historical estimate from the gap between persisted entries belonging to one provider frame. Use it alongside the direct fixture measurement.
