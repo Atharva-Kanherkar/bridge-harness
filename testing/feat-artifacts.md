@@ -3225,6 +3225,19 @@ Plan note: bridge://p/01a2a1c7-4f3f-7b91-a9cb-277b48757468.
 - A real exported file with a Chart.js block and a page image, opened in
   Chromium and WebKit, and a real PDF of it.
 
+### A15 what the live eval found (locked before the fixes)
+
+Plan note: bridge://p/01a2a216-2889-76b1-ad1a-c8c0b0a31aa6.
+
+- Agents colored quiet text with `--muted`, a background: contrast 1.14 in
+  dark. `notes_html` now says which variables are text and which are
+  backgrounds, and refuses `color: var(--muted)` unless the block sets its own.
+- "my Team page" sent agents to the project folder. One sentence at the front
+  of the server's instructions names Bridge Notes as the place to look.
+- Tests: `html_block.rs` for the refusal and what it leaves alone;
+  `server.rs` for the sentence, there with the notes tools and absent without
+  them. The live eval, before and after.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a

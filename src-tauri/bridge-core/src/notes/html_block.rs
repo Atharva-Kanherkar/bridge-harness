@@ -181,11 +181,24 @@ pub fn problems(source: &str, alone: bool) -> Vec<String> {
             ));
         }
     }
+    if faint_text(source) {
+        problems.push("the block colors text with var(--muted), which is a background and nearly invisible as text in dark mode. Use var(--muted-foreground) for quiet text.".to_owned());
+    }
     let local = html_render::local_image_paths(source);
     if !local.is_empty() {
         problems.push(format!("the block cannot read local files: {}. Embed each image as a data: URI.", local.join(", ")));
     }
     problems
+}
+
+/// Whether the block colors text with Bridge's `--muted`. A block that sets a
+/// `--muted` of its own means that one.
+fn faint_text(source: &str) -> bool {
+    use std::sync::OnceLock;
+    static TEXT: OnceLock<regex::Regex> = OnceLock::new();
+    static OWN: OnceLock<regex::Regex> = OnceLock::new();
+    super::publish::regex(&TEXT, r"(?i)(?:^|[^\w-])color\s*:\s*var\(\s*--muted\s*[,)]").is_match(source)
+        && !super::publish::regex(&OWN, r"(?:^|[^\w-])--muted\s*:").is_match(source)
 }
 
 /// Problems with every HTML block on a page, for the tools that write
@@ -470,5 +483,20 @@ mod tests {
         assert_eq!(page_problems(&format!("Intro\n\n{}", fence(tall))).len(), 1);
         assert!(problems(&"x".repeat(MAX_BLOCK_BYTES + 1), true)[0].contains("limit"));
         assert!(problems(" ", true)[0].contains("empty"));
+    }
+
+    #[test]
+    fn text_in_the_muted_background_color_is_refused() {
+        for faint in ["<style>.q{color:var(--muted)}</style>", "<p style=\"margin:0;color: var( --muted , #888)\">x</p>", "<script>p.style.cssText='color:var(--muted)'</script>"] {
+            assert!(problems(faint, true).iter().any(|problem| problem.contains("--muted-foreground")), "{faint}");
+        }
+        for fine in [
+            "<style>.q{color:var(--muted-foreground)}</style>",
+            "<style>.q{background-color:var(--muted);border-color:var(--muted)}</style>",
+            "<style>.q{color:var(--muted-foreground,var(--muted))}</style>",
+            "<style>:root{--muted:#888}.q{color:var(--muted)}</style>",
+        ] {
+            assert!(problems(fine, true).is_empty(), "{fine}");
+        }
     }
 }
