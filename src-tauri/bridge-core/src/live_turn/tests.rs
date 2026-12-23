@@ -762,6 +762,58 @@ fn a_failed_resume_without_a_selection_change_keeps_the_existing_fallback() {
     assert_eq!(change_events(&core, &same).len(), 1, "an unchanged set writes no event");
 }
 
+/// A harness that notes who asked for its descriptor, and whether the asker
+/// held the database.
+struct Described {
+    live: Live,
+    core: Arc<std::sync::OnceLock<Arc<BridgeCore>>>,
+    seen: Arc<Mutex<Vec<(&'static str, bool)>>>,
+}
+
+impl HarnessAdapter for Described {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn descriptor(&self) -> AdapterDescriptor {
+        if let Some(core) = self.core.get() {
+            self.seen.lock().unwrap().push((self.live.id, core.db.try_lock().is_err()));
+        }
+        self.live.descriptor()
+    }
+    fn start(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        self.live.start(request)
+    }
+    fn resume(&self, request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        self.live.resume(request)
+    }
+    fn supports_native_resume(&self) -> bool {
+        true
+    }
+    fn normalize(&self, value: &Value) -> Vec<agent::NormalizedEvent> {
+        self.live.normalize(value)
+    }
+}
+
+#[test]
+fn a_start_describes_its_own_harness_only_and_not_under_the_database_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = BridgeCore::for_tests(dir.path());
+    let (slot, seen) = (Arc::new(std::sync::OnceLock::new()), Arc::new(Mutex::new(Vec::new())));
+    let mut registry = AdapterRegistry::empty();
+    for id in ["claude", "codex"] {
+        let live = Live { id, script: Shared::default() };
+        registry.register(Box::new(Described { live, core: slot.clone(), seen: seen.clone() })).unwrap();
+    }
+    core.adapter_registry = Arc::new(registry);
+    let core = Arc::new(core);
+    let chat = chat_on(&core, "codex", None);
+    assert!(slot.set(core.clone()).is_ok());
+    start_chat(&core, chat).unwrap();
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
+    assert!(!seen.is_empty(), "the launch settings are checked against the harness");
+    assert!(seen.iter().all(|described| *described == ("codex", false)), "{seen:?}");
+}
+
 #[test]
 fn a_dropped_codex_skills_part_writes_no_claim_and_keeps_the_fallback() {
     let (_dir, core, script) = live();

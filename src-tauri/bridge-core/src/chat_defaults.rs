@@ -1260,7 +1260,7 @@ mod tests {
         let db = core.db.lock().unwrap();
         let result = validate_launch(
             &db,
-            &old_codex_registry(),
+            &old_codex_registry().descriptors(),
             &chat.session_id,
             "codex",
             Some("standard"),
@@ -1956,7 +1956,7 @@ mod tests {
         let db = core.db.lock().unwrap();
         assert!(validate_launch(
             &db,
-            &core.adapter_registry,
+            &core.adapter_registry.descriptors(),
             &chat.session_id,
             "codex",
             Some("removed"),
@@ -2503,9 +2503,13 @@ mod tests {
 
 /// Provider flags are checked on every launch/resume, including after a model
 /// change. An explicit provider default must not become an unrelated tier pin.
+///
+/// `descriptors` holds the launching harness's own descriptor, which the caller
+/// builds before it takes the database: building one can walk a runtime tree or
+/// start a process.
 pub fn validate_launch(
     db: &Connection,
-    registry: &adapters::AdapterRegistry,
+    descriptors: &[AdapterDescriptor],
     session_id: &str,
     harness: &str,
     model: Option<&str>,
@@ -2514,20 +2518,19 @@ pub fn validate_launch(
     let Some(settings) = snapshot(db, session_id)? else {
         return Ok(false);
     };
-    validate_scoped_launch(db, registry, harness, model, effort, settings.settings.access)
+    validate_scoped_launch(db, descriptors, harness, model, effort, settings.settings.access)
 }
 
 /// [`validate_launch`] for a chat whose access snapshot is in hand: a draft's,
 /// before the create writes it. Always scoped.
 pub fn validate_scoped_launch(
     db: &Connection,
-    registry: &adapters::AdapterRegistry,
+    descriptors: &[AdapterDescriptor],
     harness: &str,
     model: Option<&str>,
     effort: Option<&str>,
     access: ChatAccess,
 ) -> Result<bool, BridgeError> {
-    let descriptors = registry.descriptors();
     validate_model(
         // The account is resolved by the launch itself, which names a removed
         // one in its error; this check is about the model.
@@ -2537,10 +2540,10 @@ pub fn validate_scoped_launch(
             account: None,
         },
         effort,
-        &descriptors,
+        descriptors,
         db,
     )?;
-    validate_access(harness, access, &descriptors)?;
+    validate_access(harness, access, descriptors)?;
     Ok(true)
 }
 /// Forks/asides are independent roots, so authority must travel explicitly in
