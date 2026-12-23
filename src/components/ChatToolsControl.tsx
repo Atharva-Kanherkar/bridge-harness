@@ -383,9 +383,9 @@ function ToolSearch({ query, onQuery, trigger }: { query: string; onQuery: (quer
     const rows = event.currentTarget.closest('[role="menu"]')?.querySelectorAll<HTMLElement>('[data-tool-list] [role^="menuitem"]:not([disabled])');
     rows?.[event.key === "ArrowDown" ? 0 : rows.length - 1]?.focus();
   };
-  return <div className="mx-1 mb-1.5 flex h-8 shrink-0 items-center gap-2 rounded-md border border-foreground/15 px-2">
+  return <div className="mx-1 mb-1.5 flex h-8 shrink-0 items-center gap-2 rounded-md border border-foreground/15 px-2 text-ui">
     <Search size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-    <Input unstyled size="bare" ref={input} className="min-w-0 flex-1 text-ui" value={query} onChange={event => onQuery(event.target.value)} onKeyDown={onKeyDown}
+    <Input unstyled size="bare" ref={input} className="min-w-0 flex-1" value={query} onChange={event => onQuery(event.target.value)} onKeyDown={onKeyDown}
       placeholder="Search tools" aria-label="Search tools" autoComplete="off" autoCorrect="off" spellCheck={false} />
     {query && <Button variant="quiet" size="icon-xs" aria-label="Clear search" tooltip="Clear search" onClick={() => { onQuery(""); input.current?.focus(); }}><X aria-hidden="true" /></Button>}
   </div>;
