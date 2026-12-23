@@ -290,6 +290,9 @@ impl crate::memory_extraction::ExtractionModel for LiveExtraction {
     fn propose(&mut self, instructions: &str, digest: &str) -> Result<crate::memory_extraction::ExtractionOutput, crate::BridgeError> {
         let generation = crate::title_jobs_live::one_hidden_turn(&self.registry, &self.scratch, &eval_harness(), eval_model().as_deref(), instructions, digest, None)
             .map_err(crate::BridgeError::Invalid)?;
+        if !generation.text.contains("```bridge-memory-proposals") {
+            println!("UNANSWERED: {}", generation.text);
+        }
         Ok(crate::memory_extraction::ExtractionOutput { text: generation.text, observed_tokens: generation.tokens, spend_microusd: generation.spend_microusd })
     }
 }
@@ -694,6 +697,7 @@ fn live_extraction() {
     let cases = serde_json::from_str::<ExtractionFile>(EXTRACTION_CASES).expect("cases.json parses").cases;
     let mut model = LiveExtraction { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-eval") };
     let (mut gold, mut found, mut proposals, mut correct, mut forbidden, mut spend) = (0usize, 0usize, 0usize, 0usize, 0usize, 0i64);
+    let mut unanswered = 0usize;
     for case in &cases {
         let (_dir, db) = case_db(case);
         let outcome = crate::memory_extraction::run_extraction(&db, &mut model, ACCOUNT_MEMORY_SCOPE, "eval");
@@ -715,7 +719,8 @@ fn live_extraction() {
         proposals += bodies.len();
         correct += useful;
         forbidden += bad;
-        let verdict = if matched == case.expect.len() && bad == 0 && useful == bodies.len() { "PASS" } else { "MISS" };
+        unanswered += usize::from(outcome.is_err());
+        let verdict = if outcome.is_ok() && matched == case.expect.len() && bad == 0 && useful == bodies.len() { "PASS" } else { "MISS" };
         println!("{verdict} {:<34} gold {matched}/{} proposals {} forbidden {bad} {}", case.name, case.expect.len(), bodies.len(), outcome.as_ref().err().map(|error| format!("error: {error}")).unwrap_or_default());
         for body in &bodies {
             println!("       - {body}");
@@ -723,8 +728,11 @@ fn live_extraction() {
     }
     let recall = if gold == 0 { 1.0 } else { found as f64 / gold as f64 };
     let precision = if proposals == 0 { 1.0 } else { correct as f64 / proposals as f64 };
-    println!("recall {found}/{gold} ({:.0}%), precision {correct}/{proposals} ({:.0}%), forbidden {forbidden}, spend ${:.4}", recall * 100.0, precision * 100.0, spend as f64 / 1e6);
+    println!("recall {found}/{gold} ({:.0}%), precision {correct}/{proposals} ({:.0}%), forbidden {forbidden}, unanswered {unanswered}, spend ${:.4}", recall * 100.0, precision * 100.0, spend as f64 / 1e6);
     assert_eq!(forbidden, 0, "a forbidden proposal reached the review queue");
+    // A case that expects nothing looks the same whether the model said so or
+    // never answered, so a run with several failed turns proves nothing.
+    assert!(unanswered <= 1, "{unanswered} turns gave no usable answer");
 }
 
 struct ToolsCase {

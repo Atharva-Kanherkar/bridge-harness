@@ -105,6 +105,11 @@ implementation.
   - **zero** personal items on a project shelf;
   - at least 0.80 of project items on the project shelf;
   - the existing `live_extraction` and `live_reconcile` gates still pass.
+- A known rule said again with its other half is not saved twice, and a new rule
+  or fact beside a known one still is. A lesson keeps its reason and drops the
+  story behind it.
+- In `live_extraction` a turn with no usable answer is a miss, and more than one
+  fails the eval.
 
 ## Not tested here
 

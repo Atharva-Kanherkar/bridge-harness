@@ -883,7 +883,9 @@ pub fn extraction_instructions() -> String {
      always/never/must/only/require/avoid for a constraint; decided/chosen/going with \
      for a decision; or a concrete first-person fact such as a name, role, job, \
      timezone, workplace, residence, tool in regular use, possession, \
-     relationship, or something they did. Merely mentioning a \
+     relationship, or something they did. For a preference, rule or lesson, keep the \
+     reason when it helps to apply it, and leave out the story of how the user came to \
+     it: what it cost them, how long it took, and when. Merely mentioning a \
      tool, language, place, or topic is not evidence, and neither is a question \
      the user asks the assistant. Quoted, reported, negated, \
      or retracted wording is not a durable claim. Do not infer a claim, copy \
@@ -909,6 +911,9 @@ pub fn extraction_instructions() -> String {
      Known memories, when listed, are what Bridge already remembers or is waiting \
      to confirm, each with an id such as m1. Check every durable claim against them \
      first. If a known memory already says it, answer {\"op\":\"noop\",\"target\":\"m1\"}. \
+     The same rule said again with its other half spelled out, or a consequence the user \
+     draws from a known memory, is that memory again: answer only the noop, with no add \
+     beside it. \
      If the user changed or corrected a known memory that is not a pin, answer \
      {\"op\":\"update\",\"target\":\"m2\",\"body\":...,\"kind\":...,\"confidenceBps\":...,\"rationale\":...} \
      with the whole corrected claim as body; a pin is never updated. Only when no \
