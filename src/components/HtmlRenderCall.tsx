@@ -14,7 +14,7 @@
  * messages from its own window count.
  */
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChartColumn, ChevronRight, Maximize2, Minimize2, Minus, Plus } from "lucide-react";
 import { Dialog, DialogPopup } from "@/components/ui/dialog";
 import { BlockAction } from "@/components/ui/block-action";
@@ -39,10 +39,16 @@ export const ZOOM_STEP = 25;
 const REDRAW_MS = 1500;
 const MAX_REMEMBERED = 200;
 
-function onScreen(node: Element | null): boolean {
-  if (!node) return false;
-  const { top, bottom } = node.getBoundingClientRect();
-  return bottom >= 0 && top <= window.innerHeight;
+/** Where a mounted page is in drawing itself. */
+interface Redraw {
+  /** Drawn: any height it reports is its height. */
+  done: boolean;
+  /** Has reported a height since it was mounted. */
+  reported: boolean;
+  onScreen: boolean;
+  /** The last height it reported, when under the one it had. */
+  shorter?: number;
+  timer?: ReturnType<typeof setTimeout>;
 }
 /** The height each page last reported, so a remounted frame opens at it. */
 const rememberedHeights = new Map<string, number>();
@@ -197,24 +203,44 @@ function ShownPage({ id, html, title, agentHeight }: { id: string; html: string;
   const [expanded, setExpanded] = useState(false);
   const [ref, near] = useNearViewport<HTMLDivElement>();
   const height = frameHeight(agentHeight, contentHeight);
-  // Null while a page seen before has yet to report a height this time: when it
-  // mounts again, and when it comes back near the viewport.
-  const redrawnBy = useRef<number | null>(contentHeight === undefined ? 0 : null);
-  const shorter = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => near ? () => { clearTimeout(shorter.current); redrawnBy.current = null; } : undefined, [near]);
-  const fit = (next: number) => {
-    clearTimeout(shorter.current);
-    redrawnBy.current ??= Date.now() + REDRAW_MS;
-    const apply = () => { remember(id, next); setContentHeight(next); };
-    if (Date.now() >= redrawnBy.current || contentHeight === undefined || next >= contentHeight) { apply(); return; }
-    const settle = (seen: boolean) => {
-      shorter.current = setTimeout(() => {
-        const visible = onScreen(ref.current);
-        if (seen && visible) apply();
-        else settle(visible);
-      }, REDRAW_MS);
+  const redraw = useRef<Redraw>({ done: contentHeight === undefined, reported: false, onScreen: false });
+  const apply = useCallback((next: number) => { remember(id, next); setContentHeight(next); }, [id]);
+  /** Count the time to draw only while the page is on screen, from its first report. */
+  const count = useCallback(() => {
+    const page = redraw.current;
+    clearTimeout(page.timer);
+    if (page.done || !page.reported || !page.onScreen) return;
+    page.timer = setTimeout(() => {
+      page.done = true;
+      if (page.shorter !== undefined) apply(page.shorter);
+      page.shorter = undefined;
+    }, REDRAW_MS);
+  }, [apply]);
+  useEffect(() => {
+    const node = ref.current;
+    if (!near || !node) return;
+    const show = (onScreen: boolean) => { redraw.current.onScreen = onScreen; count(); };
+    let observer: IntersectionObserver | undefined;
+    if (typeof IntersectionObserver === "undefined") show(true);
+    else {
+      observer = new IntersectionObserver(entries => show(entries[entries.length - 1].isIntersecting));
+      observer.observe(node);
+    }
+    return () => {
+      observer?.disconnect();
+      clearTimeout(redraw.current.timer);
+      // The page goes with its frame: the next one draws from the start.
+      redraw.current = { done: false, reported: false, onScreen: false };
     };
-    settle(onScreen(ref.current));
+  }, [near, ref, count]);
+  const fit = (next: number) => {
+    const page = redraw.current;
+    const held = !page.done && contentHeight !== undefined && next < contentHeight;
+    page.shorter = held ? next : undefined;
+    if (!held) apply(next);
+    if (page.reported) return;
+    page.reported = true;
+    count();
   };
   return (
     <div ref={ref} data-html-render-state="shown" className="rich-block min-w-0" style={{ height }}>

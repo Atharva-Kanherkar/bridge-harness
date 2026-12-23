@@ -97,19 +97,64 @@ describe("a shown page", () => {
       expect(height()).toBe("420px");
       act(() => { vi.advanceTimersByTime(5000); });
       expect(height()).toBe("200px");
-      // Off screen the browser may have paused it before it was done.
-      act(() => root.render(null));
-      render(row);
-      const place = vi.spyOn(container.querySelector("[data-html-render-state=shown]")!, "getBoundingClientRect");
-      place.mockReturnValue({ top: 5000, bottom: 5200 } as DOMRect);
-      report(90);
-      act(() => { vi.advanceTimersByTime(5000); });
-      expect(height()).toBe("200px");
-      place.mockReturnValue({ top: 100, bottom: 300 } as DOMRect);
-      act(() => { vi.advanceTimersByTime(5000); });
-      expect(height()).toBe("90px");
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  // Off screen the browser may have paused the page before it was done.
+  it("seen again off screen, keeps its height until it was on screen long enough, with no timer before that", () => {
+    const observers = new Map<Element, { near?: IntersectionObserverCallback; screen?: IntersectionObserverCallback }>();
+    vi.stubGlobal("IntersectionObserver", class {
+      private readonly seen: "near" | "screen";
+      constructor(private readonly callback: IntersectionObserverCallback, options?: IntersectionObserverInit) { this.seen = options?.rootMargin ? "near" : "screen"; }
+      observe(node: Element) { observers.set(node, { ...observers.get(node), [this.seen]: this.callback }); }
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.useFakeTimers();
+    try {
+      const row = shown();
+      const box = () => container.querySelector<HTMLElement>("[data-html-render-state=shown]")!;
+      const see = (what: "near" | "screen", isIntersecting: boolean) => act(() => {
+        observers.get(box())![what]!([{ isIntersecting } as IntersectionObserverEntry], undefined as unknown as IntersectionObserver);
+      });
+      const report = (value: number) => fromPage(frameOf(), { jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: value } });
+      const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+      render(row);
+      see("near", true);
+      report(420);
+
+      act(() => root.render(null));
+      render(row);
+      see("near", true);
+      see("screen", false);
+      const idle = vi.getTimerCount();
+      report(60);
+      expect(vi.getTimerCount()).toBe(idle);
+      wait(60_000);
+      expect(box().style.height).toBe("420px");
+
+      // On screen at last, and still loading.
+      see("screen", true);
+      report(90);
+      expect(box().style.height).toBe("420px");
+      // Gone again before it was done: the count starts over.
+      wait(1000);
+      see("screen", false);
+      wait(60_000);
+      expect(box().style.height).toBe("420px");
+      see("screen", true);
+      wait(1000);
+      expect(box().style.height).toBe("420px");
+      wait(1000);
+      expect(box().style.height).toBe("90px");
+      // Drawn: from here on its height is what it says.
+      report(85);
+      expect(box().style.height).toBe("85px");
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
     }
   });
 
