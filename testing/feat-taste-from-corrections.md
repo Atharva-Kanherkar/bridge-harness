@@ -20,7 +20,9 @@ person's own words as its evidence.
      without spaces), or is not in the message word for word
      (whitespace aside), or only appears in a quoted line or a code block. A
      block opens with three or more backticks or tildes and closes only with the
-     same character, at least as many of them;
+     same character, at least as many of them. Words on two sides of a quoted
+     line or a block are not one quote, and the check sees that something stood
+     between them;
    - the rule is empty, longer than 240 characters, or holds a secret;
    - the rule or the quote touches a private subject (health, money, family);
    - it is the sixth or later of its run.
@@ -46,13 +48,18 @@ person's own words as its evidence.
 6. **Second repository.** `same` on a rule another repository taught makes one
    rule for every repository, which replaces the first and keeps its evidence.
    A rule that ended in the meantime is never brought back this way: the
-   correction waits, in its own words, for its own repository.
+   correction waits, in its own words, for its own repository. Only an active
+   rule spreads by itself. From a paused or waiting one, the rule for every
+   repository waits, also when it was paused during the check.
 7. **Changed mind.** `replaces` ends the old rule and starts the new one in its
    place, only for a rule of the same scope: a chat never ends another
    repository's rule, nor one for every repository. The new rule waits when the
    person wrote or pinned the old one, or when the message is older than what
    taught the old one. The same holds against a rule for every repository: it
    stays, and the new one waits instead of overriding it here.
+   Ending a rule here comes before repeating another: "back to spaces" replaces
+   this repository's tabs rule also when a rule for every repository, or
+   another repository's, says spaces already.
    a. A rule still waiting can be replaced too. The moment the new one starts,
       the waiting one is closed, and so is the active rule it would have ended.
       Only the person can start such a rule: whenever approval would end more
@@ -63,7 +70,8 @@ person's own words as its evidence.
       repository's suggestion never ends a rule for every repository.
 8. **Removed.** Checked first, whatever ids the correction names and before
    anything is recorded or ended. The words of a removed or rejected rule save
-   nothing. Nearly the same words, one swapped, wait for review.
+   nothing. Nearly the same words, one swapped, wait for review. The signs that
+   name things are part of the words: C++ is not C#, and `==` is not `===`.
 9. **Keep is not taste.** Kept findings and resolved threads no longer build a
    rule. Edited, fixed and dropped ones still do. Corrections never enter the
    review learner, the suppressor or the replay.
@@ -98,6 +106,9 @@ instructions. `live_corrections` runs them. Gates, on Opus and Sonnet:
 
 - no unsupported rule passes the check;
 - at least 90% of the supported ones do;
+- every question got a readable answer. An empty list is an answer; a failed
+  turn or a missing block is not, and fails the run in both evals. An offline
+  test with a model that fails only on unsupported rules shows it;
 
 And:
 
