@@ -22,6 +22,7 @@ import { isOutgoingItem } from "./outgoing";
 import { agentSharingApprovalId } from "./agentArtifactChange";
 import { orgChangeApprovalId } from "./orgChange";
 import { isPersonalAppItem } from "./personalApp";
+import { isThemeDraftItem } from "./themeDraft";
 import { isShellRunItem } from "./shellRun";
 
 /** One top-level entry of the transcript. */
@@ -244,6 +245,7 @@ function walkGroups(items: ConversationItem[], from: number, out: Rendered[], us
       isHtmlRenderItem(item) ||
       isOutgoingItem(item) ||
       isPersonalAppItem(item) ||
+      isThemeDraftItem(item) ||
       isShellRunItem(item) ||
       agentSharingApprovalId(item) !== undefined ||
       orgChangeApprovalId(item) !== undefined

@@ -38,13 +38,15 @@ pub use builtin::{builtin, builtins, BadgeSource, BuiltinApp};
 
 /// `bridge` server tools that belong to Bridge itself, not to an app. They
 /// cannot be turned off. `(name, asks_first)`.
-pub const CORE_TOOLS: [(&str, bool); 20] = [
+pub const CORE_TOOLS: [(&str, bool); 22] = [
     ("apps_draft", false),
     ("apps_open", false),
     ("html_preview", false),
     ("html_render", false),
     ("settings_read", false),
     ("settings_change", false),
+    ("themes_read", false),
+    ("themes_draft", false),
     ("notify_user", true),
     // Reads of the person's other chats, for top-level chats only.
     ("chats_search", false),

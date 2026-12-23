@@ -16,6 +16,9 @@ vite.config.d.ts
 
 # Personal-app eval runs: live read output from the person's accounts.
 testing/evals/personal-apps/results/
+# Theme eval runs: whole chats of the person's agents.
+testing/evals/themes/results/
 
 # The admin console build (bun run admin:build)
 cloud/admin/dist/
+.stryker-tmp/

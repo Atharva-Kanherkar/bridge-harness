@@ -48,6 +48,8 @@ const MAX_BATCH_CHARS: usize = 16_000;
 /// Bounded turns per dream. Records past them wait for the next night.
 pub const MAX_BATCHES: usize = 6;
 const MAX_BODY_CHARS: usize = 400;
+const MAX_SAID_CHARS: usize = 400;
+const SAID_OPENING_CHARS: usize = 140;
 pub const MAX_OPERATIONS_PER_BATCH: usize = 20;
 const MAX_TARGETS_PER_OPERATION: usize = 10;
 /// Applied operations per dream. A dream that wants to change more than this
@@ -81,6 +83,9 @@ pub struct DreamRecord {
     pub last_used_at: Option<String>,
     /// A pin or a record an undo restored: only `keep` applies.
     pub locked: bool,
+    /// The message a waiting claim cites, clipped. Only in Automatic mode,
+    /// where the dream decides on the claim and has to see what was said.
+    pub said: Option<String>,
 }
 
 /// One bounded turn's worth of records.
@@ -147,6 +152,7 @@ pub(crate) fn is_locked(db: &Connection, record: &MemoryRecord) -> Result<bool, 
 pub fn dream_records(db: &Connection, scope_key: &str) -> Result<Vec<DreamRecord>, BridgeError> {
     let scope_key = memory_ledger::parse_scope_key(scope_key)?;
     let held = held_ids(db)?;
+    let automatic = crate::memory_extraction::settings(db, &scope_key)?.mode == crate::memory_extraction::MODE_AUTO_APPLY;
     let mut statement = db.prepare(
         "SELECT id, last_used_at FROM memory_records
          WHERE scope_key=?1 AND layer='memory' AND synced_from_remote=0
@@ -162,9 +168,37 @@ pub fn dream_records(db: &Connection, scope_key: &str) -> Result<Vec<DreamRecord
     for (id, last_used_at) in rows {
         let Some(record) = memory_ledger::load_record(db, &id)? else { continue };
         let locked = record.provenance == PROVENANCE_PIN || held.contains(&record.id);
-        records.push(DreamRecord { record, last_used_at, locked });
+        let said = if automatic && record.status == "proposed" {
+            crate::memory_extraction::cited_message_of(db, &record)?.map(|message| excerpt(&message, &record.body))
+        } else {
+            None
+        };
+        records.push(DreamRecord { record, last_used_at, locked, said });
     }
     Ok(records)
+}
+
+/// A long message as its opening, which shows what kind of text it is, and the
+/// stretch that shares most words with the claim.
+fn excerpt(message: &str, claim: &str) -> String {
+    let words: Vec<&str> = message.split_whitespace().collect();
+    let text = words.join(" ");
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= MAX_SAID_CHARS {
+        return text;
+    }
+    let opening: String = chars[..SAID_OPENING_CHARS].iter().collect();
+    let span = MAX_SAID_CHARS - SAID_OPENING_CHARS;
+    let wanted = memory_similarity::terms(claim);
+    let mut closest = (0usize, String::new());
+    for start in (SAID_OPENING_CHARS..chars.len()).step_by(span / 2) {
+        let part: String = chars[start..(start + span).min(chars.len())].iter().collect();
+        let shared = memory_similarity::terms(&part).intersection(&wanted).count();
+        if closest.1.is_empty() || shared > closest.0 {
+            closest = (shared, part);
+        }
+    }
+    format!("{} … {}", opening.trim_end(), closest.1.trim())
 }
 
 /// Two records worth reading side by side: at least two shared content terms
@@ -258,6 +292,9 @@ fn entry_json(
     }
     let body: String = record.body.chars().take(MAX_BODY_CHARS).collect();
     fields.insert("body".into(), body.into());
+    if let Some(said) = &entry.said {
+        fields.insert("said".into(), said.clone().into());
+    }
     serde_json::Value::Object(fields)
 }
 
@@ -335,10 +372,18 @@ pub fn dream_instructions(automatic: bool) -> String {
     let review = if automatic {
         format!(
             "- {OPERATION_APPROVE}: targets is exactly one waiting ref that states a durable preference, \
-             fact, decision or constraint about the person in their own terms. Never a status update, \
-             a plan for one day, or something only an assistant claimed.\n\
+             fact, decision or constraint about the person in their own terms. A choice they made \
+             about their work, a product or a codebase counts, with or without a date. Never a status update, \
+             a plan for one day, or something only an assistant claimed. said is the message it came \
+             from, clipped and often badly typed. Approve only when the person says it there \
+             themselves and means it beyond that one task. Keep the ref waiting when said is missing, \
+             does not support the claim, only asks for something once, or reads like a report, log, \
+             document or assistant answer the person pasted: the work, habits and tools in pasted \
+             text belong to whoever wrote it.\n\
              - {OPERATION_REJECT}: targets is exactly one waiting ref that is not worth keeping, plus \
-             reason (under {MAX_REASON_CHARS} characters). Add duplicateOf with the ref it repeats, if any.\n"
+             reason (under {MAX_REASON_CHARS} characters). Add duplicateOf with the ref it repeats, if any. \
+             A rejected claim never comes back, so a doubt about said is a reason to keep the ref \
+             waiting, never to reject it: the claim may still be true.\n"
         )
     } else {
         format!(
@@ -1031,8 +1076,16 @@ impl DreamGate {
             return Err(Refusal("review_first"));
         }
         let proposal = self.single(targets, "proposed")?;
-        if crate::memory_extraction::has_transient_marker(&proposal.body) {
+        // An agent's own suggestion is the person's to accept, in every mode,
+        // and so is a claim merged or updated from one.
+        if memory_ledger::has_agent_source(db, &proposal.id)? {
+            return Err(Refusal("agent_proposal"));
+        }
+        if crate::memory_extraction::has_relative_time_marker(&proposal.body) {
             return Err(Refusal("transient"));
+        }
+        if crate::memory_extraction::cited_message_of(db, proposal)?.is_none() {
+            return Err(Refusal("unsourced"));
         }
         if crate::memory_extraction::matches_deleted_claim(db, &self.scope_key, &proposal.body)? {
             return Err(Refusal("forgotten"));
@@ -1053,7 +1106,7 @@ impl DreamGate {
             .query_map(params![self.scope_key], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
         if active.iter().any(|(id, body)| {
-            Some(id) != swap.as_ref() && crate::memory_extraction::likely_related_claim(&proposal.body, body)
+            Some(id) != swap.as_ref() && crate::memory_extraction::may_contradict(&proposal.body, body)
         }) {
             return Err(Refusal("conflict"));
         }
@@ -1562,7 +1615,17 @@ mod tests {
             [],
         )
         .unwrap();
+        entry(&db, "s1", "u1", 1, "user.message");
         (dir, db)
+    }
+
+    fn entry(db: &Connection, session: &str, id: &str, sequence: i64, kind: &str) {
+        db.execute(
+            "INSERT INTO session_entries(id,session_id,parent_entry_id,sequence,kind,payload,created_at)
+             VALUES(?1,?2,NULL,?3,?4,json_object('text','Please keep this in mind.'),'now')",
+            params![id, session, sequence, kind],
+        )
+        .unwrap();
     }
 
     fn pin(db: &Connection, body: &str) -> MemoryRecord {
@@ -1570,7 +1633,7 @@ mod tests {
     }
 
     fn waiting(db: &Connection, body: &str) -> MemoryRecord {
-        memory_ledger::insert_proposal(db, ACCOUNT_MEMORY_SCOPE, body, "preference", Some(9_000), Some("said so"), "s1").unwrap()
+        memory_ledger::insert_proposal(db, ACCOUNT_MEMORY_SCOPE, body, "preference", Some(9_000), Some("[u1] said so"), "s1").unwrap()
     }
 
     /// An active memory that is not a pin: an approved proposal.
@@ -1836,7 +1899,7 @@ mod tests {
         let close = waiting(&db, "Deploys with bun run build");
         let fresh = waiting(&db, "Writes commit messages in English");
         let target = active(&db, "Prefers tabs in Go code");
-        let update = memory_ledger::insert_update_proposal(&db, ACCOUNT_MEMORY_SCOPE, &target, "Prefers spaces in Go code", "preference", Some(9_000), Some("said so"), "s1").unwrap();
+        let update = memory_ledger::insert_update_proposal(&db, ACCOUNT_MEMORY_SCOPE, &target, "Prefers spaces in Go code", "preference", Some(9_000), Some("[u1] said so"), "s1").unwrap();
         crate::memory_consolidation::update_settings(&db, ACCOUNT_MEMORY_SCOPE, "propose", Some(2), None, None).unwrap();
         let (j, c, f, u) = (alias(&db, &junk.id), alias(&db, &close.id), alias(&db, &fresh.id), alias(&db, &update.id));
         let report = dream(&db, answer(fenced(&format!(
@@ -1850,6 +1913,252 @@ mod tests {
         assert_eq!(status(&db, &update.id), "active");
         assert_eq!(status(&db, &target.id), "superseded");
         assert_eq!(report.operations[0].before.len(), 2, "the swapped-out target is in the report");
+    }
+
+    /// One dream that approves every record named, in order.
+    fn approve_all(db: &Connection, records: &[&MemoryRecord]) -> DreamReport {
+        let operations: Vec<String> = records
+            .iter()
+            .map(|record| format!(r#"{{"operation":"approve","targets":["{}"]}}"#, alias(db, &record.id)))
+            .collect();
+        dream(db, answer(fenced(&format!("[{}]", operations.join(",")))))
+    }
+
+    #[test]
+    fn a_dated_claim_is_approved() {
+        let (_dir, db) = open();
+        automatic(&db);
+        let dated = waiting(&db, "Decided (2026-12-21) to use the compact card for alerts");
+        let month = waiting(&db, "Bought a used Fender Stratocaster in March 2023");
+        let report = approve_all(&db, &[&dated, &month]);
+        assert_eq!(report.applied(), 2, "{report:?}");
+        assert_eq!(status(&db, &dated.id), "active");
+        assert_eq!(status(&db, &month.id), "active");
+    }
+
+    #[test]
+    fn relative_time_is_still_refused_beside_a_date() {
+        for body in [
+            "Is working on the rebase today (2026-12-21)",
+            "Decided (2026-12-21) to use a free domain for now",
+            "Wants no comments in this PR (stated 2026-12-21)",
+            "Ships on Fridays this sprint",
+        ] {
+            let (_dir, db) = open();
+            automatic(&db);
+            let proposal = waiting(&db, body);
+            let report = approve_all(&db, &[&proposal]);
+            assert_eq!(report.refused.get("transient"), Some(&1), "{body}: {report:?}");
+            assert_eq!(status(&db, &proposal.id), "proposed", "{body}");
+        }
+    }
+
+    #[test]
+    fn claims_that_share_only_a_topic_do_not_conflict() {
+        let (_dir, db) = open();
+        automatic(&db);
+        active(&db, "Never push directly to the Orbit main branch");
+        let claims = [
+            waiting(&db, "Decided (2026-12-16) to use the wide layout for reports in Orbit"),
+            waiting(&db, "Decided (2026-12-17) that Orbit mobile ships on Android first"),
+            waiting(&db, "Decided (2026-12-20) that Orbit servers should use a network allowlist"),
+            waiting(&db, "Decided (2026-12-20) that Orbit opens in dark mode for new accounts"),
+        ];
+        let report = approve_all(&db, &claims.iter().collect::<Vec<_>>());
+        assert_eq!(report.applied(), 4, "{report:?}");
+    }
+
+    #[test]
+    fn long_preferences_about_one_product_do_not_conflict() {
+        let (_dir, db) = open();
+        automatic(&db);
+        pin(&db, "Wants the Orbit recipe page to always list allergens for every dish, with short labels and a serving size (stated 2026-12-17)");
+        let claims = [
+            waiting(&db, "Wants Orbit shopping lists grouped by aisle, with long brand notes moved to a separate screen (stated 2026-12-17)"),
+            waiting(&db, "Wants every Orbit photo cropped square and compressed before upload, so galleries always load fast (stated 2026-12-19)"),
+        ];
+        let report = approve_all(&db, &claims.iter().collect::<Vec<_>>());
+        assert_eq!(report.applied(), 2, "{report:?}");
+    }
+
+    #[test]
+    fn a_contradiction_still_refuses_the_approval() {
+        for (known, proposed) in [
+            ("Prefers tabs over spaces in Go code", "Prefers spaces in Go code"),
+            ("Lives in Berlin", "Lives in Pune"),
+            ("Uses Postgres for Bridge", "Uses SQLite for Bridge"),
+            ("Never use em dashes", "Likes em dashes in titles"),
+            ("Never push to main", "Pushes straight to main for docs"),
+            ("Decided (2026-11-02) to ship the wide layout in Orbit", "Decided (2026-12-16) to ship the narrow layout in Orbit"),
+            ("Prefers dark mode in Orbit", "Prefers light theme in Orbit"),
+            ("Prefers dark mode", "Prefers light themes"),
+            ("Prefers dark mode in Orbit", "Prefers the Solarized palette in Orbit"),
+            ("Uses the dark theme in Orbit at night", "Prefers light mode for every Orbit window"),
+            ("Prefers short replies in chat threads", "Wants long, detailed answers with examples"),
+            ("Decided (2026-11-02) that Orbit opens in dark mode", "Decided (2026-12-16) on a light theme for new Orbit accounts"),
+        ] {
+            let (_dir, db) = open();
+            automatic(&db);
+            active(&db, known);
+            let proposal = waiting(&db, proposed);
+            let report = approve_all(&db, &[&proposal]);
+            assert_eq!(report.refused.get("conflict"), Some(&1), "{known} / {proposed}: {report:?}");
+            assert_eq!(status(&db, &proposal.id), "proposed");
+        }
+    }
+
+    #[test]
+    fn approve_needs_a_user_message_from_the_same_chat() {
+        let (_dir, db) = open();
+        automatic(&db);
+        db.execute(
+            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind)
+             VALUES('s2',NULL,'claude','s2','idle','reported','direct')",
+            [],
+        )
+        .unwrap();
+        entry(&db, "s2", "elsewhere", 1, "user.message");
+        entry(&db, "s1", "a1", 2, "assistant.message");
+        entry(&db, "s1", "app1", 3, crate::apps::events::APP_EVENT_KIND);
+        for rationale in [None, Some("said so"), Some("[gone] said so"), Some("[elsewhere] said so"), Some("[a1] said so"), Some("[app1] said so")] {
+            let proposal = memory_ledger::insert_proposal(
+                &db, ACCOUNT_MEMORY_SCOPE, "Writes commit messages in English", "preference", Some(9_900), rationale, "s1",
+            )
+            .unwrap();
+            let report = approve_all(&db, &[&proposal]);
+            assert_eq!(report.refused.get("unsourced"), Some(&1), "{rationale:?}: {report:?}");
+            assert_eq!(status(&db, &proposal.id), "proposed", "{rationale:?}");
+            db.execute("DELETE FROM memory_records", []).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_reviewer_sees_what_the_person_said() {
+        let (_dir, db) = open();
+        let say = |id: &str, sequence: i64, text: &str| {
+            entry(&db, "s1", id, sequence, "user.message");
+            db.execute("UPDATE session_entries SET payload=json_object('text',?2) WHERE id=?1", params![id, text]).unwrap();
+            memory_ledger::insert_proposal(
+                &db, ACCOUNT_MEMORY_SCOPE, &format!("Writes commit messages in English, case {id}"), "preference", Some(8_000),
+                Some(&format!("[{id}] said so")), "s1",
+            )
+            .unwrap()
+        };
+        let short = say("short", 2, "always write   commit messages\nin english pls");
+        let report = format!("Overall: PASS. {} I write commit messages in English. {}", "I ran it. ".repeat(80), "It is done. ".repeat(80));
+        let long = say("long", 3, &report);
+        let secret = say("secret", 4, "commit in English, key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH");
+        let said = |record: &MemoryRecord| {
+            dream_records(&db, ACCOUNT_MEMORY_SCOPE).unwrap().into_iter().find(|entry| entry.record.id == record.id).unwrap().said
+        };
+        assert_eq!(said(&short), None, "Review first shows no messages");
+        automatic(&db);
+        assert_eq!(said(&short).as_deref(), Some("always write commit messages in english pls"));
+        let clipped = said(&long).unwrap();
+        assert!(clipped.starts_with("Overall: PASS.") && clipped.contains("commit messages in English"), "{clipped}");
+        assert!(clipped.chars().count() <= MAX_SAID_CHARS + 3, "{}", clipped.chars().count());
+        assert_eq!(said(&secret), None);
+        let plan = plan(&db, ACCOUNT_MEMORY_SCOPE).unwrap();
+        assert!(plan.batches[0].payload.contains("always write commit messages in english pls"));
+        assert!(!plan.batches[0].payload.contains("sk-ant"));
+        let report = approve_all(&db, &[&secret]);
+        assert_eq!(report.refused.get("unsourced"), Some(&1), "{report:?}");
+    }
+
+    #[test]
+    fn an_agent_proposal_is_never_approved_by_the_dream() {
+        let (_dir, db) = open();
+        automatic(&db);
+        let proposal = memory_ledger::insert_agent_proposal(&db, ACCOUNT_MEMORY_SCOPE, "Writes commit messages in English", "preference", "[u1] said so", "s1").unwrap();
+        let report = approve_all(&db, &[&proposal]);
+        assert_eq!(report.refused.get("agent_proposal"), Some(&1), "{report:?}");
+        assert_eq!(status(&db, &proposal.id), "proposed");
+    }
+
+    #[test]
+    fn merging_an_agent_proposal_does_not_make_it_approvable() {
+        let (_dir, db) = open();
+        automatic(&db);
+        let person = waiting(&db, "Prefers bun over npm");
+        let agent = memory_ledger::insert_agent_proposal(&db, ACCOUNT_MEMORY_SCOPE, "Prefers bun over npm for every script", "preference", "[u1] said so", "s1").unwrap();
+        let (p, a) = (alias(&db, &person.id), alias(&db, &agent.id));
+        let report = dream(&db, answer(fenced(&format!(
+            r#"[{{"operation":"merge","targets":["{p}","{a}"],"body":"Prefers bun over npm for every script"}}]"#
+        ))));
+        assert_eq!(report.applied(), 1, "{report:?}");
+        let id = report.operations[0].after.iter().find(|row| row.status == "proposed").unwrap().id.clone();
+        let merged = memory_ledger::load_record(&db, &id).unwrap().unwrap();
+        assert_eq!(merged.provenance, "agent_proposal");
+        let report = approve_all(&db, &[&merged]);
+        assert_eq!(report.refused.get("agent_proposal"), Some(&1), "{report:?}");
+    }
+
+    /// Merges and updates used to be stored as the model's own proposal, so
+    /// the rows they replaced are the only trace of the agent's part.
+    #[test]
+    fn an_older_merge_of_an_agent_proposal_is_not_approvable() {
+        let (_dir, db) = open();
+        automatic(&db);
+        let at = Utc::now().to_rfc3339();
+        let person = waiting(&db, "Prefers bun over npm");
+        let agent = memory_ledger::insert_agent_proposal(&db, ACCOUNT_MEMORY_SCOPE, "Prefers bun over npm for every script", "preference", "[u1] said so", "s1").unwrap();
+        let older = |id: String| {
+            db.execute("UPDATE memory_records SET provenance='model_proposal' WHERE id=?1", params![id]).unwrap();
+            memory_ledger::load_record(&db, &id).unwrap().unwrap()
+        };
+        let refused = |record: &MemoryRecord| {
+            assert_eq!(record.provenance, "model_proposal");
+            let report = approve_all(&db, &[record]);
+            assert_eq!(report.refused.get("agent_proposal"), Some(&1), "{}: {report:?}", record.body);
+            assert_eq!(status(&db, &record.id), "proposed");
+        };
+        let merged = older(memory_ledger::merge_proposals(&db, &[person, agent], "Prefers bun over npm for every script", "preference", &at).unwrap());
+        refused(&merged);
+
+        let another = waiting(&db, "Prefers bun over npm in CI");
+        let again = older(memory_ledger::merge_proposals(&db, &[another, merged], "Prefers bun over npm for every script and in CI", "preference", &at).unwrap());
+        refused(&again);
+
+        let update = memory_ledger::insert_update_proposal(
+            &db, ACCOUNT_MEMORY_SCOPE, &again, "Prefers bun over npm for every script, CI and releases", "preference", Some(9_000), Some("[u1] said so"), "s1",
+        )
+        .unwrap();
+        refused(&update);
+
+        let own = [waiting(&db, "Writes commit messages in English"), waiting(&db, "Writes all commit messages in English")];
+        let merged = memory_ledger::merge_proposals(&db, &own, "Writes all commit messages in English", "preference", &at).unwrap();
+        let merged = memory_ledger::load_record(&db, &merged).unwrap().unwrap();
+        assert_eq!(approve_all(&db, &[&merged]).applied(), 1, "a merge of the person's own claims can still be saved");
+    }
+
+    #[test]
+    fn an_opposite_of_a_pin_is_not_approved() {
+        let (_dir, db) = open();
+        automatic(&db);
+        let pinned = pin(&db, "Prefers dark mode in Orbit");
+        let proposal = waiting(&db, "Prefers light theme in Orbit");
+        let report = approve_all(&db, &[&proposal]);
+        assert_eq!(report.refused.get("conflict"), Some(&1), "{report:?}");
+        assert_eq!((status(&db, &pinned.id), status(&db, &proposal.id)), ("active".into(), "proposed".into()));
+    }
+
+    #[test]
+    fn an_auto_saved_memory_reaches_the_packet_and_undo_takes_it_back() {
+        let (_dir, db) = open();
+        automatic(&db);
+        let proposal = waiting(&db, "Decided (2026-12-21) to use the compact card for alerts");
+        let packet = |db: &Connection| {
+            crate::memory_packet::for_session(db, ACCOUNT_MEMORY_SCOPE, "a-future-session", crate::memory_packet::Retrieval::MemorySearch)
+                .unwrap()
+                .map(|packet| packet.text)
+                .unwrap_or_default()
+        };
+        assert!(!packet(&db).contains("compact card"));
+        let a = alias(&db, &proposal.id);
+        let run = dreamed(&db, answer(fenced(&format!(r#"[{{"operation":"approve","targets":["{a}"]}}]"#))), Utc::now());
+        assert!(packet(&db).contains("compact card"), "a saved memory reaches the next chat");
+        undo_operation(&db, &run, 0, Utc::now()).unwrap();
+        assert!(!packet(&db).contains("compact card"));
     }
 
     #[test]
@@ -2144,7 +2453,7 @@ mod tests {
         let stale = active(&db, "Uses the old staging cluster");
         let good = waiting(&db, "Writes commit messages in English");
         let target = active(&db, "Lives in Pune");
-        let update = memory_ledger::insert_update_proposal(&db, ACCOUNT_MEMORY_SCOPE, &target, "Lives in Berlin", "fact", Some(9_000), Some("said so"), "s1").unwrap();
+        let update = memory_ledger::insert_update_proposal(&db, ACCOUNT_MEMORY_SCOPE, &target, "Lives in Berlin", "fact", Some(9_000), Some("[u1] said so"), "s1").unwrap();
         let junk = waiting(&db, "Is rebasing branches all afternoon");
         let r = |record: &MemoryRecord| alias(&db, &record.id);
         let ops = format!(

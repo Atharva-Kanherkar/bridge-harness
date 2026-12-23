@@ -20,6 +20,7 @@ import { isHtmlRenderItem } from "./htmlRender";
 import { subagentSource, type ConversationItem } from "./item";
 import { isOutgoingItem } from "./outgoing";
 import { isPersonalAppItem } from "./personalApp";
+import { isThemeDraftItem } from "./themeDraft";
 import { isShellRunItem } from "./shellRun";
 
 /// Whether a call is one the reader is being asked to look at: the status the
@@ -60,7 +61,7 @@ function alwaysDrawn(item: ConversationItem): boolean {
     case "delegation":
       return delegationNeedsTheReader(item);
     default:
-      return item.data.staleBase === true || isHtmlRenderItem(item) || isOutgoingItem(item) || isPersonalAppItem(item)
+      return item.data.staleBase === true || isHtmlRenderItem(item) || isOutgoingItem(item) || isPersonalAppItem(item) || isThemeDraftItem(item)
         || isShellRunItem(item) || agentSharingApprovalId(item) !== undefined || orgChangeApprovalId(item) !== undefined;
   }
 }

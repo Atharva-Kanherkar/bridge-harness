@@ -484,6 +484,25 @@ fn a_re_review_gets_the_new_commits_and_what_earlier_reviews_said() {
 }
 
 #[test]
+fn a_second_look_at_the_same_head_keeps_the_memory_and_has_no_new_commits() {
+    let fixture = fixture();
+    posted_review(&fixture, &fixture.head);
+    let job = claimed_re_review(&fixture, &fixture.head, &fixture.head);
+    let prepared = prepare_job(&fixture, &job).unwrap();
+    assert_eq!(prepared.incremental, Incremental::SecondLook(fixture.head.clone()));
+    let context = prepared.context.clone().unwrap();
+    assert!(!context.join(INCREMENTAL_PATCH).exists());
+    assert_eq!(
+        read_json(&context.join("pr.json"))["incremental"],
+        serde_json::json!({"from": fixture.head, "to": fixture.head, "fellBack": false, "secondLook": true})
+    );
+    let prior = read_json(&context.join(PRIOR_FINDINGS));
+    assert_eq!(prior.as_array().unwrap().len(), 3);
+    assert!(prior.as_array().unwrap().iter().all(|item| item["relation"] == "same"));
+    assert!(prepared.fixable.is_empty(), "nothing was pushed that could fix them");
+}
+
+#[test]
 fn a_force_push_falls_back_to_a_full_review_and_keeps_the_memory() {
     let fixture = fixture();
     posted_review(&fixture, &fixture.head);
@@ -825,7 +844,7 @@ fn fast() -> RunnerConfig {
 }
 
 fn start(fixture: &Fixture) -> String {
-    let params = wire::StartReviewParams { workspace_id: "w".into(), number: 7, harnesses: Some(vec!["claude".into()]), trigger: None };
+    let params = wire::StartReviewParams { workspace_id: "w".into(), number: 7, harnesses: Some(vec!["claude".into()]), trigger: None, fresh: None };
     let head = crate::reviews::PrHead { repo_host: "github.com".into(), repo_owner: "fixture".into(), repo_name: "project".into(), head_sha: fixture.head.clone(), base_sha: None };
     crate::reviews::start_with(&fixture.core, &params, head).unwrap().id
 }

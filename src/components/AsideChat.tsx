@@ -39,7 +39,7 @@ import { useResetOnChange } from "../useResetOnChange";
 // real chat in the sidebar after the panel closes. The panel is the delegation
 // surface, not the session's home; reopening later is ordinary navigation.
 
-export function AsideChat({ session, adapters, accounts, events, pendingMessages, working, queuedFollowUpCount = 0, modelSwitch = null, lifecycle, initialDraft, workspaceFiles = [], slashCommands = [], suggestionSettings, onSend, onChangeModel, onChangeEffort, onResolve, onAnswerQuestion = async () => undefined, onRetryCompaction, onPromote, onClose, docked = false, tag = "aside", leading, placeholder, headerActions }: {
+export function AsideChat({ session, adapters, accounts, events, pendingMessages, working, queuedFollowUpCount = 0, modelSwitch = null, lifecycle, initialDraft, workspaceFiles = [], onMentionStart, slashCommands = [], suggestionSettings, onSend, onChangeModel, onChangeEffort, onResolve, onAnswerQuestion = async () => undefined, onRetryCompaction, onPromote, onClose, docked = false, tag = "aside", leading, placeholder, headerActions }: {
   session: Session;
   /** The chat adapters, for the header model picker. */
   adapters: AdapterDescriptor[];
@@ -52,7 +52,9 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   working: boolean;
   queuedFollowUpCount?: number;
   /** Workspace paths for the same `@` mention typeahead the main composer uses. */
-  workspaceFiles?: string[];
+  workspaceFiles?: readonly string[];
+  /** The reader began an `@` mention: a moment to refresh `workspaceFiles`. */
+  onMentionStart?: () => void;
   /** Slash commands already loaded by the host; the aside does not refetch them. */
   slashCommands?: SlashCommand[];
   suggestionSettings?: SuggestionSettingsSnapshot;
@@ -123,6 +125,8 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   const slashOpen = slashQuery != null && slashMatches.length > 0 && !slashDismissed;
 
   const mentionQuery = fileMentionQuery(draft);
+  const mentioning = mentionQuery != null;
+  useEffect(() => { if (mentioning) onMentionStart?.(); }, [mentioning, onMentionStart]);
   const workspaceFileOptions = useMemo(() => workspaceFiles.map(path => {
     const lowerPath = path.toLowerCase();
     return { path, lowerPath, lowerBase: lowerPath.split("/").pop() ?? lowerPath };

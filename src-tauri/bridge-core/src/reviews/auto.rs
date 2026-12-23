@@ -369,6 +369,7 @@ fn start_one(core: &Arc<BridgeCore>, target: &Target, number: u64, filters: &Fil
         number,
         harnesses: None,
         trigger: Some(wire::ReviewTrigger::Push),
+        fresh: None,
     };
     let head_sha = fresh.head_sha.clone();
     let gate = |db: &rusqlite::Connection, settings: &ReviewJobSettings, pr: super::store::PrKey<'_>| {

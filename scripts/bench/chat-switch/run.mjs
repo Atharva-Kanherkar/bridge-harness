@@ -19,6 +19,9 @@
 // The same scenarios then run again while a writer appends to another chat
 // (`busy`), the daemon's database under write load.
 //
+//   mentions a chat in the same checkout is clicked and `@` typed; timed from
+//            the click to the file suggestions, with the scans it took
+//
 // Last, on a page load of its own, the hover scenarios. A real pointer moves
 // to a chat's row before the click, over chats the cache does not hold:
 //   none         the click alone, the same chats without a pointer
@@ -185,7 +188,12 @@ async function main() {
   const results = { label, startedAt: new Date().toISOString(), machine: { cpus: cpus().length, cpuModel: cpus()[0]?.model, memoryGb: Math.round(totalmem() / 1e9), node: process.version }, fixture: fixture.sizes, scenarios: {}, samples: {} };
   let wsBytes = 0;
   let trafficCapture = null;
+  const frameId = payload => {
+    try { return JSON.parse(payload).id; } catch { return undefined; }
+  };
   let historyCapture = null;
+  // Scans of the checkout for `@file` suggestions, and what they sent back.
+  let scanCapture = null;
   const failures = [];
   try {
     await cdp.send("Page.enable");
@@ -197,6 +205,7 @@ async function main() {
       const payload = params.response?.payloadData ?? "";
       wsBytes += Buffer.byteLength(payload, "utf8");
       historyCapture?.received(payload);
+      if (scanCapture?.out.size && scanCapture.out.delete(frameId(payload))) scanCapture.bytes += Buffer.byteLength(payload, "utf8");
       if (!trafficCapture) return;
       trafficCapture.rxBytes += Buffer.byteLength(payload, "utf8");
       try {
@@ -210,6 +219,10 @@ async function main() {
       const payload = params.response?.payloadData ?? "";
       wsBytes += Buffer.byteLength(payload, "utf8");
       historyCapture?.sent(payload);
+      if (scanCapture && payload.includes("workspaces/list_workspace_files")) {
+        scanCapture.scans += 1;
+        scanCapture.out.add(frameId(payload));
+      }
       if (!trafficCapture) return;
       trafficCapture.txBytes += Buffer.byteLength(payload, "utf8");
       try {
@@ -248,14 +261,17 @@ async function main() {
     console.log(`${label}: sidebar lists ${rows.length} bench chats`);
 
     const markerFor = name => `[[bench:${name}:last]]`;
-    const open = async (name) => {
-      // A row folded under "Show N more" (the sidebar reorders as chats get
-      // activity) is unfolded first, outside the timed window.
+    // A row folded under "Show N more" (the sidebar reorders as chats get
+    // activity) is unfolded first, outside the timed window.
+    const reveal = async (name) => {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         if (await cdp.evaluate(`!!window.__bench.row(${JSON.stringify(name)})`)) break;
         await cdp.evaluate("window.__bench.more()");
         await new Promise(done => setTimeout(done, 300));
       }
+    };
+    const open = async (name) => {
+      await reveal(name);
       const before = wsBytes;
       const sample = await cdp.evaluate(`window.__bench.open(${JSON.stringify(name)}, ${JSON.stringify(markerFor(name))}, ${TIMEOUT_MS}, ${SETTLE_MS})`, { timeout: TIMEOUT_MS + SETTLE_MS + 5000 });
       if (sample?.error) throw new Error(sample.error);
@@ -426,6 +442,27 @@ async function main() {
         results.idle.error = String(error?.message ?? error);
       }
     }
+    try {
+      // The idle phase leaves `long` open, and the cycle starts there.
+      await reveal("new");
+      await cdp.evaluate(`window.__bench.click("new")`);
+      await new Promise(done => setTimeout(done, SETTLE_MS));
+      scanCapture = { scans: 0, bytes: 0, out: new Set() };
+      const samples = [];
+      for (let round = 0; round < ROUNDS; round += 1) {
+        for (const name of cycle) {
+          await reveal(name);
+          const sample = await cdp.evaluate(`window.__bench.mention(${JSON.stringify(name)}, ${TIMEOUT_MS}, ${SETTLE_MS})`, { timeout: TIMEOUT_MS + SETTLE_MS + 5000 });
+          if (sample?.error) throw new Error(sample.error);
+          samples.push(sample.suggested);
+        }
+      }
+      results.mentions = { samples, scans: scanCapture.scans, bytes: scanCapture.bytes };
+      console.log(`${label}: mentions done (${results.mentions.scans} scans in ${samples.length} switches)`);
+    } catch (error) {
+      results.mentions = { error: String(error?.message ?? error) };
+    }
+    scanCapture = null;
     if (HOVER_ROUNDS > 0) {
       const mediums = cycle.filter(name => name !== "long");
       const pause = ms => new Promise(done => setTimeout(done, ms));

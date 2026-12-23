@@ -1013,13 +1013,13 @@ html[data-native-fullscreen] .u-traffic-inset {
     background: transparent;
   }
   html[data-tauri][data-skin="vibrancy"] .u-vibrancy-sidebar {
-    background-color: color-mix(in srgb, var(--color-sidebar) 60%, transparent);
+    background-color: color-mix(in srgb, var(--color-sidebar) var(--veil-sidebar, 60%), transparent);
   }
   html[data-tauri][data-skin="vibrancy"] .u-vibrancy-canvas {
     background-color: var(--color-background);
   }
   html.dark[data-tauri][data-skin="vibrancy"] .u-vibrancy-canvas {
-    background-color: color-mix(in srgb, var(--color-background) 82%, transparent);
+    background-color: color-mix(in srgb, var(--color-background) var(--veil-canvas, 82%), transparent);
   }
 }
 

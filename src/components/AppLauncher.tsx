@@ -8,7 +8,7 @@
 // a grid for the eye and still a single step for the keys.
 
 import { createElement, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronRight, CircleStop, FolderPlus, Fullscreen, Keyboard, Maximize2, MessageSquare, MessageSquareText, PanelLeft, PanelRight, PanelsRightBottom, Search, Settings, SquarePen, TextSearch, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, CircleStop, FolderPlus, Fullscreen, Keyboard, Maximize2, MessageSquare, MessageSquareText, Palette, PanelLeft, PanelRight, PanelsRightBottom, Search, Settings, SquarePen, SunMoon, TextSearch, type LucideIcon } from "lucide-react";
 import { Pin, PinOff, Pinned } from "./pinIcons";
 import { Dialog, DialogPopup } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
@@ -94,6 +94,8 @@ export const LAUNCHER_COMMANDS = [
   { id: "toggle-sidebar", icon: PanelLeft, keywords: ["show", "hide", "collapse"] },
   { id: "toggle-fullscreen", icon: Fullscreen, keywords: ["focus"] },
   { id: "open-settings", icon: Settings, keywords: ["preferences"] },
+  { id: "open-themes", icon: Palette, keywords: ["theme", "color", "colour", "appearance", "look"] },
+  { id: "cycle-mode", icon: SunMoon, keywords: ["dark mode", "light mode", "appearance"] },
   { id: "show-shortcuts", icon: Keyboard, keywords: ["help", "keys", "chords", "hotkeys"] },
 ] as const satisfies readonly LauncherCommand[];
 
@@ -111,6 +113,7 @@ export const LAUNCHER_SKIPPED: Record<Exclude<CommandId, LauncherCommandId>, str
   // check sits in the window listener, ahead of the dispatcher this would call.
   "zoom-in": "A repeat gesture the chord does better; the browser owns it outside the shell.",
   "zoom-out": "A repeat gesture the chord does better; the browser owns it outside the shell.",
+  "default-theme": "The way back when the app's own colors are hard to read, so it is in the native menu.",
   "zoom-reset": "Belongs with zoom in and out, which the launcher leaves to their chords.",
 };
 

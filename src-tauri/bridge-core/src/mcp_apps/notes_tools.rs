@@ -539,6 +539,27 @@ pub fn all_definitions() -> Vec<Value> {
             false,
         ),
         definition(
+            crate::themes::draft::READ_TOOL,
+            "Read Bridge themes",
+            "List Bridge's color themes and which one is in use. Pass theme for all colors of one.",
+            json!({"type": "object", "properties": {"theme": {"type": "string", "description": "A theme id."}}, "additionalProperties": false}),
+            true,
+        ),
+        definition(
+            crate::themes::draft::DRAFT_TOOL,
+            "Draft a Bridge theme",
+            "Propose a color theme for Bridge, the app this chat runs in, as a card the person can try and save. Use it when they want Bridge itself in other colors or a mood (\"make Bridge look like a forest\"), or to change a draft from this chat. Not for their project: the theme, dark mode or CSS of a website, an app or any code, Bridge's own source included, are edits to files. To only switch light or dark use settings_change. Nothing changes until the person clicks, so call it a draft. Bridge derives every color you leave out and keeps text readable.",
+            json!({"type": "object", "properties": {
+                "name": {"type": "string"},
+                "base": {"type": "string", "description": "What to change: a draftId, a theme id, or current. Then pass only what changes. Omit for a new theme."},
+                "appearance": {"type": "string", "enum": ["light", "dark"]},
+                "background": {"type": "string", "description": "#rrggbb; with base also darker or lighter."},
+                "accent": {"type": "string"},
+                "colors": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Single colors, only if asked for: text, mutedForeground, sidebar, sidebarRowSelected, surface (cards), surfaceRaised (message box), surfaceOverlay (menus), border, input (field edges), secondary (quiet buttons), accentSurface (selected text), messageSurface (sent messages), codeBackground."}
+            }, "additionalProperties": false}),
+            false,
+        ),
+        definition(
             "device_list",
             "List Android devices",
             "List the Android emulators and phones on this Mac: running ones by serial, stopped emulators by name. Start here before any other device tool.",

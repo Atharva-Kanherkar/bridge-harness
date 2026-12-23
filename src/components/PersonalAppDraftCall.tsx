@@ -10,7 +10,7 @@ import { personalAppReference, personalAppTool } from "../transcript/personalApp
 import { accountName, connectionChanges, connectionExtras, connectionLabel, connectionNote, connectionPhrase, NOTHING_SENT, PREVIEW_READS_UNAVAILABLE, projectName } from "./personalAppShared";
 import { PersonalAppOpenCard } from "./PersonalAppOpenCall";
 import { McpAppFrame, useRetainedFrame, type FrameState } from "../mcp-apps/McpAppFrame";
-import { useDarkTheme } from "./Markdown";
+import { useDarkTheme } from "../appearance";
 import { FrameActionsContext } from "../mcp-apps/frameActions";
 import { editAppRequest, useAppNavigation } from "../apps/navigation";
 import { setPinned } from "../apps/pins";

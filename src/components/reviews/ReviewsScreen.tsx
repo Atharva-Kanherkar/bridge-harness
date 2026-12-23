@@ -210,7 +210,7 @@ function ReviewsTable({ jobs, now, onOpen }: { jobs: ReviewJob[]; now: number; o
     {jobs.map(job => <DataGridRow key={job.id} data-job-row={job.id} className="min-h-17">
       <DataGridCell>
         <DataGridOpen onOpen={() => onOpen(job)}>{job.prTitle ?? `Pull request #${job.number}`}</DataGridOpen>
-        <p className="mt-1 truncate text-meta text-foreground/65">{repoOf(job) ?? "Repository"} #{job.number}{job.trigger === "push" && " · on push"}{job.incrementalFromSha && " · re-review"}</p>
+        <p className="mt-1 truncate text-meta text-foreground/65">{repoOf(job) ?? "Repository"} #{job.number}{job.trigger === "push" && " · on push"}{job.incrementalFromSha && (job.incrementalFromSha === job.headSha ? " · second look" : " · re-review")}</p>
       </DataGridCell>
       <DataGridCell><Reviewers harnesses={job.harnesses} /></DataGridCell>
       <DataGridCell><StatusLabel job={job} now={now} /></DataGridCell>
@@ -332,6 +332,7 @@ function JobDetail({ jobId, fallback, now, onClose, onOpenChat }: { jobId: strin
                 {!Number.isNaN(took) && <span className="tabular-nums text-meta text-muted-foreground">{formatElapsed(took)}</span>}
                 <span className="tabular-nums text-meta text-muted-foreground">{formatTokens(pass.tokensIn + pass.tokensOut)} tokens</span>
                 <span className="ml-auto tabular-nums text-meta text-muted-foreground">{pass.costMicrousd === 0 ? "cost not reported" : formatUsd(pass.costMicrousd)}</span>
+                {pass.resumedFromSha && <span className="basis-full text-meta text-muted-foreground">Continued its review of <span className="font-mono">{pass.resumedFromSha.slice(0, 7)}</span></span>}
                 {pass.error && <span className="basis-full text-meta text-destructive">{friendlyError(pass.error, "This reviewer stopped because of an error.")}</span>}
               </li>;
             })}</ul>

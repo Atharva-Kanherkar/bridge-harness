@@ -233,6 +233,7 @@ fn queue(core: &Arc<BridgeCore>, number: u64, harnesses: &[&str]) -> String {
         number,
         harnesses: Some(harnesses.iter().map(|harness| harness.to_string()).collect()),
         trigger: None,
+        fresh: None,
     };
     let head = PrHead { repo_host: "github.com".into(), repo_owner: "octo".into(), repo_name: "repo".into(), head_sha: format!("sha-{number}"), base_sha: None };
     crate::reviews::start_with(core, &params, head).unwrap().id
@@ -674,6 +675,7 @@ fn start_resolves_harnesses_from_the_request_then_the_settings() {
         number: 5,
         harnesses: harnesses.map(|list| list.into_iter().map(String::from).collect()),
         trigger: Some(wire::ReviewTrigger::Push),
+        fresh: None,
     };
     settings(&core, |settings| settings.default_harnesses = vec!["opencode".into()]);
     let defaulted = crate::reviews::start_with(&core, &params(None), head()).unwrap();
@@ -790,7 +792,7 @@ fn a_moved_head_updates_the_dedupe_key() {
     script.prepare.lock().unwrap().push_back(Ok(Prepared { head_sha: "sha-moved".into(), ..Prepared::default() }));
     drain(&Runner::with(core.clone(), fast(), Arc::new(Utc::now)));
     assert_eq!(job(&core, &id).head_sha, "sha-moved");
-    let params = wire::StartReviewParams { workspace_id: "w1".into(), number: 1, harnesses: Some(vec!["claude".into()]), trigger: None };
+    let params = wire::StartReviewParams { workspace_id: "w1".into(), number: 1, harnesses: Some(vec!["claude".into()]), trigger: None, fresh: None };
     let head = PrHead { repo_host: "github.com".into(), repo_owner: "octo".into(), repo_name: "repo".into(), head_sha: "sha-moved".into(), base_sha: None };
     let again = crate::reviews::start_with(&core, &params, head).unwrap();
     assert_eq!(again.id, id, "starting a review of the new head finds the job that already reviews it");
@@ -802,7 +804,7 @@ fn a_moved_head_already_under_review_supersedes_the_job() {
     settings(&core, |settings| settings.max_concurrent_reviews = 1);
     let stale = queue(&core, 1, &["claude"]);
     let current = {
-        let params = wire::StartReviewParams { workspace_id: "w1".into(), number: 1, harnesses: Some(vec!["claude".into()]), trigger: None };
+        let params = wire::StartReviewParams { workspace_id: "w1".into(), number: 1, harnesses: Some(vec!["claude".into()]), trigger: None, fresh: None };
         let head = PrHead { repo_host: "github.com".into(), repo_owner: "octo".into(), repo_name: "repo".into(), head_sha: "sha-2".into(), base_sha: None };
         crate::reviews::start_with(&core, &params, head).unwrap().id
     };

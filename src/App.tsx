@@ -8,6 +8,7 @@ import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPa
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { adoptWarming, createChatPrefetch, type HistoryRead, type WarmingRead } from "./chatPrefetch";
 import { ForestCache } from "./forestCache";
+import { chatFolder, MENTION_MAX_AGE_MS, useWorkspaceFiles, WorkspaceFileCache } from "./workspaceFiles";
 import { decideForestPoll, EMPTY_FOREST_KEYS, SAFETY_NET_POLL_INTERVAL, type ForestDigestPair, type ForestPollKeys } from "./forestPoll";
 import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
@@ -140,6 +141,8 @@ import type { HunkRange } from "./components/DiffView";
 import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
 import { AppTitleBar } from "./components/AppTitleBar";
+import { ThemeEditorHost } from "./components/themes/ThemeEditorHost";
+import { TrialBar } from "./components/themes/TrialBar";
 import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
 // The connector Inbox pane is unmounted until it works end to end. The code
 // stays; flip this to bring the tab and its toasts back.
@@ -195,6 +198,7 @@ import { projectGreetingLines, welcomeHeadline } from "./greetings";
 import { StreamingGreeting } from "./components/StreamingGreeting";
 import { useThemePreference } from "./theme";
 import { startAppPreferenceSync } from "./appPreferences";
+import { themes } from "./themes/store";
 import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
 import { pinsClassicLook, windowLook } from "./classicLook";
 import { LookProvider, WindowLook } from "@/components/ui/look";
@@ -435,7 +439,6 @@ function AppContent() {
   const [composerSelection, setComposerSelection] = useState<[number, number]>();
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
-  const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionDismissed, setMentionDismissed] = useState(false);
@@ -1070,7 +1073,9 @@ function AppContent() {
     if (onScreenIds.includes(chatId)) heldUnreadRef.current = new Set([...heldUnreadRef.current, chatId]);
     void bridgeApi.markAttentionUnread(chatId).catch(() => undefined);
   }, [onScreenIds]);
-  useThemePreference();
+  const { preference: modePreference, setPreference: setModePreference } = useThemePreference();
+  // The chosen color themes live in the core, and any window can change them.
+  useEffect(() => themes.start(), []);
   useEffect(() => { setNavOpen(false); setRecallOpen(false); setHighlightEntryId(null); }, [view, selectedSessionId]);
   // Navigating away from an unstarted draft discards it silently — nothing was
   // created, so there is nothing to clean up (#350). A draft only lives on the
@@ -1296,6 +1301,20 @@ function AppContent() {
   // What this chat's own turns changed, for the Review badge and the dock's
   // Changes count. The folder's whole uncommitted state is the fallback.
   const chatChanges = useChatChanges(session?.id, hasRepo && !!workspace);
+  // The checkout's files, for `@file` suggestions and the transcript's file
+  // links, shared by every chat in the same folder.
+  const [fileLists] = useState(() => new WorkspaceFileCache(id => bridgeApi.listWorkspaceFiles(id)));
+  const filesFolder = hasRepo ? chatFolder(session, workspace) : undefined;
+  const workspaceFiles = useWorkspaceFiles(fileLists, filesFolder, session?.id);
+  useEffect(() => { fileLists.sync(state.sessions, state.workspaces); }, [fileLists, state.sessions, state.workspaces]);
+  useEffect(() => bridgeApi.onBackendAttached(() => fileLists.expire()), [fileLists]);
+  const gitSignal = workspace && `${workspace.branch ?? ""}:${workspace.dirtyFiles}`;
+  const turnSignal = chatChanges.result && `${chatChanges.result.turns}:${chatChanges.result.changes?.totalFiles ?? chatChanges.result.changes?.files.length ?? 0}`;
+  useEffect(() => {
+    if (filesFolder === undefined) return;
+    if (gitSignal !== undefined) fileLists.observe(filesFolder, `git:${workspace?.id}`, gitSignal);
+    if (turnSignal !== undefined) fileLists.observe(filesFolder, `chat:${session?.id}`, turnSignal);
+  }, [fileLists, filesFolder, workspace?.id, gitSignal, session?.id, turnSignal]);
   const review = workspace ? reviewBadge(chatChanges.result, chatChanges.loaded, workspace) : null;
   // The same count, for the cut-off warning's Review action. Kept stable so
   // the memoized transcript does not redraw on every poll.
@@ -1801,6 +1820,18 @@ function AppContent() {
     if (!asideLifecycle || asideLifecycle.sourceSessionId !== session?.id) return undefined;
     return state.sessions.find(candidate => candidate.id === asideLifecycle.sessionId);
   }, [asideLifecycle, session?.id, state.sessions]);
+  // A side chat may run in a worktree of its own.
+  const asideWorkspace = asideSession && state.workspaces.find(item => item.id === asideSession.workspaceId);
+  const asideFolder = hasRepo ? chatFolder(asideSession, asideWorkspace) : undefined;
+  const asideFiles = useWorkspaceFiles(fileLists, asideFolder, asideSession?.id);
+  const freshenAsideFiles = useCallback(() => {
+    if (asideFolder !== undefined && asideSession?.id) fileLists.freshen(asideFolder, asideSession.id, MENTION_MAX_AGE_MS);
+  }, [fileLists, asideFolder, asideSession?.id]);
+  // Git and change counts are polled for the open chat alone, so a side chat's
+  // own turns say when its files may have moved.
+  useEffect(() => {
+    if (asideFolder !== undefined && asideSession?.id) fileLists.observe(asideFolder, `turn:${asideSession.id}`, asideSession.activeTurnId ?? "");
+  }, [fileLists, asideFolder, asideSession?.id, asideSession?.activeTurnId]);
   const asidePending = useMemo(
     () => pending.filter(item => item.sessionId === asideLifecycle?.sessionId),
     [pending, asideLifecycle?.sessionId],
@@ -2093,6 +2124,8 @@ function AppContent() {
   // an opinion: sending someone hunting through Agents for the switch they just
   // clicked "click to change" on is the wrong end of the promise.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [settingsRow, setSettingsRow] = useState<{ page: "general"; row: string }>();
+  useEffect(() => { if (view !== "settings") setSettingsRow(undefined); }, [view]);
   useEffect(() => {
     let active = true;
     let off: (() => void) | undefined;
@@ -2289,16 +2322,11 @@ function AppContent() {
     active?.scrollIntoView({ block: "nearest" });
   }, [harnessShortcutOpen, harnessShortcutIndex]);
 
-  // Load the connected workspace's file list for @mention autocomplete.
+  // Typing `@` is when a list a little out of date would show.
+  const mentioning = mentionQuery != null;
   useEffect(() => {
-    if (!session?.id || !hasRepo) { setWorkspaceFiles([]); return; }
-    setWorkspaceFiles([]);
-    let active = true;
-    void bridgeApi.listWorkspaceFiles(session.id)
-      .then(files => { if (active) setWorkspaceFiles(files); })
-      .catch(() => { if (active) setWorkspaceFiles([]); });
-    return () => { active = false; };
-  }, [session?.id, hasRepo]);
+    if (mentioning && filesFolder !== undefined && session?.id) fileLists.freshen(filesFolder, session.id, MENTION_MAX_AGE_MS);
+  }, [fileLists, mentioning, filesFolder, session?.id]);
 
   useEffect(() => {
     if (!mentionOpen) return;
@@ -4412,6 +4440,18 @@ function AppContent() {
       case "show-shortcuts":
         setShortcutsOpen(open => !open);
         return;
+      case "open-themes":
+        setSettingsSection("general");
+        setSettingsRow({ page: "general", row: "theme" });
+        setView("settings");
+        return;
+      case "cycle-mode":
+        setModePreference(modePreference === "light" ? "dark" : modePreference === "dark" ? "system" : "light");
+        return;
+      case "default-theme":
+        // Drawn before anything is asked of the core, so it works when little else does.
+        themes.useDefault().catch(error => setError(friendlyError(error, "Couldn't save the default theme.")));
+        return;
     }
   };
 
@@ -4996,7 +5036,7 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
+      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}
@@ -5092,7 +5132,8 @@ function AppContent() {
             pendingMessages={asidePending}
             queuedFollowUpCount={queuedFollowUps(asideSession.id, state.events).length}
             working={!!asideSession.activeTurnId || asideSession.status === "working"}
-            workspaceFiles={hasRepo ? workspaceFiles : []}
+            workspaceFiles={asideFiles}
+            onMentionStart={freshenAsideFiles}
             slashCommands={asideSlashCommands}
             suggestionSettings={suggestionSettings}
             modelSwitch={modelSwitch?.sessionId === asideSession.id ? modelSwitch : null}
@@ -5799,6 +5840,8 @@ function AppContent() {
         onFileGithubIssue={devCapture.fileGithubIssue}
       />
     )}
+    <ThemeEditorHost />
+    <TrialBar />
   </div></WindowLook></AppNavigationContext.Provider>;
 }
 

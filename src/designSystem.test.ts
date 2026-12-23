@@ -22,6 +22,12 @@ const COLOR_LITERAL_ALLOWLIST = new Set([
   // A public link's preview image (A10): pixels in a PNG other sites show,
   // always the light paper card whatever theme the person uses.
   "linkCard.ts",
+  // The color picker names an example of a color to type.
+  "components/themes/ThemeEditor.tsx",
+  // The colors VS Code draws with when a theme leaves them out, and sample
+  // themes for a browser without the daemon: data, like palettes.json.
+  "themes/vscode.ts",
+  "themes/mockThemes.ts",
 ]);
 
 const BANNED_PALETTES = [
@@ -131,6 +137,14 @@ describe("design system", () => {
     // micro · caption · meta · ui · body · message · heading · title. Arbitrary
     // sizes from 16px up are left for one-off display type.
     expect(offenders(/\btext-\[(?:[0-9]|1[0-5])(?:\.\d+)?px\]/g)).toEqual([]);
+  });
+
+  it("never asks CSS whether an element holds a button", () => {
+    // Buttons come and go with every message. For a rule like
+    // `not-has-[button]:**:…`, WebKit then checks every element on the page
+    // again: in a long chat that held up the page for up to 230 ms.
+    // Ask from the child's side instead: `svg:not(button_svg)`.
+    expect(offenders(/\bhas-\[button\]/g)).toEqual([]);
   });
 
   it("writes labels in sentence case, without all-caps or letter-spaced type", () => {
@@ -534,13 +548,13 @@ describe("theme tokens", () => {
       /html\[data-tauri\]\[data-skin="vibrancy"\] \.u-app-shell\s*\{\s*background:\s*transparent/,
     );
     expect(css).toMatch(
-      /html\[data-tauri\]\[data-skin="vibrancy"\] \.u-vibrancy-sidebar\s*\{[^}]*color-mix\(in srgb,\s*var\(--color-sidebar\) 60%,\s*transparent\)/,
+      /html\[data-tauri\]\[data-skin="vibrancy"\] \.u-vibrancy-sidebar\s*\{[^}]*color-mix\(in srgb,\s*var\(--color-sidebar\) var\(--veil-sidebar, 60%\),\s*transparent\)/,
     );
     expect(css).toMatch(
       /html\[data-tauri\]\[data-skin="vibrancy"\] \.u-vibrancy-canvas\s*\{\s*background-color:\s*var\(--color-background\)\s*;\s*\}/,
     );
     expect(css).toMatch(
-      /html\.dark\[data-tauri\]\[data-skin="vibrancy"\] \.u-vibrancy-canvas\s*\{[^}]*color-mix\(in srgb,\s*var\(--color-background\) 82%,\s*transparent\)/,
+      /html\.dark\[data-tauri\]\[data-skin="vibrancy"\] \.u-vibrancy-canvas\s*\{[^}]*color-mix\(in srgb,\s*var\(--color-background\) var\(--veil-canvas, 82%\),\s*transparent\)/,
     );
   });
 
