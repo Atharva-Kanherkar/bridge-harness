@@ -3051,6 +3051,30 @@ landed in the notes.
     a plain white `::before` behind bars that cover most of it, each fail in
     dark; a gradient of theme colors and a `var(--card)` one pass in both.
 
+### A15 whole viewer deploys plan (locked before code)
+
+Plan note: bridge://p/01a2a17e-f030-7b51-a487-51eb255d467b. Production's
+sandbox is out of scope: staging is what this issue needs.
+
+- `bridge-pages` names files that only one build of `bridge-viewer` has. The
+  sandbox deploys before the viewer's files, so nothing sits between the files
+  and the page that names them.
+- Before the files are replaced, the job notes which version of them and of
+  `bridge-pages` is live. If the job then fails and `bridge-pages` is still on
+  its old version, the old files go back. If it did move, the new files stay.
+  The noted version is named, because `wrangler rollback` alone picks the last
+  upload, which after two failed deploys is a broken one.
+- A Worker that does not exist yet has no version and nothing goes back. Any
+  other failure to read a version stops the deploy before the files change.
+
+### A15 whole viewer deploys test plan (locked before code)
+
+- `scripts/test/cloud-deploy.test.mjs`: the step order; the version script on a
+  live, a split, a missing and an unreadable Worker; the files go back only
+  when `bridge-pages` did not move.
+- A throwaway Worker on the real account: after deploys a, b, c, going back to
+  a's version serves a's file again and not c's.
+
 ### A15 slice 2 review fixes
 
 - A page that stops answering after it starts to load is refused, with a real

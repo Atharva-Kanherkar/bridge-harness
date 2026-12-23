@@ -238,14 +238,14 @@ test('smoke retries until a new certificate comes up', async () => {
 // ---------------------------------------------------------------- deploy workflow
 
 const { spawnSync } = await import('node:child_process');
-const { mkdtempSync, rmSync } = await import('node:fs');
+const { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
 const { tmpdir } = await import('node:os');
 
 const workflow = readFileSync(join(root, '.github', 'workflows', 'cloud-deploy.yml'), 'utf8');
 
 /** The `run: |` block of the step with this id, dedented, as bash will see it. */
 function runBlock(stepId) {
-  const start = workflow.indexOf(`- id: ${stepId}`);
+  const start = workflow.search(new RegExp(`^ +(- )?id: ${stepId}$`, 'm'));
   assert.ok(start >= 0, `step ${stepId} exists`);
   const lines = workflow.slice(start).split('\n');
   const runAt = lines.findIndex((line) => /^\s+run: \|$/.test(line));
@@ -345,10 +345,12 @@ test('gate before migrations before deploy before smoke', () => {
     'run: bun run viewer:build',
     'run: bun run viewer:test',
     'run: npx wrangler d1 migrations apply DB --env "$TARGET" --remote',
-    'run: npx wrangler deploy --config viewer/wrangler.jsonc --env "$TARGET"',
     'npx wrangler deploy --config sandbox/wrangler.jsonc --env "$TARGET"',
     'Smoke check the sandbox relay',
+    'id: live\n',
+    'run: npx wrangler deploy --config viewer/wrangler.jsonc --env "$TARGET"',
     'run: npx wrangler deploy --config pages/wrangler.jsonc --env "$TARGET"',
+    'id: restore\n',
     'run: npx wrangler deploy --env "$TARGET"\n',
     'run: node scripts/smoke.mjs "$URL"',
     'run: node scripts/console-smoke.mjs "$CONSOLE_URL" "$URL"',
@@ -362,12 +364,12 @@ test('gate before migrations before deploy before smoke', () => {
 
 test('the token comes from secrets only, inside step env, and only where wrangler needs it', () => {
   const secretLines = workflow.split('\n').filter((line) => line.includes('secrets.'));
-  assert.equal(secretLines.length, 5, 'migrations and the four deploys only');
+  assert.equal(secretLines.length, 7, 'migrations, the four deploys, and the two steps that keep the viewer whole');
   for (const line of secretLines) {
     assert.match(line, /^ {10}CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}$/);
   }
   const accountLines = workflow.split('\n').filter((line) => line.includes('CLOUDFLARE_ACCOUNT_ID'));
-  assert.equal(accountLines.length, 5);
+  assert.equal(accountLines.length, 7);
   for (const line of accountLines) {
     assert.match(line, /^ {10}CLOUDFLARE_ACCOUNT_ID: \$\{\{ vars\.CLOUDFLARE_ACCOUNT_ID \}\}$/);
   }
@@ -402,6 +404,64 @@ test('the viewer smoke check targets the hostnames cloud/pages/wrangler.jsonc ro
       `${envName} pages route`,
     );
   }
+});
+
+// ---------------------------------------------------------------- viewer rollback
+
+/** Run a step (or `script`) in cloud/ with `npx wrangler` played by `wrangler`, a bash function body. */
+function runWith(wrangler, script, env = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'cloud-deploy-'));
+  try {
+    writeFileSync(join(dir, 'npx'), `#!/bin/bash\necho "$*" >> "${dir}/calls"\n${wrangler}\n`, { mode: 0o755 });
+    mkdirSync(join(dir, 'scripts'));
+    copyFileSync(join(root, 'cloud', 'scripts', 'live-version.sh'), join(dir, 'scripts', 'live-version.sh'));
+    const result = spawnSync('bash', ['-e', '-c', script], {
+      cwd: dir,
+      env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: join(dir, 'out'), TARGET: 'staging', ...env },
+      encoding: 'utf8',
+    });
+    const read = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : '');
+    return { status: result.status, stdout: result.stdout, output: read('out'), calls: read('calls') };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const live = (versions) => `echo '${JSON.stringify({ versions })}'`;
+const MISSING = "echo '  This Worker does not exist on your account. [code: 10007]' >&2; exit 1";
+
+test('live-version prints the live version, nothing for a missing Worker, and fails on anything else', () => {
+  const run = (wrangler) => runWith(wrangler, 'bash scripts/live-version.sh viewer/wrangler.jsonc staging');
+  const one = run(live([{ version_id: 'v1', percentage: 100 }]));
+  assert.deepEqual([one.status, one.stdout], [0, 'v1\n']);
+  assert.match(one.calls, /^wrangler deployments status --config viewer\/wrangler\.jsonc --env staging --json$/m);
+  assert.equal(run(live([{ version_id: 'v1', percentage: 10 }, { version_id: 'v2', percentage: 90 }])).stdout, 'v2\n');
+  const missing = run(MISSING);
+  assert.deepEqual([missing.status, missing.stdout], [0, '']);
+  for (const broken of ['echo "Authentication error [code: 10000]" >&2; exit 1', "echo '{}'", live([])]) {
+    const result = run(broken);
+    assert.notEqual(result.status, 0, broken);
+    assert.equal(result.stdout.trim().replace('null', ''), '', broken);
+  }
+});
+
+test('the live versions are noted before the files change, and an unreadable one stops the deploy', () => {
+  const byConfig = `case "$*" in *viewer/*) ${live([{ version_id: 'files-1', percentage: 100 }])} ;; *) ${live([{ version_id: 'pages-1', percentage: 100 }])} ;; esac`;
+  assert.equal(runWith(byConfig, runBlock('live')).output, 'viewer=files-1\npages=pages-1\n');
+  assert.equal(runWith(MISSING, runBlock('live')).output, 'viewer=\npages=\n');
+  const broken = runWith('echo "Authentication error [code: 10000]" >&2; exit 1', runBlock('live'));
+  assert.deepEqual([broken.status, broken.output], [1, '']);
+});
+
+test('the old viewer files go back only when bridge-pages did not move', () => {
+  const before = { VIEWER_BEFORE: 'files-1', PAGES_BEFORE: 'pages-1' };
+  const stayed = runWith(live([{ version_id: 'pages-1', percentage: 100 }]), runBlock('restore'), before);
+  assert.equal(stayed.status, 0);
+  assert.match(stayed.calls, /^wrangler rollback files-1 --config viewer\/wrangler\.jsonc --env staging --yes /m);
+  const moved = runWith(live([{ version_id: 'pages-2', percentage: 100 }]), runBlock('restore'), before);
+  assert.equal(moved.status, 0);
+  assert.doesNotMatch(moved.calls, /rollback/);
+  assert.match(workflow, /id: restore\n\s+if: \(failure\(\) \|\| cancelled\(\)\) && steps\.live\.outputs\.viewer != ''\n/);
 });
 
 // ---------------------------------------------------------------- console smoke

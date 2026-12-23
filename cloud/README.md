@@ -1245,6 +1245,16 @@ node scripts/console-smoke.mjs https://bridge-admin-staging.agentclash.dev https
 npx wrangler rollback --env staging                        # code only; data stays
 ```
 
+The web viewer is two Workers that must match: `bridge-pages` names files that
+only one build of `bridge-viewer` has. When a deploy fails between the two, the
+job puts the previous files back. By hand, always name the version, because a
+bare rollback picks the last upload, which may be a broken one:
+
+```bash
+bash scripts/live-version.sh viewer/wrangler.jsonc staging      # before a deploy
+npx wrangler rollback <version> --config viewer/wrangler.jsonc --env staging
+```
+
 Migrations are additive only: they run before the new code is live and the
 old code keeps serving in between. A migration is never rolled back.
 
