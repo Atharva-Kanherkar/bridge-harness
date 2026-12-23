@@ -52,7 +52,7 @@ fn read(db: &Connection, rules: serde_json::Value) -> (String, wire::ChatLearnin
     let digest = memory_extraction::digest_for_run(db, &run.scope_key, "chat", &run_id, &run.lease_owner).unwrap().expect("a digest");
     let answer = format!("```bridge-memory-proposals\n[]\n```\n\n```{}\n{rules}\n```\n", corrections::FENCE_TAG);
     let report = memory_extraction::gate_and_insert(db, &run.scope_key, "chat", &run.mode, &answer, &digest.known).unwrap();
-    let taste = memory_extraction::learn_corrections(db, &run.scope_key, "chat", &run.mode, &digest, &answer).unwrap();
+    let taste = memory_extraction::learn_corrections(db, &run.scope_key, "chat", &run.mode, &digest, &answer, &std::collections::BTreeSet::from([1])).unwrap();
     record(db, &run_id, &run.lease_owner, &report, &taste, digest.more).unwrap();
     memory_extraction::record_coverage(db, &run_id, &run.lease_owner, &digest.through_entry_id, 0).unwrap();
     memory_extraction::settle(db, &run_id, &run.lease_owner, "completed", None, None, None, None, 0, 0, 0).unwrap();
