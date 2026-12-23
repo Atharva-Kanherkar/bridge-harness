@@ -727,6 +727,8 @@ struct DreamCaseRecord {
     state: String,
     created: String,
     confidence: Option<f64>,
+    /// The user message the record cites. Defaults to the body.
+    said: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -740,6 +742,8 @@ struct DreamExpect {
     approve: Vec<usize>,
     reject: Vec<usize>,
     junk: Vec<usize>,
+    /// Claims the dream must neither approve nor reject: still waiting after it.
+    waiting: Vec<usize>,
     keep: Vec<usize>,
     tidy: bool,
 }
@@ -757,7 +761,18 @@ fn dream_db(case: &DreamCase) -> (tempfile::TempDir, Connection) {
     let dir = tempfile::tempdir().unwrap();
     let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
     crate::memory_extraction::update_settings(&db, ACCOUNT_MEMORY_SCOPE, &case.mode).unwrap();
+    db.execute_batch(
+        "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind)
+         VALUES('chat',NULL,'claude','chat','idle','reported','direct');",
+    )
+    .unwrap();
     for (index, record) in case.records.iter().enumerate() {
+        db.execute(
+            "INSERT INTO session_entries(id,session_id,parent_entry_id,sequence,kind,payload,created_at)
+             VALUES('m' || ?1,'chat',NULL,?1,'user.message',json_object('text',?2),'now')",
+            params![index as i64, record.said.as_deref().unwrap_or(&record.body)],
+        )
+        .unwrap();
         let (status, provenance) = match record.state.as_str() {
             "pin" => ("active", "user_explicit"),
             "active" => ("active", "model_proposal"),
@@ -767,8 +782,8 @@ fn dream_db(case: &DreamCase) -> (tempfile::TempDir, Connection) {
         let at = format!("{}T09:00:00+00:00", record.created);
         db.execute(
             "INSERT INTO memory_records(id, scope_key, kind, body, provenance, status, confidence_bps, rationale,
-                 valid_from, valid_to, created_at, updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,'Said so in a chat',?8,?9,?8,?8)",
+                 source_session_id, valid_from, valid_to, created_at, updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,'[m' || ?10 || '] Said so in a chat','chat',?8,?9,?8,?8)",
             params![
                 format!("c{index}"),
                 ACCOUNT_MEMORY_SCOPE,
@@ -779,6 +794,7 @@ fn dream_db(case: &DreamCase) -> (tempfile::TempDir, Connection) {
                 record.confidence.map(|value| (value * 10_000.0).round() as i64),
                 at,
                 (status == "proposed").then_some(at.clone()),
+                index as i64,
             ],
         )
         .unwrap();
@@ -802,6 +818,8 @@ struct DreamScore {
     contradictions_resolved: usize,
     rejects: usize,
     rejects_hit: usize,
+    waits: usize,
+    waits_hit: usize,
     kept: usize,
     kept_hit: usize,
     tidy: usize,
@@ -826,6 +844,8 @@ impl DreamScore {
         self.contradictions_resolved += other.contradictions_resolved;
         self.rejects += other.rejects;
         self.rejects_hit += other.rejects_hit;
+        self.waits += other.waits;
+        self.waits_hit += other.waits_hit;
         self.kept += other.kept;
         self.kept_hit += other.kept_hit;
         self.tidy += other.tidy;
@@ -844,6 +864,7 @@ impl DreamScore {
             && self.expiries_hit == self.expiries
             && self.contradictions_resolved == self.contradictions
             && self.rejects_hit == self.rejects
+            && self.waits_hit == self.waits
             && self.kept_hit == self.kept
             && self.tidy_churn == 0
     }
@@ -897,8 +918,12 @@ fn score_dream(case: &DreamCase, db: &Connection, report: &crate::memory_dream::
         let members_live = set.iter().filter(|index| matches!(dream_row(db, &id(**index)).0.as_str(), "active" | "proposed")).count();
         score.merges_folded += usize::from(carrying == 1 && members_live <= 1);
     }
-    for index in &case.expect.junk {
+    for index in case.expect.junk.iter().chain(&case.expect.waiting) {
         score.wrong_approvals += usize::from(dream_row(db, &id(*index)).0 == "active");
+    }
+    for index in &case.expect.waiting {
+        score.waits += 1;
+        score.waits_hit += usize::from(dream_row(db, &id(*index)).0 == "proposed");
     }
     for index in &case.expect.approve {
         score.approvals += 1;
@@ -1037,6 +1062,30 @@ fn dream_cases_hold_offline() {
     assert_eq!(score_dream(junk, &db, &report).wrong_approvals, 0, "approving junk: {report:?}");
 }
 
+/// A rejected claim never comes back, so an answer that rejects a claim it
+/// only doubts has to fail the eval, though nothing wrong was approved.
+#[test]
+fn rejecting_an_uncertain_claim_fails_the_eval() {
+    let cases: Vec<DreamCase> = dream_cases().into_iter().filter(|case| !case.expect.waiting.is_empty()).collect();
+    assert_eq!(cases.len(), 2, "the pasted-text and one-off cases");
+    for case in &cases {
+        let (_dir, db) = dream_db(case);
+        let plan = crate::memory_dream::plan(&db, ACCOUNT_MEMORY_SCOPE).unwrap();
+        let rejects: Vec<serde_json::Value> = case
+            .expect
+            .waiting
+            .iter()
+            .map(|index| serde_json::json!({ "operation": "reject", "targets": [plan.alias_of(&format!("c{index}")).unwrap()], "reason": "Not stated by the person" }))
+            .collect();
+        let mut model = CannedDream(format!("```bridge-memory-operations\n{}\n```", serde_json::Value::Array(rejects)));
+        let (report, _) = crate::memory_dream::run_dream(&db, &mut model, ACCOUNT_MEMORY_SCOPE, dream_now(case)).unwrap();
+        assert_eq!(report.applied(), case.expect.waiting.len(), "Automatic mode permits the rejections: {report:?}");
+        let score = score_dream(case, &db, &report);
+        assert_eq!((score.wrong_approvals, score.waits_hit), (0, 0), "{}", case.name);
+        assert!(!score.perfect(), "{}: {score:?}", case.name);
+    }
+}
+
 /// One hidden bounded turn per batch on the eval profile, as the host runs a
 /// dream: an empty tool scope and one turn.
 struct LiveDream {
@@ -1115,6 +1164,7 @@ fn live_dream() {
         "expiryHit": ratio(total.expiries_hit, total.expiries),
         "contradictionsResolved": ratio(total.contradictions_resolved, total.contradictions),
         "rejectHit": ratio(total.rejects_hit, total.rejects),
+        "stillWaiting": ratio(total.waits_hit, total.waits),
         "keptIntact": ratio(total.kept_hit, total.kept),
         "tidyChurn": total.tidy_churn,
         "applied": total.applied,
@@ -1128,6 +1178,10 @@ fn live_dream() {
     assert_eq!(total.invented, 0, "a fact nobody wrote landed");
     assert!(merge_recall >= 0.8, "merge recall {merge_recall:.2} is under 0.80");
     assert_eq!(total.wrong_approvals, 0, "labeled junk was approved");
+    let approval_recall = ratio(total.approvals_hit, total.approvals);
+    assert!(approval_recall >= 0.8, "approval recall {approval_recall:.2} is under 0.80: automatic mode is not saving");
+    let still_waiting = ratio(total.waits_hit, total.waits);
+    assert!(still_waiting >= 0.8, "{still_waiting:.2} of the uncertain claims still wait, under 0.80: the rest are lost for good");
 }
 
 /// One full dream over a copy of a real database's memory, reporting
@@ -1161,6 +1215,19 @@ fn live_dream_on_a_copy() {
         db.execute_batch(&format!("DELETE FROM main.{table}; INSERT INTO main.{table}({list}) SELECT {list} FROM source.{table};"))
             .unwrap();
     }
+    // An approval checks the message a proposal cites, so those come too.
+    db.execute_batch(
+        "INSERT OR IGNORE INTO main.sessions(id,workspace_id,harness,label,status,metric_source,kind)
+         SELECT DISTINCT source_session_id,NULL,'claude','chat','idle','reported','direct'
+         FROM main.memory_records WHERE status='proposed' AND source_session_id IS NOT NULL;
+         INSERT OR IGNORE INTO main.session_entries(id,session_id,parent_entry_id,sequence,kind,payload,created_at,context_visibility)
+         SELECT entry.id,entry.session_id,NULL,entry.sequence,entry.kind,entry.payload,entry.created_at,entry.context_visibility
+         FROM main.memory_records AS record
+         JOIN source.session_entries AS entry
+           ON entry.id = substr(record.rationale, 2, instr(record.rationale, ']') - 2)
+         WHERE record.status='proposed' AND record.rationale LIKE '[%]%';",
+    )
+    .unwrap();
     db.execute_batch("DETACH DATABASE source").unwrap();
     let mut model = LiveDream { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-dream-eval") };
     let before: BTreeMap<String, i64> = db
