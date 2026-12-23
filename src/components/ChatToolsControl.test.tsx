@@ -699,6 +699,21 @@ describe("ChatToolsControl", () => {
       expect(tabNamed("Connectors")!.textContent).toBe("Connectors11");
     });
 
+    it("shows the first items of a long group until the person asks for all", async () => {
+      await openLong();
+      const fold = () => document.querySelector<HTMLButtonElement>('[data-tool-list] button[aria-expanded]')!;
+      expect(shownIds()).toHaveLength(7);
+      expect(row("claude.ai Vercel")).toBeNull();
+      expect(fold().textContent).toBe("Show all 10");
+      act(() => { fold().click(); });
+      expect(shownIds()).toHaveLength(11);
+      expect(fold().textContent).toBe("Show less");
+      act(() => { fold().click(); });
+      expect(shownIds()).toHaveLength(7);
+      type("vercel");
+      expect(shownIds()).toEqual(["claude.ai Vercel"]);
+    });
+
     it("searches each kind at once and says when nothing matches", async () => {
       await openLong();
       type("docs");

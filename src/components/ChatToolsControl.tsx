@@ -9,7 +9,7 @@ import { Skeleton, SkeletonRows, pendingClass } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 import { bridgeApi } from "../api";
 import { allOn, baseChoice, fits, leavesOut, overlay, removed, switched, type Choice } from "../chatToolChoice";
-import { groupTools, LONG_LIST, matchesTool, sectionItems, shortLabel, TOOL_SECTIONS, toolTabs, type ToolTab } from "../chatToolList";
+import { foldedTools, groupTools, LONG_LIST, matchesTool, sectionItems, shortLabel, TOOL_SECTIONS, toolTabs, type ToolTab } from "../chatToolList";
 import { relativeTime } from "../connectorSurface";
 import { formatTokens } from "../contextBreakdown";
 import { friendlyError } from "../errors";
@@ -56,6 +56,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<ToolTab>("Connectors");
+  const [expanded, setExpanded] = useState<readonly string[]>([]);
   const generation = useRef(0);
   // The read in flight of each target. A read that a save can outdate is not shared.
   const inFlight = useRef(new Map<string, { read: Promise<ChatTools>; shared: boolean }>());
@@ -243,6 +244,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       setNotice(null);
       setQuery("");
       setTab("Connectors");
+      setExpanded([]);
       if (!pending) void load();
     }
     menu.toggle();
@@ -331,9 +333,15 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
           return <div key={section.title} role="group" aria-label={section.title} className="pb-1">
             {/* The tab already names its section. */}
             {section.title !== activeTab && <p className="px-2 pb-0.5 pt-1.5 text-caption font-medium text-muted-foreground">{section.title}</p>}
-            {groups.map(([group, entries]) => <div key={group}>
+            {groups.map(([group, entries]) => {
+              const id = `${section.title}:${group}`;
+              const folded = foldedTools(entries);
+              // A search and the Off tab are already short answers, so they fold nothing.
+              const folds = long && !wanted && activeTab !== "Off" && folded.length < entries.length;
+              const open = expanded.includes(id);
+              return <div key={group}>
               {(groups.length > 1 || entries.some(entry => shortLabel(entry) !== entry.label)) && <p className="px-2 pt-1.5 text-caption text-faint">{group}</p>}
-              {entries.map(item => <ToolRow
+              {(folds && !open ? folded : entries).map(item => <ToolRow
                 key={`${item.kind}:${item.id}`}
                 item={item}
                 pending={pending && sameRow(pending, item) ? pending : null}
@@ -344,7 +352,13 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
                 }}
                 onRemove={() => void change(removed(base, item), { kind: item.kind, id: item.id, on: null })}
               />)}
-            </div>)}
+              {folds && <Button variant="ghost" size="xs" aria-expanded={open} aria-label={open ? `Show less of ${group}` : `Show all ${entries.length} of ${group}`}
+                onClick={() => setExpanded(open ? expanded.filter(entry => entry !== id) : [...expanded, id])}>
+                {open ? "Show less" : `Show all ${entries.length}`}
+                <ChevronDown className={cn("size-3", open && "rotate-180")} aria-hidden="true" />
+              </Button>}
+            </div>;
+            })}
           </div>;
         })}
         {!wanted && data.sources.length > 0 && <>

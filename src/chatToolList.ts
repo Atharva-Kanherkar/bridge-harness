@@ -39,6 +39,13 @@ export function groupTools(items: ChatToolItem[]): [string, ChatToolItem[]][] {
   ]);
 }
 
+const FOLDED = 6;
+
+/** The first items of a long group. A fold that hides only one or two items is not worth its button. */
+export function foldedTools(entries: ChatToolItem[]): ChatToolItem[] {
+  return entries.length > FOLDED + 2 ? entries.slice(0, FOLDED) : entries;
+}
+
 /** The tabs that have items, with their counts. */
 export function toolTabs(items: ChatToolItem[]): { tab: ToolTab; count: number }[] {
   const tabs: { tab: ToolTab; count: number }[] = TOOL_SECTIONS.map(section => ({ tab: section.title, count: sectionItems(items, section).length }));
