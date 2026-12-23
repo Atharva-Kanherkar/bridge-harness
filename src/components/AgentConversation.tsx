@@ -2173,11 +2173,13 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     heldAnchor.current = null;
     clicked.current = null;
     // Any move up stops following, unless it is the browser keeping a chat that
-    // got shorter at its bottom. Coming back down to the bottom starts it.
+    // got shorter at its bottom. That never starts it, except with the whole
+    // chat on screen. Coming back down to the bottom does.
     const moved = el.scrollTop - lastTop.current;
     const below = el.scrollHeight - el.scrollTop - el.clientHeight;
     lastTop.current = el.scrollTop;
-    if (moved < 0) pinned.current = below <= 1;
+    const fits = el.scrollHeight - el.clientHeight <= 1;
+    if (moved < 0) pinned.current = fits || (pinned.current && below <= 1);
     else if (moved > 0) pinned.current ||= below < FOLLOW_SLACK;
     setAway(!pinned.current);
     const reading = readingAnchor(el);

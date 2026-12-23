@@ -319,6 +319,28 @@ describe("AgentConversation scroll placement", () => {
       expect(el.scrollTop).toBe(bottom());
     });
 
+    it("does not start when the chat gets shorter under a reader further up", async () => {
+      const session = chat("shorter-above");
+      const el = await longer(session, "shorter-above", 20);
+      await scrollTo(el, bottom() - 100);
+      contentHeight -= 240;
+      const end = bottom();
+      await scrollTo(el, end);
+      expect(jumpButton()).not.toBeNull();
+      await longer(session, "shorter-above", 24);
+      expect(el.scrollTop).toBe(end);
+    });
+
+    it("starts again when the chat got short enough to be on screen whole", async () => {
+      const session = chat("shorter-whole");
+      const el = await longer(session, "shorter-whole", 20);
+      await scrollTo(el, bottom() - 100);
+      contentHeight = VIEWPORT;
+      await scrollTo(el, 0);
+      await longer(session, "shorter-whole", 24);
+      expect(el.scrollTop).toBe(bottom());
+    });
+
     // A visual above can shrink and grow back between two frames.
     it("goes on when the offset was cut and the chat has grown since", async () => {
       const session = chat("cut");
