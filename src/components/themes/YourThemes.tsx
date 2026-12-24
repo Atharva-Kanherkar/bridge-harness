@@ -6,7 +6,7 @@ import { openExternalUrl } from "../../externalLinks";
 import { saveExportFile } from "../../pageExport";
 import type { ThemeAppearance, ThemeFile } from "../../protocol/generated/protocol";
 import { stayInMode } from "../../theme";
-import { allThemes, useThemesState } from "../../themes/active";
+import { allThemes, useThemesState, wornTheme } from "../../themes/active";
 import { THEME_LIMITS, ThemeFault } from "../../themes/check";
 import { themeEditor } from "../../themes/editor";
 import { goingOut, themeText } from "../../themes/file";
@@ -48,7 +48,7 @@ export function YourThemes({ half }: { half: ThemeAppearance }) {
 
   const create = () => {
     setProblem("");
-    themeEditor.create(allThemes(library).find(({ id }) => id === choice[half]) ?? null, half);
+    themeEditor.create(wornTheme(library, choice, half) ?? null, half);
   };
   /** T3 Code keeps the picture of a theme as a file beside it, so the two are chosen together. */
   const open = async (files: readonly File[]) => {
@@ -118,7 +118,7 @@ export function YourThemes({ half }: { half: ThemeAppearance }) {
       <DialogPopup role="alertdialog" className="max-w-sm">
         <DialogHeader>
           <DialogTitle>Delete {deleting?.name}?</DialogTitle>
-          <DialogDescription>{deleting?.ids.some(id => worn.includes(id)) ? "You are using this theme. Bridge goes back to its own colors." : deleting?.collection ? "You can add it again from the VS Code tab." : "Export it first if you may want it back."}</DialogDescription>
+          <DialogDescription>{deleting?.ids.some(id => worn.includes(id)) ? "You are using this theme. Bridge goes back to its default theme." : deleting?.collection ? "You can add it again from the VS Code tab." : "Export it first if you may want it back."}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button variant="outline" onClick={() => setDeleting(null)}>Cancel</Button>

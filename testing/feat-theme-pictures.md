@@ -9,8 +9,9 @@ share. The numbers are the acceptance criteria.
   start from a picture, or browse what Bridge, people, a team and VS Code offer.
 - Clicking a theme only shows it, on all of Bridge. A bar on top puts it back
   or keeps it. The New chat screen points to the page once.
-- A theme can have one picture. Four dark scenes ship with Bridge: Ridge, First
-  light, Dune and Silk.
+- A theme can have one picture. Six dark scenes ship with Bridge: Monochrome,
+  Blue, Purple, Pink, Red and Orange. Monochrome is on until another is chosen.
+  Pictures of scenes that no longer ship as themes stay for copies of them.
 - A person adds a picture of their own. Bridge takes colors from it, and the
   person sets how dark, blurred and covered it is and which part stays in view.
 - A chat draws a scene as HTML. Bridge renders it once, keeps the still

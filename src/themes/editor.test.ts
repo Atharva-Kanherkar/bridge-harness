@@ -123,14 +123,13 @@ describe("a preview", () => {
   });
 });
 
-it("does not leave Bridge without its fades after a drag that began on Bridge's own look", async () => {
+it("does not leave Bridge without its fades after a drag that began on the default", async () => {
   const { editor } = await open([], null);
   vi.useFakeTimers();
   editor.create(null, "dark");
   editor.discard();
-  expect(page.dataset.palette).toBeUndefined();
+  expect(page.dataset.palette).toBe(paintedFor(null, {})!.key);
   paint(paintedFor(null, { dark: "ocean" }), true);
-  expect(page.dataset.palette).toBeDefined();
   expect(page.dataset.still).toBe("");
   expect(document.getElementById("bridge-palette")!.textContent).toContain("html[data-still] *,html[data-still] ::before,html[data-still] ::after{transition:none!important}");
   vi.advanceTimersByTime(200);
