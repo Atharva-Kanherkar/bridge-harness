@@ -87,6 +87,12 @@ const CALL_LINK_WAIT: Duration = Duration::from_secs(10);
 /// How long a freshly spawned daemon may take to accept its first handshake.
 /// Boot includes adapter discovery and store recovery, so this is generous.
 const START_DEADLINE: Duration = Duration::from_secs(30);
+/// The pause between attach attempts. A daemon that was just started is
+/// usually ready within a second or two, so the first attempts come close
+/// together; until its socket exists each one is a single failed connect.
+const ATTACH_PAUSE: Duration = Duration::from_millis(200);
+const QUICK_ATTACH_PAUSE: Duration = Duration::from_millis(10);
+const QUICK_ATTACH_WINDOW: Duration = Duration::from_secs(3);
 /// When a start that recovers a damaged database is reported as slow. A
 /// restore copies and checks a whole store, so the recovery itself is not
 /// stopped at a deadline: past this the launcher says it is taking long and
@@ -709,13 +715,15 @@ impl Launcher {
         if !already_running && !retrying_live_daemon {
             self.spawn(binary.as_deref().expect("binary checked above"))?;
         }
-        let mut deadline = Instant::now() + start_deadline;
+        let started = Instant::now();
+        let mut deadline = started + start_deadline;
         loop {
             if stop.is_some_and(|stop| stop.load(Ordering::SeqCst)) {
                 self.terminate_child();
                 return Err(LaunchError::Other("daemon startup cancelled".into()));
             }
-            std::thread::sleep(Duration::from_millis(200));
+            let quick = !recovering && !retrying_live_daemon && started.elapsed() < QUICK_ATTACH_WINDOW;
+            std::thread::sleep(if quick { QUICK_ATTACH_PAUSE } else { ATTACH_PAUSE });
             if recovering && self.recovery_finished() {
                 recovering = false;
                 start_deadline = normal_deadline;
