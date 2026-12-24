@@ -44,12 +44,12 @@ function Notice({ title, detail, children }: { title: string; detail: string; ch
  */
 function PageSkeleton({ title }: { title: string }) {
   return (
-    <article role="status" aria-busy="true" aria-label="Opening the page" className="flex flex-col gap-4 text-message">
-      <span className="sr-only">Opening the page</span>
-      {title ? <h1 className="text-title font-semibold">{title}</h1> : <Skeleton className="h-8 w-3/5 rounded-md" />}
+    <article role="status" aria-busy="true" aria-label="Opening the page" className="note-md">
+      {title ? <h1 className="font-reading text-note-title font-semibold text-foreground">{title}</h1> : <Skeleton className="h-8 w-3/5 rounded-md" />}
       <SkeletonText lines={4} />
       <Skeleton index={1} className="h-40 w-full rounded-lg" />
       <SkeletonText lines={3} index={2} />
+      <span className="sr-only">Opening the page</span>
     </article>
   );
 }

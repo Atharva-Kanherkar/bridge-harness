@@ -145,9 +145,9 @@ function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle
   const callTool = useMemo(() => snapshotCaller(app?.snapshot?.calls ?? []), [app]);
   if (!app) {
     return (
-      <p role="note" className="rounded-lg border border-dashed border-border px-3 py-2 text-ui text-muted-foreground">
+      <div role="note" className="rounded-lg border border-dashed border-border px-3 py-2 text-ui text-muted-foreground">
         {APP_UNAVAILABLE}
-      </p>
+      </div>
     );
   }
   return (
@@ -212,7 +212,7 @@ function Pieces({ pieces, bundle, asset, blocks, embedded, addTheme, page = fals
           case "page":
             return (
               // In another site's frame the page route refuses to be framed, so it opens in a new tab.
-              <a key={key} href={`/a/${piece.artifactId}`} {...(embedded ? { target: "_blank", rel: "noopener noreferrer" } : {})} className="inline-flex w-fit items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui hover:bg-accent">
+              <a key={key} href={`/a/${piece.artifactId}`} {...(embedded ? { target: "_blank", rel: "noopener noreferrer" } : {})} className="flex w-fit items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui hover:bg-accent">
                 <FileText size={14} aria-hidden="true" className="text-muted-foreground" />
                 {piece.title || "Untitled"}
               </a>
@@ -273,10 +273,10 @@ export function Page({ bundle, asset, blocks = null, embedded = false, publicLin
           {NOT_CHECKED}
         </p>
       )}
-      <article className="flex flex-col gap-4 text-message print:[&>*]:break-inside-avoid">
+      <article className="note-md print:[&>*]:break-inside-avoid">
         {/* The title is not in the page's words, so comment quotes leave it out. */}
         {bundle.title && (
-          <h1 data-comment-skip="" className="text-title font-semibold">
+          <h1 data-comment-skip="" className="font-reading text-note-title font-semibold text-foreground">
             {bundle.title}
           </h1>
         )}

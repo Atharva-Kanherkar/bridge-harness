@@ -1,9 +1,5 @@
 import ReactDOM from "react-dom/client";
-import "@fontsource-variable/geist";
-import "@fontsource-variable/geist-mono";
-// Notes pages read in Source Serif; a subset loads only once a page draws in it.
-import "@fontsource-variable/source-serif-4/opsz.css";
-import "@fontsource-variable/source-serif-4/opsz-italic.css";
+import "./fonts";
 import "@xterm/xterm/css/xterm.css";
 import "katex/dist/katex.min.css";
 import "./index.css";
