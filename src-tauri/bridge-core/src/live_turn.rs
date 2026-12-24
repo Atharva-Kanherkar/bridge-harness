@@ -3253,8 +3253,11 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
             .unwrap()
             .arm(&session_id, &thread_id, launch_context);
         // The return is settled whichever way the start went: a resumed thread
-        // now holds the delta's frame, and a fallback projected everything.
-        if let Some(thread) = provider_id.as_deref() {
+        // now holds the delta's frame, and a fallback projected everything. An
+        // agent started ahead may stop before a message hands a delta over, so
+        // that return is settled by the delivery (`send_prepared_input`).
+        let handed_over_later = when == StartWhen::ResumesNatively && since_you_left.is_some();
+        if let Some(thread) = provider_id.as_deref().filter(|_| !handed_over_later) {
             crate::provider_threads::settle(&db, &session_id, thread)?;
         }
         // Say how much of the conversation the new provider actually inherits.
@@ -13596,12 +13599,17 @@ fn send_prepared_input(
     // Only now, and only for the exact frame this turn carried: a frame Bridge
     // failed to hand over is still owed, and a newer one armed while this send
     // was in flight is not this send's to acknowledge.
-    if let Some(frame) = &session_frame {
+    let caught_up = session_frame.and_then(|frame| {
         state
             .session_context
             .lock()
             .unwrap()
-            .record_delivered(session_id, frame.digest());
+            .record_delivered(session_id, frame.digest())
+    });
+    if let Some(thread) = caught_up {
+        if let Err(error) = state.try_db().and_then(|db| crate::provider_threads::settle(&db, session_id, &thread)) {
+            eprintln!("[bridge] return of {session_id} to {thread} not settled: {error}");
+        }
     }
     if let Some(context) = &shell_context {
         state.shell_runs.record_delivered(session_id, context);

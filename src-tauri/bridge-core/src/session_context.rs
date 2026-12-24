@@ -27,6 +27,8 @@ pub const SESSION_CONTEXT_SCHEMA_VERSION: u32 = 1;
 pub struct SessionContext {
     text: String,
     digest: String,
+    /// It carries what a returned thread missed.
+    catches_up: bool,
 }
 
 impl SessionContext {
@@ -103,7 +105,7 @@ pub fn build_with_handoff(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    Some(SessionContext { text, digest })
+    Some(SessionContext { text, digest, catches_up: !since_you_left.is_empty() })
 }
 
 #[derive(Debug, Clone)]
@@ -182,19 +184,18 @@ impl SessionContextLedger {
     /// would silently never receive its proxy token or memory packet. A digest
     /// that no longer matches means the frame this caller sent is stale, so
     /// the acknowledgement is dropped and the newer one stays owed.
-    pub fn record_delivered(&mut self, session_id: &str, digest: &str) {
-        let Some(entry) = self.entries.get_mut(session_id) else {
-            return;
-        };
-        if entry.pending.as_ref().map(|pending| pending.context.digest()) != Some(digest) {
-            return;
-        }
-        if let Some(pending) = entry.pending.take() {
-            entry.delivered = Some(Delivered {
-                provider_session_id: pending.provider_session_id,
-                digest: pending.context.digest,
-            });
-        }
+    ///
+    /// Returns the thread when the frame told it what it had missed
+    /// (`provider_threads`).
+    pub fn record_delivered(&mut self, session_id: &str, digest: &str) -> Option<String> {
+        let entry = self.entries.get_mut(session_id)?;
+        let pending = entry.pending.take_if(|pending| pending.context.digest() == digest)?;
+        let caught_up = pending.context.catches_up.then(|| pending.provider_session_id.clone());
+        entry.delivered = Some(Delivered {
+            provider_session_id: pending.provider_session_id,
+            digest: pending.context.digest,
+        });
+        caught_up
     }
 
     /// The conversation is gone (`/clear`), so nothing Bridge believes it

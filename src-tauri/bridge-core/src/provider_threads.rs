@@ -231,8 +231,9 @@ pub fn owed_delta(
     Ok(Some(text))
 }
 
-/// The return to `provider_session_id` is done: its native start carried the
-/// delta (or had none to carry). It is owed nothing more.
+/// The return to `provider_session_id` is done: its native start, or the first
+/// message of one started ahead, carried the delta (or had none to carry). It
+/// is owed nothing more.
 pub fn settle(db: &Connection, session_id: &str, provider_session_id: &str) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE session_provider_threads SET resume_after_sequence=NULL,updated_at=?3 WHERE session_id=?1 AND provider_session_id=?2",
@@ -549,6 +550,42 @@ mod launch_tests {
         assert!(find(&db, &session_id, "claude:test").unwrap().is_some(), "still remembered");
         drop(db);
         assert_eq!(ledger(&core, &session_id).0, "native");
+    }
+
+    /// Such a chat with a folder on disk, which a start ahead of a message needs.
+    fn returned_chat_in_a_folder() -> (Arc<BridgeCore>, String, Arc<Mutex<Calls>>) {
+        let (core, session_id, calls) = returned_chat(false);
+        let folder = core.chat_scratch_dir(&session_id);
+        std::fs::create_dir_all(&folder).unwrap();
+        core.db.lock().unwrap().execute("UPDATE sessions SET cwd=?2 WHERE id=?1", params![session_id, folder.to_string_lossy()]).unwrap();
+        (core, session_id, calls)
+    }
+
+    #[test]
+    fn a_return_with_nothing_missed_is_settled_by_a_start_ahead_of_the_message() {
+        let (core, session_id, _) = returned_chat_in_a_folder();
+        {
+            let db = core.db.lock().unwrap();
+            record_left(&db, &session_id, "claude", None, "claude:test", "claude-thread").unwrap();
+            mark_returned(&db, &session_id, "claude:test").unwrap();
+        }
+        assert!(crate::live_turn::resume_before_send(&core, &session_id).unwrap());
+        // Still owed, the next start would hand the thread its own messages.
+        assert!(owed_after(&core.db.lock().unwrap(), &session_id, "claude-thread").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_returned_thread_is_owed_until_a_message_carries_what_it_missed() {
+        let (core, session_id, calls) = returned_chat_in_a_folder();
+        for opened in ["once", "twice"] {
+            core.adapters.lock().unwrap().remove(&session_id);
+            assert!(crate::live_turn::resume_before_send(&core, &session_id).unwrap(), "{opened}");
+            let frame = core.session_context.lock().unwrap().pending(&session_id).expect("a frame is owed");
+            assert!(frame.text().contains("asked codex while away"), "opened {opened}: {}", frame.text());
+        }
+        crate::live_turn::submit_input(&core, session_id.clone(), "go on".into()).unwrap();
+        assert!(owed_after(&core.db.lock().unwrap(), &session_id, "claude-thread").unwrap().is_none(), "the message settled it");
+        assert_eq!(calls.lock().unwrap().resumed.len(), 2, "the message started nothing");
     }
 
     #[test]
