@@ -220,6 +220,10 @@ fn launch_context_parts(
         capabilities.push_str("\n\n");
         capabilities.push_str(summary);
     }
+    if !OFFER_BROWSER_CLONES {
+        capabilities.push_str("\n\n");
+        capabilities.push_str(PLAIN_BROWSER_CONTEXT);
+    }
     if worker_prompt_proposal_capability(&state.db.lock().unwrap(), session_id) {
         capabilities.push_str("\n\n");
         capabilities.push_str(delegation::prompt_change_protocol(true));
@@ -4067,6 +4071,7 @@ fn handle_agent_value_timed(
     // forwarded `/compact` wrote. The release's side effects run after the
     // database guard is dropped, because draining takes the lock itself.
     let mut native_compaction_released = false;
+    let mut thread_compacted = false;
     // The early compaction receipt reads only the values above and below.
     let mut native_boundary: Option<crate::early_compaction::Boundary> = None;
     let early_receipt: Option<crate::early_compaction::Receipt>;
@@ -4482,6 +4487,7 @@ fn handle_agent_value_timed(
                 // status instead.
                 agent::NATIVE_COMPACTION_KIND => {
                     native_compaction_released |= release_native_compaction(&db, session_id);
+                    thread_compacted = true;
                     // A Claude compaction runs under a synthetic turn id,
                     // and its readings carry no turn id at all.
                     native_boundary = Some(crate::early_compaction::Boundary {
@@ -5328,6 +5334,11 @@ fn handle_agent_value_timed(
 
     if let Some(receipt) = early_receipt {
         crate::early_compaction::accept(core, receipt, Utc::now());
+    }
+
+    // Before the queue drains, so the first turn after the boundary carries it.
+    if thread_compacted {
+        state.session_context.lock().unwrap().compacted(session_id);
     }
 
     // A released compaction owes what a turn's end owes. The status change
@@ -13544,16 +13555,14 @@ fn send_prepared_input(
         .credential_broker
         .turn_context(session_id, &prepared.outbound);
     let browser_context = supports_context.then(|| state.browser_bridge.capability_context(session_id, runtime.process_id())).flatten();
-    // Signed-in browser clones are switched off (`OFFER_BROWSER_CLONES`): the
-    // agent is told an ordinary, not signed in browser is the only one, and no
-    // clone tool is minted. With the switch on there are two clone
+    // Signed-in browser clones are switched off (`OFFER_BROWSER_CLONES`): no
+    // clone tool is minted, and the launch context says which browser there is
+    // (`launch_context_parts`). With the switch on there are two clone
     // capabilities: the "ask for a clone" one is offered every turn, and the
     // drive tool is added only once a clone exists (after the person approved),
     // the same way the attached tab works.
     #[cfg(target_os = "macos")]
-    let clone_context: Option<String> = if !supports_context {
-        None
-    } else if OFFER_BROWSER_CLONES {
+    let clone_context: Option<String> = if supports_context && OFFER_BROWSER_CLONES {
         let request = state
             .browser_clone_orchestrator
             .request_capability_context(session_id, runtime.process_id());
@@ -13565,10 +13574,10 @@ fn send_prepared_input(
             (request, drive) => request.or(drive),
         }
     } else {
-        Some(PLAIN_BROWSER_CONTEXT.to_owned())
+        None
     };
     #[cfg(not(target_os = "macos"))]
-    let clone_context: Option<String> = supports_context.then(|| PLAIN_BROWSER_CONTEXT.to_owned());
+    let clone_context: Option<String> = None;
     let application_context = [credential_context, browser_context, clone_context, rule_reminder.as_ref().map(|owed| owed.text.clone())]
         .into_iter()
         .flatten()
@@ -17788,8 +17797,9 @@ mod submit_input_tests {
         assert!(!drive.exists());
     }
 
-    /// Clones are switched off: a turn tells the agent about the ordinary
-    /// browser only, and mints no clone request tool.
+    /// Clones are switched off: the launch context tells the agent about the
+    /// ordinary browser only, no turn repeats it, and no clone request tool is
+    /// minted.
     #[test]
     fn turn_offers_only_the_plain_browser() {
         let (_fixture, mut core, _managed_root) = core_with_chat("ready");
@@ -17809,12 +17819,34 @@ mod submit_input_tests {
         core.adapters.lock().unwrap().insert("chat".into(), runtime);
         for message in ["Test my local app in a browser", "Now sign in to my account"] {
             submit_input(&core, "chat".into(), message.into()).unwrap();
-            let contexts = handles.contexts.lock().unwrap().last().unwrap().clone();
-            assert_eq!(contexts.iter().filter(|text| text.contains(PLAIN_BROWSER_CONTEXT)).count(), 1, "every turn carries the plain browser note once");
+            let contexts = handles.contexts.lock().unwrap().last().cloned().unwrap_or_default();
+            assert!(!contexts.iter().any(|text| text.contains(PLAIN_BROWSER_CONTEXT)), "a turn does not repeat the note");
             assert!(!contexts.iter().any(|text| text.contains("clone-request-") || text.contains("clone-browser-") || text.contains("Request a Bridge browser clone")));
             assert!(!directory.join("clone-request-chat").exists(), "no clone request tool is minted");
             handle_agent_value(&core, "chat", &Arc::new(Mutex::new(Some("turn-1".into()))), &codex_turn_completed());
         }
+        let (capabilities, _) = launch_context_parts(&core, "chat", None);
+        assert_eq!(capabilities.matches(PLAIN_BROWSER_CONTEXT).count(), 1, "the launch context carries the note once");
+    }
+
+    /// The launch context sits in the thread's history, which a compaction
+    /// replaces with a summary: the next turn has to carry it again.
+    #[test]
+    fn a_native_compaction_owes_the_launch_context_again() {
+        let (_fixture, core, _managed_root) = core_with_chat("ready");
+        let context = launch_session_context(&core, "chat", None).unwrap();
+        {
+            let mut ledger = core.session_context.lock().unwrap();
+            ledger.arm("chat", "thread-a", Some(context.clone()));
+            ledger.record_delivered("chat", context.digest());
+            assert!(ledger.pending("chat").is_none());
+        }
+        let boundary = serde_json::json!({
+            "method": "item/completed",
+            "params": {"threadId": "thread-a", "item": {"id": "i1", "type": "contextCompaction"}}
+        });
+        handle_agent_value(&core, "chat", &Arc::new(Mutex::new(None)), &boundary);
+        assert_eq!(core.session_context.lock().unwrap().pending("chat"), Some(context));
     }
 
     #[test]
