@@ -33,6 +33,9 @@ import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, isMis
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
 import { canPickFiles, pickPath } from "./pathPicker";
+import { shownMachine } from "./machines";
+import { PathPrompt } from "./components/PathPrompt";
+import { MachineMenu } from "./components/MachineMenu";
 import { pickAttachments } from "./pickAttachments";
 import { isTransportError } from "./webDaemon";
 import { useVoiceConfig } from "./useVoiceConfig";
@@ -3738,7 +3741,13 @@ function AppContent() {
   /** `demoPath` is what mock mode's picker answers with; the real picker ignores it. */
   async function createWorkspaceFromFolder(demoPath = MOCK_DEMO_FOLDER) {
     const value = selectedFolder(await pickPath({ directory: true, title: "Choose a project folder" }, demoPath));
-    if (value) await connectNewWorkspaceFolder(value);
+    if (!value) return;
+    const cloneTarget = shownMachine() ? repoCloneTarget(value) : undefined;
+    if (!cloneTarget) return connectNewWorkspaceFolder(value);
+    setBusy(true); setError(undefined);
+    try { acceptOnboardedProject(await bridgeApi.cloneWorkspaceRepo(cloneTarget)); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
   }
   function acceptOnboardedProject(next: BridgeState) {
     const created = next.workspaces.find(item => !state.workspaces.some(workspace => workspace.id === item.id));
@@ -4796,7 +4805,7 @@ function AppContent() {
     onError={setError}
     notice={<DaemonConnectionBanner className="mb-4" />}
     onUpdateCodex={codexUpdate.start}
-  />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
+  /><div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu /></div>{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
   // Only the New chat screen still uses the title bar: a chat has its session
   // toolbar, every app draws its own, and Settings has its rail.
   const chromeTitle = session ? chatName(session) : "New Chat";
@@ -5969,6 +5978,7 @@ function AppContent() {
         onFileGithubIssue={devCapture.fileGithubIssue}
       />
     )}
+    <PathPrompt />
     <ThemeEditorHost />
     <TrialBar />
   </div></WindowLook></AppNavigationContext.Provider>;
