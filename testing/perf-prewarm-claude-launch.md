@@ -416,7 +416,7 @@ A `useChatPrewarm` hook owned by `App.tsx`:
 | An older client against the new daemon works; result shapes unchanged. | PR1 to PR3 |
 | Process ledger recovery semantics. | `process_ledger::tests::recover_kills_only_dead_supervisor_identity_matches`, `..::recover_skips_live_supervisor`, `..::record_launch_writes_and_guard_removes` unchanged |
 | Every launch still writes one `latency.launch` row (one new optional field). | C1 asserts the row and its existing keys |
-| A chat that is only opened keeps its place in the lists, its history, its notices and its model's thread, and its model is sent nothing. | V1 to V4, V7 to V9, F13 |
+| A chat that is only opened keeps its place in the lists, its history, its notices and its model's thread, its model is sent nothing, and it counts nowhere as used. | V1 to V4, V7 to V12, F13 |
 | Send latency benchmark. | `live_turn::tests::send_latency::measure` (release, ignored): the new-chat p95 must not regress (no warm process in that workload, so no fingerprint is computed) |
 
 ## Characterization tests (land first, green before and after)
@@ -696,6 +696,16 @@ leave the chat as it found it.
 - **V9** `session_supervisor::tests::restart_leaves_a_chat_whose_agent_had_no_message`:
   Bridge was killed while such an agent ran. The next start of Bridge stops the
   agent and leaves the chat as it was, not failed.
+- **V10** `team_telemetry::tests::a_chat_that_was_only_opened_starts_no_session`:
+  an organization that records usage is told of a session when a message starts
+  its agent. A chat last used before the recording began and only opened since is
+  not a session; its first message makes it one, on the day of that message.
+- **V11** `transcript_export::tests::an_export_keeps_the_start_of_a_chat_that_was_only_opened`:
+  the start in an exported transcript is the one the lists show.
+- **V12** `screen_time::tests::an_agent_that_waits_for_its_first_message_is_no_agent_time`:
+  what such an agent writes when it starts and stops adds no minute to Screen
+  Time. Work it does without a message (`/compact`) counts, and so does all of it
+  from the first message on. A store from before gets the rule when it is opened.
 
 ### Workers and other launchers
 
