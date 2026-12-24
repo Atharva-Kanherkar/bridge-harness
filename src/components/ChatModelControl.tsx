@@ -4,6 +4,7 @@ import { Check, ChevronDown, RefreshCw, Search, Star } from "lucide-react";
 import type { AdapterDescriptor, Harness, ModelOption } from "../types";
 import { harnessLabel } from "../utils";
 import { friendlyError } from "../errors";
+import { isImeKey } from "../imeKey";
 import { accountLabel, normalizeAccount, type AccountChoice } from "../providerAccounts";
 import { HarnessMark } from "./harnessMarks";
 import { isModelFavorite, useModelFavorites, type ModelFavorite } from "../modelFavorites";
@@ -12,6 +13,7 @@ import { EffortControl } from "./effort/EffortControl";
 import { SpeedControl } from "./effort/SpeedControl";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { clipBounds, followLayout } from "@/components/ui/clip-bounds";
 import { Input } from "@/components/ui/input";
 import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
@@ -204,7 +206,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // window; measure the room on each side, cap the height to it, and flip when
   // the requested side is too short and the other has more.
   const wrapper = useRef<HTMLDivElement>(null);
-  const [fit, setFit] = useState<{ side: "up" | "down"; maxHeight: number; leftOffset: number } | null>(null);
+  const [fit, setFit] = useState<{ side: "up" | "down"; maxHeight: number; width: number; leftOffset: number } | null>(null);
   useResetOnChange([open], () => { if (!open) setFit(null); });
   useLayoutEffect(() => {
     if (!open) return;
@@ -214,40 +216,19 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
       const rect = anchor.getBoundingClientRect();
       // No box (jsdom, detached) means nothing to fit to: keep the defaults.
       if (rect.width === 0 && rect.height === 0) { setFit(null); return; }
-      let top = 0;
-      let bottom = window.innerHeight;
-      // A viewport-sized popover can still be hidden behind a toolbar or a
-      // scrolling pane. Intersect every clipping ancestor before choosing a side.
-      for (let parent = anchor.parentElement; parent; parent = parent.parentElement) {
-        const overflow = getComputedStyle(parent);
-        if (/(auto|scroll|hidden|clip)/.test(overflow.overflowY || overflow.overflow)) {
-          const bounds = parent.getBoundingClientRect();
-          top = Math.max(top, bounds.top);
-          bottom = Math.min(bottom, bounds.bottom);
-        }
-      }
+      const { top, right, bottom, left } = clipBounds(anchor);
       const above = Math.max(0, rect.top - top - VIEWPORT_MARGIN);
       const below = Math.max(0, bottom - rect.bottom - VIEWPORT_MARGIN);
       let side = placement;
       const room = side === "up" ? above : below;
       const other = side === "up" ? below : above;
       if (room < MIN_POPOVER_HEIGHT && other > room) side = side === "up" ? "down" : "up";
-      const panelWidth = Math.min(380, Math.max(0, window.innerWidth - 2 * VIEWPORT_MARGIN));
-      const clampedLeft = Math.max(VIEWPORT_MARGIN, Math.min(rect.left, window.innerWidth - panelWidth - VIEWPORT_MARGIN));
+      const panelWidth = Math.min(380, Math.max(0, right - left - 2 * VIEWPORT_MARGIN));
+      const clampedLeft = Math.max(left + VIEWPORT_MARGIN, Math.min(rect.left, right - panelWidth - VIEWPORT_MARGIN));
       // The preferred minimum is a reason to flip, never a reason to overflow.
-      setFit({ side, maxHeight: Math.min(MAX_POPOVER_HEIGHT, side === "up" ? above : below), leftOffset: clampedLeft - rect.left });
+      setFit({ side, maxHeight: Math.min(MAX_POPOVER_HEIGHT, side === "up" ? above : below), width: panelWidth, leftOffset: clampedLeft - rect.left });
     };
-    measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(anchor);
-    for (let parent = anchor.parentElement; parent; parent = parent.parentElement) observer?.observe(parent);
-    window.addEventListener("resize", measure);
-    window.addEventListener("scroll", measure, true);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", measure);
-      window.removeEventListener("scroll", measure, true);
-    };
+    return followLayout(anchor, measure);
   }, [open, placement]);
   const side = fit?.side ?? placement;
   // Too short for the preferred minimum. The list keeps its floor either way
@@ -279,7 +260,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || isImeKey(event)) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('[role="menu"]') && !dialogRef.current?.contains(target)) return;
       event.preventDefault();
@@ -527,7 +508,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     const dialog = event.currentTarget;
     const target = event.target as HTMLElement;
     // Keys typed in a menu the footer portalled out (access mode) are its own.
-    if (!dialog.contains(target) || event.nativeEvent.isComposing) return;
+    if (!dialog.contains(target) || isImeKey(event.nativeEvent)) return;
     if (event.key === "Tab") {
       event.preventDefault();
       moveAcrossColumns(dialog, target, event.shiftKey ? -1 : 1);
@@ -645,7 +626,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
         ref={dialogRef}
         role="dialog" aria-label="Choose a model"
         className={cn("u-glass-popover absolute left-0 z-40 flex max-h-[520px] w-[380px] max-w-[calc(100vw-1.5rem)] flex-col overflow-y-auto overflow-x-hidden overscroll-contain rounded-float border border-border bg-popover", side === "down" ? "top-full mt-2" : "bottom-full mb-2")}
-        style={fit ? { maxHeight: fit.maxHeight, left: fit.leftOffset } : undefined}
+        style={fit ? { maxHeight: fit.maxHeight, width: fit.width, left: fit.leftOffset } : undefined}
         onKeyDown={onPickerKeyDown}
       >
         {/* One column, top to bottom: search, the harness strip, the list,

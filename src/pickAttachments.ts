@@ -1,5 +1,5 @@
 import { bridgeApi } from "./api";
-import { type ComposerAttachment, prepareImage } from "./pasteAttachments";
+import { type ComposerAttachment, prepareImage, settleAttachments } from "./pasteAttachments";
 import { pickFiles } from "./pathPicker";
 
 export interface PickedAttachments {
@@ -7,19 +7,28 @@ export interface PickedAttachments {
   images: ComposerAttachment[];
   /** Paths of everything else, for the draft's `@path` mentions. */
   paths: string[];
+  /** Why a picked file is in neither list, when one is not. */
+  error?: unknown;
 }
 
-/** Opens one dialog for any file and sorts what was picked by its bytes. */
-export async function pickAttachments(): Promise<PickedAttachments> {
+/**
+ * Opens one dialog for any file and sorts what was picked by its bytes.
+ * `onReading` runs once files are chosen, with the work that reads them.
+ */
+export async function pickAttachments(onReading?: (count: number, work: Promise<unknown>) => void): Promise<PickedAttachments> {
   const picked = await pickFiles("Attach files", "/Users/you/Documents/data.json");
-  const read = await Promise.all(picked.map(async path => {
+  if (picked.length === 0) return { images: [], paths: [] };
+  const reading = settleAttachments(picked.map(async path => {
     const { image } = await bridgeApi.readImageFile(path);
     if (!image) return path;
     const bytes = Uint8Array.from(atob(image.base64Data), char => char.charCodeAt(0));
     return { id: crypto.randomUUID(), ...(await prepareImage(new Blob([bytes], { type: image.mediaType }))) };
   }));
+  onReading?.(picked.length, reading);
+  const { done, ...rest } = await reading;
   return {
-    images: read.filter(item => typeof item !== "string"),
-    paths: read.filter(item => typeof item === "string"),
+    images: done.filter(item => typeof item !== "string"),
+    paths: done.filter(item => typeof item === "string"),
+    ...rest,
   };
 }

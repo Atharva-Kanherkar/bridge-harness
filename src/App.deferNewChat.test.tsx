@@ -10,6 +10,9 @@ import { bridgeApi } from "./api";
 // backend, spying on the two create calls so "created nothing yet" is exact, not a
 // count of rail rows that other tests in this process also mutate.
 
+// The context menus follow their trigger with one, and jsdom has none.
+vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -176,6 +179,29 @@ describe("deferred new-chat creation (#350)", () => {
     expect(target.kind).toBe("agent");
     if (target.kind !== "agent") throw new Error("expected specialist target");
     expect(dispatch).toHaveBeenCalledWith(result.session.id, target.agentId, "#389 needs investigation");
+  });
+
+  it("keeps the unsent draft while another chat is open, and starts clean once it is sent", async () => {
+    const pause = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
+    await act(async () => byLabel("New Chat")!.click());
+    await pause();
+    await type(composerField()!, "half a thought");
+
+    const row = [...container.querySelectorAll<HTMLButtonElement>('button[data-tip*=" — "]')]
+      .find(button => !(button.dataset.tip ?? "").startsWith("Usage"))!;
+    await act(async () => row.click());
+    await pause();
+    expect(composerField(), "a chat is open instead").toBeUndefined();
+
+    await act(async () => byLabel("New Chat")!.click());
+    await pause();
+    expect(composerField()!.value).toBe("half a thought");
+
+    await act(async () => pressEnter(composerField()!));
+    await pause();
+    await act(async () => byLabel("New Chat")!.click());
+    await pause();
+    expect(composerField()!.value).toBe("");
   });
 
   it("an empty submit creates nothing and keeps the draft open", async () => {

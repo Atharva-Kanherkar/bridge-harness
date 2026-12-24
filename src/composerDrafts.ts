@@ -158,3 +158,36 @@ export class ComposerDrafts {
     return this.drafts.size;
   }
 }
+
+/**
+ * One draft held outside the screen that edits it, so leaving the screen keeps
+ * it. New chat uses one: it has no session for `ComposerDrafts` to key it by.
+ */
+export class HeldDraft {
+  private draft = EMPTY_DRAFT;
+  private edits = 0;
+  private listeners = new Set<(draft: ComposerDraft) => void>();
+
+  get current(): ComposerDraft {
+    return this.draft;
+  }
+
+  /** Counts text edits, an edit away and back in one React batch included: dictation must see both. */
+  get textRevision(): number {
+    return this.edits;
+  }
+
+  update(change: (current: ComposerDraft) => ComposerDraft): void {
+    const next = change(this.draft);
+    if (next.text !== this.draft.text) this.edits += 1;
+    this.draft = next;
+    for (const listener of this.listeners) listener(next);
+  }
+
+  /** Calls `listener` with the draft now and after every change. */
+  subscribe(listener: (draft: ComposerDraft) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.draft);
+    return () => { this.listeners.delete(listener); };
+  }
+}

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Button, buttonVariants, standardButton, type ButtonProps } from "./button";
 import { chatButtonVariants } from "./button-chat";
 import { LookProvider } from "./look";
@@ -116,6 +116,59 @@ describe("a button's behaviour", () => {
     expect(button.textContent).toBe("Save");
     expect(button.disabled).toBe(true);
     expect(button.getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("stays disabled for real when it has no hint to show", () => {
+    draw(<><Button disabled>Plain</Button><Button disabled tooltip={undefined}>Empty hint</Button></>);
+    for (const button of host.querySelectorAll("button")) {
+      expect(button.disabled).toBe(true);
+      expect(button.hasAttribute("aria-disabled")).toBe(false);
+    }
+  });
+
+  it("can be hovered and focused for its hint while disabled, and never acts", () => {
+    const pressed = vi.fn();
+    const submitted = vi.fn((event: Event) => event.preventDefault());
+    draw(<form><input aria-label="Field" /><Button type="submit" disabled tooltip="Sign in first" onClick={pressed} onPointerDown={pressed} onMouseDown={pressed} onKeyDown={pressed} onKeyUp={pressed}>Send</Button></form>);
+    host.querySelector("form")!.addEventListener("submit", submitted);
+    const button = host.querySelector("button")!;
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.dataset.tip).toBe("Sign in first");
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+    act(() => {
+      button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+      button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      button.click();
+    });
+    for (const key of ["Enter", " "]) {
+      const down = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      act(() => { button.dispatchEvent(down); });
+      expect(down.defaultPrevented, `keydown ${key}`).toBe(true);
+    }
+    const up = new KeyboardEvent("keyup", { key: " ", bubbles: true, cancelable: true });
+    act(() => { button.dispatchEvent(up); });
+    expect(up.defaultPrevented).toBe(true);
+    // Tab must still leave it.
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    act(() => { button.dispatchEvent(tab); });
+    expect(tab.defaultPrevented).toBe(false);
+    expect(pressed).not.toHaveBeenCalled();
+    expect(submitted).not.toHaveBeenCalled();
+    // Still the form's submit button: without one, Enter in the field would send the form.
+    expect(button.type).toBe("submit");
+  });
+
+  it("acts again, as the same element, once it is enabled", () => {
+    const pressed = vi.fn();
+    draw(<Button disabled tooltip="Sign in first" onClick={pressed}>Send</Button>);
+    const button = host.querySelector("button")!;
+    draw(<Button tooltip="Send it" onClick={pressed}>Send</Button>);
+    expect(host.querySelector("button")).toBe(button);
+    expect(button.hasAttribute("aria-disabled")).toBe(false);
+    act(() => button.click());
+    expect(pressed).toHaveBeenCalledTimes(1);
   });
 
   it("draws a link as a link", () => {

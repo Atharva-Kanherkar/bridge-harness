@@ -8,6 +8,8 @@ import { acceptApplicationChatDefaults, resetActiveTurnInputForTests } from "./a
 
 const writeActiveTurnInput = (activeTurnInput: "steer" | "queue") => acceptApplicationChatDefaults({ application: { revision: 1, defaults: { activeTurnInput } } });
 import { chordLabel } from "./keymap";
+import * as pasteAttachments from "./pasteAttachments";
+import { NOT_AN_IMAGE } from "./useFileDrop";
 
 // xterm paints to canvas, which jsdom lacks; the pane only needs to mount here.
 vi.mock("@xterm/xterm", () => ({
@@ -189,6 +191,81 @@ describe("drafts belong to their chat", () => {
     await open(chatA);
     const back = composer()!.closest("form")?.querySelectorAll("img").length ?? 0;
     expect(back, "the image came back with A").toBe(inA);
+  });
+});
+
+describe("images reach the chat they were given to", () => {
+  const imagesNow = () => composer()!.closest("form")!.querySelectorAll("img").length;
+  const drop = (files: File[]) => act(async () => {
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files } });
+    composer()!.dispatchEvent(event);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  });
+
+  it("puts a slow image in the chat it was pasted in, and holds Send until it is there", async () => {
+    await open(chatA);
+    const held = deferred<pasteAttachments.PreparedImages>();
+    vi.spyOn(pasteAttachments, "prepareImages").mockReturnValue(held.promise);
+    const prepare = vi.spyOn(bridgeApi, "prepareTurn");
+    await type("look at this");
+    await pasteImage("slow.png");
+    await pressEnter();
+    expect(prepare, "the message waits for its image").not.toHaveBeenCalled();
+    expect(composer()!.value).toBe("look at this");
+
+    await open(chatB);
+    await act(async () => held.resolve({ images: [{ id: "slow", mediaType: "image/png", dataUri: "data:image/png;base64,AA==" }] }));
+    await settle(2);
+    expect(imagesNow(), "B never gets A's image").toBe(0);
+
+    await open(chatA);
+    expect(composer()!.value).toBe("look at this");
+    expect(imagesNow()).toBe(1);
+  });
+
+  it("attaches a dropped image and says why another file is refused", async () => {
+    await open(chatA);
+    await drop([new File(["png"], "a.png", { type: "image/png" })]);
+    expect(imagesNow()).toBe(1);
+    expect(container.textContent).not.toContain(NOT_AN_IMAGE);
+    await drop([new File(["pdf"], "a.pdf", { type: "application/pdf" })]);
+    expect(imagesNow()).toBe(1);
+    expect(document.body.textContent).toContain(NOT_AN_IMAGE);
+  });
+});
+
+describe("the $ menu", () => {
+  it("names its list and the row Enter would pick to a screen reader", async () => {
+    await open(chatA);
+    await type("$c");
+    const box = composer()!;
+    const list = document.getElementById(box.getAttribute("aria-controls")!)!;
+    expect(list.getAttribute("role")).toBe("listbox");
+    const active = () => document.getElementById(box.getAttribute("aria-activedescendant")!)!;
+    expect(list.contains(active())).toBe(true);
+    expect(active().getAttribute("aria-selected")).toBe("true");
+    const first = active().id;
+    await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
+    expect(active().id).not.toBe(first);
+    expect(list.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+  });
+});
+
+describe("the stop chord beside a side chat", () => {
+  it("never stops the chat behind an open side chat", async () => {
+    const working = chatRows().findIndex(row => row.textContent?.includes("working") && !row.textContent?.includes("agent"));
+    expect(working, "the demo has a chat mid-turn").toBeGreaterThanOrEqual(0);
+    await open(working);
+    const interrupt = vi.spyOn(bridgeApi, "interruptTurn").mockResolvedValue(undefined);
+    const createAside = vi.spyOn(bridgeApi, "createAsideChat");
+    await type("$claude review this");
+    await pressEnter();
+    await settle(6);
+    expect(document.body.querySelector("[data-side-chat]")).not.toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true, cancelable: true })); });
+    await settle(2);
+    expect(interrupt.mock.calls.map(([id]) => id)).not.toContain(createAside.mock.calls[0][0]);
   });
 });
 

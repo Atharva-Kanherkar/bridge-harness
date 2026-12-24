@@ -138,6 +138,8 @@ describe("SteerComposer", () => {
     await type(box(container), "かんじ");
     const composing = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true });
     await act(async () => { box(container).dispatchEvent(composing); });
+    // WebKit ends the composition first and marks its Enter only by key code.
+    await act(async () => { box(container).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true })); });
     expect(onSteer).not.toHaveBeenCalled();
     await act(async () => { box(container).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
     expect(onSteer).toHaveBeenCalledWith("w1", "かんじ");

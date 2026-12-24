@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { dataUriBytes, fittedSize, imageFilesFromClipboard, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, mediaTypeOf, prepareImage, shrinkToFit } from "./pasteAttachments";
+import { dataUriBytes, fittedSize, imageFilesFromClipboard, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, mediaTypeOf, prepareImage, prepareImages, shrinkToFit } from "./pasteAttachments";
 
 const item = (kind: string, type: string, file: { type: string; size?: number } | null) => ({
   kind,
@@ -106,5 +106,19 @@ describe("prepareImage", () => {
     const result = await prepareImage(file);
     expect(result.mediaType).toBe("image/png");
     expect(atob(result.dataUri.split(",")[1])).toBe("png-bytes");
+  });
+});
+
+describe("prepareImages", () => {
+  it("keeps the images it can read when one of them fails", async () => {
+    const good = (text: string) => new Blob([text], { type: "image/png" });
+    const { images, error } = await prepareImages([good("one"), { type: "image/png" }, good("two")]);
+    expect(images.map(image => atob(image.dataUri.split(",")[1]))).toEqual(["one", "two"]);
+    expect(new Set(images.map(image => image.id)).size).toBe(2);
+    expect(error).toBeDefined();
+  });
+
+  it("reports no error when every image was read", async () => {
+    expect(await prepareImages([new Blob(["one"], { type: "image/png" })])).not.toHaveProperty("error");
   });
 });

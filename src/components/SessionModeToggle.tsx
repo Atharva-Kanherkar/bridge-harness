@@ -28,7 +28,7 @@ export function SessionModeToggle({ value, onChange, disabled, describedBy }: {
     value={value}
     options={SESSION_MODES.map(mode => {
       const Icon = mode.icon;
-      return { value: mode.id, label: <><Icon className="size-3" strokeWidth={1.75} aria-hidden="true" />{mode.label}</>, hint: mode.description };
+      return { value: mode.id, label: <><Icon className="size-3" strokeWidth={1.75} aria-hidden="true" /><span className="@max-lg/new-chat-footer:sr-only">{mode.label}</span></>, hint: mode.description };
     })}
     onChange={onChange}
     disabled={disabled}

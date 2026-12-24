@@ -922,6 +922,22 @@ describe("ChatModelControl effort control", () => {
       // Panel width is 380, viewport is 420, margin is 12 -> clampedLeft = 28 -> leftOffset = 28 - 260 = -232.
       expect(panel().style.left).toBe("-232px");
     });
+
+    it("keeps inside the pane that clips it, not only inside the window", async () => {
+      container.style.overflowX = "hidden";
+      container.style.overflowY = "hidden";
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        const [left, right, top, bottom] = this === container ? [600, 940, 0, 800] : [700, 850, 600, 628];
+        return { left, right, top, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) } as DOMRect;
+      });
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+      await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
+      await act(async () => trigger().click());
+      // The pane leaves 340 - 24 = 316px, from 612 on: 88px left of the pill.
+      expect(panel().style.width).toBe("316px");
+      expect(panel().style.left).toBe("-88px");
+    });
   });
 
   describe("across a model switch", () => {

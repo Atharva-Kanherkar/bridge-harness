@@ -14,7 +14,9 @@ import { harnessLabel, slashCommandsForHarness, slashOwnershipBadge } from "../u
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { usePolledSessionForest } from "../forest";
-import { appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery } from "../fileMentions";
+import { type ComposerDraft, isEmptyDraft, mergeFailedAttachments, mergeFailedText } from "../composerDrafts";
+import { appendFileMentions, fileMentionQuery, insertFileMention } from "../fileMentions";
+import { isImeKey } from "../imeKey";
 import { canPickFiles } from "../pathPicker";
 import { pickAttachments } from "../pickAttachments";
 import { useChatChangedFiles } from "../chatChangedFiles";
@@ -23,7 +25,8 @@ import { useComposerSuggestion } from "../useComposerSuggestion";
 import { ComposerSuggestionStatus } from "./ComposerSuggestionStatus";
 import { composerSlashMatches, composerSlashToken, insertComposerSlash } from "../composerSlash";
 import { SIDE_CHAT_COMMANDS } from "../sideChat";
-import { type ComposerAttachment, imageFilesFromClipboard, prepareImage } from "../pasteAttachments";
+import { type ComposerAttachment, imageFilesFromClipboard, type PasteFile, prepareImages } from "../pasteAttachments";
+import { usePendingImages } from "../usePendingImages";
 import { cn } from "@/lib/utils";
 import type { AdapterDescriptor, AgentEvent, ApprovalDecision, Harness, Session, SlashCommand } from "../types";
 import type { ChatSessionSettings, InteractionResolutionResult, QuestionAction, SuggestionSettingsSnapshot } from "../protocol/generated/protocol";
@@ -41,7 +44,7 @@ import { useResetOnChange } from "../useResetOnChange";
 // real chat in the sidebar after the panel closes. The panel is the delegation
 // surface, not the session's home; reopening later is ordinary navigation.
 
-export function AsideChat({ session, adapters, accounts, events, pendingMessages, working, queuedFollowUpCount = 0, modelSwitch = null, lifecycle, initialDraft, workspaceFiles = [], onMentionStart, slashCommands = [], suggestionSettings, onSend, onChangeModel, onChangeEffort, onResolve, onAnswerQuestion = async () => undefined, onRetryCompaction, onPromote, onClose, docked = false, tag = "aside", leading, placeholder, headerActions }: {
+export function AsideChat({ session, adapters, accounts, events, pendingMessages, working, queuedFollowUpCount = 0, modelSwitch = null, lifecycle, initialDraft, workspaceFiles = [], onMentionStart, slashCommands = [], suggestionSettings, onSend, onStop, stopping = false, onChangeModel, onChangeEffort, onResolve, onAnswerQuestion = async () => undefined, onRetryCompaction, onPromote, onClose, docked = false, tag = "aside", leading, placeholder, headerActions }: {
   session: Session;
   /** The chat adapters, for the header model picker. */
   adapters: AdapterDescriptor[];
@@ -67,6 +70,10 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   /** A first delivery that failed is handed back to this panel for retry. */
   initialDraft?: string;
   onSend: (text: string, attachments?: ComposerAttachment[]) => Promise<void>;
+  /** Interrupt the side chat's own turn. */
+  onStop?: () => void;
+  /** That stop is on its way. */
+  stopping?: boolean;
   /** Pick which model the side chat runs on; applies on the next message.
    *  May reject — the panel wears the failure itself, because the main error
    *  banner sits behind the scrim where nobody is looking. */
@@ -105,11 +112,12 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   const activeAction = activeTurnAction(adapters.find(adapter => adapter.id === session.harness)?.capabilities, activeTurnInput);
   const [draft, setDraft] = useState(initialDraft ?? "");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const { count: pendingImages, track: trackImages } = usePendingImages();
   const [composerError, setComposerError] = useState<string>();
   const [sending, setSending] = useState(false);
   const [changingEffort, setChangingEffort] = useState(false);
-  const [queuedFollowUps, setQueuedFollowUps] = useState<{ text: string; attachments: ComposerAttachment[] }[]>([]);
-  const queuedFollowUpsRef = useRef<{ text: string; attachments: ComposerAttachment[] }[]>([]);
+  const [queuedFollowUps, setQueuedFollowUps] = useState<ComposerDraft[]>([]);
+  const queuedFollowUpsRef = useRef<ComposerDraft[]>([]);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -126,7 +134,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
     .filter(command => !SIDE_CHAT_COMMANDS.includes(command.name.toLowerCase())), slashToken);
   const slashOpen = slashQuery != null && slashMatches.length > 0 && !slashDismissed;
 
-  const mentionQuery = fileMentionQuery(draft);
+  const mentionQuery = fileMentionQuery(draft, selection?.[0], selection?.[1]);
   const mentioning = mentionQuery != null;
   useEffect(() => { if (mentioning) onMentionStart?.(); }, [mentioning, onMentionStart]);
   const workspaceFileOptions = useMemo(() => workspaceFiles.map(path => {
@@ -187,7 +195,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   useEffect(() => {
     if (docked || !onClose) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || isImeKey(event)) return;
       if (typeaheadOpenRef.current) return;
       event.preventDefault();
       onClose();
@@ -197,30 +205,33 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [docked, onClose, typeaheadOpenRef]);
 
+  const setQueue = (next: ComposerDraft[]) => {
+    queuedFollowUpsRef.current = next;
+    setQueuedFollowUps(next);
+  };
+
   async function send() {
-    const text = draft.trim();
-    const sentAttachments = attachments;
-    if (!text && sentAttachments.length === 0) return;
-    if (sending) {
-      queuedFollowUpsRef.current = [...queuedFollowUpsRef.current, { text, attachments: sentAttachments }];
-      setQueuedFollowUps(queuedFollowUpsRef.current);
-      setDraft("");
-      setAttachments([]);
-      return;
-    }
-    setSending(true);
-    setComposerError(undefined);
+    const message: ComposerDraft = { text: draft.trim(), attachments };
+    if (isEmptyDraft(message)) return;
     setDraft("");
     setAttachments([]);
+    if (sending) { setQueue([...queuedFollowUpsRef.current, message]); return; }
+    setSending(true);
+    setComposerError(undefined);
+    let inFlight: ComposerDraft | undefined = message;
     try {
-      await onSend(text, sentAttachments);
-      const queued = queuedFollowUpsRef.current;
-      queuedFollowUpsRef.current = [];
-      setQueuedFollowUps([]);
-      for (const followUp of queued) await onSend(followUp.text, followUp.attachments);
+      while (inFlight) {
+        await onSend(inFlight.text, inFlight.attachments);
+        const [next, ...rest]: ComposerDraft[] = queuedFollowUpsRef.current;
+        setQueue(rest);
+        inFlight = next;
+      }
     } catch (error) {
-      setDraft(text);
-      setAttachments(sentAttachments);
+      // What was not delivered goes back in the order it was written, ahead of anything typed since.
+      const unsent = [...(inFlight ? [inFlight] : []), ...queuedFollowUpsRef.current];
+      setQueue([]);
+      setDraft(current => unsent.reduceRight((typed, item) => mergeFailedText(typed, item.text), current));
+      setAttachments(current => unsent.reduceRight((held, item) => mergeFailedAttachments(held, item.attachments), current));
       setComposerError(friendlyError(error, "Couldn't send the message. It's back in the box to retry."));
     } finally {
       setSending(false);
@@ -239,23 +250,24 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
     event.preventDefault();
     attachFiles(files);
   };
-  const attachFiles = (files: Array<{ type: string; size?: number }>) => {
+  const attachFiles = (files: PasteFile[]) => {
     setComposerError(undefined);
-    void Promise.all(files.map(async file => ({
-      id: crypto.randomUUID(),
-      ...(await prepareImage(file)),
-    })))
-      .then(pasted => setAttachments(current => [...current, ...pasted]))
-      .catch(error => setComposerError(friendlyError(error, "Couldn't attach that image.")));
+    const reading = prepareImages(files);
+    trackImages(session.id, files.length, reading);
+    void reading.then(({ images, error }) => {
+      setAttachments(current => [...current, ...images]);
+      if (error) setComposerError(friendlyError(error, "Couldn't attach that image."));
+    });
     inputRef.current?.focus();
   };
 
   const pickDraftFiles = async () => {
     setComposerError(undefined);
     try {
-      const { images, paths } = await pickAttachments();
+      const { images, paths, error } = await pickAttachments((count, work) => trackImages(session.id, count, work));
       setAttachments(current => [...current, ...images]);
       setDraft(current => appendFileMentions(current, paths));
+      if (error) throw error;
     } catch (error) { setComposerError(friendlyError(error, "Couldn't attach that file.")); }
     inputRef.current?.focus();
   };
@@ -273,13 +285,16 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   }
 
   function applyMention(path: string) {
-    setDraft(current => insertFileMention(current, path));
+    const inserted = insertFileMention(draft, path, selection?.[0]);
+    setDraft(inserted.text);
+    setSelection([inserted.caret, inserted.caret]);
+    requestCaret(inserted.text, inserted.caret);
     setMentionIndex(0);
     setMentionDismissed(true);
   }
 
   function onComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.nativeEvent.isComposing) return;
+    if (isImeKey(event.nativeEvent)) return;
     if (mentionOpen) {
       if (event.key === "ArrowDown") { event.preventDefault(); setMentionIndex(index => Math.min(index + 1, fileMatches.length - 1)); return; }
       if (event.key === "ArrowUp") { event.preventDefault(); setMentionIndex(index => Math.max(index - 1, 0)); return; }
@@ -382,8 +397,8 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
             layout="dock"
             flush
             popover={
-              mentionOpen ? <FileMentionMenu id="aside-file-mention-listbox" optionIdPrefix="aside-file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={SIDE_CHAT_MENTION_TRIGGERS} listRef={mentionListRef} className="max-h-[min(320px,45vh)]" onActiveIndexChange={setMentionIndex} onPick={applyMention} />
-              : slashOpen ? <div id="aside-slash-listbox" role="listbox" className="u-glass-popover flex max-h-[min(320px,45vh)] flex-col overflow-hidden rounded-float">
+              mentionOpen ? <FileMentionMenu id="aside-file-mention-listbox" optionIdPrefix="aside-file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={SIDE_CHAT_MENTION_TRIGGERS} listRef={mentionListRef} className="min-h-0" onActiveIndexChange={setMentionIndex} onPick={applyMention} />
+              : slashOpen ? <div id="aside-slash-listbox" role="listbox" className="u-glass-popover flex min-h-0 flex-col overflow-hidden rounded-float">
                 <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-caption text-muted-foreground font-medium">
                   <span>Commands & skills</span>
                   <span className="normal-case tracking-normal text-muted-foreground">{slashMatches.length}</span>
@@ -406,6 +421,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
             onAttachFiles={attachFiles}
             onPickFiles={canPickFiles() ? () => void pickDraftFiles() : undefined}
             attachments={attachments}
+            pendingImages={pendingImages(session.id)}
             onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
             autocomplete={mentionOpen ? {
               controls: "aside-file-mention-listbox",
@@ -422,6 +438,8 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
             }}
             placeholder={placeholder ?? `Ask ${harnessLabel(session.harness)}…`}
             working={working}
+            onStop={onStop}
+            stopping={stopping}
             activeAction={activeAction}
             activeActionNote={activeTurnInput === "steer" && !adapters.find(adapter => adapter.id === session.harness)?.capabilities.includes("steering") ? "Steer interrupts the current turn and continues with your guidance." : undefined}
             inputRef={inputRef}
@@ -432,7 +450,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   </>;
 
   if (docked) {
-    return <section aria-label={`${tag.charAt(0).toUpperCase() + tag.slice(1)} with ${harnessLabel(session.harness)}`} className="flex h-full min-h-0 flex-col overflow-hidden rounded-card border border-border bg-card shadow-sm">
+    return <section aria-label={`${tag.charAt(0).toUpperCase() + tag.slice(1)} with ${harnessLabel(session.harness)}`} data-side-chat={session.id} className="flex h-full min-h-0 flex-col overflow-hidden rounded-card border border-border bg-card shadow-sm">
       {panel}
     </section>;
   }
@@ -440,7 +458,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
     <Dialog open onOpenChange={next => { if (!next && !typeaheadOpenRef.current) onClose?.(); }}>
       {/* Portaled outside the select-none app shell, so the floating aside
           opts its chrome out of text selection itself. */}
-      <DialogPopup showCloseButton={false} initialFocus={inputRef} aria-label={`Aside with ${harnessLabel(session.harness)}`} className="h-[min(720px,84dvh)] max-w-2xl select-none">
+      <DialogPopup showCloseButton={false} initialFocus={inputRef} aria-label={`Aside with ${harnessLabel(session.harness)}`} data-side-chat={session.id} className="h-[min(720px,84dvh)] max-w-2xl select-none">
         {panel}
       </DialogPopup>
     </Dialog>

@@ -3,10 +3,11 @@
 // (issue #1565, testing/fix-composer-zoom-overlap-1565.md, E2E). jsdom does
 // no layout, so this measures the real row in a browser: it opens the
 // development-only `/?preview=composer-row` fixture, which draws the composer
-// as a chat with the model picker and as an imported chat without one, and
-// walks the composer's width from 720px down to 320px. At every width, in both
-// composers, no two controls may intersect, every control must sit inside the
-// composer, and no label's text may run past its own control.
+// in each state that changes the row (model picker, imported chat, tools left
+// out, mid-turn, dictating), and walks the composer's width from 720px down to
+// 320px. At every width, in every state, no two controls may intersect, every
+// control must sit inside the composer, and no label's text or icon may run
+// past its own control.
 //
 //   BRIDGE_PLAYWRIGHT_MODULE=<path to playwright> node scripts/check-composer-row.mjs \
 //     [--url http://127.0.0.1:5173] [--browsers chromium,webkit] [--out <screenshot dir>]
@@ -67,11 +68,11 @@ function measure(TOLERANCE_PX) {
     for (const control of controls) {
       const box = rect(control);
       if (box.left < formBox.left - TOLERANCE_PX || box.right > formBox.right + TOLERANCE_PX) problems.push(`${section.dataset.composerCase}: "${name(control)}" leaves the composer (${box.left.toFixed(1)}..${box.right.toFixed(1)} vs ${formBox.left.toFixed(1)}..${formBox.right.toFixed(1)})`);
-      // Text that runs past its own control paints over the next one.
-      for (const text of control.querySelectorAll("span")) {
+      // Text or an icon that runs past its own control paints over the next one.
+      for (const text of control.querySelectorAll("span, svg")) {
         if (!visible(text) || getComputedStyle(text).overflow === "hidden" || getComputedStyle(text).textOverflow === "ellipsis") continue;
         const inner = rect(text);
-        if (inner.right > box.right + TOLERANCE_PX || inner.left < box.left - TOLERANCE_PX) problems.push(`${section.dataset.composerCase}: the text of "${name(control)}" runs past it`);
+        if (inner.right > box.right + TOLERANCE_PX || inner.left < box.left - TOLERANCE_PX) problems.push(`${section.dataset.composerCase}: the ${text.tagName === "svg" ? "icon" : "text"} of "${name(control)}" runs past it`);
       }
     }
     for (let a = 0; a < controls.length; a += 1) {
@@ -117,7 +118,7 @@ for (const browserType of browsers) {
     await page.waitForLoadState("networkidle");
     await page.screenshot({ path: path.join(out, `${browserType.name()}-${width}-final.png`), fullPage: true });
   }
-  console.log(`${browserType.name()}: checked ${WIDTHS.length} widths in both composers`);
+  console.log(`${browserType.name()}: checked ${WIDTHS.length} widths in every state`);
   await browser.close();
 }
 if (failures) {

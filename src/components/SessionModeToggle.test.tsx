@@ -37,6 +37,14 @@ describe("SessionModeToggle", () => {
     expect(radios()[1].dataset.tip).toBe(sessionModeDescription("direct"));
   });
 
+  it("keeps its names for a screen reader when a narrow footer shows only the icons", () => {
+    render("orchestrator");
+    for (const radio of radios()) {
+      expect(radio.querySelector("svg")).not.toBeNull();
+      expect(radio.querySelector("span")!.className).toBe("@max-lg/new-chat-footer:sr-only");
+    }
+  });
+
   it("clicking an option selects it", () => {
     const onChange = render("orchestrator");
     act(() => radios()[1].click());

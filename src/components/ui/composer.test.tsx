@@ -61,6 +61,41 @@ describe("ComposerFrame", () => {
     expect(status.textContent).toBe("Error banner");
   });
 
+  describe("the popover's room", () => {
+    const place = (frameTop: number, paneTop: number, paneBottom: number) => {
+      container.style.overflowY = "auto";
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        return this === container ? new DOMRect(0, paneTop, 600, paneBottom - paneTop) : new DOMRect(0, frameTop, 600, 100);
+      });
+      act(() => root.render(<ComposerFrame popover={<div role="listbox">Commands</div>}><div>Body</div></ComposerFrame>));
+      return container.querySelector<HTMLElement>("[data-composer-popover]")!;
+    };
+    beforeEach(() => { Object.defineProperty(window, "innerHeight", { configurable: true, value: 1000 }); });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it("is as tall as the space above the composer inside its scrolling pane", () => {
+      const popover = place(350, 50, 900);
+      expect(popover.className).toContain("bottom-full");
+      expect(popover.style.maxHeight).toBe("284px");
+    });
+
+    it("opens downward when the composer sits near the top of its pane", () => {
+      const popover = place(120, 50, 500);
+      expect(popover.className).toContain("top-full");
+      expect(popover.className).not.toContain("bottom-full");
+      expect(popover.style.maxHeight).toBe("264px");
+    });
+
+    it("never grows past its own limit, and measures again when the window does", () => {
+      const popover = place(800, 0, 1000);
+      expect(popover.style.maxHeight).toBe("420px");
+      vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue(new DOMRect(0, 300, 600, 100));
+      act(() => { window.dispatchEvent(new Event("resize")); });
+      // The pane now reports the same box as the frame, so nothing is above or below it.
+      expect(popover.style.maxHeight).toBe("0px");
+    });
+  });
+
   it("drops the outer page gutter when flush is set", () => {
     act(() => {
       root.render(

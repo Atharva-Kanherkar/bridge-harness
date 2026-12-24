@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp } from "lucide-react";
 import { BridgeGlyph } from "./BridgeGlyph";
+import { isImeKey } from "../imeKey";
 import { modKey } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -54,6 +55,7 @@ export function QuickPrompt({ emit = emitToShell }: { emit?: (event: string, pay
         value={text}
         onChange={event => setText(event.target.value)}
         onKeyDown={event => {
+          if (isImeKey(event.nativeEvent)) return;
           if (event.key === "Escape") { event.preventDefault(); void emit(QUICK_HIDE_EVENT); }
           else if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
         }}

@@ -96,6 +96,30 @@ export interface ButtonProps extends useRender.ComponentProps<"button"> {
   tooltipSide?: React.ComponentProps<typeof Tip>["side"];
 }
 
+const withoutHover = (classes: string) => classes.split(" ").filter(name => !name.startsWith("hover:")).join(" ");
+
+const block = (event: React.SyntheticEvent) => {
+  event.preventDefault();
+  event.stopPropagation();
+};
+
+/**
+ * What a disabled button with a hint wears instead of `disabled`, which would
+ * take away the hover and focus that show the hint. Presses are stopped in the
+ * capture phase, before any other handler. It keeps its `type`: a form with no
+ * submit button left sends itself on Enter.
+ */
+const refusal = {
+  "aria-disabled": true,
+  disabled: undefined,
+  onClickCapture: block,
+  onKeyDownCapture: (event: React.KeyboardEvent) => { if (event.key === "Enter" || event.key === " ") block(event); },
+  onKeyUpCapture: (event: React.KeyboardEvent) => { if (event.key === " ") block(event); },
+} as const;
+
+const withoutHandlers = <T extends object>(props: T): T =>
+  Object.fromEntries(Object.entries(props).filter(([name]) => !/^on[A-Z]/.test(name))) as T;
+
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   function Button(
     allProps,
@@ -119,14 +143,21 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     } = allProps;
     const look = useLook();
     const isDisabled: boolean = Boolean(loading || disabledProp);
+    const hinted = tooltip !== undefined && tooltip !== null && tooltip !== false && tooltip !== "";
+    // A `render` target may read `disabled` itself, so it keeps the real thing.
+    const refusing = Boolean(disabledProp) && !loading && hinted && !render;
     const typeValue: React.ButtonHTMLAttributes<HTMLButtonElement>["type"] =
       render ? undefined : "button";
 
+    const classes = look === "chat"
+      ? chatButtonVariants({ shape, variant, size: CHAT_SIZE[size as StandardSize] ?? (size as ChatSize | undefined) })
+      : buttonVariants(standardButton(variant, size));
     const defaultProps = {
       children,
       // A busy button keeps its label and wears the skeleton's sweep.
       className: cn(
-        look === "chat" ? chatButtonVariants({ shape, variant, size: CHAT_SIZE[size as StandardSize] ?? (size as ChatSize | undefined) }) : buttonVariants(standardButton(variant, size)),
+        refusing ? withoutHover(classes) : classes,
+        refusing && "opacity-40",
         className,
         pendingClass(loading),
       ),
@@ -145,7 +176,9 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 
     const element = useRender({
       defaultTagName: "button",
-      props: mergeProps<"button">(defaultProps, props),
+      props: refusing
+        ? mergeProps<"button">(defaultProps, withoutHandlers(props), refusal)
+        : mergeProps<"button">(defaultProps, props),
       ref: forwardedRef,
       render,
     });

@@ -15,6 +15,9 @@ const workspace = (overrides: Partial<Workspace> = {}): Workspace => ({
   ...overrides,
 } as Workspace);
 
+// The context menus follow their trigger with one, and jsdom has none.
+vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -128,6 +131,22 @@ describe("ComposerContextStrip", () => {
     expect(onSelectWorkspace).not.toHaveBeenCalled();
     expect(onSelectBranch).not.toHaveBeenCalled();
     expect(onRequestBranches).not.toHaveBeenCalled();
+  });
+
+  it("opens each menu beside its chip, on the side with room, so it never covers the chip", () => {
+    mount({ onSelectAgent: vi.fn() });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+    const chips = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Chat context"] button')];
+    for (const chip of chips) {
+      chip.getBoundingClientRect = () => new DOMRect(40, 760, 90, 24);
+      act(() => chip.click());
+      const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+      // 6px above the chip's top edge at 760.
+      expect(menu.style.bottom).toBe("46px");
+      expect(menu.style.top).toBe("");
+      act(() => chip.click());
+    }
+    expect(chips).toHaveLength(4);
   });
 
   it("changes work mode only when a different option is selected", () => {

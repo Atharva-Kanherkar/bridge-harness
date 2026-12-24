@@ -270,7 +270,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
         ? <Skeleton className="h-2.5 w-8" />
         : choiceNotApplied
         ? <span className="whitespace-nowrap text-warning">not applied</span>
-        : offCount > 0 && <span className="whitespace-nowrap rounded-full bg-accent px-1.5 tabular-nums text-foreground">{offCount} off</span>}
+        : offCount > 0 && <span className="whitespace-nowrap rounded-full bg-accent px-1.5 tabular-nums text-foreground">{offCount}<span className="@max-md/composer:hidden"> off</span></span>}
       <ChevronDown size={14} className={cn("shrink-0 transition-transform @max-md/composer:hidden", menu.open && "rotate-180")} aria-hidden="true" />
     </Button>
     {/* A long list keeps its height, so the search field stays in place while the results change. */}
@@ -395,7 +395,7 @@ function ToolSearch({ query, onQuery, trigger }: { query: string; onQuery: (quer
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
     event.stopPropagation();
-    const rows = event.currentTarget.closest('[role="menu"]')?.querySelectorAll<HTMLElement>('[data-tool-list] [role^="menuitem"]:not([disabled])');
+    const rows = event.currentTarget.closest('[role="menu"]')?.querySelectorAll<HTMLElement>('[data-tool-list] [role^="menuitem"]:not([disabled], [aria-disabled="true"])');
     rows?.[event.key === "ArrowDown" ? 0 : rows.length - 1]?.focus();
   };
   return <div className="mx-1 mb-1.5 flex h-8 shrink-0 items-center gap-2 rounded-md border border-foreground/15 px-2 text-ui">
