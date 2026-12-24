@@ -7,8 +7,8 @@ import { Label } from "@/components/ui/label";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
 import { RowButton } from "@/components/ui/row";
 import {
-  THIS_COMPUTER, addMachine, cancelConnecting, connectMachine, forgetMachine, machineFailure, onMachineProgress, readMachines, showThisComputer,
-  type Machine, type MachineFailure, type MachinesState,
+  THIS_COMPUTER, addMachine, connectMachine, forgetMachine, machineFailure, readMachines, showThisComputer,
+  type Connecting, type Machine, type MachineFailure, type MachinesState,
 } from "../machines";
 
 const MENU_WIDTH = 220;
@@ -16,9 +16,10 @@ const MENU_ROW = 28;
 
 type Step =
   | { kind: "add"; error?: string }
-  | { kind: "connecting"; machine: Machine; progress: string }
+  | { kind: "connecting"; machine: Machine; progress: string; attempt: Connecting }
   | { kind: "failed"; machine: Machine; failure: MachineFailure }
-  | { kind: "update"; machine: Machine };
+  | { kind: "replace"; machine: Machine }
+  | { kind: "problem"; title: string; text: string };
 
 /** Which machine this window works on, and the way to another one. */
 export function MachineMenu() {
@@ -34,24 +35,21 @@ export function MachineMenu() {
     void readMachines().then(next => { if (live) setState(next); });
     return () => { live = false; };
   }, []);
-  const connecting = step?.kind === "connecting";
-  useEffect(() => {
-    if (!connecting) return;
-    const off = onMachineProgress(progress => setStep(now => now?.kind === "connecting" ? { ...now, progress } : now));
-    return () => { void off.then(stop => stop()); };
-  }, [connecting]);
+  // Once the dialog is closed, about something else or gone, its connection
+  // must not change the window later.
+  const attempt = step?.kind === "connecting" ? step.attempt : null;
+  useEffect(() => () => attempt?.cancel(), [attempt]);
 
   if (!state) return null;
   const active = state.machines.find(machine => machine.id === state.active) ?? null;
 
-  const connect = async (machine: Machine, update = false) => {
-    setStep({ kind: "connecting", machine, progress: `Connecting to ${machine.name}` });
-    try {
-      await connectMachine(machine, update);
-    } catch (error) {
-      // Cancel already closed the dialog; its own failure is not news.
-      setStep(now => now?.kind === "connecting" ? { kind: "failed", machine, failure: machineFailure(error) } : now);
-    }
+  const connect = (machine: Machine, replaceServer = false) => {
+    /** What an older attempt says is not shown. */
+    const say = (next: (now: Extract<Step, { kind: "connecting" }>) => Step) =>
+      setStep(now => now?.kind === "connecting" && now.attempt === mine ? next(now) : now);
+    const mine = connectMachine(machine, replaceServer, progress => say(now => ({ ...now, progress })));
+    mine.done.catch(error => say(() => ({ kind: "failed", machine, failure: machineFailure(error) })));
+    setStep({ kind: "connecting", machine, progress: `Connecting to ${machine.name}`, attempt: mine });
   };
   const add = async () => {
     try {
@@ -59,19 +57,27 @@ export function MachineMenu() {
       setState({ ...state, machines: [...state.machines.filter(known => known.id !== machine.id), machine] });
       setAddress("");
       setName("");
-      await connect(machine);
+      connect(machine);
     } catch (error) {
       setStep({ kind: "add", error: machineFailure(error).text });
     }
   };
   const forget = async (machine: Machine) => {
     setStep(null);
-    setState(await forgetMachine(machine.id));
+    try {
+      setState(await forgetMachine(machine.id));
+    } catch (error) {
+      setStep({ kind: "problem", title: `Could not forget ${machine.name}`, text: machineFailure(error).text });
+    }
   };
-  const close = () => {
-    if (step?.kind === "connecting") void cancelConnecting();
-    setStep(null);
+  const leave = async () => {
+    try {
+      await showThisComputer();
+    } catch (error) {
+      setStep({ kind: "problem", title: `Could not go back to ${THIS_COMPUTER}`, text: machineFailure(error).text });
+    }
   };
+  const close = () => setStep(null);
   const pick = (act: () => void) => () => { menu.close(); act(); };
 
   return (
@@ -83,17 +89,15 @@ export function MachineMenu() {
       </RowButton>
       <MenuPanel controller={menu} label="Machines">
         <MenuItem role="menuitemradio" checked={!active} label={THIS_COMPUTER} leading={<Laptop size={13} aria-hidden="true" />} trailing={active ? undefined : <Check aria-hidden="true" />}
-          onClick={pick(() => { if (active) void showThisComputer(); })} />
+          onClick={pick(() => { if (active) void leave(); })} />
         {state.machines.map(machine => (
           <MenuItem key={machine.id} role="menuitemradio" checked={machine.id === active?.id} label={machine.name} leading={<Server size={13} aria-hidden="true" />}
             trailing={machine.id === active?.id ? <Check aria-hidden="true" /> : undefined}
-            onClick={pick(() => { if (machine.id !== active?.id) void connect(machine); })} />
+            onClick={pick(() => { if (machine.id !== active?.id) connect(machine); })} />
         ))}
         <MenuSeparator />
         <MenuItem label="Add a machine" leading={<Plus size={13} aria-hidden="true" />} onClick={pick(() => setStep({ kind: "add" }))} />
-        {active && state.updateAvailable && (
-          <MenuItem label="Update its server" leading={<RefreshCw size={13} aria-hidden="true" />} onClick={pick(() => setStep({ kind: "update", machine: active }))} />
-        )}
+        {active && <MenuItem label="Reinstall its server" leading={<RefreshCw size={13} aria-hidden="true" />} onClick={pick(() => setStep({ kind: "replace", machine: active }))} />}
         {active && <MenuItem label={`Forget ${active.name}`} destructive leading={<Trash2 size={13} aria-hidden="true" />} onClick={pick(() => void forget(active))} />}
       </MenuPanel>
 
@@ -144,21 +148,30 @@ export function MachineMenu() {
               <DialogFooter variant="bare">
                 <Button variant="ghost" onClick={() => void forget(step.machine)}>Forget machine</Button>
                 {step.failure.needsUpdate
-                  ? <Button onClick={() => setStep({ kind: "update", machine: step.machine })}>Update its server</Button>
-                  : <Button onClick={() => void connect(step.machine)}>Try again</Button>}
+                  ? <Button onClick={() => setStep({ kind: "replace", machine: step.machine })}>Update its server</Button>
+                  : <Button onClick={() => connect(step.machine)}>Try again</Button>}
               </DialogFooter>
             </>
           )}
-          {step?.kind === "update" && (
+          {step?.kind === "replace" && (
             <>
               <DialogHeader>
-                <DialogTitle>Update {step.machine.name}?</DialogTitle>
+                <DialogTitle>Replace the server on {step.machine.name}?</DialogTitle>
                 <DialogDescription>Agents working there now will stop. Chats and files stay.</DialogDescription>
               </DialogHeader>
               <DialogFooter variant="bare">
                 <Button variant="ghost" onClick={close}>Not now</Button>
-                <Button onClick={() => void connect(step.machine, true)}>Stop work and update</Button>
+                <Button onClick={() => connect(step.machine, true)}>Stop work and replace</Button>
               </DialogFooter>
+            </>
+          )}
+          {step?.kind === "problem" && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{step.title}</DialogTitle>
+                <DialogDescription role="alert" className="select-text">{step.text}</DialogDescription>
+              </DialogHeader>
+              <DialogFooter variant="bare"><Button onClick={close}>Close</Button></DialogFooter>
             </>
           )}
         </DialogContent>

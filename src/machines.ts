@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import { errorMessage } from "./errors";
 import { isMacPlatform } from "./lib/platform";
 
@@ -8,7 +8,6 @@ export type MachinesState = {
   machines: Machine[];
   /** The machine in the window; null is this computer. */
   active: string | null;
-  updateAvailable: boolean;
 };
 export type MachineFailure = { text: string; needsUpdate: boolean };
 
@@ -21,8 +20,13 @@ export const THIS_COMPUTER = isMacPlatform() ? "This Mac" : "This computer";
  *  window's life, so a reload knows at once whose folders and chats it draws. */
 export function shownMachine(): Machine | null {
   if (typeof sessionStorage === "undefined") return null;
-  const saved = sessionStorage.getItem(SHOWN_KEY);
-  return saved ? JSON.parse(saved) as Machine : null;
+  try {
+    const saved: Partial<Machine> | null = JSON.parse(sessionStorage.getItem(SHOWN_KEY) ?? "null");
+    if (typeof saved?.id !== "string" || typeof saved.name !== "string" || typeof saved.address !== "string") return null;
+    return { id: saved.id, name: saved.name, address: saved.address };
+  } catch {
+    return null;
+  }
 }
 
 /** Everything on screen belongs to one machine, so another one starts afresh. */
@@ -44,20 +48,41 @@ export function machineFailure(error: unknown): MachineFailure {
 export async function readMachines(): Promise<MachinesState | null> {
   if (!isTauri()) return null;
   const state = await invoke<MachinesState>("machines_state").catch(() => null);
-  if (state && state.active !== (shownMachine()?.id ?? null)) {
-    show(state.machines.find(machine => machine.id === state.active) ?? null);
-  }
+  if (!state) return null;
+  // Compared after the lookup: a machine missing from the list must not reload
+  // the window again and again.
+  const active = state.machines.find(machine => machine.id === state.active) ?? null;
+  if ((active?.id ?? null) !== (shownMachine()?.id ?? null)) show(active);
   return state;
 }
 
 export const addMachine = (address: string, name: string) => invoke<Machine>("machines_add", { address, name });
 
-export async function connectMachine(machine: Machine, update = false): Promise<void> {
-  await invoke<MachinesState>("machines_connect", { id: machine.id, update });
-  show(machine);
-}
+export type Connecting = {
+  /** Settles when the machine is shown, or with the reason it is not. */
+  done: Promise<void>;
+  cancel: () => void;
+};
 
-export const cancelConnecting = () => invoke<null>("machines_cancel");
+/** Connect to a machine and show it. `replaceServer` installs its server anew,
+ *  which ends the work it is doing. */
+export function connectMachine(machine: Machine, replaceServer: boolean, onProgress: (text: string) => void): Connecting {
+  const attempt = crypto.randomUUID();
+  const connect = async () => {
+    // Listening first, so the first message is not missed.
+    const stop = await listen<{ attempt: string; text: string }>("bridge-machine-progress", event => {
+      if (event.payload.attempt === attempt) onProgress(event.payload.text);
+    });
+    try {
+      await invoke<MachinesState>("machines_connect", { id: machine.id, update: replaceServer, attempt });
+    } finally {
+      stop();
+    }
+    show(machine);
+  };
+  // The attempt itself ends with an error, which is where a cancel is seen.
+  return { done: connect(), cancel: () => { invoke("machines_cancel", { attempt }).catch(() => undefined); } };
+}
 
 export async function showThisComputer(): Promise<void> {
   await invoke<MachinesState>("machines_leave");
@@ -69,6 +94,3 @@ export async function forgetMachine(id: string): Promise<MachinesState> {
   if (shownMachine()?.id === id) show(null);
   return state;
 }
-
-export const onMachineProgress = (handler: (text: string) => void): Promise<UnlistenFn> =>
-  listen<string>("bridge-machine-progress", event => handler(event.payload));

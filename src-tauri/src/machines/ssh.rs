@@ -94,6 +94,10 @@ impl Ssh {
         for option in options.iter().chain(&[
             "BatchMode=yes",
             "ConnectTimeout=10",
+            // A connection shared with a terminal ends with it, and ignores
+            // the time limits here.
+            "ControlMaster=no",
+            "ControlPath=none",
             "RemoteCommand=none",
             "RequestTTY=no",
             "ServerAliveInterval=15",
@@ -124,7 +128,7 @@ impl Ssh {
         mut on_line: impl FnMut(&str),
     ) -> Result<(), String> {
         let mut child = self
-            .command(target, &[], None, remote)
+            .command(target, &["ClearAllForwardings=yes"], None, remote)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -140,21 +144,32 @@ impl Ssh {
             let mut input = input;
             std::io::copy(&mut input, &mut stdin).and_then(|_| stdin.flush()).ok();
         });
-        let errors = std::thread::spawn(move || tail(stderr));
+        let errors = Tail::of(stderr);
         let (lines, received) = std::sync::mpsc::channel::<String>();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if lines.send(line).is_err() {
+            let mut stdout = BufReader::new(stdout);
+            let mut line = Vec::new();
+            // Read as bytes: a login banner in another encoding must not hide
+            // what comes after it.
+            while matches!(stdout.read_until(b'\n', &mut line), Ok(1..)) {
+                if lines.send(String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']).to_owned()).is_err() {
                     return;
                 }
+                line.clear();
             }
         });
         let deadline = Instant::now() + timeout;
-        loop {
+        let status = loop {
             match received.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => on_line(&line),
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                // All output is in, so only the exit is left to wait for.
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    if let Some(status) = child.try_wait().map_err(|error| format!("Bridge lost track of ssh: {error}"))? {
+                        break status;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
             if stop.load(Ordering::SeqCst) {
                 end(&mut child);
@@ -164,9 +179,8 @@ impl Ssh {
                 end(&mut child);
                 return Err(format!("{} did not answer in time.", target.host));
             }
-        }
-        let status = child.wait().map_err(|error| format!("Bridge lost track of ssh: {error}"))?;
-        let stderr = errors.join().unwrap_or_default();
+        };
+        let stderr = errors.take();
         if status.success() {
             Ok(())
         } else {
@@ -180,22 +194,25 @@ impl Ssh {
         let forward = format!("{}:{remote}", local.display());
         let mut command = self.command(
             target,
-            // Its own connection: one shared with a terminal would end with it.
             // A window waits on this one, so a line that froze is given up
-            // after about 15 seconds.
-            &["ServerAliveInterval=5", "ExitOnForwardFailure=yes", "StreamLocalBindUnlink=yes", "ControlMaster=no", "ControlPath=none"],
+            // after about 15 seconds. A forward in the person's own config
+            // whose port is taken must not end it; a missing socket shows
+            // when Bridge's own forward failed.
+            &["ServerAliveInterval=5", "ExitOnForwardFailure=no", "StreamLocalBindUnlink=yes"],
             Some(&forward),
             // Reading stdin ties the tunnel to this process: when Bridge ends,
             // however it ends, the pipe closes and ssh exits with it.
             "exec cat >/dev/null",
         );
-        let child = command
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| format!("Bridge could not run ssh: {error}"))?;
-        Ok(Tunnel { child, target: target.clone() })
+        // Read all the time: a full pipe would stop ssh, and the tunnel with it.
+        let errors = child.stderr.take().map(Tail::of);
+        Ok(Tunnel { child, target: target.clone(), errors })
     }
 }
 
@@ -203,13 +220,14 @@ impl Ssh {
 pub struct Tunnel {
     child: Child,
     target: Target,
+    errors: Option<Tail>,
 }
 
 impl Tunnel {
     /// Why the tunnel ended, or `None` while it is up.
     pub fn failure(&mut self) -> Option<String> {
         let status = self.child.try_wait().ok()??;
-        let stderr = self.child.stderr.take().map(tail).unwrap_or_default();
+        let stderr = self.errors.take().map(Tail::take).unwrap_or_default();
         Some(explain(&self.target, &stderr, status.code()))
     }
 }
@@ -226,15 +244,30 @@ fn end(child: &mut Child) {
     }
 }
 
-fn tail(mut stream: impl Read) -> String {
-    let mut kept = Vec::new();
-    let mut buffer = [0; 4096];
-    while let Ok(count @ 1..) = stream.read(&mut buffer) {
-        kept.extend_from_slice(&buffer[..count]);
-        let extra = kept.len().saturating_sub(STDERR_TAIL);
-        kept.drain(..extra);
+/// The end of what a process writes, read in the background until it closes.
+struct Tail(std::sync::mpsc::Receiver<String>);
+
+impl Tail {
+    fn of(mut stream: impl Read + Send + 'static) -> Tail {
+        let (done, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            let mut buffer = [0; 4096];
+            while let Ok(count @ 1..) = stream.read(&mut buffer) {
+                kept.extend_from_slice(&buffer[..count]);
+                let extra = kept.len().saturating_sub(STDERR_TAIL);
+                kept.drain(..extra);
+            }
+            done.send(String::from_utf8_lossy(&kept).into_owned()).ok();
+        });
+        Tail(received)
     }
-    String::from_utf8_lossy(&kept).into_owned()
+
+    /// For a process that has ended. A program it started can still hold the
+    /// pipe open, and is not waited for.
+    fn take(self) -> String {
+        self.0.recv_timeout(Duration::from_secs(1)).unwrap_or_default()
+    }
 }
 
 /// What to tell a person about an `ssh` that failed.
@@ -300,10 +333,12 @@ mod tests {
     #[test]
     fn every_command_is_unattended_and_ends_its_options_before_the_host() {
         let ssh = Ssh { program: "ssh".into(), config: None };
-        let command = ssh.command(&target("me@host", Some(2222)), &["ControlMaster=no"], None, "true");
+        let command = ssh.command(&target("me@host", Some(2222)), &["ClearAllForwardings=yes"], None, "true");
         let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert!(args.windows(2).any(|pair| pair == ["-o", "BatchMode=yes"]));
-        assert!(args.windows(2).any(|pair| pair == ["-o", "RemoteCommand=none"]));
+        for option in ["RemoteCommand=none", "ControlMaster=no", "ControlPath=none"] {
+            assert!(args.windows(2).any(|pair| pair == ["-o", option]), "{option}");
+        }
         assert_eq!(args[args.len() - 5..], ["-p", "2222", "--", "me@host", "true"]);
     }
 
@@ -319,5 +354,57 @@ mod tests {
     #[test]
     fn quoting_survives_the_remote_shell() {
         assert_eq!(quote("it's $HOME"), r"'it'\''s $HOME'");
+    }
+
+    /// An `ssh` that runs `script` here instead.
+    fn fake(folder: &Path, script: &str) -> Ssh {
+        use std::os::unix::fs::PermissionsExt;
+        let program = folder.join("ssh");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Ssh { program, config: None }
+    }
+
+    #[test]
+    fn other_encodings_do_not_end_the_output() {
+        let folder = tempfile::tempdir().unwrap();
+        let ssh = fake(folder.path(), "printf 'gr\\374ezi\\r\\n@bridge ready v1\\n'");
+        let mut lines = Vec::new();
+        ssh.run(&target("host", None), "", std::io::empty(), Duration::from_secs(10), &AtomicBool::new(false), |line| lines.push(line.to_owned())).unwrap();
+        assert_eq!(lines, ["gr\u{fffd}ezi", "@bridge ready v1"]);
+    }
+
+    #[test]
+    fn a_command_that_hangs_after_its_output_can_be_stopped() {
+        let folder = tempfile::tempdir().unwrap();
+        let ssh = fake(folder.path(), "echo done; exec >&-; exec sleep 30");
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(500));
+                stop.store(true, Ordering::SeqCst);
+            }
+        });
+        let started = Instant::now();
+        assert!(ssh.run(&target("host", None), "", std::io::empty(), Duration::from_secs(60), &stop, |_| {}).is_err());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_noisy_tunnel_does_not_block() {
+        let folder = tempfile::tempdir().unwrap();
+        // Far more than a pipe holds, then a sign that it got past it.
+        let ssh = fake(folder.path(), "head -c 1000000 /dev/zero | tr '\\0' x >&2; echo 'last words' >&2; exit 1");
+        let mut tunnel = ssh.forward(&target("host", None), Path::new("/tmp/none"), "/none").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let reason = loop {
+            if let Some(reason) = tunnel.failure() {
+                break reason;
+            }
+            assert!(Instant::now() < deadline, "the tunnel is stuck on its own output");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(reason.ends_with("last words"), "{}", &reason[reason.len() - 40..]);
     }
 }

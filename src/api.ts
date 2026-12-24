@@ -353,10 +353,19 @@ export function watchDaemonConnection(): () => void {
   };
 }
 
+/** The window this page runs in, as the shell named it. */
+const windowLabel = () => new URLSearchParams(window.location.search).get("window") ?? "main";
+
+/** Listen for daemon events as this window. The main window can show another
+ *  machine while the meter stays on this one, and the shell can only keep their
+ *  events apart when a listener says which window it is in. */
+const listenHere = <T,>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> =>
+  listen<T>(name, event => handler(event.payload), { target: windowLabel() });
+
 const subscribe = <T,>(notification: BridgeNotification, handler: (payload: T) => void): Promise<UnlistenFn> => {
   const web = webDaemon();
   if (web) return Promise.resolve(web.subscribe(notification, payload => handler(payload as T)));
-  return listen<T>(notification, event => handler(event.payload));
+  return listenHere(notification, handler);
 };
 
 /**
@@ -6155,8 +6164,8 @@ export const bridgeApi = {
    */
   onAgentEvent: async (handler: (event: AgentEvent) => void): Promise<UnlistenFn> => {
     if (isTauri()) {
-      return listen<AgentEvent[]>(AGENT_EVENT_BATCH, event => {
-        for (const frame of event.payload) { recordStreamReceipt(frame); observeSendLatency(frame); handler(frame); }
+      return listenHere<AgentEvent[]>(AGENT_EVENT_BATCH, frames => {
+        for (const frame of frames) { recordStreamReceipt(frame); observeSendLatency(frame); handler(frame); }
       });
     }
     // The daemon itself sends one `agent-event` per frame; only the desktop

@@ -6,10 +6,12 @@ use std::io::Cursor;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bridge_client::{ClientError, DaemonClient, Endpoint};
+use bridge_protocol::{ErrorCode, ProtocolVersion, RpcError, PROTOCOL_VERSION};
 
 use super::ssh::{quote, Ssh, Target, Tunnel};
 use crate::daemon_host::{Connector, LaunchError, CONNECTIONS};
@@ -55,7 +57,6 @@ impl From<String> for LinkError {
 struct Answer {
     socket: Option<String>,
     token: Option<String>,
-    version: Option<String>,
     upload: Option<String>,
     error: Option<String>,
 }
@@ -70,10 +71,6 @@ impl Answer {
             "token" => &mut self.token,
             "upload" => &mut self.upload,
             "error" => &mut self.error,
-            "ready" => {
-                self.version = rest.split(' ').next().map(str::to_owned);
-                return None;
-            }
             _ => return None,
         };
         *field = Some(rest.to_owned());
@@ -91,8 +88,6 @@ pub struct Link {
     folder: PathBuf,
     tunnel: Option<Tunnel>,
     progress: Box<dyn Fn(&str) + Send>,
-    /// The version of the server that answered last.
-    pub running: Option<String>,
 }
 
 impl Link {
@@ -102,7 +97,7 @@ impl Link {
             .mode(0o700)
             .create(&folder)
             .map_err(|error| format!("Bridge could not prepare the connection: {error}"))?;
-        Ok(Link { ssh, target, build, folder, tunnel: None, progress, running: None })
+        Ok(Link { ssh, target, build, folder, tunnel: None, progress })
     }
 
     /// Connect, setting the machine up first when it needs it. `restart`
@@ -114,7 +109,6 @@ impl Link {
         let (Some(remote), Some(token)) = (answer.socket, answer.token) else {
             return Err("The machine did not say how to reach its Bridge server.".to_owned().into());
         };
-        self.running = answer.version;
         let local = self.folder.join("s");
         // Removed first, so that its appearance means the new forward is up.
         std::fs::remove_file(&local).ok();
@@ -132,17 +126,35 @@ impl Link {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let clients = connect_pool(&Endpoint { socket_path: local, auth_token: token }).map_err(|error| self.explain(error, &mut tunnel))?;
+        let clients = self.connect_pool(Endpoint { socket_path: local, auth_token: token }, &mut tunnel, stop)?;
         self.tunnel = Some(tunnel);
         Ok(clients)
     }
 
+    /// The connections, made on a thread of their own: a silent line leaves
+    /// them waiting, and only the end of the tunnel cuts that short.
+    fn connect_pool(&self, endpoint: Endpoint, tunnel: &mut Tunnel, stop: &AtomicBool) -> Result<Vec<Arc<DaemonClient>>, LinkError> {
+        let (done, connected) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(connect_pool(&endpoint)).ok());
+        loop {
+            match connected.recv_timeout(Duration::from_millis(20)) {
+                Ok(Ok(clients)) => return Ok(clients),
+                Ok(Err(error)) => return Err(self.explain(error, tunnel)),
+                Err(RecvTimeoutError::Disconnected) => return Err("Bridge could not open its connections.".to_owned().into()),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if stop.load(Ordering::SeqCst) {
+                return Err("Connecting was stopped.".to_owned().into());
+            }
+            if let Some(reason) = tunnel.failure() {
+                return Err(reason.into());
+            }
+        }
+    }
+
     fn explain(&self, error: ClientError, tunnel: &mut Tunnel) -> LinkError {
         match error {
-            ClientError::Handshake(refusal) => LinkError {
-                message: format!("The Bridge server on {} does not match this app: {}", self.target.host, refusal.message),
-                needs_update: true,
-            },
+            ClientError::Handshake(refusal) => refused(&self.target.host, &refusal),
             other => tunnel.failure().unwrap_or_else(|| format!("The Bridge server on {} did not answer: {other}", self.target.host)).into(),
         }
     }
@@ -195,6 +207,23 @@ impl Link {
     }
 }
 
+/// Only an older server is a reason to replace it, which ends its work.
+fn refused(host: &str, refusal: &RpcError) -> LinkError {
+    if ErrorCode::from_code(refusal.code) != Some(ErrorCode::IncompatibleProtocol) {
+        return format!("The Bridge server on {host} did not take the connection: {}. Try again in a moment.", refusal.message.trim_end_matches('.')).into();
+    }
+    let server = refusal
+        .data
+        .as_ref()
+        .and_then(|data| serde_json::from_value::<ProtocolVersion>(data.get("serverProtocolVersion")?.clone()).ok());
+    match server {
+        Some(server) if (server.major, server.minor) < (PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor) => {
+            LinkError { message: format!("The Bridge server on {host} is older than this app."), needs_update: true }
+        }
+        _ => format!("The Bridge server on {host} is newer than this app. Update Bridge on this computer, then try again.").into(),
+    }
+}
+
 impl Drop for Link {
     fn drop(&mut self) {
         self.tunnel = None;
@@ -238,7 +267,7 @@ mod tests {
         }
         assert_eq!(
             answer,
-            Answer { socket: Some("/home/a b/s".into()), token: Some("abc".into()), version: Some("v1".into()), ..Answer::default() }
+            Answer { socket: Some("/home/a b/s".into()), token: Some("abc".into()), ..Answer::default() }
         );
     }
 
@@ -278,6 +307,44 @@ mod tests {
         let started = Instant::now();
         assert!(link.open(false, &AtomicBool::new(true)).is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn stopping_ends_a_silent_handshake() {
+        // The script answers, then the "tunnel" is a socket that never replies.
+        let folder = tempfile::tempdir().unwrap();
+        let script = r#"for last; do :; done
+case "$last" in *cat*) ;; *) cat >/dev/null; echo '@bridge socket /s'; echo '@bridge token t'; exit 0 ;; esac
+while [ "$1" != -L ]; do shift; done
+exec /usr/bin/perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 20); sleep 60' "${2%%:*}""#;
+        let mut link = link(local_ssh(folder.path(), script));
+        let stop = Arc::new(AtomicBool::new(false));
+        std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                std::thread::sleep(Duration::from_secs(1));
+                stop.store(true, Ordering::SeqCst);
+            }
+        });
+        let started = Instant::now();
+        assert_eq!(link.open(false, &stop).err(), Some("Connecting was stopped.".to_owned().into()));
+        assert!(started.elapsed() > Duration::from_millis(900), "it must have reached the handshake");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn only_an_older_server_is_offered_an_update() {
+        let refusal = |code, server: Option<(u32, u32)>| {
+            let data = server.map(|(major, minor)| serde_json::json!({ "serverProtocolVersion": { "major": major, "minor": minor } }));
+            refused("box", &RpcError { code: ErrorCode::code(code), message: "no.".into(), data })
+        };
+        assert!(refusal(ErrorCode::IncompatibleProtocol, Some((PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor - 1))).needs_update);
+        let newer = refusal(ErrorCode::IncompatibleProtocol, Some((PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor + 1)));
+        assert!(!newer.needs_update && newer.message.contains("Update Bridge on this computer"), "{}", newer.message);
+        assert!(!refusal(ErrorCode::IncompatibleProtocol, None).needs_update);
+        for code in [ErrorCode::Overloaded, ErrorCode::ShuttingDown, ErrorCode::Unauthorized] {
+            assert!(!refusal(code, None).needs_update);
+        }
     }
 
     /// Set a real machine up over real SSH, lose it in three ways and get it

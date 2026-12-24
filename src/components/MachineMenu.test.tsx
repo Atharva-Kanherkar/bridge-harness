@@ -4,17 +4,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MachineMenu } from "./MachineMenu";
 import { LookProvider } from "@/components/ui/look";
-import { THIS_COMPUTER, addMachine, cancelConnecting, connectMachine, forgetMachine, readMachines, showThisComputer, type MachinesState } from "../machines";
+import { THIS_COMPUTER, addMachine, connectMachine, forgetMachine, readMachines, showThisComputer, type MachinesState } from "../machines";
 
 vi.mock("../machines", async original => ({
   ...await original<typeof import("../machines")>(),
-  readMachines: vi.fn(), addMachine: vi.fn(), connectMachine: vi.fn(), cancelConnecting: vi.fn(), forgetMachine: vi.fn(), showThisComputer: vi.fn(),
-  onMachineProgress: vi.fn(async (handler: (text: string) => void) => { progress = handler; return () => undefined; }),
+  readMachines: vi.fn(), addMachine: vi.fn(), connectMachine: vi.fn(), forgetMachine: vi.fn(), showThisComputer: vi.fn(),
 }));
 
 const box = { id: "m1", name: "devbox", address: "me@devbox" };
-const here: MachinesState = { machines: [box], active: null, updateAvailable: false };
-let progress: (text: string) => void;
+const here: MachinesState = { machines: [box], active: null };
+/** One entry per call: its progress, its end and its cancel. */
+let attempts: { progress: (text: string) => void; fail: (error: unknown) => void; cancel: () => void }[];
 let container: HTMLDivElement;
 let root: Root;
 
@@ -35,6 +35,12 @@ async function type(id: string, value: string) {
 const submit = () => act(async () => { document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
 
 beforeEach(() => {
+  attempts = [];
+  vi.mocked(connectMachine).mockImplementation((_machine, _replace, progress) => {
+    const cancel = vi.fn();
+    const done = new Promise<void>((_, fail) => attempts.push({ progress, fail, cancel }));
+    return { done, cancel };
+  });
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement("div");
   document.body.append(container);
@@ -55,17 +61,18 @@ describe("MachineMenu", () => {
   it("adds a machine, shows its progress and cancels", async () => {
     await mount({ ...here, machines: [] });
     vi.mocked(addMachine).mockResolvedValue(box);
-    vi.mocked(connectMachine).mockReturnValue(new Promise(() => undefined));
     await open();
     await click(button("Add a machine"));
     await type("machine-address", "me@devbox");
     await submit();
     expect(addMachine).toHaveBeenCalledWith("me@devbox", "");
-    expect(connectMachine).toHaveBeenCalledWith(box, false);
-    await act(async () => progress("Installing the Bridge server"));
+    expect(connectMachine).toHaveBeenCalledWith(box, false, expect.any(Function));
+    await act(async () => attempts[0].progress("Installing the Bridge server"));
     expect(document.body.textContent).toContain("Installing the Bridge server");
     await click(button("Cancel"));
-    expect(cancelConnecting).toHaveBeenCalled();
+    expect(attempts[0].cancel).toHaveBeenCalled();
+    await act(async () => attempts[0].fail("Connecting was stopped."));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it("keeps a wrong address in the form with the reason", async () => {
@@ -81,16 +88,59 @@ describe("MachineMenu", () => {
 
   it("says why connecting failed, and asks before an update stops work", async () => {
     await mount(here);
-    vi.mocked(connectMachine).mockRejectedValueOnce({ message: "It runs an older server.", needsUpdate: true });
     await open();
     await click(button("devbox"));
+    await act(async () => attempts[0].fail({ message: "It runs an older server.", needsUpdate: true }));
     expect(document.body.textContent).toContain("It runs an older server.");
     await click(button("Update its server"));
     expect(document.body.textContent).toContain("Agents working there now will stop.");
     expect(connectMachine).toHaveBeenCalledTimes(1);
-    vi.mocked(connectMachine).mockReturnValue(new Promise(() => undefined));
-    await click(button("Stop work and update"));
-    expect(connectMachine).toHaveBeenLastCalledWith(box, true);
+    await click(button("Stop work and replace"));
+    expect(connectMachine).toHaveBeenLastCalledWith(box, true, expect.any(Function));
+  });
+
+  it("does not let an older attempt speak in the dialog of the next one", async () => {
+    await mount({ ...here, machines: [box, { id: "m2", name: "other", address: "me@other" }] });
+    await open();
+    await click(button("devbox"));
+    await click(button("Cancel"));
+    await open();
+    await click(button("other"));
+    await act(async () => { attempts[0].progress("Installing on devbox"); attempts[0].fail("Connecting was stopped."); });
+    expect(document.body.textContent).toContain("Connecting to other");
+    expect(document.body.textContent).not.toContain("Connecting was stopped.");
+    expect(document.body.textContent).not.toContain("Installing on devbox");
+  });
+
+  it("installs the server of the machine in the window again", async () => {
+    await mount({ ...here, active: "m1" });
+    await open();
+    await click(button("Reinstall its server"));
+    expect(connectMachine).not.toHaveBeenCalled();
+    await click(button("Stop work and replace"));
+    expect(connectMachine).toHaveBeenCalledWith(box, true, expect.any(Function));
+  });
+
+  it("says when a machine could not be forgotten or left", async () => {
+    await mount({ ...here, active: "m1" });
+    vi.mocked(forgetMachine).mockRejectedValue("The list could not be saved.");
+    await open();
+    await click(button("Forget devbox"));
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("The list could not be saved.");
+    await click(button("Close"));
+    vi.mocked(showThisComputer).mockRejectedValue("Bridge is quitting.");
+    await open();
+    await click(button(THIS_COMPUTER));
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("Bridge is quitting.");
+  });
+
+  it("stops a connection whose dialog is gone", async () => {
+    await mount(here);
+    await open();
+    await click(button("devbox"));
+    act(() => root.unmount());
+    expect(attempts[0].cancel).toHaveBeenCalled();
+    root = createRoot(container);
   });
 
   it("goes back to this computer and forgets a machine", async () => {
