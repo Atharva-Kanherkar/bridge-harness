@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "./api";
-import { createChatWarmup, useWarmOpenChat, WARM_OPEN_MS, WARM_TOUCH_MS } from "./chatWarmup";
+import { createChatWarmup, lastUsedAt, useWarmOpenChat, WARM_OPEN_MS, WARM_TOUCH_MS } from "./chatWarmup";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -32,6 +32,15 @@ describe("chat warm-up", () => {
     await Promise.resolve();
     warmup.typed("b");
     expect(warm).toHaveBeenCalledTimes(1);
+  });
+
+  it("dates a chat by its last use, not by a start that no message followed", () => {
+    const entry = (kind: string, createdAt: string) => ({ kind, createdAt });
+    const turn = [entry("user.message", "09:00"), entry("assistant.message", "09:01"), entry("usage.updated", "09:02"), entry("session.status", "09:03")];
+    expect(lastUsedAt([...turn, entry("session.started", "12:00"), entry("commands.updated", "12:01")])).toBe("09:01");
+    expect(lastUsedAt([...turn, entry("tool.completed", "12:00")])).toBe("12:00");
+    expect(lastUsedAt([entry("session.started", "12:00")])).toBeUndefined();
+    expect(lastUsedAt(undefined)).toBeUndefined();
   });
 
   it("starts the agent of a recent chat that stays on screen, once, and none on the way past", () => {

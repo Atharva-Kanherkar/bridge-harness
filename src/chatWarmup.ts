@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { bridgeApi } from "./api";
+import type { SessionEntry } from "./types";
 import { useLatest } from "./useLatest";
 
 /** While the person is in one chat, the host is told at most this often. */
@@ -8,6 +9,19 @@ export const WARM_TOUCH_MS = 20_000;
 export const WARM_OPEN_MS = 1_000;
 /** A chat quiet for longer is usually opened to read: 99% of follow-ups that restart an agent come within a day. */
 const RECENT_MS = 24 * 60 * 60_000;
+/** What an agent writes as it starts. */
+const START_KINDS = new Set([
+  "session.started", "session.status", "session.context", "capability.discovery",
+  "commands.updated", "mode.updated", "config.updated", "usage.updated", "provider.unknown",
+]);
+
+/** When a chat was last used. A start is not use, or a chat opened every day to read would stay recent. */
+export function lastUsedAt(entries: readonly Pick<SessionEntry, "kind" | "createdAt">[] = []): string | undefined {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    if (!START_KINDS.has(entries[index].kind)) return entries[index].createdAt;
+  }
+  return undefined;
+}
 
 /**
  * Signs that a message is coming in an open chat, as calls that get its agent
