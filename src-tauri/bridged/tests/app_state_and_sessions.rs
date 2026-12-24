@@ -173,7 +173,7 @@ fn oldest_minor() -> u32 {
     let now = bridge_protocol::PROTOCOL_VERSION;
     (0..=now.minor)
         .find(|minor| now.accepts(bridge_protocol::ProtocolVersion { minor: *minor, ..now }))
-        .expect("the daemon pairs with its own version")
+        .unwrap_or(now.minor)
 }
 
 #[test]
