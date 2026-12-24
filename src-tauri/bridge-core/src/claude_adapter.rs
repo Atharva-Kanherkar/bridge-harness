@@ -1575,7 +1575,11 @@ impl Drop for ClaudeRuntime {
 /// The managed payload wins when present, then the bundled sidecar — the same
 /// order the sidecar uses to resolve the module it imports.
 fn installed_sdk_version() -> Option<String> {
-    let package_manifest = managed_sdk_module()
+    sdk_version_with(managed_sdk_module())
+}
+
+fn sdk_version_with(managed_module: Option<PathBuf>) -> Option<String> {
+    let package_manifest = managed_module
         .and_then(|module| Some(module.parent()?.join("package.json")))
         .filter(|manifest| manifest.is_file())
         .or_else(|| {
@@ -1637,7 +1641,10 @@ fn mcp_call_frame(id: &str, tool: &str, arguments: &Value) -> Value {
 /// walking back to the payload root, so the module and the binary always come
 /// from the same installation.
 pub fn managed_sdk_module() -> Option<PathBuf> {
-    let entrypoint = crate::managed_runtime::managed_entrypoint("claude")?;
+    sdk_module_beside(&crate::managed_runtime::managed_entrypoint("claude")?)
+}
+
+fn sdk_module_beside(entrypoint: &Path) -> Option<PathBuf> {
     let payload_root = entrypoint
         .components()
         .collect::<Vec<_>>()
@@ -1676,7 +1683,7 @@ pub(crate) fn node_executable() -> Option<PathBuf> {
 pub fn availability() -> crate::agent_availability::AgentAvailability {
     availability_from(
         sidecar_entry().map_err(|error| error.to_string()),
-        installed_sdk_version,
+        || sdk_version_with(crate::managed_runtime::shown_entrypoint("claude").as_deref().and_then(sdk_module_beside)),
         node_executable(),
         node_version,
     )

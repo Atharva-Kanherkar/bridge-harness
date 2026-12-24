@@ -388,7 +388,14 @@ fn an_adopted_launch_spawns_what_a_cold_one_spawns() {
     // P4: the boot left nothing; both chats' forests and events read alike.
     let kinds = |id: &str| daemon.query("SELECT kind FROM session_entries WHERE session_id=?1 ORDER BY sequence", id, |row| row.get::<_, String>(0));
     assert_eq!(kinds(&warm), kinds(&cold));
-    let events = |id: &str| daemon.query("SELECT kind FROM events WHERE entity_id=?1 ORDER BY id", id, |row| row.get::<_, String>(0));
+    // The timing rows come from the thread that answers a call and the one that
+    // reads the agent, so only their number is fixed, not their order.
+    let events = |id: &str| {
+        let kinds = daemon.query("SELECT kind FROM events WHERE entity_id=?1 ORDER BY id", id, |row| row.get::<_, String>(0));
+        let (mut timings, rest): (Vec<String>, Vec<String>) = kinds.into_iter().partition(|kind| kind.starts_with("latency."));
+        timings.sort();
+        (rest, timings)
+    };
     assert_eq!(events(&warm), events(&cold));
     let hooks = daemon.query("SELECT COUNT(*) FROM session_entries WHERE session_id=?1 AND payload LIKE '%SessionStart%'", &warm, |row| row.get::<_, i64>(0));
     assert_eq!(hooks, [0]);
