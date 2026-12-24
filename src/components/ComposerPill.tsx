@@ -574,7 +574,7 @@ export function ComposerPill(props: ComposerPillProps) {
             {accessControl && <div className="flex shrink-0 items-center gap-1.5">{accessControl}</div>}
           </div>}
 
-          <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
+          <div className="ml-auto flex shrink-0 items-center justify-end gap-1 @max-[22rem]/composer:gap-0.5">
             {trailing}
             {onAttachFiles && <>
               <input ref={attachmentInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="hidden" aria-label="Choose images" onChange={event => {
@@ -609,7 +609,6 @@ export function ComposerPill(props: ComposerPillProps) {
                 type="submit"
                 variant={canSend ? "default" : "secondary"}
                 size={steerable || shellActive ? "default" : "icon"}
-                className={steerable || shellActive ? "@max-xl/composer:size-control @max-xl/composer:px-0" : undefined}
                 disabled={!canSend}
                 aria-label={submitLabel}
                 tooltip={pendingImages > 0 ? "Waiting for the image" : shellActive ? undefined : working ? activeActionNote ?? (activeAction === "queue" ? "Held until the current step finishes" : "Send guidance into the live turn") : undefined}

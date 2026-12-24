@@ -32,7 +32,7 @@ row's text gives way in this order, each tier keeping the ones above it:
 | under 32rem (512px) | "Tools" hides (was 28rem); the picker's harness word (was 28rem) and its chip's effort (was 24rem) hide, because Stop and "2 off" take their room |
 | under 28rem (448px) | the context ring's percentage hides; the row's access and Tools chevrons hide; "off" after the count of tools hides |
 | under 24rem (384px) | the voice recovery button hides (the mic stays, and its tooltip says why it is off) |
-| under 22rem (352px) | the picker's chevron and the divider after it hide |
+| under 22rem (352px) | the picker's chevron and the divider after it hide; the gaps between the trailing controls (attach to send) halve |
 
 - Accessible names never change: "Access: Full access" / "Access: User
   approval", "Set up voice" / "Retry voice", "Tools: ...", "Context window: N%
