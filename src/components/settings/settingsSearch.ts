@@ -64,6 +64,8 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "everywhere", id: "everywhere-recent", label: "Recent suggestions", description: "What Everywhere suggested and where each one came from" },
   { page: "everywhere", id: "everywhere-tab-twice", label: "Tab twice", description: "Write a reply, expand notes or rewrite a selection in any app" },
   { page: "everywhere", id: "everywhere-ask", label: "Ask about your work", description: "Hold Option and Command to ask from any app" },
+  { page: "everywhere", id: "everywhere-appshots-switch", label: "Appshots", description: "Press both Option keys to attach another app's window to a chat. Needs Screen Recording for the picture" },
+  { page: "everywhere", id: "everywhere-appshot-destination", label: "Appshot destination", description: "Which chat an appshot goes to" },
   { page: "everywhere", id: "everywhere-model", label: "Everywhere model", description: "Which model writes suggestions in other apps" },
   { page: "everywhere", id: "everywhere-default-access", label: "Apps Everywhere reads", description: "Which apps get suggestions and which are remembered" },
   { page: "everywhere", id: "everywhere-capture", label: "What Everywhere remembers", description: "Window titles only, or text from the apps you choose" },

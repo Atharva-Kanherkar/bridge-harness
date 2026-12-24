@@ -3,6 +3,32 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
   "definitions": {
+    "AppshotDestination": {
+      "description": "Where an appshot lands.",
+      "oneOf": [
+        {
+          "description": "The chat whose composer was last in use, if within a minute; else the open chat; else a new chat.",
+          "enum": [
+            "automatic"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The chat open in Bridge; a new chat when none is.",
+          "enum": [
+            "current_chat"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Always a new chat.",
+          "enum": [
+            "new_chat"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "EverywhereAccess": {
       "description": "How far an app is allowed into Everywhere. Stored per app and as the default for apps without a rule.",
       "oneOf": [
@@ -133,6 +159,20 @@
             "$ref": "#/definitions/EverywhereAppRule"
           },
           "type": "array"
+        },
+        "appshotDestination": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/AppshotDestination"
+            }
+          ],
+          "default": "automatic",
+          "description": "Which chat an appshot goes to."
+        },
+        "appshots": {
+          "default": false,
+          "description": "Both Option keys attach the window in front to a chat. Works with the rest of Everywhere off. Off until the person turns it on.",
+          "type": "boolean"
         },
         "askEnabled": {
           "description": "Hold Option and Command over any app to ask.",

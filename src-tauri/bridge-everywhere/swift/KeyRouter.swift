@@ -15,6 +15,9 @@ struct KeyStroke: Equatable {
     var command = false
     var option = false
     var control = false
+    /// Which Option keys are down, from the device flag bits. Only Appshots asks.
+    var leftOption = false
+    var rightOption = false
 
     var modified: Bool { command || option || control }
 }
@@ -147,6 +150,61 @@ struct KeyRouter {
         heldTabAt = nil
         askArmedAt = nil
         undoUntil = nil
+    }
+}
+
+/// Appshots' shortcut: left ⌥ and right ⌥ held together and nothing else,
+/// firing once when both are released. Any other key, modifier or click
+/// while an Option is down cancels it until both are up. It never swallows a
+/// key: the app in front sees ordinary Option presses.
+struct AppshotKeys {
+    enum State: Equatable {
+        case idle
+        /// One Option is down.
+        case one
+        /// Both were down together and nothing else came between.
+        case both
+        /// Something else came between; wait for every Option to be up.
+        case cancelled
+    }
+
+    private(set) var state: State = .idle
+
+    /// A key event; returns true when this one fires the appshot.
+    mutating func key(_ stroke: KeyStroke) -> Bool {
+        guard stroke.kind == .modifiers else {
+            if state != .idle { state = .cancelled }
+            return false
+        }
+        let anyDown = stroke.leftOption || stroke.rightOption
+        if !anyDown {
+            let fire = state == .both && !stroke.command && !stroke.shift && !stroke.control
+            state = .idle
+            return fire
+        }
+        if stroke.command || stroke.shift || stroke.control {
+            state = .cancelled
+            return false
+        }
+        switch state {
+        case .cancelled:
+            break
+        case .both:
+            // One released first: the other's release fires.
+            break
+        case .idle, .one:
+            state = stroke.leftOption && stroke.rightOption ? .both : .one
+        }
+        return false
+    }
+
+    /// A click while an Option is down was a ⌥-click, not an appshot.
+    mutating func click() {
+        if state != .idle { state = .cancelled }
+    }
+
+    mutating func reset() {
+        state = .idle
     }
 }
 

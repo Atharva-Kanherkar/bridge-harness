@@ -585,6 +585,33 @@ describe("ComposerPill", () => {
 
       expect(onSubmit).not.toHaveBeenCalled();
     });
+
+    it("shows an appshot with its app and window, beside a pasted image, and removes it", () => {
+      const onRemoveAttachment = vi.fn();
+      const window = { appName: "Safari", bundleId: "com.apple.Safari", windowTitle: "PAY-19 · Linear", text: "Invoice" };
+      render({
+        value: "draft",
+        appshotTarget: "chat:a",
+        attachments: [
+          { id: "pasted", mediaType: "image/png", dataUri: "data:image/png;base64,AAA" },
+          { id: "shot", mediaType: "image/png", dataUri: "data:image/png;base64,BBB", window },
+          { id: "text", mediaType: "text/plain", dataUri: "", window: { ...window, windowTitle: "" } },
+        ],
+        onRemoveAttachment,
+      });
+
+      const chips = container.querySelectorAll("[data-appshot]");
+      expect(chips).toHaveLength(2);
+      expect(chips[0].textContent).toContain("Safari");
+      expect(chips[0].textContent).toContain("PAY-19 · Linear");
+      expect(chips[0].querySelector("img")?.getAttribute("alt")).toBe("Window of Safari · PAY-19 · Linear");
+      expect(chips[1].querySelector("img")).toBeNull();
+      expect(chips[1].textContent).toContain("Window text");
+      expect(container.querySelectorAll('button[aria-label="Remove attached image"]')).toHaveLength(1);
+      act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Remove Safari · PAY-19 · Linear"]')!.click());
+      expect(onRemoveAttachment).toHaveBeenCalledWith("shot");
+      expect(textarea().getAttribute("data-appshot-target")).toBe("chat:a");
+    });
   });
 });
 

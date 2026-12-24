@@ -33,6 +33,7 @@ import { mockCancelPhoneOffer, mockCreatePhoneOffer, mockPhoneLinkStatus, mockRe
 import type { DeleteEverywhereHistoryResult, EverywhereHistoryScope, EverywhereOverview, EverywhereSettings, EverywhereSettingsSnapshot, ListEverywhereConnectorsResult, ListEverywhereSessionsResult } from "./protocol/generated/protocol";
 import { mockDeleteEverywhereHistory, mockEverywhereConnectors, mockEverywhereNativeStatus, mockEverywhereOverview, mockEverywhereSessions, mockEverywhereSettings, mockSaveEverywhereSettings } from "./everywhereMock";
 import { NATIVE_UNSUPPORTED, type EverywhereNativeStatus } from "./everywhere";
+import { APPSHOT_EVENT, hasPicture, turnWindows, type AppshotEvent } from "./appshots";
 import { mockAcknowledgeManagedNotice, mockAcknowledgeTelemetryNotice, mockDeleteCloudData, mockLeaveCloudOwner, mockDraftOrgPlaybook, mockListCloudOwners, mockListMyPlaybooks, mockListPlaybookDrafts, mockListSyncDevices, mockProposePlaybook, mockResolvePlaybookDraft, mockRevokeSyncDevice, mockSetSyncCollection, mockShareTasteRule, mockSyncStatus, onMockSyncChanged } from "./syncMock";
 import { mockExecuteSharedSkillChange, mockListSharedSkills, mockPreviewSharedSkillChange, mockPreviewSharedSkillPublish, mockPublishSharedSkill, mockRemoveSharedSkill } from "./sharedSkillsMock";
 import type { SharedSkill, SharedSkillList, SharedSkillPublishPreview } from "./protocol/generated/protocol";
@@ -3936,6 +3937,14 @@ export const bridgeApi = {
     if (isTauri()) return invoke<EverywhereNativeStatus>("request_everywhere_access");
     return hasBackend() ? NATIVE_UNSUPPORTED : mockEverywhereNativeStatus();
   },
+  /** Shows macOS's Screen Recording prompt, and answers the status after it. */
+  requestEverywhereScreenRecording: async (): Promise<EverywhereNativeStatus> => {
+    if (isTauri()) return invoke<EverywhereNativeStatus>("request_everywhere_screen_recording");
+    return hasBackend() ? NATIVE_UNSUPPORTED : mockEverywhereNativeStatus();
+  },
+  /** A window the Mac app captured with both Option keys. Only the desktop app has one. */
+  onAppshot: (handler: (event: AppshotEvent) => void): Promise<UnlistenFn> =>
+    isTauri() ? shellListen<AppshotEvent>(APPSHOT_EVENT, handler) : Promise.resolve(() => undefined),
   /** A Bridge window with a text field to try Everywhere in. */
   openEverywherePractice: async (): Promise<void> => {
     if (isTauri()) await invoke<null>("open_everywhere_practice");
@@ -5615,11 +5624,12 @@ export const bridgeApi = {
   // the text; a provider that cannot take them refuses explicitly, which is how
   // the composer surfaces "not supported" instead of dropping bytes.
   submitInput: async (sessionId: string, text: string, attachments?: readonly ComposerAttachment[], activeTurnInput?: "steer" | "queue"): Promise<SubmitInputResult> => {
-    const images: TurnImage[] = (attachments ?? []).map(attachment => ({
+    const images: TurnImage[] = (attachments ?? []).filter(hasPicture).map(attachment => ({
       mediaType: attachment.mediaType,
       base64Data: attachment.dataUri.split(",")[1] ?? "",
     }));
-    if (hasBackend()) return call("sessions/submit_input", { sessionId, text, attachments: images.length > 0 ? images : undefined, activeTurnInput });
+    const windows = turnWindows(attachments ?? []);
+    if (hasBackend()) return call("sessions/submit_input", { sessionId, text, attachments: images.length > 0 ? images : undefined, windows: windows.length > 0 ? windows : undefined, activeTurnInput });
     const session = mockState.sessions.find(item => item.id === sessionId); if (!session) throw new Error("Structured adapter session is not running");
     if (session.activeTurnId && activeTurnInput === "queue") {
       if (images.length) throw new Error("Images cannot be held in the queue; wait for the current step to finish.");

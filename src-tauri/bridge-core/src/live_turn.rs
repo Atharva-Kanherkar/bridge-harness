@@ -13802,7 +13802,7 @@ pub fn send_turn(
     // decide between starting, steering, and queueing call `submit_input`.
     refuse_user_turn_to_workflow(core, &session_id)?;
     cancel_limit_recovery_for_user(core, &session_id);
-    submit_input_internal(core, session_id, text, true, Vec::new(), None).map(|_| ())
+    submit_input_internal(core, session_id, text, true, Vec::new(), None, None).map(|_| ())
 }
 
 /// The typed active-turn input contract: one call the client makes whatever the
@@ -13818,7 +13818,7 @@ pub fn submit_input(
 ) -> Result<wire::SubmitInputResult, BridgeError> {
     refuse_user_turn_to_workflow(core, &session_id)?;
     cancel_limit_recovery_for_user(core, &session_id);
-    submit_input_internal(core, session_id, text, false, Vec::new(), None)
+    submit_input_internal(core, session_id, text, false, Vec::new(), None, None)
 }
 
 /// A person writing to a chat replaces whatever Bridge was waiting to send it
@@ -13838,7 +13838,7 @@ pub(crate) fn submit_recovery_turn(
     text: String,
 ) -> Result<wire::SubmitInputResult, BridgeError> {
     refuse_user_turn_to_workflow(core, &session_id)?;
-    submit_input_internal(core, session_id, text, false, Vec::new(), None)
+    submit_input_internal(core, session_id, text, false, Vec::new(), None, None)
 }
 
 /// A person may read a workflow run, not steer it: a follow-up turn would run
@@ -13858,7 +13858,7 @@ pub(crate) fn submit_workflow_turn(
     session_id: String,
     text: String,
 ) -> Result<wire::SubmitInputResult, BridgeError> {
-    submit_input_internal(core, session_id, text, false, Vec::new(), None)
+    submit_input_internal(core, session_id, text, false, Vec::new(), None, None)
 }
 
 /// The same contract for a turn that carries pasted image attachments. Every
@@ -13872,16 +13872,27 @@ pub fn submit_input_with_attachments(
 ) -> Result<wire::SubmitInputResult, BridgeError> {
     refuse_user_turn_to_workflow(core, &session_id)?;
     cancel_limit_recovery_for_user(core, &session_id);
-    submit_input_internal(core, session_id, text, false, attachments, None)
+    submit_input_internal(core, session_id, text, false, attachments, None, None)
 }
 
 pub fn submit_input_with_preference(
     core: &Arc<BridgeCore>, session_id: String, text: String,
     attachments: Vec<wire::TurnImage>, preference: Option<wire::ActiveTurnInput>,
 ) -> Result<wire::SubmitInputResult, BridgeError> {
+    submit_input_with_windows(core, session_id, text, attachments, Vec::new(), preference)
+}
+
+/// The same with other apps' windows attached (Appshots): their pictures are
+/// among the attachments, their text reaches the provider only, wrapped as
+/// untrusted data. A window Bridge never sends refuses the whole message.
+pub fn submit_input_with_windows(
+    core: &Arc<BridgeCore>, session_id: String, text: String,
+    attachments: Vec<wire::TurnImage>, windows: Vec<wire::TurnWindow>, preference: Option<wire::ActiveTurnInput>,
+) -> Result<wire::SubmitInputResult, BridgeError> {
+    let windows = crate::everywhere::appshot::window_context(&windows)?;
     refuse_user_turn_to_workflow(core, &session_id)?;
     cancel_limit_recovery_for_user(core, &session_id);
-    submit_input_internal(core, session_id, text, false, attachments, preference)
+    submit_input_internal(core, session_id, text, false, attachments, windows, preference)
 }
 
 fn configured_worker_request(
@@ -14465,6 +14476,7 @@ fn submit_input_internal(
     text: String,
     force_new_turn: bool,
     attachments: Vec<wire::TurnImage>,
+    windows: Option<String>,
     preference: Option<wire::ActiveTurnInput>,
 ) -> Result<wire::SubmitInputResult, BridgeError> {
     let mut timing = crate::latency::Marks::start();
@@ -14474,12 +14486,12 @@ fn submit_input_internal(
     let state = core;
     // An image-only send is legitimate: the images are the message. Text alone
     // still may not be empty.
-    if text.trim().is_empty() && attachments.is_empty() {
+    if text.trim().is_empty() && attachments.is_empty() && windows.is_none() {
         return Err(BridgeError::Invalid("Message cannot be empty".into()));
     }
     // Auto mode chats refuse attachments before approval and route messages
     // sent while awaiting approval into a fresh read-only model revision turn.
-    if crate::auto_run::handle_submit_input(core, &session_id, &text, !attachments.is_empty())? {
+    if crate::auto_run::handle_submit_input(core, &session_id, &text, !attachments.is_empty() || windows.is_some())? {
         return Ok(wire::SubmitInputResult {
             disposition: wire::InputDisposition::StartedNewTurn,
             queued_input_id: None,
@@ -14527,7 +14539,7 @@ fn submit_input_internal(
     // An answer is provider-shaped question replies, which have nowhere for an
     // image to go. With attachments in hand the send refuses instead of
     // quietly answering with text and losing the bytes.
-    if !attachments.is_empty() {
+    if !attachments.is_empty() || windows.is_some() {
         let question_pending = {
             let db = state.db.lock().unwrap();
             latest_unresolved_approval(&db, &session_id, agent::OPENCODE_QUESTION_REQUEST_METHOD)
@@ -14581,7 +14593,7 @@ fn submit_input_internal(
         &text,
         route == session_input::InputRoute::NewTurn,
     )? {
-        InputPreparation::Handled { interceptions: _ } if !attachments.is_empty() => {
+        InputPreparation::Handled { interceptions: _ } if !attachments.is_empty() || windows.is_some() => {
             // Bridge-handled commands (`/usage`, `/pins`, `/clear`, …) never
             // reach a provider, so there is nowhere an attachment can go.
             // Refusing beats a silently swallowed image.
@@ -14597,6 +14609,10 @@ fn submit_input_internal(
             })
         }
         InputPreparation::Ready(prepared) => PreparedInput {
+            provider_text: match windows.as_deref() {
+                Some(windows) => crate::workspace_files::append_to_user_text(&prepared.provider_text, Some(windows)),
+                None => prepared.provider_text,
+            },
             images: attachments,
             ..prepared
         },
@@ -19551,6 +19567,54 @@ mod submit_input_tests {
         assert_eq!(outcome.queued_input_id, None);
         assert_eq!(sent.lock().unwrap().as_slice(), ["ship it".to_owned()]);
         assert_eq!(session_status(&core), "working");
+    }
+
+    #[test]
+    fn an_appshot_reaches_the_agent_but_not_the_transcript() {
+        let (_fixture, core, _managed_root) = core_with_chat("ready");
+        let sent = attach(&core, false);
+        let window = wire::TurnWindow {
+            bundle_id: "com.apple.Safari".into(),
+            app_name: "Safari".into(),
+            window_title: "PAY-19 · Linear".into(),
+            text: Some("Invoice totals are off by one cent".into()),
+        };
+
+        let outcome = submit_input_with_windows(&core, "chat".into(), "fix this".into(), Vec::new(), vec![window], None).unwrap();
+
+        assert_eq!(outcome.disposition, wire::InputDisposition::StartedNewTurn);
+        let sent = sent.lock().unwrap();
+        assert!(sent[0].starts_with("fix this"), "{}", sent[0]);
+        assert!(sent[0].contains("<bridge-window-context trust=\"untrusted-user-data\">"), "{}", sent[0]);
+        assert!(sent[0].contains("Invoice totals are off by one cent"), "{}", sent[0]);
+        let shown: String = core
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT json_extract(payload,'$.text') FROM session_entries WHERE session_id='chat' AND kind='user.message'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(shown, "fix this");
+    }
+
+    #[test]
+    fn an_appshot_of_a_password_manager_is_refused_before_anything_is_sent() {
+        let (_fixture, core, _managed_root) = core_with_chat("ready");
+        let sent = attach(&core, false);
+        let window = wire::TurnWindow {
+            bundle_id: "com.1password.1password".into(),
+            app_name: "1Password".into(),
+            window_title: "Vault".into(),
+            text: Some("hunter2".into()),
+        };
+
+        let refused = submit_input_with_windows(&core, "chat".into(), "look".into(), Vec::new(), vec![window], None);
+
+        assert!(matches!(refused, Err(BridgeError::Invalid(_))), "{refused:?}");
+        assert!(sent.lock().unwrap().is_empty());
     }
 
     /// Sending into a chat mid-turn means "stop and do this instead", on every
