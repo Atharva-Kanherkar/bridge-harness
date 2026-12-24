@@ -416,7 +416,7 @@ A `useChatPrewarm` hook owned by `App.tsx`:
 | An older client against the new daemon works; result shapes unchanged. | PR1 to PR3 |
 | Process ledger recovery semantics. | `process_ledger::tests::recover_kills_only_dead_supervisor_identity_matches`, `..::recover_skips_live_supervisor`, `..::record_launch_writes_and_guard_removes` unchanged |
 | Every launch still writes one `latency.launch` row (one new optional field). | C1 asserts the row and its existing keys |
-| A chat that is only opened keeps its place in the lists, its history, its notices and its model's thread. | V1 to V4, F13 |
+| A chat that is only opened keeps its place in the lists, its history, its notices and its model's thread, and its model is sent nothing. | V1 to V4, V7, F13 |
 | Send latency benchmark. | `live_turn::tests::send_latency::measure` (release, ignored): the new-chat p95 must not regress (no warm process in that workload, so no fingerprint is computed) |
 
 ## Characterization tests (land first, green before and after)
@@ -680,6 +680,10 @@ leave the chat as it found it.
 - **V6** `the_first_message_by_any_path_ends_the_short_life`: a queued message
   counts as use, and an agent started by a send never inherits the mark of one
   that died unused.
+- **V7** `a_start_ahead_leaves_the_notice_of_a_stale_base_to_the_message`: an
+  orchestrator far behind its base is told so in a turn of its own. A start
+  ahead of a message sends the model nothing; the first message brings the
+  notice.
 
 ### Workers and other launchers
 
