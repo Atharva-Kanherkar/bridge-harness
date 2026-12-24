@@ -302,8 +302,11 @@ for the real row and compares.
 ### Lifecycle
 
 - At most one warm process overall, in `core.chat_prewarm`. Requests go
-  through a single prewarm worker thread with latest-wins coalescing: it stops
-  the current warm process before it spawns the next, so two never coexist. An
+  through a single prewarm worker thread with latest-wins coalescing. A
+  process it replaces ends on its own thread while the next one starts, so a
+  change of settings just before Send does not wait for the old agent
+  (Claude Code takes ~0.6 s to end). At most one is ending at a time, and the
+  shutdown waits for it. An
   `epoch` stops a spawn that finishes after it was superseded.
 - **TTL: 3 minutes idle.** The deadline moves on every prewarm call with the
   same params (a touch); the app touches at most once a minute while the
@@ -534,8 +537,7 @@ pids, fixed clock.
 - **T1** expires after 3 minutes idle: process stopped, ledger file gone,
   reserved scratch folder removed, reservation released.
 - **T2** a touch with the same params moves the deadline and spawns nothing;
-  different params stop the old process before spawning the new one (order
-  checked on the fake spawner's log).
+  different params stop the old process and spawn a new one.
 - **T3** `cancel_chat_prewarm` with the reserved id stops it; with another id
   is a no-op; on a consumed reservation is a no-op.
 - **T4** Claude harness config save, harness disable, `set_account_api_key`
@@ -549,6 +551,9 @@ pids, fixed clock.
   answers `skipped: pinned`; after 30 s with no start it is stopped.
 - **T8** a warm process that exits before Send clears the slot; Send launches
   cold.
+- **T9** the next process is up while the replaced one is still ending; a
+  third waits until that one is gone; the draft's scratch folder passes to the
+  next process; the shutdown waits for one that is still ending.
 
 ### Kill switch
 
