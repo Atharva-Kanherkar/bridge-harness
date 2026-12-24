@@ -677,7 +677,7 @@ mod tests {
             let pid = process.id();
             SessionSupervisor::track_adapter_process(&db, "parent", pid).unwrap();
             assert_eq!(SessionSupervisor::recover_tracked_adapter_processes(&db).unwrap(), 1);
-            let _ = process.wait();
+            process.wait().unwrap();
             assert!(adapters::process_identity(pid).is_none(), "{status}");
             let row: (String, bool, bool) = db
                 .query_row("SELECT status,ended_at IS NULL,adapter_pid IS NULL FROM sessions WHERE id='parent'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
