@@ -97,7 +97,8 @@ impl SessionSupervisor {
         crate::harness_subagents::interrupt_orphans(db)?;
         let claims = {
             let mut statement = db.prepare(
-                "SELECT id,status,adapter_pid,adapter_process_identity,active_turn_id IS NOT NULL
+                "SELECT id,status,adapter_pid,adapter_process_identity,active_turn_id IS NOT NULL,
+                        status='ready' AND COALESCE(listed_at<started_at,0)
                  FROM sessions WHERE adapter_pid IS NOT NULL ORDER BY started_at,id",
             )?;
             let rows = statement
@@ -108,13 +109,14 @@ impl SessionSupervisor {
                         row.get::<_, i64>(2)?,
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, bool>(4)?,
+                        row.get::<_, bool>(5)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
         let mut recovered = 0;
-        for (session_id, status, raw_pid, expected_identity, was_mid_turn) in claims {
+        for (session_id, status, raw_pid, expected_identity, was_mid_turn, had_no_message) in claims {
             let pid = u32::try_from(raw_pid).map_err(|_| {
                 BridgeError::Invalid(format!(
                     "session {session_id} has invalid provider PID {raw_pid}"
@@ -137,10 +139,13 @@ impl SessionSupervisor {
             } else {
                 "adapter.orphan_missing"
             };
-            let active = !matches!(
-                status.as_str(),
-                "completed" | "cancelled" | "stopped" | "failed"
-            );
+            // An agent started ahead of a message that never came was doing
+            // nothing, so its chat stays as it is.
+            let active = !had_no_message
+                && !matches!(
+                    status.as_str(),
+                    "completed" | "cancelled" | "stopped" | "failed"
+                );
             let transaction = db.unchecked_transaction()?;
             transaction.execute(
                 "UPDATE sessions SET adapter_pid=NULL,adapter_process_identity=NULL WHERE id=?1",
@@ -659,6 +664,27 @@ mod tests {
         );
         let _ = adapters::terminate_process_group(pid);
         let _ = process.wait();
+    }
+
+    /// V9
+    #[cfg(unix)]
+    #[test]
+    fn restart_leaves_a_chat_whose_agent_had_no_message() {
+        for (listed, status, entries) in [("2026-12-23T10:00:00+00:00", "ready", 0), ("2026-12-24T10:00:05+00:00", "failed", 1)] {
+            let db = database();
+            db.execute("UPDATE sessions SET status='ready',started_at='2026-12-24T10:00:00+00:00',listed_at=?1 WHERE id='parent'", [listed]).unwrap();
+            let mut process = sleeping_process();
+            let pid = process.id();
+            SessionSupervisor::track_adapter_process(&db, "parent", pid).unwrap();
+            assert_eq!(SessionSupervisor::recover_tracked_adapter_processes(&db).unwrap(), 1);
+            let _ = process.wait();
+            assert!(adapters::process_identity(pid).is_none(), "{status}");
+            let row: (String, bool, bool) = db
+                .query_row("SELECT status,ended_at IS NULL,adapter_pid IS NULL FROM sessions WHERE id='parent'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap();
+            assert_eq!(row, (status.to_owned(), status == "ready", true));
+            assert_eq!(store::session_entries(&db, "parent").unwrap().len(), entries, "{status}");
+        }
     }
 
     #[test]
