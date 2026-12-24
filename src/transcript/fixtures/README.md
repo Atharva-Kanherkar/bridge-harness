@@ -63,3 +63,8 @@ a user message, an opening thought, a closing thought and the reply.
 start, raw title-less progress, then raw title-less completion. It is loaded
 by `acpOtherStream` and checked for live/replay label parity in the reducer
 and visible running/finished cues in the render suite.
+
+`acp-antigravity.json` holds six calls recorded from Antigravity 1.6.2, trimmed,
+with the working directory replaced by `/repo`: a read, an edit, a created
+file, a command that exits 3, a cancelled command and a refused edit. It is
+loaded by `acpAntigravityStream` and read in `acpCalls.test.ts`.

@@ -94,10 +94,10 @@ export function TerminalBlock({ command, output }: { command?: string; output?: 
 /// each one carried (`2>/dev/null`, `| head -50`) is a note, not a word of the
 /// command the reader has to parse.
 function StepsList({ steps, live }: { steps: CommandStep[]; live: boolean }) {
-  return <ol data-command-steps className="grid py-1">
+  return <ol data-command-steps className="@container grid py-1">
     {steps.map((step, index) => (
       <Tip key={index} label={step.text}><li
-        className="grid grid-cols-[1rem_0.875rem_minmax(0,1fr)] items-center gap-x-2.5 gap-y-1 border-t border-dashed border-border/60 px-3.5 py-1.5 text-meta first:border-t-0 sm:grid-cols-[1rem_0.875rem_minmax(0,1fr)_auto]"
+        className="grid grid-cols-[1rem_0.875rem_minmax(0,1fr)] items-center gap-x-2.5 gap-y-1 border-t border-dashed border-border/60 px-3.5 py-1.5 text-meta first:border-t-0 @lg:grid-cols-[1rem_0.875rem_minmax(0,1fr)_auto]"
       >
         <span className="text-right text-caption tabular-nums text-faint">{index + 1}</span>
         <span className="flex text-muted-foreground" aria-hidden="true">{toolIcon(step)}</span>
@@ -105,7 +105,7 @@ function StepsList({ steps, live }: { steps: CommandStep[]; live: boolean }) {
           <span className="shrink-0 text-foreground">{live ? step.doing : step.done}</span>
           {step.target && <code className="min-w-0 truncate rounded bg-muted px-1 text-caption text-foreground">{step.target}</code>}
         </span>
-        <span className="col-start-3 flex flex-wrap gap-1 sm:col-start-auto sm:justify-end">
+        <span className="col-start-3 flex flex-wrap gap-1 @lg:col-start-auto @lg:justify-end">
           {step.notes.map(note => <span key={note} className={CHIP}>{note}</span>)}
           {step.effect !== "read" && <EffectChip effect={step.effect}/>}
         </span>

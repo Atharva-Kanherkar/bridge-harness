@@ -45,6 +45,10 @@ describe("prompt mutation approval", () => {
     const { container, unmount } = await mount(() => undefined);
     expect(container.querySelector('[aria-label="Before prompt text"]')?.textContent).toBe(beforeText);
     expect(container.querySelector('[aria-label="After prompt text"]')?.textContent).toBe(afterText);
+    // Side by side only when the card itself is wide enough for two columns.
+    const pair = container.querySelector('[aria-label="Before prompt text"]')!.parentElement!.parentElement!;
+    expect(pair.classList.contains("@xl:grid-cols-2")).toBe(true);
+    expect(pair.parentElement!.classList.contains("@container")).toBe(true);
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector('a[href="https://example.com"]')).toBeNull();
     expect(container.textContent).toContain("Retain lessons from the previous task.");

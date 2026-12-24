@@ -1,0 +1,291 @@
+[
+  {
+    "id": 1,
+    "sequence": 1,
+    "kind": "tool.started",
+    "itemId": "read",
+    "status": "inProgress",
+    "title": "File docs/a.txt",
+    "data": {
+      "kind": "read",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "read",
+        "title": "File docs/a.txt",
+        "kind": "read",
+        "status": "in_progress",
+        "rawInput": {
+          "Path": "/repo/docs/a.txt"
+        },
+        "locations": [
+          {
+            "path": "/repo/docs/a.txt"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": 2,
+    "sequence": 2,
+    "kind": "tool.completed",
+    "itemId": "read",
+    "status": "completed",
+    "data": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "read",
+      "status": "completed",
+      "content": [
+        {
+          "type": "content",
+          "content": {
+            "type": "text",
+            "text": "Showing lines 1-3 of 3\none\ntwo\nthree"
+          }
+        }
+      ],
+      "rawOutput": "Showing lines 1-3 of 3\none\ntwo\nthree"
+    }
+  },
+  {
+    "id": 3,
+    "sequence": 3,
+    "kind": "tool.started",
+    "itemId": "edit",
+    "status": "inProgress",
+    "title": "File docs/a.txt",
+    "data": {
+      "kind": "edit",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "edit",
+        "title": "File docs/a.txt",
+        "kind": "edit",
+        "status": "in_progress",
+        "rawInput": {
+          "Path": "/repo/docs/a.txt",
+          "Replacement": "TWO",
+          "Target": "two"
+        },
+        "locations": [
+          {
+            "path": "/repo/docs/a.txt"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": 4,
+    "sequence": 4,
+    "kind": "tool.completed",
+    "itemId": "edit",
+    "status": "completed",
+    "data": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "edit",
+      "status": "completed",
+      "content": [
+        {
+          "type": "diff",
+          "path": "/repo/docs/a.txt",
+          "oldText": "one\ntwo\nthree\n",
+          "newText": "one\nTWO\nthree\n"
+        }
+      ],
+      "rawOutput": {}
+    }
+  },
+  {
+    "id": 5,
+    "sequence": 5,
+    "kind": "tool.started",
+    "itemId": "create",
+    "status": "inProgress",
+    "title": "File docs/b.txt",
+    "data": {
+      "kind": "edit",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "create",
+        "title": "File docs/b.txt",
+        "kind": "edit",
+        "status": "in_progress",
+        "rawInput": {
+          "Content": "hello\n",
+          "Overwrite": true,
+          "Path": "/repo/docs/b.txt"
+        },
+        "locations": [
+          {
+            "path": "/repo/docs/b.txt"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": 6,
+    "sequence": 6,
+    "kind": "tool.completed",
+    "itemId": "create",
+    "status": "completed",
+    "data": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "create",
+      "status": "completed",
+      "content": [
+        {
+          "type": "diff",
+          "path": "/repo/docs/b.txt",
+          "newText": "hello\n"
+        }
+      ],
+      "rawOutput": {}
+    }
+  },
+  {
+    "id": 7,
+    "sequence": 7,
+    "kind": "tool.started",
+    "itemId": "fail",
+    "status": "inProgress",
+    "title": "echo hi; exit 3",
+    "data": {
+      "kind": "execute",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "fail",
+        "title": "echo hi; exit 3",
+        "kind": "execute",
+        "status": "in_progress",
+        "rawInput": {
+          "CommandLine": "echo hi; exit 3",
+          "WaitMsBeforeAsync": 5000
+        }
+      }
+    }
+  },
+  {
+    "id": 8,
+    "sequence": 8,
+    "kind": "tool.completed",
+    "itemId": "fail",
+    "status": "completed",
+    "data": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "fail",
+      "status": "completed",
+      "content": [
+        {
+          "type": "content",
+          "content": {
+            "type": "text",
+            "text": "Command exited with code 3.\n\nCommand output:\nhi\r\n"
+          }
+        }
+      ],
+      "rawOutput": {
+        "output": "Command exited with code 3.\n\nCommand output:\nhi\r\n",
+        "exit_code": 3
+      }
+    }
+  },
+  {
+    "id": 9,
+    "sequence": 9,
+    "kind": "tool.started",
+    "itemId": "stop",
+    "status": "inProgress",
+    "title": "sleep 40",
+    "data": {
+      "kind": "execute",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "stop",
+        "title": "sleep 40",
+        "kind": "execute",
+        "status": "in_progress",
+        "rawInput": {
+          "CommandLine": "sleep 40",
+          "WaitMsBeforeAsync": 5000
+        }
+      }
+    }
+  },
+  {
+    "id": 10,
+    "sequence": 10,
+    "kind": "tool.completed",
+    "itemId": "stop",
+    "status": "failed",
+    "data": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "stop",
+      "status": "failed",
+      "content": [
+        {
+          "type": "content",
+          "content": {
+            "type": "text",
+            "text": "Command was terminated by signal or canceled.\n\nNo output from the command."
+          }
+        }
+      ],
+      "rawOutput": {
+        "output": "Command was terminated by signal or canceled.\n\nNo output from the command.",
+        "exit_code": -1
+      }
+    }
+  },
+  {
+    "id": 11,
+    "sequence": 11,
+    "kind": "tool.started",
+    "itemId": "refused",
+    "status": "inProgress",
+    "title": "File docs/a.txt",
+    "data": {
+      "kind": "edit",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "refused",
+        "title": "File docs/a.txt",
+        "kind": "edit",
+        "status": "in_progress",
+        "rawInput": {
+          "Path": "/repo/docs/a.txt",
+          "Replacement": "x",
+          "Target": "one"
+        },
+        "locations": [
+          {
+            "path": "/repo/docs/a.txt"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": 12,
+    "sequence": 12,
+    "kind": "tool.completed",
+    "itemId": "refused",
+    "status": "failed",
+    "data": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "refused",
+      "status": "failed",
+      "content": [
+        {
+          "type": "content",
+          "content": {
+            "type": "text",
+            "text": "permission check failed for write_file: user denied permission"
+          }
+        }
+      ],
+      "rawOutput": "permission check failed for write_file: user denied permission"
+    }
+  }
+]

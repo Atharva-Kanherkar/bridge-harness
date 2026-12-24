@@ -20,6 +20,8 @@
 import type { ToolSurface } from "./events";
 import { readCheck, type CheckFacet } from "./checks";
 import { commandPhrase, leadStep, readCommand, type CommandEffect, type CommandStep } from "./command";
+import { acpFileDiffs } from "./lineDiff";
+import { titledTool, type TitledTool } from "./titledTool";
 
 export type ToolVerb = "edit" | "read" | "run" | "search" | "tool";
 
@@ -206,47 +208,13 @@ function readPatch(source: ToolCallSource, data: Record<string, unknown>, output
       .join("\n");
     if (joined) return joined;
   }
-  const acp = acpDiffPatch(data);
-  if (acp) return acp;
+  const acp = acpFileDiffs(data).flatMap(diff => diff.patch ?? []);
+  if (acp.length) return acp.join("\n");
   // Some providers only ever put the diff in the body. Taken last, and only
   // when it is unmistakably a diff.
   if (carriesPatch(source.text)) return source.text;
   if (carriesPatch(output)) return output;
   return undefined;
-}
-
-/**
- * A unified diff synthesized from ACP's `diff` content blocks.
- *
- * ACP describes an edit as before/after text rather than as a patch, so a
- * Cursor edit reached the diff card with nothing to render. Hunk positions are
- * approximate — both sides anchor at line 1, the same compromise the Rust side
- * makes for Claude — while the `-`/`+` content is exact, which is what the
- * inline patch and the diffstat actually read.
- */
-function acpDiffPatch(data: Record<string, unknown>): string | undefined {
-  const blocks = objectValue(data.update).content ?? data.content;
-  if (!Array.isArray(blocks)) return undefined;
-  const patches = blocks
-    .map(block => {
-      const entry = objectValue(block);
-      if (entry.type !== "diff") return undefined;
-      const path = text(entry.path) ?? "file";
-      const before = typeof entry.oldText === "string" ? entry.oldText : "";
-      const after = typeof entry.newText === "string" ? entry.newText : "";
-      if (!before && !after) return undefined;
-      const removed = before ? before.split("\n").map(line => `-${line}`) : [];
-      const added = after ? after.split("\n").map(line => `+${line}`) : [];
-      return [
-        `--- a/${path}`,
-        `+++ b/${path}`,
-        `@@ -1,${removed.length} +1,${added.length} @@`,
-        ...removed,
-        ...added,
-      ].join("\n");
-    })
-    .filter((value): value is string => !!value);
-  return patches.length ? patches.join("\n") : undefined;
 }
 
 function readPath(data: Record<string, unknown>): string | undefined {
@@ -255,10 +223,11 @@ function readPath(data: Record<string, unknown>): string | undefined {
   const stateInput = objectValue(state.input);
   const update = objectValue(data.update);
   const rawInput = { ...objectValue(update.rawInput), ...objectValue(data.rawInput) };
-  const locations = Array.isArray(update.locations) ? update.locations : data.locations;
+  // The update repeats what the start said, or corrects it.
+  const locations = Array.isArray(data.locations) && data.locations.length ? data.locations : update.locations;
   const direct = text(input.file_path) ?? text(input.notebook_path) ?? text(input.path)
     ?? text(data.path) ?? text(stateInput.filePath) ?? text(stateInput.file_path) ?? text(stateInput.path)
-    ?? text(rawInput.file_path) ?? text(rawInput.filePath) ?? text(rawInput.TargetFile) ?? text(rawInput.AbsolutePath) ?? text(rawInput.path);
+    ?? text(rawInput.file_path) ?? text(rawInput.filePath) ?? text(rawInput.TargetFile) ?? text(rawInput.AbsolutePath) ?? text(rawInput.path) ?? text(rawInput.Path);
   if (direct) return direct;
   if (Array.isArray(data.paths) && data.paths.length) {
     const first = text(data.paths[0]);
@@ -306,7 +275,8 @@ function fileChangeTarget(file: string | undefined, data: Record<string, unknown
 }
 
 function readStatus(status: string | undefined): ToolStatus {
-  if (status === "inProgress" || status === "streaming" || status === "running") return "running";
+  // An ACP call is `pending` before it starts and while it waits for permission.
+  if (status === "inProgress" || status === "streaming" || status === "running" || status === "pending") return "running";
   if (status === "failed" || status === "error") return "failed";
   if (status === "completed") return "completed";
   return "idle";
@@ -318,17 +288,48 @@ function readStatus(status: string | undefined): ToolStatus {
  * it while the same call under Codex showed its terminal output.
  */
 function acpContentText(data: Record<string, unknown>): string | undefined {
-  const blocks = objectValue(data.update).content ?? data.content;
-  if (!Array.isArray(blocks)) return undefined;
-  const joined = blocks
-    .map(block => {
-      const entry = objectValue(block);
-      const inner = objectValue(entry.content);
-      return text(inner.text) ?? text(entry.text);
-    })
-    .filter((value): value is string => !!value)
-    .join("\n");
-  return joined || undefined;
+  // An update's content replaces what the call started with.
+  for (const blocks of [data.content, objectValue(data.update).content]) {
+    if (!Array.isArray(blocks)) continue;
+    const joined = blocks
+      .map(block => acpBlockText(objectValue(block)))
+      .filter((value): value is string => !!value)
+      .join("\n");
+    if (joined) return joined;
+  }
+  return undefined;
+}
+
+/**
+ * One content block as text. Media is named rather than dropped, in the words
+ * `content_text` in `bridge-core/src/acp_events.rs` uses for a message.
+ */
+function acpBlockText(block: Record<string, unknown>): string | undefined {
+  const entry = block.type === "content" ? objectValue(block.content) : block;
+  if (entry.type === "image") return contentLink("Image", entry.uri);
+  if (entry.type === "audio") return contentLink("Audio", undefined);
+  if (entry.type === "resource_link") return contentLink(text(entry.title) ?? text(entry.name) ?? "Resource", entry.uri);
+  if (entry.type === "resource") {
+    const resource = objectValue(entry.resource);
+    return text(resource.text) ?? contentLink("Resource", resource.uri);
+  }
+  return text(entry.text) ?? text(objectValue(entry.content).text);
+}
+
+/** A `data:` uri is the content itself, not an address worth showing. */
+function contentLink(label: string, uri: unknown): string {
+  const address = text(uri);
+  return address && !address.startsWith("data:") ? `[${label}](${address})` : `[${label}]`;
+}
+
+/**
+ * Command output without the report some agents wrap it in: how long it took,
+ * how it exited, then "Command output:". Every other agent sends the output bare.
+ */
+function withoutExitReport(output: string): string | undefined {
+  const report = /^(?:Duration: [^\r\n]*\r?\n)?(Command (?:exited with code -?\d+|was terminated by signal or canceled)\.)\r?\n\r?\n(?:Command output:(?:\r?\n|$)|No output from the command\.\s*$)/.exec(output);
+  if (!report) return output;
+  return text(output.slice(report[0].length)) ?? (report[1].startsWith("Command was") ? report[1] : undefined);
 }
 
 /** ACP agents can also place tool output in `rawOutput` (a string or structured result bag). */
@@ -362,12 +363,12 @@ function readOutput(source: ToolCallSource, data: Record<string, unknown>): stri
     ?? acpContentText(data)
     ?? acpRawOutput(data)
     ?? readAgentsStatesOutput(data);
-  if (direct) return direct;
+  if (direct) return withoutExitReport(direct);
   const body = source.text ?? "";
   if (!body.trim()) return undefined;
   // A title echoed back as the body is not output, it is the title again.
   if (source.title && body.trim() === source.title.trim()) return undefined;
-  return body;
+  return withoutExitReport(body);
 }
 
 /**
@@ -477,7 +478,7 @@ export function readToolCall(source: ToolCallSource): ToolCallDisplay {
     // Actual output and terminal results remain inspectable even if the
     // provider never supplies a name or a recognized action category.
     pendingIdentity: named.pendingIdentity
-      && (common.status === "running" || source.status === "pending")
+      && common.status === "running"
       && !output && !subagent,
     // Only edits show a diff inline; a read whose body happens to be a diff is
     // still just output.
@@ -542,6 +543,40 @@ const ACP_TOOL_KINDS: Record<string, { verb: ToolVerb; glyph: ToolGlyph; doing: 
   fetch: { verb: "search", glyph: "globe", doing: "Fetching", done: "Fetched" },
 };
 
+/** Titles that say a command ran without saying which. */
+const GENERIC_COMMAND_TITLE = /^(?:(?:run|running|execute|executing)(?: (?:a |the )?(?:shell |terminal )?command)?|shell|bash|terminal|command)[\s.…]*$/i;
+
+/** Titles that start with their own verb. */
+const ACTION_TITLE = /^(?:read|reading|search|searching|searched|find|finding|found|grep|glob|look|looking|list|listing|fetch|fetching|fetched|open|opening|think|thinking|switch|switching|delete|deleting|move|moving|rename|renaming)\s/i;
+
+function searchedFor(input: Record<string, unknown>): string | undefined {
+  return text(input.pattern) ?? text(input.query) ?? text(input.Query) ?? text(input.Pattern) ?? text(input.url) ?? text(input.Url);
+}
+
+/** Whether every diff a call carries is of a file that did not exist before. */
+function isCreation(data: Record<string, unknown>): boolean {
+  const diffs = acpFileDiffs(data);
+  return diffs.length > 0 && diffs.every(diff => diff.created);
+}
+
+function titledFacet(titled: TitledTool, file: string | undefined, input: Record<string, unknown>, data: Record<string, unknown>): NamedFacet | undefined {
+  if (titled.server) return mcpFacet(titled.server, titled.name.replaceAll("_", " "));
+  if (!titled.action) {
+    if (data.kind === "execute") return undefined;
+    const name = titled.name.replaceAll("_", " ");
+    return { verb: "tool", glyph: "wrench", doing: `Using ${name}`, done: `Used ${name}`, target: file };
+  }
+  const { on, ...action } = titled.action;
+  if (on === "nothing") return action;
+  if (on === "query") {
+    const query = searchedFor(input);
+    if (action.glyph === "globe") return { ...action, ...(query ? { doing: `${action.doing} for`, done: `${action.done} for`, target: query } : {}) };
+    return { ...action, target: query ? `“${query}”` : "files" };
+  }
+  if (on === "url") return { ...action, target: searchedFor(input) };
+  return { ...action, target: file ?? (action.glyph === "folder" ? "a folder" : "a file") };
+}
+
 function namedToolFacet(source: ToolCallSource, data: Record<string, unknown>): NamedFacet {
   // Claude puts the arguments on `input`; OpenCode nests them under the part's
   // `state`. Merged so the branches below can read one bag.
@@ -587,13 +622,6 @@ function namedToolFacet(source: ToolCallSource, data: Record<string, unknown>): 
   }
 
   // Codex- and OpenCode-shaped items, identified by their item type.
-  if (source.surface === "diff" || dataType.includes("patch") || dataType.includes("fileChange")) {
-    return { verb: "edit", glyph: "pencil", doing: "Editing", done: "Edited", target: fileChangeTarget(file, data) };
-  }
-  if (dataType === "readFile" || /^read /i.test(title)) {
-    const named = file ?? (title.replace(/^read /i, "") || undefined);
-    return { verb: "read", glyph: "file", doing: "Reading", done: "Read", target: named ?? "file" };
-  }
   const rawInput = { ...objectValue(objectValue(data.update).rawInput), ...objectValue(data.rawInput) };
   const rawOutput = { ...objectValue(objectValue(data.update).rawOutput), ...objectValue(data.rawOutput) };
   const acpCommand = text(data.command)
@@ -601,11 +629,29 @@ function namedToolFacet(source: ToolCallSource, data: Record<string, unknown>): 
     ?? text(rawInput.commandLine)
     ?? text(rawInput.CommandLine)
     ?? text(rawOutput.commandLine);
+  // Some agents only say which tool ran in the title. A real command keeps its text.
+  const titled = titledTool(title);
+  if (titled && !acpCommand) {
+    const facet = titledFacet(titled, file, rawInput, data);
+    if (facet) return facet;
+  }
+  const titledFile = /^File (\S.*)$/.exec(title)?.[1];
+  const created = data.kind === "edit" && isCreation(data);
+  if (created) {
+    return { verb: "edit", glyph: "file-plus", doing: "Creating", done: "Created", target: fileChangeTarget(file ?? (titledFile && basename(titledFile)), data) };
+  }
+  if (source.surface === "diff" || dataType.includes("patch") || dataType.includes("fileChange")) {
+    return { verb: "edit", glyph: "pencil", doing: "Editing", done: "Edited", target: fileChangeTarget(file ?? (titledFile && basename(titledFile)), data) };
+  }
+  if (dataType === "readFile" || (/^read /i.test(title) && !acpCommand && data.kind !== "execute")) {
+    const named = file ?? (title.replace(/^read /i, "") || undefined);
+    return { verb: "read", glyph: "file", doing: "Reading", done: "Read", target: named ?? "file" };
+  }
   if (dataType === "commandExecution" || acpCommand) {
     const command = acpCommand ?? (title ? unticked(title) : undefined);
     // An ACP title is intent only when it says something the command does not;
     // a Codex title is the command again.
-    const intent = data.kind === "execute" && title && unticked(title) !== command ? title : undefined;
+    const intent = data.kind === "execute" && title && unticked(title) !== command && !titled && !GENERIC_COMMAND_TITLE.test(title) ? title : undefined;
     return shellFacet(command, "command", intent);
   }
   if (dataType === "webSearch") {
@@ -615,8 +661,13 @@ function namedToolFacet(source: ToolCallSource, data: Record<string, unknown>): 
   const acp = ACP_TOOL_KINDS[String(data.kind ?? "")];
   if (acp) {
     // An `execute` with a command was read above; this one only has its title.
-    if (acp.verb === "run") return shellFacet(title ? unticked(title) : undefined, "command");
-    return { ...acp, target: file ?? (title || undefined) };
+    if (acp.verb === "run") return shellFacet(title && !GENERIC_COMMAND_TITLE.test(title) ? unticked(title) : undefined, "command");
+    const pattern = acp.verb === "search" ? searchedFor(rawInput) : undefined;
+    if (pattern) return { ...acp, target: data.kind === "search" ? `“${pattern}”` : pattern };
+    if (file && acp.verb !== "search") return { ...acp, target: file };
+    // A title that already is a sentence would stutter behind the verb.
+    if (ACTION_TITLE.test(title)) return { ...acp, doing: title, done: title };
+    return { ...acp, target: (titledFile && basename(titledFile)) ?? file ?? (title || undefined) };
   }
   // Provider-neutral fallback: preserve the action wording, with an explicit
   // state cue that does not depend on the tense chosen by the provider.

@@ -818,6 +818,18 @@ describe("AgentConversation", () => {
     expect(failedHtml).not.toContain("Allow once</button>");
   });
 
+  it("keeps an agent's long option label inside the card, with the whole of it in a tooltip", () => {
+    const long = "Always allow `git push origin feature/a-very-long-branch-name` in this project";
+    const requested = event(44, "permission.requested", { status:"pending", title:"Run command", data:{actions:[{decision:"acceptForSession",label:long},{decision:"decline",label:"Decline"}]} });
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[requested]}/>);
+    const button = (label: string) => [...host.querySelectorAll("button")].find(node => node.textContent === label)!;
+    expect(button(long).classList.contains("max-w-full")).toBe(true);
+    expect(button(long).querySelector("span")!.classList.contains("truncate")).toBe(true);
+    expect(button(long).getAttribute("data-tip")).toBe(long);
+    expect(button("Decline").hasAttribute("data-tip")).toBe(false);
+  });
+
   it("shows a permission's command once, in its well", () => {
     const command = "git fetch origin -q && git log --oneline -3";
     const requested = event(43, "permission.requested", { status:"pending", title:"Run this command?", text:command, data:{command,actions:[{decision:"accept",label:"Allow once"}]} });

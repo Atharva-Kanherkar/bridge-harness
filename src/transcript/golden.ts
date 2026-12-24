@@ -6,6 +6,7 @@
  * that a fixture is JSON on disk.
  */
 
+import acpAntigravity from "./fixtures/acp-antigravity.json";
 import acpOther from "./fixtures/acp-other.json";
 import claude from "./fixtures/claude.json";
 import codex from "./fixtures/codex.json";
@@ -41,6 +42,10 @@ export function harnessStream(harness: GoldenHarness): AgentEvent[] {
 
 export function acpOtherStream(): AgentEvent[] {
   return fixtureStream("cursor", acpOther);
+}
+
+export function acpAntigravityStream(): AgentEvent[] {
+  return fixtureStream("cursor", acpAntigravity);
 }
 
 function fixtureStream(harness: GoldenHarness, frames: RawFixtureEvent[]): AgentEvent[] {

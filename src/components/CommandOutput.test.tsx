@@ -2,6 +2,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { CappedOutput, CommandPanel, TerminalBlock } from "./CommandOutput";
+import type { CommandStep } from "../transcript/command";
 import type { ToolCallDisplay } from "../transcript/toolCall";
 
 // The app shell is select-none; tool output is content people copy, so it
@@ -14,6 +15,16 @@ function mount(node: React.ReactElement): HTMLElement {
   host.innerHTML = renderToStaticMarkup(node);
   return host;
 }
+
+describe("command steps", () => {
+  it("lay out by the width of the panel, not of the window", () => {
+    const step = (text: string): CommandStep => ({ verb: "read", glyph: "terminal", doing: "Reading", done: "Read", target: text, effect: "read", notes: ["first 50 lines"], text });
+    const call = { verb: "run", glyph: "terminal", doing: "Running", done: "Ran", command: "a && b", steps: [step("a"), step("b")] } as ToolCallDisplay;
+    const list = mount(<CommandPanel call={call} live={false} />).querySelector("[data-command-steps]")!;
+    expect(list.classList.contains("@container")).toBe(true);
+    expect(list.innerHTML).not.toMatch(/[\s"](?:sm|md|lg):/);
+  });
+});
 
 describe("tool output selection", () => {
   it("keeps captured output selectable, and its Show earlier control out of the selection", () => {

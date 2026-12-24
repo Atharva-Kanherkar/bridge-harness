@@ -115,3 +115,58 @@ it("stays silent while the context compacts", () => {
   expect(host.textContent).toContain("Compacting context");
   expect(quiet()).toBe(false);
 });
+
+const NOW = 10 * MINUTE;
+const writing = (id: number, seconds: number, text: string) => event(id, seconds, "message.delta", { itemId: "reply", role: "assistant", status: "streaming", text });
+const row = () => host.querySelector("[data-turn-status]");
+
+it("says Working once a streaming reply stands still, and goes quiet again when it grows", () => {
+  const open = [ask(1, NOW - 20, "Run the tests"), event(2, NOW - 20, "turn.started"), writing(3, NOW, "I'll run them.")];
+  show(open, { working: true });
+  expect(row()?.textContent).toBe("");
+  act(() => { vi.advanceTimersByTime(1_400); });
+  expect(row()?.getAttribute("data-turn-status")).toBe("streaming_reply");
+  pass(1);
+  expect(row()?.getAttribute("data-turn-status")).toBe("reply_paused");
+  expect(row()?.textContent).toMatch(/^Working2\ds$/);
+  show([...open, writing(4, NOW + 3, " Starting now.")], { working: true });
+  expect(row()?.getAttribute("data-turn-status")).toBe("streaming_reply");
+  expect(row()?.textContent).toBe("");
+});
+
+it("calls a turn quiet when its last reply was left open", () => {
+  show([ask(1, NOW, "Run the tests"), writing(2, NOW, "I'll run them.")], { working: true });
+  pass(2);
+  pass(40);
+  expect(quiet()).toBe(false);
+  pass(8);
+  expect(quiet()).toBe(true);
+});
+
+it("counts a chat opened mid-turn from the turn's start", () => {
+  show([event(1, NOW - 300, "turn.started"), ask(2, NOW - 300, "Run the tests")], { working: true });
+  pass(1);
+  expect(row()?.textContent).toMatch(/^Thinking5m/);
+});
+
+it("keeps each turn's own time on a direct switch between two working chats", () => {
+  const other = { ...session, id: "other" } as Session;
+  const first = [event(1, NOW - 300, "turn.started"), ask(2, NOW - 300, "Run the tests")];
+  const second = [event(1, NOW - 120, "turn.started"), ask(2, NOW - 120, "Fix the lint")].map(item => ({ ...item, sessionId: "other" }));
+  show(first, { working: true });
+  pass(1);
+  show(second, { session: other, working: true });
+  pass(1);
+  expect(row()?.textContent).toMatch(/^Thinking2m/);
+  show(first, { working: true });
+  pass(1);
+  expect(row()?.textContent).toMatch(/^Thinking5m/);
+});
+
+it("counts from the switch when the turn's start is unknown", () => {
+  show(SETTLED, { working: true });
+  pass(1);
+  show(SETTLED.map(item => ({ ...item, sessionId: "other" })), { session: { ...session, id: "other" } as Session, working: true });
+  pass(12);
+  expect(row()?.textContent).toMatch(/^Thinking1\ds$/);
+});

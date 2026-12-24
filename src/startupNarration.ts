@@ -1,4 +1,5 @@
-import type { SessionStartupPhase } from "./types";
+import { readWireKind } from "./transcript/wire";
+import type { AgentEvent, SessionEntry, SessionStartupPhase } from "./types";
 
 /**
  * Pure turn-level live state machine for the persistent transcript tail row.
@@ -19,6 +20,7 @@ export type TurnLivePhase =
   | "streaming_thought"
   | "running_tool"
   | "streaming_reply"
+  | "reply_paused"
   | "thinking_gap";
 
 export interface TurnLiveInput {
@@ -44,6 +46,8 @@ export interface TurnLiveInput {
   runningTool?: boolean;
   /** An assistant message in the current turn is actively streaming visible text. */
   streamingReply?: boolean;
+  /** That message has stopped growing, though nothing has closed it yet. */
+  replyPaused?: boolean;
   /** The turn is doing work this chat is set not to draw. */
   hiddenWork?: boolean;
   /** The furthest cold-start phase observed so far, or `null` if none has. */
@@ -102,6 +106,7 @@ export function computeTurnLiveState(input: TurnLiveInput): TurnLiveView {
     streamingThought = false,
     runningTool = false,
     streamingReply = false,
+    replyPaused = false,
     hiddenWork = false,
     latestPhase,
     startedAt,
@@ -190,6 +195,18 @@ export function computeTurnLiveState(input: TurnLiveInput): TurnLiveView {
     };
   }
 
+  // An agent can work without announcing it, leaving its last message open.
+  if (streamingReply && replyPaused) {
+    return {
+      phase: "reply_paused",
+      mounted: true,
+      quiet: false,
+      label: "Working",
+      ...elapsed,
+      reducedMotion,
+    };
+  }
+
   if (streamingReply) {
     return {
       phase: "streaming_reply",
@@ -210,6 +227,28 @@ export function computeTurnLiveState(input: TurnLiveInput): TurnLiveView {
     ...elapsed,
     reducedMotion,
   };
+}
+
+/** How long a streaming reply may stand still before the row says Working again. */
+export const REPLY_PAUSED_AFTER_MS = 1_500;
+
+/**
+ * When the open turn started, or null when no turn is known to be open. The
+ * live window is newer than the history, so the history is read only when the
+ * window holds no turn boundary at all.
+ */
+export function openTurnStartedAt(events: readonly AgentEvent[], entries: readonly SessionEntry[] = []): number | null {
+  const boundary = lastTurnBoundary(events, event => readWireKind(event.kind)) ?? lastTurnBoundary(entries, entry => entry.kind);
+  const at = boundary?.kind === "turn.started" ? Date.parse(boundary.createdAt) : NaN;
+  return Number.isFinite(at) ? at : null;
+}
+
+function lastTurnBoundary<T extends { createdAt: string }>(rows: readonly T[], kindOf: (row: T) => string): { kind: string; createdAt: string } | null {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const kind = kindOf(rows[index]);
+    if (kind.startsWith("turn.")) return { kind, createdAt: rows[index].createdAt };
+  }
+  return null;
 }
 
 /** How long a turn may say nothing before Bridge offers to stop it. */

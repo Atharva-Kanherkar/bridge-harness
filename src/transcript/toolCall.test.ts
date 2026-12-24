@@ -43,6 +43,10 @@ describe("fallback tool action labels", () => {
       .toMatchObject({ doing, done, glyph, target: "Plan" });
   });
 
+  it.each(["pending", "inProgress"])("reads a %s call as still under way", (status) => {
+    expect(readToolCall({ title: "Edit a.rs", text: "", status, surface: "activity", data: { kind: "edit" } }).status).toBe("running");
+  });
+
   it("says a Claude tool is being prepared until its arguments have landed", () => {
     // content_block_start: Bash named, no input yet, nothing running.
     const preparing = readToolCall({ title: "Bash", text: "", status: "inProgress", surface: "activity", data: { type: "tool_use", name: "Bash", input: {}, phase: "preparing" } });

@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
-import { FileLinkContext, Markdown, MentionText, renderMathToHtml, RichFence, richFenceKind, splitBlocks, type FileLinks, loadMath } from "./Markdown";
+import { createBlockSplitter, FileLinkContext, Markdown, MentionText, renderMathToHtml, RichFence, richFenceKind, splitBlocks, type FileLinks, loadMath } from "./Markdown";
 import * as highlight from "./highlight";
 import { currentAppearance } from "../appearance";
 import { drawnDiagrams } from "../drawnDiagrams";
@@ -326,6 +328,16 @@ describe("GFM table rendering", () => {
     expect(html).toMatch(/<th[^>]*>.*Name.*<\/th>/);
     expect(html).toMatch(/<td[^>]*>.*Ann.*<\/td>/);
     expect(html).not.toMatch(/<p>[^<]*\|/);
+  });
+
+  it("gives a table its own sideways scroll, so a wide one never widens the chat", () => {
+    const html = renderToStaticMarkup(<Markdown text={"| Name | Age |\n| --- | --- |\n| Ann | 30 |"} />);
+    expect(html).toMatch(/<div class="md-table"><table>/);
+    const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8");
+    expect(css).toMatch(/\n\.md-table \{[^}]*overflow-x: auto;/);
+    expect(css).toMatch(/\n\.md \{[^}]*overflow-wrap: anywhere;/);
+    // A column that may break anywhere shrinks to one character.
+    expect(css).toMatch(/\n\.md :is\(table, svg\) \{ overflow-wrap: normal; \}/);
   });
 
   it("renders escaped pipes in generated database tables without shifting columns", () => {
@@ -764,6 +776,19 @@ describe("file links out of prose", () => {
     expect(open).toHaveBeenCalledWith("src/App.tsx", 42);
   });
 
+  it("lets a long path wrap inside its column, in a reply and in the person's own message", () => {
+    mount("See `src/api.ts` for the boundary.");
+    const wraps = () => {
+      const button = container.querySelector('button[aria-label="Open src/api.ts in Files"]')!;
+      expect(button.classList.contains("max-w-full")).toBe(true);
+      expect(button.firstElementChild!.classList.contains("whitespace-normal")).toBe(true);
+      expect(button.firstElementChild!.classList.contains("min-w-0")).toBe(true);
+    };
+    wraps();
+    act(() => { root.render(<FileLinkContext.Provider value={links}><MentionText text="see @src/api.ts" /></FileLinkContext.Provider>); });
+    wraps();
+  });
+
   it("opens without a line when the code span has no suffix", () => {
     mount("See `src/api.ts` for the boundary.");
     click(container.querySelector('button[aria-label="Open src/api.ts in Files"]')!);
@@ -898,5 +923,54 @@ describe("Markdown selection", () => {
     expect(md?.classList.contains("select-text")).toBe(true);
     for (const el of host.querySelectorAll(".md p, .md li, .md pre")) expect(selectable(el), el.outerHTML.slice(0, 60)).toBe(true);
     for (const button of host.querySelectorAll(".md button")) expect(selectable(button), button.outerHTML.slice(0, 60)).toBe(false);
+  });
+});
+
+describe("a growing reply", () => {
+  const DOC = [
+    "# Title", "", "Intro with `src/a.ts`", "wrapped", "", "- one", "  - nested", "", "- two", "", "1. first", "", "2) second",
+    "", "> [!NOTE]", "> quoted", "", "Cells", "| a | b |", "| --- | --- |", "| 1 | 2 |", "", "```ts", "const x = 1;", "", "- not a list", "```",
+    "$$", "x^2", "$$", "---", "Last\r", "\r", "- end",
+  ].join("\n");
+
+  it("splits every prefix exactly as splitting it whole does", () => {
+    for (const richFences of [true, false]) {
+      const splitter = createBlockSplitter(richFences);
+      for (let length = 0; length <= DOC.length; length += 1) {
+        const text = DOC.slice(0, length);
+        expect(splitter.split(text), JSON.stringify(text.slice(-20))).toEqual(splitBlocks(text, { richFences }));
+      }
+    }
+  });
+
+  it("keeps finished blocks as they are and starts over when the text is replaced", () => {
+    const splitter = createBlockSplitter();
+    const before = splitter.split("One\n\nTwo\n\nThree");
+    const after = splitter.split("One\n\nTwo\n\nThree grows");
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).toBe(before[1]);
+    expect(after[2]).toEqual({ kind: "para", text: "Three grows" });
+    expect(splitter.split("Uno\n\nTwo\n\nThree")).toEqual(splitBlocks("Uno\n\nTwo\n\nThree"));
+  });
+
+  it("redraws only the last block", async () => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    // Inline code asks the file list for its path each time it is drawn.
+    const has = vi.fn((_path: string) => false);
+    const links: FileLinks = { has, open: () => {} };
+    const drawn = (path: string) => has.mock.calls.filter(call => call[0] === path).length;
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const draw = (text: string) => act(async () => { root.render(<FileLinkContext.Provider value={links}><Markdown text={text} /></FileLinkContext.Provider>); });
+    const head = "See `src/a.ts`.\n\nThen `src/b.ts`.\n\n";
+    await draw(`${head}Now \`src/c.ts\``);
+    const first = host.querySelector("p");
+    has.mockClear();
+    await draw(`${head}Now \`src/c.ts\` too`);
+    expect([drawn("src/a.ts"), drawn("src/b.ts")]).toEqual([0, 0]);
+    expect(drawn("src/c.ts")).toBeGreaterThan(0);
+    expect(host.querySelector("p")).toBe(first);
+    expect(host.textContent).toBe("See src/a.ts.Then src/b.ts.Now src/c.ts too");
+    await act(async () => root.unmount());
   });
 });

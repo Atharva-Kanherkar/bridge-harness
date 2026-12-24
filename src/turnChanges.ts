@@ -13,6 +13,7 @@
 
 import { isToolItem, itemSignature, toolCallDisplay, type ConversationItem, type Rendered } from "./conversation";
 import { modelLabel } from "./utils";
+import { acpFileDiffs } from "./transcript/lineDiff";
 import { isShellRunItem } from "./transcript/shellRun";
 
 /** Added, modified, deleted: the letter a file wears in the card. */
@@ -106,11 +107,6 @@ export function diffstat(patch: string): { additions: number; deletions: number 
   return { additions, deletions };
 }
 
-function lineCount(content: string): number {
-  const trimmed = content.endsWith("\n") ? content.slice(0, -1) : content;
-  return trimmed ? trimmed.split("\n").length : 0;
-}
-
 /** What a patch says about the file's existence: created, removed, or neither. */
 function markFromPatch(patch: string | undefined): ChangeMark | undefined {
   if (!patch) return undefined;
@@ -168,20 +164,8 @@ function listedEdits(data: Record<string, unknown>): FileEdit[] {
     });
     if (edits.length) return edits;
   }
-  const blocks = bag(data.update).content ?? data.content;
-  if (Array.isArray(blocks)) {
-    const edits = blocks.flatMap((value): FileEdit[] => {
-      const entry = bag(value);
-      const path = entry.type === "diff" ? text(entry.path) : undefined;
-      if (!path) return [];
-      const before = typeof entry.oldText === "string" ? entry.oldText : undefined;
-      const after = typeof entry.newText === "string" ? entry.newText : "";
-      // ACP leaves `oldText` out for a file the call created.
-      return [{ path, mark: before === undefined ? "A" : "M", additions: lineCount(after), deletions: lineCount(before ?? "") }];
-    });
-    if (edits.length) return edits;
-  }
-  return [];
+  return acpFileDiffs(data).flatMap(({ path, created, patch, additions = 0, deletions = 0 }): FileEdit[] =>
+    path ? [{ path, mark: created ? "A" : "M", additions, deletions, patch }] : []);
 }
 
 /**
