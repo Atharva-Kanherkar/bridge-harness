@@ -157,6 +157,14 @@ fn drafted_sends_every_open_finding_to_the_branch_chat() {
 }
 
 #[test]
+fn a_chat_that_was_only_opened_does_not_get_the_review() {
+    let (_scratch, core, _sender) = fixture(ReviewHandoff::Drafted);
+    core.db.lock().unwrap().execute("UPDATE sessions SET listed_at=started_at, started_at='2026-11-25T09:45:00Z' WHERE id='older'", []).unwrap();
+    let id = drafted(&core, 7, &[finding("src/a.rs", ReviewSeverity::Major, "Cache never expires")]);
+    assert_eq!(hand_off(&core, &id, Moment::Drafted, now()).unwrap(), Outcome::Sent { session_id: "newer".into(), chat: "Add the cache".into() });
+}
+
+#[test]
 fn posted_sends_only_what_was_posted_with_edits() {
     let (_scratch, core, sender) = fixture(ReviewHandoff::Posted);
     let id = drafted(&core, 7, &[finding("src/a.rs", ReviewSeverity::Major, "Cache never expires"), finding("src/b.rs", ReviewSeverity::Minor, "Pending one")]);

@@ -1714,7 +1714,7 @@ pub fn start_session(
     let db = state.db.lock().unwrap();
     if existing.is_some() {
         db.execute(
-            "UPDATE sessions SET context_usage_after_id=CASE WHEN provider_session_id IS NOT ?4 OR model IS NOT ?5 OR harness IS NOT ?2 THEN COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0) ELSE context_usage_after_id END,context_percent=CASE WHEN provider_session_id IS NOT ?4 OR model IS NOT ?5 OR harness IS NOT ?2 THEN NULL ELSE context_percent END,harness=?2,status=?9,started_at=?3,ended_at=NULL,stop_reason=NULL,provider_session_id=?4,active_turn_id=NULL,metric_source='reported',model=?5,requested_tier=?6,effort=?7,label=?8,depth=0,parent_session_id=NULL,trace_id=COALESCE(trace_id,lower(hex(randomblob(16)))) WHERE id=?1",
+            "UPDATE sessions SET context_usage_after_id=CASE WHEN provider_session_id IS NOT ?4 OR model IS NOT ?5 OR harness IS NOT ?2 THEN COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0) ELSE context_usage_after_id END,context_percent=CASE WHEN provider_session_id IS NOT ?4 OR model IS NOT ?5 OR harness IS NOT ?2 THEN NULL ELSE context_percent END,harness=?2,status=?9,started_at=?3,listed_at=NULL,ended_at=NULL,stop_reason=NULL,provider_session_id=?4,active_turn_id=NULL,metric_source='reported',model=?5,requested_tier=?6,effort=?7,label=?8,depth=0,parent_session_id=NULL,trace_id=COALESCE(trace_id,lower(hex(randomblob(16)))) WHERE id=?1",
             params![
                 session_id,
                 adapter_id,
@@ -3157,6 +3157,12 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         // The change event of a tool set commits with the row of the launch
         // that applied it.
         let transaction = db.unchecked_transaction()?;
+        // The lists place a chat by its start. One ahead of a message, which
+        // may never come, leaves the chat where it was.
+        transaction.execute(
+            "UPDATE sessions SET listed_at=CASE WHEN ?2 THEN COALESCE(listed_at,started_at,ended_at) END WHERE id=?1",
+            params![session_id, when == StartWhen::ResumesNatively],
+        )?;
         // `ready`, not `working`: the provider is up and nothing is running yet.
         // Claiming `working` here was a lie about a turn that did not exist, and
         // `turn_is_active` reads that as a turn in flight — so on any provider
@@ -3366,7 +3372,7 @@ fn invalidate_reader_launch(core: &BridgeCore, session_id: &str) -> Result<(), B
     let db = core.db.lock().unwrap();
     db.execute(
         "UPDATE sessions
-         SET started_at=NULL,status='stopped',ended_at=?2,active_turn_id=NULL
+         SET started_at=NULL,listed_at=NULL,status='stopped',ended_at=?2,active_turn_id=NULL
          WHERE id=?1",
         params![session_id, Utc::now().to_rfc3339()],
     )?;
@@ -13699,9 +13705,11 @@ fn persist_delivered_turn(
             state.events.publish(CoreEvent::Agent(event));
         }
     }
+    // The first message of an agent that was started ahead moves the chat in
+    // the lists, as an agent started by the message does.
     let _ = db.execute(
-        "UPDATE sessions SET status='working' WHERE id=?1",
-        params![session_id],
+        "UPDATE sessions SET status='working',listed_at=CASE WHEN listed_at<started_at THEN ?2 ELSE listed_at END WHERE id=?1",
+        params![session_id, Utc::now().to_rfc3339()],
     );
     drop(db);
     state.events.publish(CoreEvent::StateChanged);

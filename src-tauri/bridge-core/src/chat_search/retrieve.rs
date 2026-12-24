@@ -208,7 +208,7 @@ fn entry_hits(
 /// When a chat was last active: its newest entry, else when it started.
 const LAST_ACTIVE_SQL: &str = "coalesce(
     (SELECT e.created_at FROM session_entries e WHERE e.session_id = s.id ORDER BY e.sequence DESC LIMIT 1),
-    s.started_at, '')";
+    s.listed_at, s.started_at, '')";
 
 fn digest_hits(
     db: &Connection,
@@ -225,7 +225,7 @@ fn digest_hits(
          WHERE chat_digest_fts MATCH ?1
            AND {filter}
            AND (?3 IS NULL OR {LAST_ACTIVE_SQL} >= ?3)
-           AND (?4 IS NULL OR coalesce(s.started_at, '') < ?4)
+           AND (?4 IS NULL OR coalesce(s.listed_at, s.started_at, '') < ?4)
          ORDER BY bm25(chat_digest_fts)
          LIMIT ?5",
         filter = chat_filter()
@@ -256,7 +256,7 @@ fn recent_chats(db: &Connection, parsed: &ParsedQuery, limit: usize) -> Result<V
         "SELECT s.id FROM sessions s
          WHERE {filter}
            AND (?3 IS NULL OR {LAST_ACTIVE_SQL} >= ?3)
-           AND (?4 IS NULL OR coalesce(s.started_at, '') < ?4)
+           AND (?4 IS NULL OR coalesce(s.listed_at, s.started_at, '') < ?4)
          ORDER BY {LAST_ACTIVE_SQL} DESC
          LIMIT ?5",
         filter = chat_filter()
@@ -281,7 +281,7 @@ fn recent_chats(db: &Connection, parsed: &ParsedQuery, limit: usize) -> Result<V
 pub fn describe(db: &Connection, session_id: &str) -> Result<Option<Candidate>, BridgeError> {
     let sql = format!(
         "SELECT s.id, coalesce(nullif(s.title, ''), s.label), s.harness, s.workspace_id, w.title,
-                {LAST_ACTIVE_SQL}, s.started_at, s.archived_at IS NOT NULL, s.ended_at IS NOT NULL
+                {LAST_ACTIVE_SQL}, coalesce(s.listed_at, s.started_at), s.archived_at IS NOT NULL, s.ended_at IS NOT NULL
          FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id
          WHERE s.id = ?1 AND s.parent_session_id IS NULL
            AND coalesce(s.kind, 'direct') NOT IN ({HIDDEN_KINDS_SQL})"
@@ -573,6 +573,19 @@ mod tests {
         assert_eq!(ids(&search(&db, "migration a few days ago in codex")), vec!["new"]);
         let everything = search(&db, "migration");
         assert_eq!(everything.candidates.len(), 3);
+    }
+
+    #[test]
+    fn a_chat_only_opened_today_is_found_in_the_day_it_ran() {
+        let (_dir, db) = fresh();
+        chat(&db, "a", "codex", "Pelican migration");
+        say_at(&db, "a", "step one", "2026-09-29T12:00:00+00:00");
+        db.execute("UPDATE sessions SET listed_at='2026-09-29T11:00:00+00:00', started_at='2026-09-30T14:00:00+00:00' WHERE id='a'", []).unwrap();
+        for query in ["yesterday in codex", "pelican migration yesterday"] {
+            let found = search(&db, query);
+            assert_eq!(ids(&found), vec!["a"], "{query}");
+            assert_eq!(found.candidates[0].started_at.as_deref(), Some("2026-09-29T11:00:00+00:00"), "{query}");
+        }
     }
 
     #[test]

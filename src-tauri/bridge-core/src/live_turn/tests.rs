@@ -579,6 +579,42 @@ fn a_thread_that_does_not_load_waits_for_the_send() {
     }
 }
 
+/// The time the lists show for a chat and sort it by.
+fn place_of(core: &BridgeCore, chat: &str) -> String {
+    store::session(&core.db.lock().unwrap(), chat).unwrap().unwrap().started_at.unwrap()
+}
+
+#[test]
+fn a_chat_keeps_its_place_until_its_first_message() {
+    let (_dir, core, script) = live();
+    let chat = released(&core, &script, "claude");
+    let launched_at = || -> String { core.db.lock().unwrap().query_row("SELECT started_at FROM sessions WHERE id=?1", [&chat], |row| row.get(0)).unwrap() };
+    let release = || assert!(core.adapters.lock().unwrap().remove(&chat).is_some());
+    let send = |text: &str| {
+        submit_input(&core, chat.clone(), text.into()).unwrap();
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='ready' WHERE id=?1", [&chat]).unwrap();
+        place_of(&core, &chat)
+    };
+    let before = place_of(&core, &chat);
+    for opened in ["once", "twice"] {
+        let last = launched_at();
+        assert!(resume_before_send(&core, &chat).unwrap(), "{opened}");
+        assert!(launched_at() > last, "{opened}: the process has a start of its own");
+        assert_eq!(place_of(&core, &chat), before, "{opened}");
+        release();
+    }
+    assert!(resume_before_send(&core, &chat).unwrap());
+    let used = send("hello");
+    assert!(used > before, "the first message moves the chat");
+    assert_eq!(send("again"), used, "the next one does not");
+    release();
+    assert!(resume_before_send(&core, &chat).unwrap());
+    assert_eq!(place_of(&core, &chat), used, "opened after it was used");
+    release();
+    assert!(send("a start by the send") > used);
+    assert_eq!(place_of(&core, &chat), launched_at());
+}
+
 #[test]
 fn a_send_during_a_start_by_typing_waits_for_it() {
     let (_dir, core, script) = live();

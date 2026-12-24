@@ -76,10 +76,10 @@ fn candidate(kind: TrailMemberKind, reference: String, title: String, at: String
 /// newest started first.
 fn chats(db: &Connection) -> Result<Vec<TrailCandidate>, BridgeError> {
     let mut statement = db.prepare(
-        "SELECT id, COALESCE(NULLIF(title,''), label), harness, COALESCE(started_at,'') FROM sessions
+        "SELECT id, COALESCE(NULLIF(title,''), label), harness, COALESCE(listed_at,started_at,'') AS at FROM sessions
          WHERE archived_at IS NULL AND parent_session_id IS NULL AND (kind IS NULL OR kind IN ('direct','orchestrator'))
            AND NOT EXISTS(SELECT 1 FROM worker_runtime w WHERE w.session_id=sessions.id)
-         ORDER BY started_at DESC, id",
+         ORDER BY at DESC, id",
     )?;
     let rows = statement.query_map([], |row| {
         let mut chat = candidate(TrailMemberKind::Session, row.get(0)?, row.get(1)?, row.get(3)?);
@@ -172,6 +172,8 @@ mod tests {
         db.execute("UPDATE sessions SET parent_session_id='new' WHERE id='worker'", []).unwrap();
         db.execute("UPDATE sessions SET kind='extraction' WHERE id='pass'", []).unwrap();
         db.execute("UPDATE sessions SET archived_at='2026-11-14T00:00:00Z' WHERE id='gone'", []).unwrap();
+        // Opened since, with no message: its agent started, the chat did not move.
+        db.execute("UPDATE sessions SET listed_at=started_at, started_at='2026-11-15T00:00:00Z' WHERE id='old'", []).unwrap();
         let trail = store::create(&db, "Mine", None, "t0").unwrap();
         store::add_member(&db, &trail.id, &session("here"), TrailAddedBy::Person, "t0").unwrap();
         let other = store::create(&db, "Elsewhere", None, "t0").unwrap();
@@ -179,6 +181,7 @@ mod tests {
 
         let found = list(&db, &trail.id, TrailMemberKind::Session, None, &[]).unwrap();
         assert_eq!(refs(&found), vec!["new", "old"]);
+        assert_eq!(found[1].at, "2026-11-01T00:00:00Z");
         assert_eq!(found[0].harness.as_deref(), Some("claude"));
         assert_eq!(found[0].on_trail_id, None);
         assert_eq!((found[1].on_trail_id.as_deref(), found[1].on_trail_title.as_deref()), (Some(other.id.as_str()), Some("Elsewhere")));
