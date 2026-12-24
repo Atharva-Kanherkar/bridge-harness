@@ -5338,7 +5338,7 @@ fn handle_agent_value_timed(
 
     // Before the queue drains, so the first turn after the boundary carries it.
     if thread_compacted {
-        state.session_context.lock().unwrap().compacted(session_id);
+        state.session_context.lock().unwrap_or_else(std::sync::PoisonError::into_inner).compacted(session_id);
     }
 
     // A released compaction owes what a turn's end owes. The status change
