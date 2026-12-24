@@ -56,7 +56,7 @@ import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoSandboxSetup, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
-import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
+import { appendContinuation, CONTINUATION_TEXT, continuesInComposer } from "./components/InterruptedMarker";
 import { BridgeSidebar } from "./components/BridgeSidebar";
 import { deriveSidebarSelection } from "./components/sidebarSelection";
 import { HealthWarnings } from "./components/HealthWarnings";
@@ -4221,6 +4221,7 @@ function AppContent() {
     const { text, attachments } = userPromptPayload(prompt);
     return sendPromptRef.current(text, attachments);
   }, []);
+  const continueCutOffChat = useCallback(() => sendPromptRef.current(CONTINUATION_TEXT, []), []);
   const editFailedTurn = useCallback((prompt: ConversationItem) => {
     const failed = userPromptPayload(prompt);
     // A failed reply comes back as its words and its target, not the raw quote.
@@ -5448,6 +5449,7 @@ function AppContent() {
                    onRetryAutoPlan={session.autoMode ? handleRetryAutoPlan : undefined}
                    onCancelAutoRun={session.autoMode ? handleCancelAutoRun : undefined}
                    onFollowUp={session.kind === "harness_subagent" ? undefined : followUpToComposer}
+                   onContinueNow={continuesInComposer(session) ? continueCutOffChat : undefined}
                    onContinue={continuesInComposer(session) ? continueToComposer : undefined}
                    onReply={session.kind === "harness_subagent" ? undefined : replyToComposer}
                    onRevealEntry={revealConversationEntry}
