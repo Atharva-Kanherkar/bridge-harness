@@ -43,6 +43,18 @@ pub(crate) fn insert_workspace(db: &Connection, title: &str) -> Result<String, B
     Ok(id)
 }
 
+/// The folder a person chose or typed, with `~` as their home.
+fn chosen_folder(path: &str) -> Result<PathBuf, BridgeError> {
+    let folder = match std::env::var_os("HOME") {
+        Some(home) => crate::provider_accounts::expand_home_path(path, Path::new(&home)),
+        None => path.into(),
+    };
+    if !folder.is_dir() {
+        return Err(BridgeError::Invalid(format!("There is no folder at {}.", folder.display())));
+    }
+    Ok(folder)
+}
+
 /// The project for the repository at `root`, made when Bridge has none.
 fn project_at(db: &Connection, root: &str) -> Result<String, BridgeError> {
     let name = Path::new(root).file_name().and_then(|value| value.to_str()).unwrap_or("Repository");
@@ -105,14 +117,7 @@ impl BridgeCore {
         self.connect_workspace_folder(&workspace.id, cloned.to_str().ok_or_else(|| BridgeError::Invalid("Clone path is not valid UTF-8".into()))?)
     }
     pub fn add_project(&self, path: &str) -> Result<BridgeState, BridgeError> {
-        let path = match std::env::var_os("HOME") {
-            Some(home) => crate::provider_accounts::expand_home_path(path, Path::new(&home)),
-            None => path.into(),
-        };
-        if !path.is_dir() {
-            return Err(BridgeError::Invalid(format!("There is no folder at {}.", path.display())));
-        }
-        let clean = git::validate_repo(&path)?;
+        let clean = git::validate_repo(&chosen_folder(path)?)?;
         let name = Path::new(&clean)
             .file_name()
             .and_then(|x| x.to_str())
@@ -146,15 +151,12 @@ impl BridgeCore {
         workspace_id: &str,
         path: &str,
     ) -> Result<BridgeState, BridgeError> {
-        let folder = Path::new(path);
-        if !folder.is_dir() {
-            return Err(BridgeError::Invalid("That folder no longer exists".into()));
-        }
+        let folder = chosen_folder(path)?;
         // Probe Git before taking the database lock so subprocess I/O never
         // blocks the send path.
-        let repo_info = probe_folder(folder);
+        let repo_info = probe_folder(&folder);
         let db = self.db.lock().unwrap();
-        connect_folder(&db, workspace_id, folder, repo_info)?;
+        connect_folder(&db, workspace_id, &folder, repo_info)?;
         store::state(&db)
     }
 
@@ -539,8 +541,6 @@ mod tests {
         let plain = scratch.path().join("plain");
         std::fs::create_dir(&plain).unwrap();
         assert!(core.add_project(plain.to_str().unwrap()).is_err());
-        let missing = core.add_project("~/no-such-folder-for-this-test").unwrap_err().to_string();
-        assert!(missing.contains("There is no folder at /") && !missing.contains('~'), "{missing}");
         assert_eq!(count(&core, "projects"), 0);
 
         let snapshot = core.add_project(repo.to_str().unwrap()).unwrap();
@@ -576,9 +576,14 @@ mod tests {
             .query_row("SELECT id FROM workspaces", [], |row| row.get(0))
             .unwrap();
 
-        assert!(core
-            .connect_workspace_folder(&workspace_id, scratch.path().join("gone").to_str().unwrap())
-            .is_err());
+        let gone = scratch.path().join("gone");
+        for (typed, meant) in [(gone.to_str().unwrap(), "gone."), ("~/no-such-folder-for-this-test", "/no-such-folder-for-this-test.")] {
+            let missing = core.connect_workspace_folder(&workspace_id, typed).unwrap_err().to_string();
+            assert!(missing.contains("There is no folder at /") && missing.contains(meant), "{missing}");
+        }
+        let home = std::env::var("HOME").unwrap();
+        core.connect_workspace_folder(&workspace_id, "~").unwrap();
+        assert_eq!(link_of(&core, &workspace_id).0, Some(home));
 
         // A plain folder connects as-is: no project link, no branch.
         let plain = scratch.path().join("plain");

@@ -230,7 +230,7 @@ import { NotePageSkeleton } from "./components/notes/NotesSkeleton";
 import { blockFixMessage, fixChat, type NoteBlockFix } from "./blockFix";
 import { chatOfActor, pageOpenings, pageRequests, readChatPage, rememberChatPage, useChatPage } from "./chatPages";
 import { StorageCopilot, type StorageCopilotHost } from "./components/settings/StorageCopilot";
-import { repoCloneTarget, selectedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
+import { isGitAddress, repoCloneTarget, selectedFolder, typedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
 import { FLUSH_WINDOW_EVENT, isFlushWindowDocument, notifyLayoutFullscreen, setLayoutFullscreenDocument } from "./windowChrome";
 import { isTypingTarget, isWindowLevel, matchShortcut, type CommandId } from "./keymap";
 import { approvalTarget, type LaunchRequest } from "./launch";
@@ -3697,6 +3697,7 @@ function AppContent() {
   }
   async function connectNewWorkspaceFolder(value: string) {
     setBusy(true); setError(undefined);
+    let unconnected: string | undefined;
     try {
 
       const existing = workspaceForFolder(state.workspaces, value);
@@ -3727,7 +3728,9 @@ function AppContent() {
       const createdState = await bridgeApi.createWorkspace(workspaceTitleFromFolder(value));
       const created = createdState.workspaces.find(item => !state.workspaces.some(workspace => workspace.id === item.id));
       if (!created) throw new Error("Bridge could not create the selected project.");
+      unconnected = created.id;
       const next = await bridgeApi.connectWorkspaceFolder(created.id, value);
+      unconnected = undefined;
       setState(next);
       writeLastWorkspaceId(created.id);
       setWelcomeWorkspaceId(created.id);
@@ -3735,15 +3738,25 @@ function AppContent() {
       setSelectedSessionId(undefined);
       setView("workspace");
       setParadigm("single");
-    } catch (e) { setError(errorMessage(e)); }
+    } catch (e) {
+      setError(errorMessage(e));
+      // A folder that could not be opened leaves no project without one.
+      if (unconnected) await bridgeApi.archiveProject(unconnected).then(() => reload()).catch(() => undefined);
+    }
     finally { setBusy(false); }
   }
   /** `demoPath` is what mock mode's picker answers with; the real picker ignores it. */
   async function createWorkspaceFromFolder(demoPath = MOCK_DEMO_FOLDER) {
-    const value = selectedFolder(await pickPath({ directory: true, title: "Choose a project folder" }, demoPath));
+    const value = selectedFolder(await pickPath({ directory: true, title: "Choose a project folder", cloneable: true }, demoPath));
     if (!value) return;
-    const cloneTarget = shownMachine() ? repoCloneTarget(value) : undefined;
-    if (!cloneTarget) return connectNewWorkspaceFolder(value);
+    const machine = shownMachine();
+    if (!machine) return connectNewWorkspaceFolder(value);
+    const cloneTarget = repoCloneTarget(value);
+    if (!cloneTarget) {
+      if (!isGitAddress(value)) return connectNewWorkspaceFolder(typedFolder(value, health?.database));
+      setError(`Bridge can clone from GitHub only. Clone this repository on ${machine.name} yourself, then add its folder.`);
+      return;
+    }
     setBusy(true); setError(undefined);
     try { acceptOnboardedProject(await bridgeApi.cloneWorkspaceRepo(cloneTarget)); }
     catch (e) { setError(errorMessage(e)); }
@@ -4794,9 +4807,12 @@ function AppContent() {
     },
     onError: setError,
   });
+  // Until the sidebar is there: a machine that stopped answering must not be
+  // the only one this window can show.
+  const machineMenu = <div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu /></div>;
   if (!health || !modelSetup || !stateLoaded) return startupError
-    ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
-    : <WindowLook look="chat">{startupBanner}<AppShellSkeleton /></WindowLook>;
+    ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div>{machineMenu}</div>
+    : <WindowLook look="chat">{startupBanner}<AppShellSkeleton />{machineMenu}</WindowLook>;
   const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || visibleSessions.length > 0;
   if (shouldShowAgentOnboarding(modelSetup, agentOnboardingComplete, hasExistingBridgeData)) return <div className="relative h-[100dvh] overflow-hidden bg-background"><ModelSetupWizard
     adapters={health.adapters}
@@ -4805,7 +4821,7 @@ function AppContent() {
     onError={setError}
     notice={<DaemonConnectionBanner className="mb-4" />}
     onUpdateCodex={codexUpdate.start}
-  /><div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu /></div>{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
+  />{machineMenu}{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
   // Only the New chat screen still uses the title bar: a chat has its session
   // toolbar, every app draws its own, and Settings has its rail.
   const chromeTitle = session ? chatName(session) : "New Chat";

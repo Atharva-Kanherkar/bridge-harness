@@ -13,16 +13,18 @@ export function onPathRequest(show: (request: PathRequest) => void): () => void 
 
 /**
  * Pick a path on the machine the backend runs on. The desktop opens the native
- * dialog, or asks in the app when it shows another machine. A browser tab talking to a daemon cannot browse that machine's disk,
- * so it asks for the path to be typed. Mock mode answers with its demo path.
+ * dialog, or asks in the app when it shows another machine. A browser tab
+ * talking to a daemon cannot browse that machine's disk, so it asks for the
+ * path to be typed. Mock mode answers with its demo path. `cloneable` is for a
+ * caller that also takes a GitHub repository.
  */
-export async function pickPath(options: OpenDialogOptions & { title: string }, demoPath: string): Promise<string | null> {
+export async function pickPath({ cloneable = false, ...options }: OpenDialogOptions & { title: string; cloneable?: boolean }, demoPath: string): Promise<string | null> {
   const mode = backendMode();
   const machine = shownMachine();
   if (mode === "tauri" && machine) {
     const ask = askForPath;
     if (!ask) return null;
-    const hint = options.directory ? `The full folder path on ${machine.name}, or a Git address to clone there.` : `The full path on ${machine.name}.`;
+    const hint = `The full ${options.directory ? "folder path" : "path"} on ${machine.name}${cloneable ? ", or a GitHub repository to clone there" : ""}.`;
     return new Promise(answer => ask({ title: options.title, hint, answer }));
   }
   if (mode === "tauri") {
