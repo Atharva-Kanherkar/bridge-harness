@@ -1528,7 +1528,7 @@ esac
                     std::thread::sleep(delay);
                 }
                 let mut body = String::new();
-                let _ = request.as_reader().read_to_string(&mut body);
+                request.as_reader().read_to_string(&mut body).ok();
                 let json: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 let index = counter.fetch_add(1, Ordering::SeqCst);
                 let (status, reply) = handler(index, &json);
@@ -1538,10 +1538,49 @@ esac
                         tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
                             .unwrap(),
                     );
-                let _ = request.respond(response);
+                request.respond(response).ok();
             }
         });
         (url, requests, handle)
+    }
+
+    fn batch_graphql_reply(sha: &str) -> String {
+        serde_json::json!({
+            "data": {
+                "repository": {
+                    "pr_1": {
+                        "number": 1, "title": "PR 1", "state": "OPEN", "isDraft": false,
+                        "headRefName": "feat/1", "headRefOid": sha,
+                        "url": "https://github.com/o/r/pull/1", "mergeable": "MERGEABLE",
+                        "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
+                            "pageInfo": { "hasNextPage": false },
+                            "nodes": [
+                                { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/1", "checkSuite": { "workflowRun": { "workflow": { "name": "CI" } } } },
+                                { "__typename": "StatusContext", "context": "deploy/preview", "state": "PENDING", "targetUrl": "https://preview.invalid" }
+                            ]
+                        }}}}]}
+                    },
+                    "pr_2": {
+                        "number": 2, "title": "PR 2", "state": "MERGED", "isDraft": false,
+                        "headRefName": "feat/2", "headRefOid": sha,
+                        "url": "https://github.com/o/r/pull/2", "mergeable": "UNKNOWN",
+                        "commits": { "nodes": [{ "commit": { "statusCheckRollup": null }}] }
+                    },
+                    "pr_3": {
+                        "number": 3, "title": "PR 3", "state": "OPEN", "isDraft": true,
+                        "headRefName": "feat/3", "headRefOid": sha,
+                        "url": "https://github.com/o/r/pull/3", "mergeable": "CONFLICTING",
+                        "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
+                            "pageInfo": { "hasNextPage": false },
+                            "nodes": [
+                                { "__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "", "checkSuite": null }
+                            ]
+                        }}}}]}
+                    }
+                }
+            }
+        })
+        .to_string()
     }
 
     #[test]
@@ -1564,47 +1603,12 @@ case "$1 $2" in
 esac
 "#, gh_log.display())).unwrap();
 
-        let sha_for_server = sha.clone();
+        let reply = batch_graphql_reply(&sha);
         let (url, request_count, _server) = spawn_graphql_server(Duration::ZERO, move |_, payload| {
             let query = payload["query"].as_str().unwrap_or_default();
             assert!(!query.contains("pr_99:"), "terminal merged PR must not be queried");
             assert!(query.contains("pr_1:") && query.contains("pr_2:") && query.contains("pr_3:"));
-            let body = serde_json::json!({
-                "data": {
-                    "repository": {
-                        "pr_1": {
-                            "number": 1, "title": "PR 1", "state": "OPEN", "isDraft": false,
-                            "headRefName": "feat/1", "headRefOid": sha_for_server,
-                            "url": "https://github.com/o/r/pull/1", "mergeable": "MERGEABLE",
-                            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
-                                "pageInfo": { "hasNextPage": false },
-                                "nodes": [
-                                    { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/1", "checkSuite": { "workflowRun": { "workflow": { "name": "CI" } } } },
-                                    { "__typename": "StatusContext", "context": "deploy/preview", "state": "PENDING", "targetUrl": "https://preview.invalid" }
-                                ]
-                            }}}}]}
-                        },
-                        "pr_2": {
-                            "number": 2, "title": "PR 2", "state": "MERGED", "isDraft": false,
-                            "headRefName": "feat/2", "headRefOid": sha_for_server,
-                            "url": "https://github.com/o/r/pull/2", "mergeable": "UNKNOWN",
-                            "commits": { "nodes": [{ "commit": { "statusCheckRollup": null }}] }
-                        },
-                        "pr_3": {
-                            "number": 3, "title": "PR 3", "state": "OPEN", "isDraft": true,
-                            "headRefName": "feat/3", "headRefOid": sha_for_server,
-                            "url": "https://github.com/o/r/pull/3", "mergeable": "CONFLICTING",
-                            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
-                                "pageInfo": { "hasNextPage": false },
-                                "nodes": [
-                                    { "__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "", "checkSuite": null }
-                                ]
-                            }}}}]}
-                        }
-                    }
-                }
-            });
-            (200, body.to_string())
+            (200, reply.clone())
         });
 
         let mut core = BridgeCore::for_tests(scratch.path());
@@ -1750,6 +1754,66 @@ esac
         assert_eq!(second.iter().find(|view| view.number == 1).unwrap().title, "PR 1 via gql");
     }
 
+    fn bench_17_pr_graphql_reply(sha: &str) -> String {
+        let mut repo_map = serde_json::Map::new();
+        for number in 1..=17u64 {
+            repo_map.insert(
+                format!("pr_{number}"),
+                serde_json::json!({
+                    "number": number,
+                    "title": format!("PR {number}"),
+                    "state": "OPEN",
+                    "isDraft": false,
+                    "headRefName": format!("feat/{number}"),
+                    "headRefOid": sha,
+                    "url": format!("https://github.com/o/r/pull/{number}"),
+                    "mergeable": "MERGEABLE",
+                    "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
+                        "pageInfo": { "hasNextPage": false },
+                        "nodes": [{
+                            "__typename": "CheckRun",
+                            "name": "ci",
+                            "status": "COMPLETED",
+                            "conclusion": "SUCCESS",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/1",
+                            "checkSuite": { "workflowRun": { "workflow": { "name": "CI" } } }
+                        }]
+                    }}}}]}
+                }),
+            );
+        }
+        serde_json::json!({ "data": { "repository": repo_map } }).to_string()
+    }
+
+    fn seed_bench_17_prs(
+        scratch: &std::path::Path,
+        repo: &std::path::Path,
+        sha: &str,
+        graphql_url: Option<String>,
+    ) -> Arc<BridgeCore> {
+        let mut core = BridgeCore::for_tests(scratch);
+        let surface = crate::github_surface::GithubSurface::discover_on_path(scratch);
+        core.github_surface = match graphql_url {
+            Some(url) => surface.with_graphql_endpoint(url),
+            None => surface,
+        };
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','P',?1,'now')", params![repo.to_str().unwrap()]).unwrap();
+            db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Kyoto','W','main',?1,'idle','now')", params![repo.to_str().unwrap()]).unwrap();
+            for number in 1..=17u64 {
+                let sid = format!("s-{number:02}");
+                db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status) VALUES(?1,'w','codex',?1,'idle')", params![sid]).unwrap();
+                db.execute(
+                    "INSERT INTO session_pull_requests(session_id,workspace_id,repo_host,repo_owner,repo_name,number,url,title,head_branch,head_sha,attribution,created_at)
+                     VALUES(?1,'w','github.com','o','r',?2,?3,?4,?5,?6,'manual','2026-12-01T00:00:00Z')",
+                    params![sid, number as i64, format!("https://github.com/o/r/pull/{number}"), format!("PR {number}"), format!("feat/{number}"), sha],
+                ).unwrap();
+            }
+        }
+        Arc::new(core)
+    }
+
     #[test]
     #[ignore]
     fn bench_sidebar_refresh_17_prs() {
@@ -1782,69 +1846,13 @@ case "$1 $2" in
 esac
 "#)).unwrap();
 
-        let build_gql_body = {
-            let mut repo_map = serde_json::Map::new();
-            for number in 1..=17u64 {
-                repo_map.insert(
-                    format!("pr_{number}"),
-                    serde_json::json!({
-                        "number": number,
-                        "title": format!("PR {number}"),
-                        "state": "OPEN",
-                        "isDraft": false,
-                        "headRefName": format!("feat/{number}"),
-                        "headRefOid": sha,
-                        "url": format!("https://github.com/o/r/pull/{number}"),
-                        "mergeable": "MERGEABLE",
-                        "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
-                            "pageInfo": { "hasNextPage": false },
-                            "nodes": [{
-                                "__typename": "CheckRun",
-                                "name": "ci",
-                                "status": "COMPLETED",
-                                "conclusion": "SUCCESS",
-                                "detailsUrl": "https://github.com/o/r/actions/runs/1",
-                                "checkSuite": { "workflowRun": { "workflow": { "name": "CI" } } }
-                            }]
-                        }}}}]}
-                    }),
-                );
-            }
-            serde_json::json!({ "data": { "repository": repo_map } }).to_string()
-        };
-
-        let seed_core = |graphql_url: Option<String>| {
-            let mut core = BridgeCore::for_tests(scratch.path());
-            let surface = crate::github_surface::GithubSurface::discover_on_path(scratch.path());
-            core.github_surface = match graphql_url {
-                Some(url) => surface.with_graphql_endpoint(url),
-                None => surface,
-            };
-            {
-                let db = core.db.lock().unwrap();
-                db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','P',?1,'now')", params![repo.to_str().unwrap()]).unwrap();
-                db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Kyoto','W','main',?1,'idle','now')", params![repo.to_str().unwrap()]).unwrap();
-                for number in 1..=17u64 {
-                    let sid = format!("s-{number:02}");
-                    db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status) VALUES(?1,'w','codex',?1,'idle')", params![sid]).unwrap();
-                    db.execute(
-                        "INSERT INTO session_pull_requests(session_id,workspace_id,repo_host,repo_owner,repo_name,number,url,title,head_branch,head_sha,attribution,created_at)
-                         VALUES(?1,'w','github.com','o','r',?2,?3,?4,?5,?6,'manual','2026-12-01T00:00:00Z')",
-                        params![sid, number as i64, format!("https://github.com/o/r/pull/{number}"), format!("PR {number}"), format!("feat/{number}"), sha],
-                    ).unwrap();
-                }
-            }
-            Arc::new(core)
-        };
-
-        // 1. GraphQL batch path (zero delay and 50ms RTT).
+        let gql_body = bench_17_pr_graphql_reply(&sha);
         std::fs::write(scratch.path().join("enable_token"), "1").unwrap();
         for (label, delay) in [("graphql_zero_delay", Duration::ZERO), ("graphql_50ms_rtt", Duration::from_millis(50))] {
-            let reply = build_gql_body.clone();
+            let reply = gql_body.clone();
             let (url, reqs, _handle) = spawn_graphql_server(delay, move |_, _| (200, reply.clone()));
-            let core = seed_core(Some(url));
-            // Warm auth token cache once, matching steady-state operation.
-            let _ = sidebar_pull_requests(&core, true).unwrap();
+            let core = seed_bench_17_prs(scratch.path(), &repo, &sha, Some(url));
+            sidebar_pull_requests(&core, true).unwrap();
             let mut times = Vec::new();
             for _ in 0..5 {
                 for number in 1..=17u64 {
@@ -1853,23 +1861,20 @@ esac
                 }
                 let start = std::time::Instant::now();
                 let chats = sidebar_pull_requests(&core, true).unwrap();
-                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
                 assert_eq!(chats.len(), 17);
                 assert!(chats.iter().all(|(_, views)| views.len() == 1 && !views[0].stale));
-                times.push(elapsed);
             }
             times.sort_by(|a, b| a.total_cmp(b));
-            let median = times[times.len() / 2];
-            println!("BENCH sidebar_refresh_17_prs [{label}]: median={median:.2}ms samples={times:.2?} http_reqs={}", reqs.load(Ordering::SeqCst));
+            println!("BENCH sidebar_refresh_17_prs [{label}]: median={:.2}ms samples={times:.2?} http_reqs={}", times[times.len() / 2], reqs.load(Ordering::SeqCst));
         }
 
-        // 2. Concurrent gh fallback path (zero delay and 50ms RTT).
-        let _ = std::fs::remove_file(scratch.path().join("enable_token"));
-        let core = seed_core(None);
+        std::fs::remove_file(scratch.path().join("enable_token")).ok();
+        let core = seed_bench_17_prs(scratch.path(), &repo, &sha, None);
         for (label, delay) in [("fallback_zero_delay", None), ("fallback_50ms_rtt", Some("0.05"))] {
             match delay {
                 Some(v) => std::fs::write(scratch.path().join("delay"), v).unwrap(),
-                None => { let _ = std::fs::remove_file(scratch.path().join("delay")); }
+                None => { std::fs::remove_file(scratch.path().join("delay")).ok(); }
             }
             let mut times = Vec::new();
             for _ in 0..5 {
@@ -1879,14 +1884,12 @@ esac
                 }
                 let start = std::time::Instant::now();
                 let chats = sidebar_pull_requests(&core, true).unwrap();
-                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
                 assert_eq!(chats.len(), 17);
                 assert!(chats.iter().all(|(_, views)| views.len() == 1 && !views[0].stale));
-                times.push(elapsed);
             }
             times.sort_by(|a, b| a.total_cmp(b));
-            let median = times[times.len() / 2];
-            println!("BENCH sidebar_refresh_17_prs [{label}]: median={median:.2}ms samples={times:.2?}");
+            println!("BENCH sidebar_refresh_17_prs [{label}]: median={:.2}ms samples={times:.2?}", times[times.len() / 2]);
         }
     }
 }
