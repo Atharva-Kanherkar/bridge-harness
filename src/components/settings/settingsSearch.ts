@@ -39,6 +39,10 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "general", id: "show-thinking", label: "Show thinking", description: "Draw or hide the model's reasoning text in the transcript" },
   { page: "general", id: "edit-activity", label: "Open edit activity automatically", description: "Open short Activity sections with file diffs in the transcript" },
   { page: "general", id: "tool-calls", label: "Tool calls in chat", description: "Show all, hide successful, hide all, or Zen: final answers only" },
+  { page: "general", id: "caret", label: "Caret", description: "The composer cursor: type, blinking, smooth motion, width and color" },
+  { page: "general", id: "caret-type", label: "Caret type", description: "Cursor shape: line, thin line, block, block outline, underline, thin underline" },
+  { page: "general", id: "caret-blinking", label: "Caret blinking", description: "Cursor blink: blink, smooth, phase, expand, solid" },
+  { page: "general", id: "caret-motion", label: "Caret smooth motion", description: "Glide the cursor when it moves: off, explicit, on" },
   { page: "general", id: "mission-control", label: "Show worker chats in Mission Control", description: "Also show chats for background tasks" },
 
   { page: "themes", id: "theme", label: "Theme", description: "Colors and a picture behind Bridge: describe one, use your own picture, or try on Monochrome, Blue, Grove and others. Share, edit and export yours" },

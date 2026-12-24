@@ -2,7 +2,9 @@
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ComposerField, ComposerFrame } from "./composer";
+import { caretBox, ComposerField, ComposerFrame } from "./composer";
+import type { CaretPreference } from "@/protocol/generated/protocol";
+import { CARET_EVENT, CARET_STORAGE_KEY } from "@/caretSettings";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -131,5 +133,158 @@ describe("ComposerField", () => {
     });
     expect(overlay.scrollTop).toBe(42);
     expect(onScroll).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives the textarea, both mirrors and the overlay one fixed line height, empty and filled", () => {
+    const draw = (value: string) => act(() => {
+      root.render(
+        <ComposerField value={value} placeholder="Message Bridge…" onChange={() => {}} overlay={<span>ghost</span>} overlayProps={{ "data-test-overlay": "" }} />,
+      );
+    });
+    const textarea = () => container.querySelector<HTMLTextAreaElement>("textarea")!;
+    const mirror = () => container.querySelector<HTMLElement>("[data-composer-mirror]")!;
+    const caretMirror = () => container.querySelector<HTMLElement>("[data-composer-caret-mirror]")!;
+    const overlay = () => container.querySelector<HTMLElement>("[data-test-overlay]")!;
+    const fontOf = (element: HTMLElement) => element.className.split(/\s+/).filter(name => /^(text-(ui|sm|message)|tracking-|leading-|font-mono)/.test(name)).sort();
+
+    draw("");
+    for (const element of [textarea(), mirror(), caretMirror(), overlay()]) {
+      expect(element.className).toContain("leading-6");
+      expect(element.className).not.toContain("leading-relaxed");
+    }
+    // Empty, the caret measures the placeholder, as the height mirror does.
+    expect(fontOf(caretMirror())).toEqual(fontOf(mirror()));
+    expect(fontOf(caretMirror())).toEqual(["leading-6", "text-ui", "tracking-normal"]);
+
+    draw("Hello world");
+    expect(fontOf(caretMirror())).toEqual(fontOf(textarea()));
+    expect(fontOf(mirror())).toEqual(fontOf(textarea()));
+    expect(fontOf(overlay())).toEqual(fontOf(textarea()));
+  });
+
+  it("hides the native caret and draws the chosen one only while focused with no selection", async () => {
+    const frame = () => act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    const caret: CaretPreference = { style: "underline", blinking: "expand", motion: "on", width: 2, color: "accent" };
+    act(() => {
+      root.render(<ComposerField value="Hello" caret={caret} onChange={() => {}} />);
+    });
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    const drawn = container.querySelector<HTMLElement>("[data-composer-caret]")!;
+    const ink = drawn.querySelector<HTMLElement>("[data-caret-ink]")!;
+    expect(textarea.className).toContain("caret-transparent");
+    expect(drawn.getAttribute("data-caret-style")).toBe("underline");
+    expect(ink.getAttribute("data-blinking")).toBe("expand");
+    expect(ink.className).toContain("bg-ring");
+    expect(drawn.hidden).toBe(true);
+
+    act(() => textarea.focus());
+    textarea.setSelectionRange(2, 2);
+    textarea.dispatchEvent(new Event("select"));
+    await frame();
+    expect(drawn.hidden).toBe(false);
+    expect(drawn.style.transform).toMatch(/^translate\(/);
+    expect(container.querySelector("[data-composer-caret-marker]")!.textContent).toBe("l");
+
+    textarea.setSelectionRange(1, 4);
+    textarea.dispatchEvent(new Event("select"));
+    await frame();
+    expect(drawn.hidden).toBe(true);
+
+    textarea.setSelectionRange(3, 3);
+    textarea.dispatchEvent(new Event("select"));
+    await frame();
+    expect(drawn.hidden).toBe(false);
+    act(() => textarea.blur());
+    await frame();
+    expect(drawn.hidden).toBe(true);
+
+    act(() => textarea.focus());
+    act(() => {
+      root.render(<ComposerField value="Hello" caret={caret} disabled onChange={() => {}} />);
+    });
+    expect(drawn.hidden).toBe(true);
+  });
+
+  it("watches its size only while focused, so a page's own resize watchers are left alone", () => {
+    const live = new Set<object>();
+    vi.stubGlobal("ResizeObserver", class {
+      observe() { live.add(this); }
+      unobserve() {}
+      disconnect() { live.delete(this); }
+    });
+    try {
+      act(() => {
+        root.render(<ComposerField value="Hello" onChange={() => {}} />);
+      });
+      const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+      expect(live.size).toBe(0);
+      act(() => textarea.focus());
+      expect(live.size).toBe(1);
+      act(() => textarea.blur());
+      expect(live.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("hides the drawn caret while dictation paints the text", () => {
+    act(() => {
+      root.render(<ComposerField value="Hello" onChange={() => {}} />);
+    });
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    const drawn = container.querySelector<HTMLElement>("[data-composer-caret]")!;
+    act(() => {
+      textarea.focus();
+      textarea.setSelectionRange(5, 5);
+      root.render(<ComposerField value="Hello " onChange={() => {}} />);
+    });
+    expect(drawn.hidden).toBe(false);
+    act(() => {
+      root.render(<ComposerField value="Hello " hideInputText overlay={<span>Hello there</span>} onChange={() => {}} />);
+    });
+    expect(drawn.hidden).toBe(true);
+    expect(textarea.className).toContain("text-transparent");
+    expect(textarea.className).toContain("caret-transparent");
+  });
+
+  it("follows the caret saved in Settings without a remount", () => {
+    localStorage.setItem(CARET_STORAGE_KEY, JSON.stringify({ style: "line", blinking: "blink", motion: "off", width: 2, color: "text" }));
+    act(() => {
+      root.render(<ComposerField value="" onChange={() => {}} />);
+    });
+    const drawn = () => container.querySelector<HTMLElement>("[data-composer-caret]")!;
+    expect(drawn().getAttribute("data-caret-style")).toBe("line");
+    act(() => {
+      localStorage.setItem(CARET_STORAGE_KEY, JSON.stringify({ style: "block", blinking: "solid", motion: "off", width: 2, color: "text" }));
+      window.dispatchEvent(new Event(CARET_EVENT));
+    });
+    expect(drawn().getAttribute("data-caret-style")).toBe("block");
+    expect(drawn().querySelector("[data-caret-ink]")!.getAttribute("data-blinking")).toBe("solid");
+    localStorage.removeItem(CARET_STORAGE_KEY);
+  });
+});
+
+describe("caretBox", () => {
+  // A 15px marker whose content box is 18px tall, on a 24px line.
+  const marker = { left: 40, top: 3, height: 18, charWidth: 8.4, fontSize: 15 };
+
+  it("sizes every type to the text and centers it on the marker", () => {
+    const line = caretBox({ style: "line", width: 3 }, marker);
+    expect(line).toEqual({ x: 40, y: 3, width: 3, height: 18 });
+    expect(caretBox({ style: "thinLine", width: 3 }, marker)).toEqual({ x: 40, y: 3, width: 1, height: 18 });
+    expect(caretBox({ style: "block", width: 3 }, marker)).toEqual({ x: 40, y: 3, width: 8, height: 18 });
+    expect(caretBox({ style: "blockOutline", width: 3 }, marker)).toEqual({ x: 40, y: 3, width: 8, height: 18 });
+    expect(caretBox({ style: "underline", width: 3 }, marker)).toEqual({ x: 40, y: 19, width: 8, height: 2 });
+    expect(caretBox({ style: "thinUnderline", width: 3 }, marker)).toEqual({ x: 40, y: 20, width: 8, height: 1 });
+  });
+
+  it("matches a smaller placeholder rather than the line box", () => {
+    const placeholder = caretBox({ style: "line", width: 2 }, { left: 0, top: 4, height: 16, charWidth: 0, fontSize: 13 });
+    expect(placeholder.height).toBe(16);
+    expect(placeholder.y + placeholder.height / 2).toBe(4 + 16 / 2);
+  });
+
+  it("gives a block at the end of the text a width from the font size", () => {
+    expect(caretBox({ style: "block", width: 2 }, { ...marker, charWidth: 0 }).width).toBe(8);
   });
 });

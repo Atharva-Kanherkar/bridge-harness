@@ -8,7 +8,9 @@ import { CircleCheck, Minus, Plus } from "lucide-react";
 import { useThemePreference, type ThemePreference, type ThemeSkin } from "../../theme";
 import { useShowWorkerChatsInMissionControl } from "../../missionControlSettings";
 import { TOOL_CALLS_IN_CHAT, useAutoExpandEditActivity, useShowThinking, useToolCallsInChat } from "../../transcriptSettings";
-import type { ToolCallsInChat } from "../../protocol/generated/protocol";
+import type { CaretBlinking, CaretColor, CaretMotion, CaretStyle, ToolCallsInChat } from "../../protocol/generated/protocol";
+import { CARET_BLINKING, CARET_MAX_WIDTH, CARET_MIN_WIDTH, CARET_MOTION, CARET_STYLES, DEFAULT_CARET, sameCaret, useCaretSettings } from "../../caretSettings";
+import { ComposerCaretPreview } from "@/components/ui/composer";
 import { Select, SettingsFold, SettingsGroup, SettingsNavContext, SettingsPage, SettingsRow, Switch, TextButton } from "./kit";
 import { canZoom, stepZoom, useZoomLevel } from "../../zoom";
 import { useOmarchyTheme } from "../../omarchy";
@@ -41,6 +43,58 @@ const TOOL_CALLS_LABEL: Record<ToolCallsInChat, string> = {
   zen: "Zen",
 };
 const TOOL_CALLS_OPTIONS = TOOL_CALLS_IN_CHAT.map(value => ({ value, label: TOOL_CALLS_LABEL[value] }));
+
+const CARET_STYLE_LABEL: Record<CaretStyle, string> = {
+  line: "Line",
+  thinLine: "Thin line",
+  block: "Block",
+  blockOutline: "Block outline",
+  underline: "Underline",
+  thinUnderline: "Thin underline",
+};
+const CARET_BLINKING_LABEL: Record<CaretBlinking, string> = {
+  blink: "Blink",
+  smooth: "Smooth",
+  phase: "Phase",
+  expand: "Expand",
+  solid: "Solid",
+};
+const CARET_MOTION_LABEL: Record<CaretMotion, { label: string; description?: string }> = {
+  off: { label: "Off" },
+  explicit: { label: "Explicit", description: "Only when a key or a click moves it" },
+  on: { label: "On" },
+};
+const CARET_COLOR_OPTIONS: { value: CaretColor; label: string }[] = [
+  { value: "text", label: "Text" },
+  { value: "accent", label: "Accent" },
+];
+const CARET_STYLE_OPTIONS = CARET_STYLES.map(value => ({ value, label: CARET_STYLE_LABEL[value] }));
+const CARET_BLINKING_OPTIONS = CARET_BLINKING.map(value => ({ value, label: CARET_BLINKING_LABEL[value] }));
+const CARET_MOTION_OPTIONS = CARET_MOTION.map(value => ({ value, ...CARET_MOTION_LABEL[value] }));
+const CARET_WIDTH_OPTIONS = Array.from({ length: CARET_MAX_WIDTH - CARET_MIN_WIDTH + 1 }, (_, index) => {
+  const width = String(CARET_MIN_WIDTH + index);
+  return { value: width, label: `${width} px` };
+});
+
+function CaretGroup() {
+  const [caret, setCaret] = useCaretSettings();
+  const isDefault = sameCaret(caret, DEFAULT_CARET);
+  return <SettingsGroup anchor="caret" label="Caret" note={<ComposerCaretPreview caret={caret} />}>
+    <SettingsRow anchor="caret-type" label="Type"
+      control={<Select label="Caret type" value={caret.style} options={CARET_STYLE_OPTIONS} onChange={next => setCaret({ ...caret, style: next as CaretStyle })} />} />
+    {caret.style === "line" && <SettingsRow anchor="caret-width" label="Width" indent
+      control={<SegmentedRadio label="Caret width" value={String(caret.width)} options={CARET_WIDTH_OPTIONS} onChange={next => setCaret({ ...caret, width: Number(next) })} />} />}
+    <SettingsRow anchor="caret-blinking" label="Blinking"
+      control={<Select label="Caret blinking" value={caret.blinking} options={CARET_BLINKING_OPTIONS} onChange={next => setCaret({ ...caret, blinking: next as CaretBlinking })} />} />
+    <SettingsRow anchor="caret-motion" label="Smooth motion" description="Glide the caret to its new place. Off when your Mac reduces motion."
+      control={<Select label="Caret smooth motion" value={caret.motion} options={CARET_MOTION_OPTIONS} onChange={next => setCaret({ ...caret, motion: next as CaretMotion })} />} />
+    <SettingsRow anchor="caret-color" label="Color"
+      control={<>
+        {!isDefault && <TextButton onClick={() => setCaret(DEFAULT_CARET)} ariaLabel="Reset caret">Reset</TextButton>}
+        <SegmentedRadio label="Caret color" value={caret.color} options={CARET_COLOR_OPTIONS} onChange={next => setCaret({ ...caret, color: next })} />
+      </>} />
+  </SettingsGroup>;
+}
 
 function ModePicker({ value, onChange }: { value: ThemePreference; onChange: (next: ThemePreference) => void }) {
   return <div role="radiogroup" aria-label="Mode" className="mt-3 mb-2 grid gap-4 @min-[580px]/settings:grid-cols-3">
@@ -123,6 +177,7 @@ export function AppearancePage() {
         control={<Switch label="Open edit activity automatically" checked={autoExpandEditActivity} onChange={setAutoExpandEditActivity} />}
       />
     </SettingsGroup>
+    <CaretGroup />
     <SettingsGroup label="Activity">
       <SettingsRow
         anchor="tool-calls"
