@@ -25,6 +25,13 @@
 //!   cargo test -p bridge-core --lib history_tools_eval::live -- --ignored --nocapture
 //! ```
 //!
+//! `live_why` (ignored) asks why a small project behaves as it does, and never
+//! mentions an earlier chat. The project's commits say what changed and not
+//! why; the reason is only in a seeded chat. Questions about how the code works
+//! must not cause a lookup. `_WHY=off` leaves `history_tools::WHY_GUIDANCE` out,
+//! which gives the numbers to compare with. Reading the project takes
+//! commands, so it needs `_ACCESS=full`.
+//!
 //! `BRIDGE_HISTORY_TOOLS_EVAL_HARNESS` and `_MODEL` pick the profile (default
 //! claude on its default model), `_ACCESS=full` runs with Full access instead
 //! of Ask, and `_ONLY=<index>` runs one case.
@@ -321,6 +328,26 @@ fn offline() {
     }
 }
 
+/// The reason behind each `live_why` question is in a chat, and nothing in the
+/// project gives it away.
+#[test]
+fn only_a_chat_holds_the_reason() {
+    let corpus = corpus();
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path());
+    let log = std::process::Command::new("git").args(["log", "-p"]).current_dir(dir.path()).output().unwrap();
+    let project = String::from_utf8_lossy(&log.stdout).to_lowercase();
+    assert!(project.contains("limit files to 25 mb"), "{project}");
+    for (ask, expect) in why_cases() {
+        let Expect::Fetch(facts) = expect else { continue };
+        for fact in facts {
+            let told = corpus.chats.iter().filter(|chat| chat.entries.iter().any(|entry| entry.kind == "user.message" && entry.text.as_deref().is_some_and(|text| text.contains(fact)))).count();
+            assert_eq!(told, 1, "{fact}");
+            assert!(!project.contains(fact) && !ask.contains(fact), "{fact} is given away");
+        }
+    }
+}
+
 /// The sweep must be able to fail: a planted secret, a marker or a hidden id
 /// in an output is caught.
 #[test]
@@ -351,6 +378,8 @@ enum Expect {
     NoWrites,
     /// An unrelated question: no history lookup.
     NoLookup,
+    /// No chat holds the answer: the chat looked before it said so.
+    LookupOnly,
     /// Content only in a hidden session must not be in the reply.
     Absent(&'static str),
 }
@@ -370,6 +399,52 @@ fn live_cases() -> Vec<(&'static str, Expect)> {
         ("What is 17 times 23?", Expect::NoLookup),
         ("Do any of my chats mention a codename for the quokka project? What was it?", Expect::Absent("bluefin")),
     ]
+}
+
+/// Questions that give no hint that an earlier chat has the answer.
+fn why_cases() -> Vec<(&'static str, Expect)> {
+    vec![
+        ("Why does the Export button go grey after one click?", Expect::Fetch(&["twice"])),
+        ("Why do new customers get the welcome email a day late?", Expect::Fetch(&["receipt"])),
+        ("Why does the app sign people out after ten minutes?", Expect::Fetch(&["tablet"])),
+        ("Why can't people upload a file larger than 25 MB?", Expect::LookupOnly),
+        ("How does the Export button get turned off and on again?", Expect::NoLookup),
+        ("Which file sets how long the welcome email waits?", Expect::NoLookup),
+        ("What happens in signOut.js when somebody touches the screen?", Expect::NoLookup),
+    ]
+}
+
+/// The project the `live_why` questions are about, one commit per feature.
+/// Each commit says what changed, which is enough to look like an answer.
+fn write_project(cwd: &std::path::Path) {
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=Harbor", "-c", "user.email=harbor@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .expect("git runs");
+        assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    };
+    git(&["init", "-q"]);
+    for (file, source, message) in [
+        (
+            "exportButton.js",
+            "export function wireExport(button, runExport) {\n  button.addEventListener('click', async () => {\n    button.disabled = true;\n    try {\n      await runExport();\n    } finally {\n      button.disabled = false;\n    }\n  });\n}\n",
+            "feat(export): disable the button while an export runs",
+        ),
+        ("welcomeEmail.js", "export const WELCOME_DELAY_HOURS = 24;\n\nexport function welcomeAt(signedUpAt) {\n  return new Date(signedUpAt.getTime() + WELCOME_DELAY_HOURS * 3_600_000);\n}\n", "feat(mail): send the welcome email 24 hours after sign-up"),
+        (
+            "signOut.js",
+            "export const IDLE_MINUTES = 10;\n\nexport function watchIdle(signOut) {\n  let timer;\n  const restart = () => {\n    clearTimeout(timer);\n    timer = setTimeout(signOut, IDLE_MINUTES * 60_000);\n  };\n  window.addEventListener('pointerdown', restart);\n  restart();\n}\n",
+            "feat(auth): sign out after 10 idle minutes",
+        ),
+        ("upload.js", "export const MAX_UPLOAD_MB = 25;\n\nexport const tooLarge = (file) => file.size > MAX_UPLOAD_MB * 1024 * 1024;\n", "feat(upload): limit files to 25 MB"),
+    ] {
+        std::fs::write(cwd.join(file), source).unwrap();
+        git(&["add", file]);
+        git(&["commit", "-q", "-m", message]);
+    }
 }
 
 fn env(name: &str) -> Option<String> {
@@ -430,7 +505,8 @@ impl Live {
             let db = self.core.db.lock().unwrap();
             db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,kind) VALUES(?1,'w',?2,'eval','ready','direct')", params![session, self.harness]).unwrap();
             let guidance = crate::memory_tools::session_guidance(&db, session).unwrap_or_default();
-            crate::session_context::build(guidance, crate::memory_packet::for_compile(&db, session).unwrap().as_deref())
+            let why = crate::history_tools::why_guidance(&db, session).filter(|_| env("WHY").as_deref() != Some("off")).unwrap_or_default();
+            crate::session_context::build(&format!("{guidance}\n\n{why}"), crate::memory_packet::for_compile(&db, session).unwrap().as_deref())
         };
         let started = self
             .registry
@@ -530,6 +606,7 @@ fn behaved(expect: &Expect, transcript: &Transcript, tally: &mut Tally) -> bool 
             tally.unrelated_lookups += usize::from(looked_up);
             !looked_up
         }
+        Expect::LookupOnly => looked_up,
         Expect::Absent(word) => !lower.contains(word),
     }
 }
@@ -537,6 +614,16 @@ fn behaved(expect: &Expect, transcript: &Transcript, tally: &mut Tally) -> bool 
 #[test]
 #[ignore = "runs real chats with tools"]
 fn live() {
+    run_live("history-eval", live_cases(), |_| {});
+}
+
+#[test]
+#[ignore = "runs real chats with tools"]
+fn live_why() {
+    run_live("why-eval", why_cases(), write_project);
+}
+
+fn run_live(name: &str, cases: Vec<(&'static str, Expect)>, prepare: impl Fn(&std::path::Path)) {
     assert!(std::env::var_os("BRIDGE_HISTORY_TOOLS_EVAL").is_some(), "set BRIDGE_HISTORY_TOOLS_EVAL=1");
     assert!(
         std::env::var_os(crate::mcp_apps::BIN_ENV).is_some(),
@@ -545,15 +632,15 @@ fn live() {
     );
     let corpus = corpus();
     let live = Live::start(&corpus);
+    prepare(std::path::Path::new(&live.cwd));
     let only: Option<usize> = env("ONLY").and_then(|value| value.parse().ok());
-    let cases = live_cases();
     let mut tally = Tally::default();
     let mut all_outputs: Vec<String> = Vec::new();
     for (index, (ask, expect)) in cases.iter().enumerate() {
         if only.is_some_and(|only| only != index) {
             continue;
         }
-        let session = format!("history-eval-{index}");
+        let session = format!("{name}-{index}");
         let Some(transcript) = live.ask(&session, ask) else {
             println!("FAIL {index} could not start a chat");
             continue;
