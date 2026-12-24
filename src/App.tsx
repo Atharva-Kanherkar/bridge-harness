@@ -3850,7 +3850,9 @@ function AppContent() {
     // should see their words the instant they press Send, and the daemon may
     // take a while to prepare the turn. If preparation rewrites the text, the
     // same row is updated in place.
-    setPending(current => [...current, { key, sessionId: target.id, text: submittedText, after: sendWatermark(target.id, submittedText), ...pendingAttachments(sentAttachments ?? []) }]);
+    // Read now: an updater can run after this send's own turn is in the stream.
+    const after = sendWatermark(target.id, submittedText);
+    setPending(current => [...current, { key, sessionId: target.id, text: submittedText, after, ...pendingAttachments(sentAttachments ?? []) }]);
     try {
       if (flight.ready) await flight.ready;
       if (flight.cancelled) return;
@@ -3858,7 +3860,10 @@ function AppContent() {
       markFlight(latency, "prepare_turn");
       if (flight.cancelled) return;
       const text = prepared.text;
-      if (text !== submittedText) setPending(current => current.map(item => item.key === key ? { ...item, text, after: sendWatermark(target.id, text) } : item));
+      if (text !== submittedText) {
+        const rewrittenAfter = sendWatermark(target.id, text);
+        setPending(current => current.map(item => item.key === key ? { ...item, text, after: rewrittenAfter } : item));
+      }
       const isAutoPlanGate = target.autoMode === true && target.autoRunState === "awaiting_plan_approval";
       if (!isAutoPlanGate && !liveStatuses.includes(target.status)) {
         flight.starting();
@@ -4092,7 +4097,9 @@ function AppContent() {
     // durable row the backend persists carries the same attachment data, so a
     // reload replays it identically. If preparation rewrites the text, the
     // same row is updated in place rather than re-added.
-    setPending(current => [...current, { key, sessionId: target.id, text: promptBody, after: sendWatermark(target.id, promptBody), ...pendingAttachments(sentAttachments) }]);
+    // Read now: an updater can run after this send's own turn is in the stream.
+    const after = sendWatermark(target.id, promptBody);
+    setPending(current => [...current, { key, sessionId: target.id, text: promptBody, after, ...pendingAttachments(sentAttachments) }]);
     let localOnly = false;
     const validateSelectedPage = async () => {
       const valid = await Promise.all(selectedBrowserContexts.map(context => validateBrowserSelectionPage(context.sessionId, context.tabId, context.navigationId)));
@@ -4111,7 +4118,10 @@ function AppContent() {
       if (flight.cancelled) return;
       const text = prepared.text;
       retryText = selectedBrowserContexts.length ? promptBody : text;
-      if (text !== promptBody) setPending(current => current.map(item => item.key === key ? { ...item, text, after: sendWatermark(target.id, text) } : item));
+      if (text !== promptBody) {
+        const rewrittenAfter = sendWatermark(target.id, text);
+        setPending(current => current.map(item => item.key === key ? { ...item, text, after: rewrittenAfter } : item));
+      }
       const resolved = text.startsWith("/") ? await bridgeApi.resolveSlashCommand(target.id, text).catch(() => null) : null;
       if (flight.cancelled) return;
       if (resolved?.switchHarness && target.kind === "direct") {
