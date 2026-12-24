@@ -30,13 +30,14 @@ export function AppPage({ toolbar, lead = "heading", fill = false, scrollRef, ch
 
 /** Takes the window's notices into this spot while it is mounted (NoticeTray):
  *  a row under an app's toolbar, or with `floating` the corner a chat gives
- *  them, below the chrome row and clear of the composer. */
-export function NoticeSlot({ host, floating = false }: { host?: HTMLElement; floating?: boolean }) {
+ *  them, below the chrome row and clear of the composer. `clearRight` moves that
+ *  corner left of a native page, which would paint over it. */
+export function NoticeSlot({ host, floating = false, clearRight = 0 }: { host?: HTMLElement; floating?: boolean; clearRight?: number }) {
   const chrome = useAppChrome();
   const target = host ?? chrome?.noticeHost;
   const slot = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => { if (target) slot.current?.append(target); }, [target]);
-  return <div ref={slot} data-slot="notice-slot" className={floating ? "pointer-events-none fixed right-3 top-12 traffic:top-14 z-30 flex max-h-[calc(100dvh-4rem)] flex-col items-end gap-2 overflow-hidden sm:right-[18px]" : "contents"} />;
+  return <div ref={slot} data-slot="notice-slot" style={floating && clearRight > 0 ? { right: clearRight + 12 } : undefined} className={floating ? "pointer-events-none fixed right-3 top-12 traffic:top-14 z-30 flex max-h-[calc(100dvh-4rem)] flex-col items-end gap-2 overflow-hidden sm:right-[18px]" : "contents"} />;
 }
 
 /** A section inside a page: its name, a count, and what acts on the section. */

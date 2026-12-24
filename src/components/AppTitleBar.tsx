@@ -39,7 +39,7 @@ export function AppTitleBar({ title, navOpen, onOpenNav, leading, actions, flush
       className={cn(
         "flex h-11 shrink-0 items-center gap-2 traffic:h-13",
         flush ? "u-picture-strip bg-background pr-3" : "u-vibrancy-sidebar border-b border-border bg-sidebar pr-window-control",
-        !flush || sidebarHidden ? "u-traffic-inset pl-22" : "pl-5",
+        !flush || sidebarHidden ? "u-traffic-inset" : "u-drawer-traffic-inset pl-5",
       )}
     >
       {leading && <div className={cn("shrink-0 items-center gap-0.5", onOpenNav ? "hidden sm:flex" : "flex")}>{leading}</div>}

@@ -199,7 +199,23 @@ fn sign_in_method(method: &AcpAuthMethod) -> AcpSignInMethod {
     }
 }
 
+/// Whether a sign-in method only works with a key the agent does not have.
+/// Antigravity lists these two as methods it runs itself, but running one
+/// neither asks for a key nor takes one: it reads the environment.
+fn lacks_its_credential(agent_id: &str, method_id: &str, has: impl Fn(&str) -> bool) -> bool {
+    match (agent_id, method_id) {
+        ("antigravity-acp", "gemini-api-key") => !has("GEMINI_API_KEY"),
+        ("antigravity-acp", "agent-platform") => {
+            !(has("GOOGLE_API_KEY") || (has("GOOGLE_CLOUD_PROJECT") && has("GOOGLE_CLOUD_LOCATION")))
+        }
+        _ => false,
+    }
+}
+
 fn installed(registry: &AdapterRegistry, receipt: &AgentReceipt, listed: Option<&RegistryAgent>) -> AcpInstalledAgent {
+    let has = |name: &str| {
+        receipt.env.get(name).cloned().or_else(|| std::env::var(name).ok()).is_some_and(|value| !value.trim().is_empty())
+    };
     AcpInstalledAgent {
         version: receipt.version.clone(),
         distribution: receipt.distribution.as_str().to_owned(),
@@ -207,7 +223,12 @@ fn installed(registry: &AdapterRegistry, receipt: &AgentReceipt, listed: Option<
         update_available: listed.is_some_and(|agent| agent.version != receipt.version),
         sign_in_methods: registry
             .with_registry_agent(&receipt.agent_id, |adapter| {
-                adapter.auth_methods().iter().map(sign_in_method).collect()
+                adapter
+                    .auth_methods()
+                    .iter()
+                    .filter(|method| !lacks_its_credential(&receipt.agent_id, &method.id, has))
+                    .map(sign_in_method)
+                    .collect()
             })
             .unwrap_or_default(),
         signed_in: registry
@@ -443,8 +464,12 @@ fn install_now(core: &Arc<BridgeCore>, agent_id: &str) -> Result<(), BridgeError
         .ok_or_else(|| BridgeError::Invalid(format!("{agent_id} is not in the ACP Registry")))?;
     let receipt = acp_registry_install::install(&data_dir, agent, Some(&catalog.fetched_at))?;
     acp_registry::fetch_missing_icons(&data_dir, std::slice::from_ref(agent));
+    let replaced = core
+        .adapter_registry
+        .with_registry_agent(agent_id, RegistryAcpAdapter::known_models)
+        .flatten();
     core.adapter_registry
-        .register_registry_agent(Arc::new(RegistryAcpAdapter::new(receipt, Some(adapters_changed(core)))))
+        .register_registry_agent(Arc::new(RegistryAcpAdapter::updating(receipt, Some(adapters_changed(core)), replaced)))
 }
 
 /// Remove an installed agent and its harness. Its chats keep their history.
@@ -567,6 +592,18 @@ mod tests {
         assert!(gone.delisted);
         assert_eq!(gone.installed.as_ref().unwrap().version, "1.0.0");
         assert!(!gone.installed.as_ref().unwrap().update_available);
+    }
+
+    #[test]
+    fn a_sign_in_that_needs_a_missing_key_is_not_offered() {
+        let lacks = |method: &str, set: &[&str]| lacks_its_credential("antigravity-acp", method, |name| set.contains(&name));
+        assert!(lacks("gemini-api-key", &["GOOGLE_API_KEY"]));
+        assert!(!lacks("gemini-api-key", &["GEMINI_API_KEY"]));
+        assert!(lacks("agent-platform", &["GOOGLE_CLOUD_PROJECT"]));
+        assert!(!lacks("agent-platform", &["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"]));
+        assert!(!lacks("agent-platform", &["GOOGLE_API_KEY"]));
+        assert!(!lacks("oauth-personal", &[]));
+        assert!(!lacks_its_credential("gemini", "gemini-api-key", |_| false), "other agents are left alone");
     }
 
     #[test]

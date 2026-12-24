@@ -86,8 +86,8 @@ describe("WindowNavButtons", () => {
         />,
       );
     });
-    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Back"]')?.disabled).toBe(true);
-    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Forward"]')?.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Back"]')?.getAttribute("aria-disabled")).toBe("true");
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Forward"]')?.getAttribute("aria-disabled")).toBe("true");
     expect(container.querySelector('button[aria-label="Show sidebar"]')).toBeTruthy();
   });
 });

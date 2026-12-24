@@ -18,7 +18,7 @@ export interface ComposerAttachment {
   window?: AttachedWindow;
 }
 
-interface PasteFile {
+export interface PasteFile {
   type: string;
   size?: number;
 }
@@ -145,6 +145,28 @@ export async function prepareImage(file: PasteFile): Promise<Pick<ComposerAttach
   } finally {
     bitmap.close();
   }
+}
+
+export interface PreparedImages {
+  images: ComposerAttachment[];
+  /** Why an image is missing from `images`, when one is. */
+  error?: unknown;
+}
+
+/** Keep what worked of several attachments: one unreadable file does not cost the others. */
+export async function settleAttachments<T>(work: readonly Promise<T>[]): Promise<{ done: T[]; error?: unknown }> {
+  const settled = await Promise.allSettled(work);
+  const failed = settled.find(result => result.status === "rejected");
+  return {
+    done: settled.flatMap(result => result.status === "fulfilled" ? [result.value] : []),
+    ...(failed ? { error: failed.reason } : {}),
+  };
+}
+
+/** Several images as attachments, in order. Never rejects. */
+export async function prepareImages(files: readonly PasteFile[]): Promise<PreparedImages> {
+  const { done, ...rest } = await settleAttachments(files.map(async file => ({ id: crypto.randomUUID(), ...(await prepareImage(file)) })));
+  return { images: done, ...rest };
 }
 
 /** `File` → data URI, resolved once the bytes are in hand. */

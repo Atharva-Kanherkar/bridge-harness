@@ -116,10 +116,45 @@ describe("ComposerPill", () => {
 
   it("locks attaching only while the composer itself is locked", () => {
     render({ onAttachFiles: () => {} });
-    expect(attach()!.disabled).toBe(false);
+    expect(attach()!.hasAttribute("aria-disabled")).toBe(false);
 
     render({ onAttachFiles: () => {}, disabled: true });
-    expect(attach()!.disabled).toBe(true);
+    expect(attach()!.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("holds Send and shows a placeholder while an image is still being read", () => {
+    const onSubmit = vi.fn();
+    render({ value: "look at this", onSubmit, pendingImages: 1 });
+    expect(container.querySelector('[role="status"][aria-label="Attaching images"]')).not.toBeNull();
+    const send = container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!;
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    act(() => send.click());
+    act(() => textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    render({ value: "look at this", onSubmit, pendingImages: 0 });
+    act(() => textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not send on the Enter that ends an input method's composition", () => {
+    const onSubmit = vi.fn();
+    render({ value: "かんじ", onSubmit });
+    act(() => textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true })));
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("says what a drop does while files are held over the chat", () => {
+    render({ dropping: true });
+    expect(container.textContent).toContain("Drop images to attach them");
+    render({ dropping: false });
+    expect(container.textContent).not.toContain("Drop images to attach them");
+  });
+
+  it("drops the submit label in a narrow composer and keeps its name", () => {
+    render({ value: "go on", working: true, activeAction: "steer" });
+    const submit = container.querySelector<HTMLButtonElement>('button[aria-label="Steer"]')!;
+    expect(submit.querySelector("span")!.className).toBe("@max-xl/composer:hidden");
   });
 
   it("renders a leading control beside the attach button", () => {
@@ -206,7 +241,7 @@ describe("ComposerPill", () => {
     render({ value: "   ", working: true, activeAction: "steer", onSubmit, onStop: () => {} });
 
     const submit = container.querySelector<HTMLButtonElement>('button[aria-label="Steer"]')!;
-    expect(submit.disabled).toBe(true);
+    expect(submit.getAttribute("aria-disabled")).toBe("true");
     act(() => submit.click());
     expect(onSubmit).not.toHaveBeenCalled();
   });
@@ -247,9 +282,11 @@ describe("ComposerPill", () => {
     render({ voiceAvailable: false, voiceUnavailableReason: "Start the Codex chat before dictating", onVoiceStart, onVoiceStop: vi.fn() });
     const mic = container.querySelector<HTMLButtonElement>('button[aria-label="Hold to dictate"]')!;
     expect(mic).not.toBeNull();
-    expect(mic.disabled).toBe(true);
+    expect(mic.getAttribute("aria-disabled")).toBe("true");
     expect(mic.dataset.tip).toBe("Start the Codex chat before dictating");
     act(() => mic.click());
+    act(() => { mic.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 })); });
+    act(() => { mic.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true })); });
     expect(onVoiceStart).not.toHaveBeenCalled();
   });
 
@@ -310,7 +347,7 @@ describe("ComposerPill", () => {
     render({ value: "original draft", voiceAvailable: true, voiceState, voicePreview: "spoken preview", onSubmit, onAttachFiles: vi.fn(), onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceCancel: vi.fn() });
     expect(textarea().value).toBe("spoken preview");
     expect(textarea().readOnly).toBe(true);
-    expect(attach()!.disabled).toBe(true);
+    expect(attach()!.getAttribute("aria-disabled")).toBe("true");
     expect(container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.disabled).toBe(true);
     expect(container.textContent).not.toContain("Nothing is sent automatically");
     expect(container.querySelector('button[aria-label="Cancel dictation"]')).not.toBeNull();

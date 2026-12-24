@@ -25,8 +25,8 @@
 
 use crate::agent::NormalizedEvent;
 use agent_client_protocol::schema::v1::{
-    ContentBlock, ContentChunk, PermissionOptionKind, RequestPermissionRequest, SessionUpdate,
-    StopReason, ToolCall, ToolCallStatus, ToolCallUpdate, ToolKind,
+    ContentBlock, ContentChunk, EmbeddedResourceResource, PermissionOptionKind, PlanEntryStatus,
+    RequestPermissionRequest, SessionUpdate, StopReason, ToolCall, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -115,6 +115,14 @@ pub fn session_update_event(update: &SessionUpdate) -> NormalizedEvent {
         SessionUpdate::Plan(plan) => {
             let mut event = with_data("plan.updated", frame);
             event.title = Some(format!("{} steps", plan.entries.len()));
+            if let Some(data) = event.data.as_object_mut() {
+                let steps = plan
+                    .entries
+                    .iter()
+                    .map(|entry| json!({"step": entry.content, "status": plan_status_label(&entry.status)}))
+                    .collect();
+                data.insert("plan".into(), Value::Array(steps));
+            }
             event
         }
         SessionUpdate::AvailableCommandsUpdate(commands) => {
@@ -395,6 +403,8 @@ pub fn permission_request_event(
             }))
         })
         .collect();
+    let tool_call = serde_json::to_value(&request.tool_call).unwrap_or(Value::Null);
+    let command = requested_command(&tool_call);
     let mut event = NormalizedEvent::new("permission.requested");
     event.item_id = Some(request.tool_call.tool_call_id.0.to_string());
     event.status = Some("pending".into());
@@ -402,17 +412,85 @@ pub fn permission_request_event(
         .tool_call
         .fields
         .title
-        .clone()
+        .as_deref()
+        .map(|title| permission_title(title, &tool_call))
         .or_else(|| Some("Approve tool call".into()));
+    if command.is_none() {
+        event.text = requested_path(&tool_call);
+    }
     event.data = json!({
         "requestId": request_id,
         "requestMethod": ACP_PERMISSION_REQUEST_METHOD,
         "interactionKind": "permission",
         "actions": actions,
         "options": options,
-        "toolCall": serde_json::to_value(&request.tool_call).unwrap_or(Value::Null),
+        "toolCall": tool_call,
     });
+    if let (Some(command), Some(data)) = (command, event.data.as_object_mut()) {
+        data.insert("command".into(), Value::String(command));
+    }
     event
+}
+
+/// The shell command a request asks to run, as the person should read it.
+fn requested_command(tool_call: &Value) -> Option<String> {
+    let input = tool_call.get("rawInput")?;
+    ["command", "CommandLine", "commandLine", "command_line"]
+        .iter()
+        .filter_map(|key| input.get(*key))
+        .find_map(|value| match value {
+            Value::String(command) => Some(command.clone()),
+            Value::Array(words) => {
+                let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
+                Some(words.join(" "))
+            }
+            _ => None,
+        })
+        .filter(|command| !command.trim().is_empty())
+}
+
+/// The file a request is about: its arguments first, then the places ACP
+/// itself names one.
+fn requested_path(tool_call: &Value) -> Option<String> {
+    let input = tool_call.get("rawInput");
+    let named = ["path", "file_path", "filePath", "Path", "TargetFile", "AbsolutePath"]
+        .iter()
+        .find_map(|key| input?.get(*key)?.as_str());
+    let first_path = |field: &str| {
+        tool_call
+            .get(field)?
+            .as_array()?
+            .iter()
+            .find_map(|entry| entry.get("path")?.as_str())
+    };
+    named
+        .or_else(|| first_path("locations"))
+        .or_else(|| first_path("content"))
+        .filter(|path| !path.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// Some agents title a file request `File a.txt` or `Run edit_file?`, which
+/// hides what would happen to the file. The call's category says it.
+fn permission_title(title: &str, tool_call: &Value) -> String {
+    let verb = match tool_call.get("kind").and_then(Value::as_str) {
+        Some("read") => "Read",
+        Some("edit") => "Edit",
+        Some("delete") => "Delete",
+        Some("move") => "Move",
+        _ => return title.to_owned(),
+    };
+    if let Some(path) = title.strip_prefix("File ") {
+        return format!("{verb} {path}");
+    }
+    let names_a_tool = title
+        .strip_prefix("Run ")
+        .and_then(|rest| rest.strip_suffix('?'))
+        .is_some_and(|tool| tool.contains('_') && !tool.contains(char::is_whitespace));
+    if names_a_tool {
+        return format!("{verb} a file");
+    }
+    title.to_owned()
 }
 
 /// The kind of tool an ACP permission request is for (`read`, `search`,
@@ -439,6 +517,30 @@ pub fn turn_completed_event(outcome: AcpTurnOutcome) -> NormalizedEvent {
     event.status = Some(outcome.as_str().into());
     event.data = json!({"stopReason": outcome.as_str()});
     event
+}
+
+/// Why a turn that ended without failing still has no finished answer, in
+/// words for the person. `None` for an ordinary ending.
+pub fn cut_short_reason(status: Option<&str>) -> Option<&'static str> {
+    match status? {
+        "refusal" => Some("The agent declined to answer this message. Reword it, or switch to another model."),
+        "max_tokens" => Some("This reply is cut off: it reached the longest length the model can write. Send a message to continue."),
+        "max_turn_requests" => Some("The agent stopped early: it used all the steps it takes in one turn. Send a message to continue."),
+        _ => None,
+    }
+}
+
+/// The visible half of such an ending. Status `incomplete`, never `failed`:
+/// the session supervisor reads a failed error as the provider dying, and this
+/// agent is still there for the next message.
+pub fn turn_cut_short_event(outcome: AcpTurnOutcome) -> Option<NormalizedEvent> {
+    let reason = cut_short_reason(Some(outcome.as_str()))?;
+    let mut event = NormalizedEvent::new("error");
+    event.status = Some("incomplete".into());
+    event.title = Some("Reply not finished".into());
+    event.text = Some(reason.to_owned());
+    event.data = json!({"code": format!("acp_{}", outcome.as_str())});
+    Some(event)
 }
 
 /// The token counts a turn's `session/prompt` response carried, exactly as
@@ -667,10 +769,44 @@ fn permission_option_kind(kind: PermissionOptionKind) -> &'static str {
     }
 }
 
+/// Plan step statuses, spelled the way the plan card reads every harness's.
+fn plan_status_label(status: &PlanEntryStatus) -> &'static str {
+    match status {
+        PlanEntryStatus::InProgress => "inProgress",
+        PlanEntryStatus::Completed => "completed",
+        _ => "pending",
+    }
+}
+
+/// A content block as text. Media Bridge does not draw inline is named rather
+/// than dropped. `acpBlockText` in `src/transcript/toolCall.ts` says the same
+/// for a tool call's output.
 fn content_text(content: &ContentBlock) -> Option<String> {
     match content {
         ContentBlock::Text(text) => Some(text.text.clone()),
+        ContentBlock::Image(image) => Some(content_link("Image", image.uri.as_deref())),
+        ContentBlock::Audio(_) => Some(content_link("Audio", None)),
+        ContentBlock::ResourceLink(link) => Some(content_link(
+            link.title.as_deref().unwrap_or(&link.name),
+            Some(&link.uri),
+        )),
+        ContentBlock::Resource(embedded) => match &embedded.resource {
+            EmbeddedResourceResource::TextResourceContents(resource) => Some(resource.text.clone()),
+            EmbeddedResourceResource::BlobResourceContents(resource) => {
+                Some(content_link("Resource", Some(&resource.uri)))
+            }
+            _ => None,
+        },
         _ => None,
+    }
+}
+
+/// `[label](uri)`, or `[label]` when there is no address worth showing: a
+/// `data:` uri is the content itself.
+fn content_link(label: &str, uri: Option<&str>) -> String {
+    match uri.filter(|uri| !uri.is_empty() && !uri.starts_with("data:")) {
+        Some(uri) => format!("[{label}]({uri})"),
+        None => format!("[{label}]"),
     }
 }
 
@@ -684,9 +820,10 @@ fn with_data(kind: &str, data: Value) -> NormalizedEvent {
 mod tests {
     use super::*;
     use agent_client_protocol::schema::v1::{
-        AvailableCommand, AvailableCommandsUpdate, CurrentModeUpdate, MessageId, PermissionOption,
-        Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, TextContent, ToolCallUpdateFields,
-        UsageUpdate,
+        AudioContent, AvailableCommand, AvailableCommandsUpdate, BlobResourceContents,
+        CurrentModeUpdate, EmbeddedResource, ImageContent, MessageId, PermissionOption, Plan,
+        PlanEntry, PlanEntryPriority, ResourceLink, TextContent, TextResourceContents,
+        ToolCallUpdateFields, UsageUpdate,
     };
 
     fn chunk(text: &str) -> ContentChunk {
@@ -1114,6 +1251,79 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_carries_the_steps_the_plan_card_reads() {
+        let entry = |step: &str, status| PlanEntry::new(step, PlanEntryPriority::Medium, status);
+        let event = session_update_event(&SessionUpdate::Plan(Plan::new(vec![
+            entry("Read the code", PlanEntryStatus::Completed),
+            entry("Fix it", PlanEntryStatus::InProgress),
+            entry("Test it", PlanEntryStatus::Pending),
+        ])));
+        assert_eq!(
+            event.data["plan"],
+            json!([
+                {"step": "Read the code", "status": "completed"},
+                {"step": "Fix it", "status": "inProgress"},
+                {"step": "Test it", "status": "pending"},
+            ])
+        );
+    }
+
+    #[test]
+    fn content_that_is_not_text_is_named_rather_than_dropped() {
+        let said = |block: ContentBlock| {
+            session_update_event(&SessionUpdate::AgentMessageChunk(ContentChunk::new(block))).text
+        };
+        let resource = |contents| ContentBlock::Resource(EmbeddedResource::new(contents));
+        assert_eq!(said(ContentBlock::Image(ImageContent::new("AAAA", "image/png"))).as_deref(), Some("[Image]"));
+        assert_eq!(said(ContentBlock::Audio(AudioContent::new("AAAA", "audio/wav"))).as_deref(), Some("[Audio]"));
+        assert_eq!(
+            said(ContentBlock::ResourceLink(ResourceLink::new("notes.md", "file:///repo/notes.md"))).as_deref(),
+            Some("[notes.md](file:///repo/notes.md)")
+        );
+        assert_eq!(
+            said(resource(EmbeddedResourceResource::TextResourceContents(TextResourceContents::new("inside", "file:///repo/a")))).as_deref(),
+            Some("inside")
+        );
+        assert_eq!(
+            said(resource(EmbeddedResourceResource::BlobResourceContents(BlobResourceContents::new("AAAA", "data:x")))).as_deref(),
+            Some("[Resource]")
+        );
+    }
+
+    #[test]
+    fn a_permission_request_shows_the_command_or_the_file_it_is_about() {
+        let asked = |tool_call: Value| {
+            let request: RequestPermissionRequest = serde_json::from_value(json!({
+                "sessionId": "s",
+                "toolCall": tool_call,
+                "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+            }))
+            .unwrap();
+            permission_request_event(1, &request)
+        };
+
+        let command = asked(json!({"toolCallId": "c", "title": "Run the tests", "kind": "execute", "rawInput": {"CommandLine": "cargo test"}}));
+        assert_eq!(command.data["command"], "cargo test");
+        assert_eq!(command.title.as_deref(), Some("Run the tests"));
+        assert_eq!(command.text, None);
+
+        let words = asked(json!({"toolCallId": "c", "title": "Run", "kind": "execute", "rawInput": {"command": ["git", "status"]}}));
+        assert_eq!(words.data["command"], "git status");
+
+        let edit = asked(json!({"toolCallId": "c", "title": "File docs/a.txt", "kind": "edit", "rawInput": {"Path": "/repo/docs/a.txt"}}));
+        assert_eq!(edit.title.as_deref(), Some("Edit docs/a.txt"));
+        assert_eq!(edit.text.as_deref(), Some("/repo/docs/a.txt"));
+        assert!(edit.data.get("command").is_none());
+
+        let tool = asked(json!({"toolCallId": "c", "title": "Run edit_file?", "kind": "edit", "locations": [{"path": "/repo/b.txt"}]}));
+        assert_eq!(tool.title.as_deref(), Some("Edit a file"));
+        assert_eq!(tool.text.as_deref(), Some("/repo/b.txt"));
+
+        let diff = asked(json!({"toolCallId": "c", "title": "Edit", "kind": "edit", "content": [{"type": "diff", "path": "/repo/c.txt", "newText": "x"}]}));
+        assert_eq!(diff.text.as_deref(), Some("/repo/c.txt"));
+    }
+
+    #[test]
     fn a_permission_request_names_the_tool_kind_it_is_for() {
         let options = || vec![PermissionOption::new("no", "Reject", PermissionOptionKind::RejectOnce)];
         let asked = |fields: ToolCallUpdateFields| {
@@ -1206,6 +1416,18 @@ mod tests {
                 .as_deref(),
             Some("cancelled")
         );
+    }
+
+    #[test]
+    fn an_ending_without_a_full_answer_says_why_and_is_not_a_provider_death() {
+        for outcome in [AcpTurnOutcome::Refusal, AcpTurnOutcome::MaxTokens, AcpTurnOutcome::MaxTurnRequests] {
+            let event = turn_cut_short_event(outcome).expect("the person is told");
+            assert_eq!(event.kind, "error");
+            assert_ne!(event.status.as_deref(), Some("failed"));
+            assert!(event.text.is_some_and(|text| !text.is_empty()));
+        }
+        assert!(turn_cut_short_event(AcpTurnOutcome::EndTurn).is_none());
+        assert!(turn_cut_short_event(AcpTurnOutcome::Cancelled).is_none());
     }
 
     #[test]

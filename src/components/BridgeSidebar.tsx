@@ -61,10 +61,10 @@ import {
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
+import { useResizeDrag } from "../useResizeDrag";
+import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, sidebarMaxWidth, useViewportWidth } from "../dockLayout";
 import { INTERRUPTED_EXPLANATION, isInterrupted } from "./InterruptedMarker";
 
-const MIN_WIDTH = 200;
-const MAX_WIDTH = 400;
 const DEFAULT_WIDTH = 248;
 const WIDTH_KEY = "bridge.sidebar.width";
 const COLLAPSED_KEY = "bridge.sidebar.collapsed";
@@ -73,7 +73,7 @@ function readWidth(): number {
   const raw = localStorage.getItem(WIDTH_KEY);
   const value = raw ? Number(raw) : DEFAULT_WIDTH;
   if (!Number.isFinite(value)) return DEFAULT_WIDTH;
-  return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, value));
+  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, value));
 }
 
 function toggleKey(keys: Set<string>, key: string): Set<string> {
@@ -82,6 +82,8 @@ function toggleKey(keys: Set<string>, key: string): Set<string> {
   else next.add(key);
   return next;
 }
+
+const agentCount = (agents: number) => `${agents} ${agents === 1 ? "agent" : "agents"}`;
 
 // Working, waiting, and failure states pair a status dot with readable text.
 // An unread request anywhere in the chat's tree reads as waiting too: workers
@@ -98,7 +100,7 @@ export function rowStatus(status: SessionStatus, liveAgents = 0, unread?: Attent
   if (interrupted) return { label: "cut off", dot: "bg-warning" };
   // The orchestrator's turn is over but the agents it started are not. A
   // different dot, because the chat is busy without being the one working.
-  if (liveAgents > 0) return { label: `${liveAgents} ${liveAgents === 1 ? "agent" : "agents"} working`, dot: "bg-info" };
+  if (liveAgents > 0) return { label: `${agentCount(liveAgents)} working`, dot: "bg-info" };
   if (backgroundTasks > 0) return { label: backgroundLabel(backgroundTasks), dot: "bg-info" };
   return null;
 }
@@ -232,6 +234,8 @@ const ChatRow = memo(function ChatRow({
   const detail = `${full} — ${harnessLabel(chat.harness)}${chat.model ? ` · ${chat.model}` : ""}${interrupted ? `. ${INTERRUPTED_EXPLANATION}` : ""}`;
   const status = rowStatus(chat.status, liveAgents, unread, interrupted, chat.backgroundTasks ?? 0);
   const pr = sidebarPrChip(pullRequests);
+  // Beside a PR the line has no room for the verb, and the dot already says it.
+  const statusText = pr && liveAgents && status?.label === `${agentCount(liveAgents)} working` ? agentCount(liveAgents) : status?.label;
   const intent = usePrefetchIntent(active ? undefined : onPrefetch);
   return (
     <span className={cn(
@@ -282,8 +286,12 @@ const ChatRow = memo(function ChatRow({
         {/* The fork origin is extra context, not a replacement for the status
             line: a fork still has to show whether it is working and when it
             last moved, like any other chat. */}
-        <span className="flex min-w-0 items-center gap-1.5 truncate text-caption leading-3.5 text-muted-foreground">
-          {status && <><span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", status.dot)} aria-hidden="true" /><span>{status.label}</span></>}
+        <span className={cn(
+          "flex min-w-0 items-center gap-x-1.5 truncate text-caption leading-3.5 text-muted-foreground",
+          // One line high, so a time that does not fit beside the status wraps out of sight.
+          !(status && pr) && !forkLabel && "h-3.5 flex-wrap",
+        )}>
+          {status && <span className="flex min-w-0 max-w-full items-center gap-1.5"><span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", status.dot)} aria-hidden="true" /><span className="min-w-0 truncate">{statusText}</span></span>}
           {/* The PR comes before the time: on a narrow rail the time is what
               truncates, never the word saying whether the PR landed. The
               number lives in the hover and the screen-reader text. */}
@@ -298,10 +306,10 @@ const ChatRow = memo(function ChatRow({
           </>}
           {/* Working plus a PR already fills the line, and a working chat is
               current anyway, so the time steps aside rather than clip. */}
-          {time && !(status && pr) && <>
+          {time && !(status && pr) && <span className="flex shrink-0 items-center gap-1.5">
             {(status || pr) && <span aria-hidden="true">·</span>}
-            <span className="shrink-0 tabular-nums text-faint">{time}</span>
-          </>}
+            <span className="tabular-nums text-faint">{time}</span>
+          </span>}
           {forkLabel && <>
             {(status || time || pr) && <span aria-hidden="true">·</span>}
             <GitFork size={9} strokeWidth={1.6} className="shrink-0 text-faint" aria-hidden="true" />
@@ -392,7 +400,7 @@ function SubagentList({ chatName: parentName, rows, open, indented, activeSessio
 }
 
 const ROW_MENU_WIDTH = 224;
-const ROW_MENU_HEIGHT_ESTIMATE = 400;
+const ROW_MENU_MAX_HEIGHT = 560;
 
 function ChatRowMenu({
   chat,
@@ -429,7 +437,7 @@ function ChatRowMenu({
   /** Offered while it is not; brings the dot back until you open it. */
   onMarkUnread?: () => void;
 }) {
-  const menu = useMenuPanel<HTMLButtonElement>({ width: ROW_MENU_WIDTH, height: ROW_MENU_HEIGHT_ESTIMATE });
+  const menu = useMenuPanel<HTMLButtonElement>({ width: ROW_MENU_WIDTH, height: ROW_MENU_MAX_HEIGHT });
   const alias = toPublicAlias(chat.id);
   const run = (action: () => void) => () => { action(); menu.close(); };
   return (
@@ -806,6 +814,8 @@ export type BridgeSidebarProps = {
    * its own. */
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
+  /** A dock is open beside the chat, so the rail leaves room for both. */
+  dockOpen?: boolean;
   /** Panel + history chevrons. Hidden when those controls live on the title bar. */
   showWindowNav?: boolean;
   canBack?: boolean;
@@ -870,6 +880,7 @@ export function BridgeSidebar({
   onArrangeChats,
   collapsed: collapsedProp,
   onCollapsedChange,
+  dockOpen = false,
   showWindowNav = true,
   canBack = false,
   canForward = false,
@@ -881,7 +892,9 @@ export function BridgeSidebar({
   const settingsActive = selection.kind === "settings";
   const incognitoDraftOpen = selection.kind === "incognito-draft";
   const treeSelection = useMemo(() => treeSelectionFrom(selection), [selection]);
-  const [width, setWidth] = useState(readWidth);
+  const [preferredWidth, setPreferredWidth] = useState(readWidth);
+  const maxWidth = sidebarMaxWidth(useViewportWidth(), dockOpen);
+  const width = Math.min(preferredWidth, maxWidth);
   const [internalCollapsed, setInternalCollapsed] = useState(() => localStorage.getItem(COLLAPSED_KEY) === "1");
   const collapsed = collapsedProp ?? internalCollapsed;
   const setCollapsed = useCallback((next: boolean | ((value: boolean) => boolean)) => {
@@ -889,7 +902,10 @@ export function BridgeSidebar({
     if (onCollapsedChange) onCollapsedChange(resolved);
     else setInternalCollapsed(resolved);
   }, [collapsed, onCollapsedChange]);
-  const [resizing, setResizing] = useState(false);
+  // Only hiding and showing the rail slides. A width the window or the dock
+  // changes has to land at once, or the chat is squeezed while it catches up.
+  const [sliding, setSliding] = useState(false);
+  useResetOnChange([collapsed], () => setSliding(true));
   const [view, setView] = useState<ChatView>(readChatView);
   // A `/find` that is already waiting opens the field from the first frame.
   const [searchOpen, setSearchOpen] = useState(!!searchRequest);
@@ -911,14 +927,6 @@ export function BridgeSidebar({
   // Day headers are relative, so a rail left open past midnight would keep
   // calling yesterday's chats "Today" until the list next changed.
   const now = useNow(60_000);
-  const resizeHandleRef = useRef<HTMLDivElement>(null);
-  const widthRef = useLatest(width);
-
-  // A hidden rail keeps the width it was last dragged to, so reopening lands
-  // where the user left it rather than back at the default.
-  useEffect(() => {
-    if (!collapsed) localStorage.setItem(WIDTH_KEY, String(width));
-  }, [width, collapsed]);
 
   // A host that passes `collapsed` owns that state and what is saved of it:
   // Mission Control's sidebar is not the chat sidebar's preference.
@@ -1050,52 +1058,20 @@ export function BridgeSidebar({
     searchFieldRef.current?.focus();
   }, [chatSearch.deepRunning, runDeep]);
 
-  const stopResize = useCallback((pointerId?: number) => {
-    setResizing(false);
-    document.body.style.cursor = "";
-    document.body.style.userSelect = "";
-    if (pointerId !== undefined && resizeHandleRef.current?.hasPointerCapture(pointerId)) {
-      resizeHandleRef.current.releasePointerCapture(pointerId);
-    }
-  }, []);
-
-  const startResize = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (collapsed) return;
-    event.preventDefault();
-    event.stopPropagation();
-
-    const handle = resizeHandleRef.current;
-    if (!handle) return;
-
-    const pointerId = event.pointerId;
-    const startX = event.clientX;
-    const startWidth = widthRef.current;
-
-    handle.setPointerCapture(pointerId);
-    setResizing(true);
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-
-    const onMove = (moveEvent: PointerEvent) => {
-      if (moveEvent.pointerId !== pointerId) return;
-      const next = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidth + (moveEvent.clientX - startX)));
-      setWidth(next);
-    };
-
-    const onEnd = (endEvent: PointerEvent) => {
-      if (endEvent.pointerId !== pointerId) return;
-      handle.removeEventListener("pointermove", onMove);
-      handle.removeEventListener("pointerup", onEnd);
-      handle.removeEventListener("pointercancel", onEnd);
-      stopResize(pointerId);
-    };
-
-    handle.addEventListener("pointermove", onMove);
-    handle.addEventListener("pointerup", onEnd);
-    handle.addEventListener("pointercancel", onEnd);
-  }, [collapsed, stopResize, widthRef]);
-
-  useEffect(() => () => stopResize(), [stopResize]);
+  // Reaching the limit of a small window keeps a wider preference for a larger one.
+  const chooseWidth = (next: number) => next >= maxWidth ? Math.max(preferredWidth, maxWidth) : Math.max(MIN_SIDEBAR_WIDTH, Math.round(next));
+  const storeWidth = (chosen: number) => {
+    setPreferredWidth(chosen);
+    localStorage.setItem(WIDTH_KEY, String(chosen));
+  };
+  const saveWidth = (next: number) => storeWidth(chooseWidth(next));
+  const { dragging: resizing, handlers: resizeHandlers } = useResizeDrag<HTMLDivElement>({
+    width,
+    edge: "right",
+    enabled: !collapsed,
+    onResize: next => setPreferredWidth(chooseWidth(next)),
+    onCommit: saveWidth,
+  });
 
   const needle = query.trim().toLowerCase();
   const searching = needle.length > 0;
@@ -1390,7 +1366,7 @@ export function BridgeSidebar({
   // drawer below `sm` is a second, independent axis, so an open drawer still
   // shows the whole rail even while the desktop side is put away.
   const hidden = collapsed && !mobileOpen;
-  const animateWidth = !resizing;
+  const animateWidth = sliding && !resizing;
   const scrimTransition = useMotionTransition(MOTION_DURATION.overlay);
 
   return (
@@ -1437,6 +1413,7 @@ export function BridgeSidebar({
           "--sidebar-w": `${collapsed ? 0 : width}px`,
           "--sidebar-panel-w": `${width}px`,
         } as React.CSSProperties}
+        onTransitionEnd={event => { if (event.target === event.currentTarget && event.propertyName === "width") setSliding(false); }}
       >
       {/* The panel keeps its open width while the aside animates to zero, so the
           rail wipes off the edge instead of reflowing every row on the way out. */}
@@ -1447,7 +1424,7 @@ export function BridgeSidebar({
         hidden && "sm:opacity-0",
       )}>
       {showWindowNav && (
-        <div className="flex h-11 shrink-0 items-center gap-0.5 u-traffic-inset pl-22 pr-3 traffic:h-13" data-tauri-drag-region="deep">
+        <div className="flex h-11 shrink-0 items-center gap-0.5 u-traffic-inset pr-3 traffic:h-13" data-tauri-drag-region="deep">
           <WindowNavButtons
             spread
             // In the drawer this is the one visible way to put the rail
@@ -1720,21 +1697,21 @@ export function BridgeSidebar({
       <ProjectTreeDialogs dialog={treeDialog} tree={projectTree} actions={treeActions} onClose={() => setTreeDialog(null)} onOpen={setTreeDialog} />
       {!collapsed && (
         <div
-          ref={resizeHandleRef}
           role="separator"
           aria-orientation="vertical"
           aria-label="Resize sidebar"
           tabIndex={0}
-          aria-valuemin={MIN_WIDTH}
-          aria-valuemax={MAX_WIDTH}
+          aria-valuemin={MIN_SIDEBAR_WIDTH}
+          aria-valuemax={maxWidth}
           aria-valuenow={width}
           onKeyDown={event => {
             const delta = event.key === "ArrowLeft" ? -16 : event.key === "ArrowRight" ? 16 : 0;
             if (!delta && event.key !== "Home" && event.key !== "End") return;
             event.preventDefault();
-            setWidth(current => event.key === "Home" ? MIN_WIDTH : event.key === "End" ? MAX_WIDTH : Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, current + delta)));
+            saveWidth(event.key === "Home" ? MIN_SIDEBAR_WIDTH : event.key === "End" ? maxWidth : width + delta);
           }}
-          onPointerDown={startResize}
+          onDoubleClick={() => storeWidth(DEFAULT_WIDTH)}
+          {...resizeHandlers}
           className={cn(
             "absolute inset-y-0 -right-3 z-30 hidden w-3 cursor-col-resize touch-none select-none sm:block",
             "after:absolute after:inset-y-4 after:left-0 after:w-px after:transition-colors",

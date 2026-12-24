@@ -264,7 +264,7 @@ export function AutoPlanCard({
       data-auto-plan-revision={plan.revision}
       data-auto-run-outcome={outcome?.status}
       className={cn(
-        "my-3.5 min-w-0 overflow-hidden rounded-lg border border-border bg-card",
+        "my-3.5 min-w-0 overflow-hidden wrap-anywhere rounded-lg border border-border bg-card",
         (plan.status === "superseded" || plan.status === "cancelled") && "opacity-75",
       )}
     >

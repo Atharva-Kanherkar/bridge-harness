@@ -28,7 +28,7 @@ use bridge_protocol::messages::{
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
-use crate::{model_catalog, store, BridgeError};
+use crate::{model_catalog, slash, store, BridgeError};
 
 /// Windows beyond this many descendants are not listed; a chat's agent tree
 /// is bounded by policy far below it.
@@ -292,8 +292,8 @@ fn harness_name(harness: &str) -> String {
     }
 }
 
-fn compaction_owner(harness: &str) -> ContextCompactionOwner {
-    if matches!(harness, "claude" | "codex" | "opencode") {
+fn compaction_owner(db: &Connection, session_id: &str, harness: &str) -> ContextCompactionOwner {
+    if matches!(harness, "claude" | "codex" | "opencode") || slash::advertises_compaction(db, session_id, harness) {
         ContextCompactionOwner::Harness
     } else {
         ContextCompactionOwner::Bridge
@@ -499,7 +499,7 @@ fn window(db: &Connection, session: SessionRow) -> Result<(ContextWindow, Vec<St
             observed_at: latest.created_at.clone(),
             turn_id: latest.turn_id.clone(),
             auto_compact_tokens,
-            compaction_owner: compaction_owner(&session.harness),
+            compaction_owner: compaction_owner(db, &session.id, &session.harness),
             segments: segments(latest.breakdown.as_ref()),
             consumers: consumers(latest.breakdown.as_ref()),
             forecast: forecast(&thread, auto_compact_tokens.unwrap_or(latest.window_tokens)),
@@ -935,6 +935,6 @@ mod tests {
         db.execute("UPDATE sessions SET provider_session_id='c1' WHERE id='chat'", []).unwrap();
         let window = &context_windows(&db, "chat").unwrap().windows[0];
         assert_eq!(window.unavailable_reason.as_deref(), Some("Cursor has not reported its context window in this chat."));
-        assert_eq!(compaction_owner("cursor"), ContextCompactionOwner::Bridge);
+        assert_eq!(compaction_owner(&db, "chat", "cursor"), ContextCompactionOwner::Bridge);
     }
 }

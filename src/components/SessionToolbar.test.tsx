@@ -147,7 +147,7 @@ describe("SessionToolbar", () => {
   it("does not reserve the traffic-light corner; the title bar above owns it", () => {
     mount({ fullscreen: true });
     const row = container.firstElementChild as HTMLElement;
-    expect(row.className).not.toContain("pl-22");
+    expect(row.className).not.toContain("u-traffic-inset");
     expect(row.getAttribute("data-tauri-drag-region")).toBe("deep");
   });
 
@@ -155,7 +155,6 @@ describe("SessionToolbar", () => {
     mount({ sidebarHidden: true, leading: <button type="button">Show sidebar</button> });
     const row = container.firstElementChild as HTMLElement;
     expect(row.className).toContain("u-traffic-inset");
-    expect(row.className).toContain("pl-22");
     expect(row.className).not.toContain("pl-4");
     // Leading edge of the row, ahead of the title, and desktop-only.
     const cluster = row.firstElementChild as HTMLElement;
@@ -170,6 +169,7 @@ describe("SessionToolbar", () => {
     expect(row.className).toContain("pl-4");
     expect(row.className).toContain("sm:pl-6");
     expect(row.className).not.toContain("u-traffic-inset");
+    expect(row.className).toContain("u-drawer-traffic-inset");
     expect(row.className).toContain("traffic:h-13");
   });
 
@@ -235,6 +235,20 @@ describe("SessionToolbar", () => {
     expect(menu()!.querySelector('[data-testid="dock-alert-rail-terminal"]')).not.toBeNull();
     click([...menu()!.querySelectorAll("button")].find(button => button.textContent?.includes("Code"))!);
     expect(onOpenPane).toHaveBeenCalledWith("code");
+  });
+
+  it("shows each pane's own chord, whatever order the panes come in", () => {
+    mount({
+      dockPanes: [
+        { id: "work", label: "Work", icon: Code2, available: true },
+        { id: "changes", label: "Changes", icon: FileCode2, available: true },
+        { id: "device", label: "Device", icon: Code2, available: true },
+      ],
+    });
+    click(overflow());
+    const item = (label: string) => [...menu()!.querySelectorAll('[role="menuitemcheckbox"]')].find(row => row.textContent?.startsWith(label))!;
+    expect(item("Changes").textContent).toMatch(/1$/);
+    expect(item("Device").textContent).toBe("Device");
   });
 
   it("marks the dock toggle while a pane needs you and neither card nor dock shows it", () => {

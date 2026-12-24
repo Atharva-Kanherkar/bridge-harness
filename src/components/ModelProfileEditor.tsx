@@ -1,7 +1,7 @@
 import type { AdapterDescriptor, ModelProfileDraft, ProfilePurpose, ReasoningEffort } from "../types";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SelectField } from "@/components/ui/select";
-import { advertisedEfforts, availableModelOptions, isOrchestratorPurpose, normalizedEffort, profileLabels, profilePurposes } from "../modelProfiles";
+import { KNOWN_EFFORTS, advertisedEfforts, availableModelOptions, isOrchestratorPurpose, normalizedEffort, profileLabels, profilePurposes } from "../modelProfiles";
 
 
 export function ModelProfileEditor({ profiles, adapters, disabled, onChange }: {
@@ -51,6 +51,9 @@ export function ModelProfileEditor({ profiles, adapters, disabled, onChange }: {
       </div>
       {workers.map(profile => {
       const selectionMode = profile.selectionMode ?? (profile.pinned ? "pinned" : "track_standard");
+      const current = options.find(option => option.value === `${profile.provider}:${profile.model}`);
+      // A model no catalog lists right now says nothing about its levels.
+      const efforts = current ? advertisedEfforts(current.model) : KNOWN_EFFORTS;
       return <section key={profile.purpose} className="rounded-panel border border-border bg-card p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
         <div className="min-w-0"><h3 className="text-sm font-medium text-foreground">{profileLabels[profile.purpose]}</h3><p className="mt-0.5 text-meta text-muted-foreground">{["reviewer", "evaluator"].includes(profile.purpose) ? "Verification role with a specialized rubric" : "Canonical role profile"}</p></div>
@@ -70,9 +73,9 @@ export function ModelProfileEditor({ profiles, adapters, disabled, onChange }: {
             });
           }} />
         </label>
-        <label className="space-y-1.5 block text-meta font-medium text-muted-foreground">Reasoning effort
-          <SelectField label="Reasoning effort" value={profile.effort} disabled={disabled} onChange={value => update(profile.purpose, { effort: value as ReasoningEffort })} options={(["low", "medium", "high", "xhigh"] as ReasoningEffort[]).map(effort => ({ value: effort, label: effort }))} />
-        </label>
+        {efforts.length > 0 && <label className="space-y-1.5 block text-meta font-medium text-muted-foreground">Reasoning effort
+          <SelectField label="Reasoning effort" value={profile.effort} disabled={disabled} onChange={value => update(profile.purpose, { effort: value as ReasoningEffort })} options={efforts.map(effort => ({ value: effort, label: effort }))} />
+        </label>}
         <label className="space-y-1.5 block text-meta font-medium text-muted-foreground">Fallback profile
           <SelectField label="Fallback profile" value={profile.fallbackPurpose ?? ""} disabled={disabled} onChange={value => update(profile.purpose, { fallbackPurpose: (value || null) as ProfilePurpose | null })} options={[{ value: "", label: "Catalog default" }, ...profilePurposes.filter(purpose => purpose !== profile.purpose).map(purpose => ({ value: purpose, label: profileLabels[purpose] }))]} />
         </label>

@@ -101,7 +101,7 @@ describe("ChatModelControl accounts", () => {
   it("never hides the account in a narrow composer, only the harness word", async () => {
     await act(async () => root.render(<ChatModelControl adapters={[...claudeAdapters, adapters[0]]} accounts={accounts} account="work" harness="codex" model="gpt-balanced" onChange={vi.fn()} />));
     expect(trigger().textContent).toBe("Work · Codex · GPT Balanced");
-    const hidden = [...trigger().querySelectorAll("span")].filter(span => span.className.split(/\s+/).includes("@max-md/composer:hidden"));
+    const hidden = [...trigger().querySelectorAll("span")].filter(span => span.className.split(/\s+/).includes("@max-lg/composer:hidden"));
     expect(hidden.map(span => span.textContent)).toEqual(["Codex · "]);
   });
 
@@ -191,7 +191,7 @@ describe("ChatModelControl", () => {
     const label = trigger().querySelector<HTMLElement>(".text-ellipsis")!;
     expect(label.textContent).toBe("Codex · GPT Balanced");
     const prefix = [...label.querySelectorAll("span")].find(span => span.textContent === "Codex · ")!;
-    expect(prefix.className.split(/\s+/)).toContain("@max-md/composer:hidden");
+    expect(prefix.className.split(/\s+/)).toContain("@max-lg/composer:hidden");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Codex GPT Balanced");
   });
 
@@ -440,7 +440,7 @@ describe("ChatModelControl pill effort", () => {
     await act(async () => root.render(
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
     ));
-    expect(pillEffort()!.className.split(/\s+/)).toContain("@max-sm/composer:hidden");
+    expect(pillEffort()!.className.split(/\s+/)).toContain("@max-lg/composer:hidden");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Claude Claude Sonnet, High thinking");
   });
 
@@ -921,6 +921,22 @@ describe("ChatModelControl effort control", () => {
       await act(async () => trigger().click());
       // Panel width is 380, viewport is 420, margin is 12 -> clampedLeft = 28 -> leftOffset = 28 - 260 = -232.
       expect(panel().style.left).toBe("-232px");
+    });
+
+    it("keeps inside the pane that clips it, not only inside the window", async () => {
+      container.style.overflowX = "hidden";
+      container.style.overflowY = "hidden";
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        const [left, right, top, bottom] = this === container ? [600, 940, 0, 800] : [700, 850, 600, 628];
+        return { left, right, top, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) } as DOMRect;
+      });
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+      await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
+      await act(async () => trigger().click());
+      // The pane leaves 340 - 24 = 316px, from 612 on: 88px left of the pill.
+      expect(panel().style.width).toBe("316px");
+      expect(panel().style.left).toBe("-88px");
     });
   });
 

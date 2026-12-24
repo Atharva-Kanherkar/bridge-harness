@@ -181,7 +181,7 @@ describe("AsideChat", () => {
     await mount({ working: false, modelSwitch: { harness: "claude", label: "Opus" } });
     expect(dialog().textContent).toContain("Switching to Opus");
     const pill = dialog().querySelector<HTMLButtonElement>('[aria-label="Aside model: Claude Sonnet"]')!;
-    expect(pill.disabled).toBe(true);
+    expect(pill.getAttribute("aria-disabled")).toBe("true");
   });
 
   it("follows the New chats default like the main composer, and shows fallback and durable queue count", async () => {
@@ -200,7 +200,7 @@ describe("AsideChat", () => {
   it("disables the model control while the aside is working", async () => {
     await mount({ working: true });
     const pill = dialog().querySelector<HTMLButtonElement>('[aria-label="Aside model: Claude Sonnet"]')!;
-    expect(pill.disabled).toBe(true);
+    expect(pill.getAttribute("aria-disabled")).toBe("true");
   });
 
   it("closes on Escape and on the scrim, but never from inside the panel", async () => {
@@ -289,9 +289,60 @@ describe("AsideChat", () => {
     expect(dialog().textContent).toContain("1 follow-up queued");
 
     await act(async () => { rejectSend?.(new Error("provider refused the send")); });
-    expect(box.value).toBe("keep this retry");
+    expect(box.value, "the queued words come back too").toBe("keep this retry\n\nqueued follow-up");
     expect(document.body.querySelectorAll("img")).toHaveLength(1);
     expect(dialog().textContent).toContain("Provider refused the send.");
+  });
+
+  it("puts back only what was not delivered, ahead of what was typed since", async () => {
+    let deliverFirst!: () => void;
+    const onSend = vi.fn<(text: string, attachments?: ComposerAttachment[]) => Promise<void>>()
+      .mockImplementationOnce(() => new Promise<void>(resolve => { deliverFirst = resolve; }))
+      .mockImplementationOnce(async () => { throw new Error("provider refused the send"); });
+    await mount({ working: false, onSend });
+    const box = document.body.querySelector<HTMLTextAreaElement>("textarea")!;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
+    const type = (text: string) => act(async () => { setter.call(box, text); box.dispatchEvent(new Event("input", { bubbles: true })); });
+    const enter = () => act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    for (const text of ["one", "two", "three"]) { await type(text); await enter(); }
+    await type("four");
+    await act(async () => deliverFirst());
+    expect(onSend.mock.calls.map(([text]) => text)).toEqual(["one", "two"]);
+    expect(box.value).toBe("two\n\nthree\n\nfour");
+  });
+
+  it("stops its own turn, and says so while the stop is on its way", async () => {
+    const onStop = vi.fn();
+    await mount({ working: true, onStop });
+    await act(async () => dialog().querySelector<HTMLButtonElement>('button[aria-label="Stop"]')!.click());
+    expect(onStop).toHaveBeenCalledTimes(1);
+    await mount({ working: true, onStop, stopping: true });
+    expect(dialog().querySelector('button[aria-label="Stopping"]')).not.toBeNull();
+  });
+
+  it("leaves the Enter and Escape of an input method alone", async () => {
+    const onSend = vi.fn(asyncNoop);
+    const onClose = vi.fn();
+    await mount({ working: false, onSend, onClose, initialDraft: "かんじ" });
+    const box = dialog().querySelector<HTMLTextAreaElement>("textarea")!;
+    for (const key of ["Enter", "Escape"]) {
+      await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode: 229, bubbles: true, cancelable: true })); });
+    }
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(box.value).toBe("かんじ");
+  });
+
+  it("completes an @ mention in the middle of a message and keeps the rest", async () => {
+    await mount({ working: false, workspaceFiles: ["src/App.tsx"], initialDraft: "compare @App with the old one" });
+    const box = dialog().querySelector<HTMLTextAreaElement>("textarea")!;
+    const caret = "compare @App".length;
+    await act(async () => { box.focus(); box.setSelectionRange(caret, caret); box.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(dialog().querySelector("#aside-file-mention-listbox")).not.toBeNull();
+    await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    expect(box.value).toBe("compare @src/App.tsx with the old one");
+    expect(box.selectionStart).toBe("compare @src/App.tsx ".length);
   });
 
   it("delivers attachments pasted onto a queued follow-up", async () => {

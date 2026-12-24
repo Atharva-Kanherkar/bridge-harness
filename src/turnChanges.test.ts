@@ -25,6 +25,16 @@ const MODIFY = "--- a/src/policy.rs\n+++ b/src/policy.rs\n@@ -1,2 +1,3 @@\n fn a
 const CREATE = "--- /dev/null\n+++ b/testing/retry.md\n@@ -0,0 +1,2 @@\n+# Retry\n+budget";
 
 describe("turnChangesByTurn", () => {
+  it("counts only the lines an ACP edit changed, from its newest content", () => {
+    const block = (oldText: string | undefined, newText: string) => ({ type: "diff", path: "/repo/a.txt", ...(oldText === undefined ? {} : { oldText }), newText });
+    const turn = turnChangesByTurn(items([
+      ask("Shout two"),
+      event("tool.completed", { title: "File a.txt", data: { kind: "edit", update: { content: [block("two", "TWO")] }, content: [block("one\ntwo\nthree\n", "one\nTWO\nthree\n")] } }),
+    ]), "/repo").get(1)!;
+    expect(turn.files).toMatchObject([{ path: "a.txt", mark: "M", additions: 1, deletions: 1 }]);
+    expect(turn.files[0].patches[0]).toContain(" one\n-two\n+TWO\n three");
+  });
+
   it("folds a file edited twice in one turn into one entry with summed counts", () => {
     const turns = turnChangesByTurn(items([
       ask("Add a retry budget"),

@@ -82,11 +82,11 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
     origin.current = returnFocus ?? (active && active !== document.body ? active : null);
     setAnchor({
       left: Math.max(8, Math.min(point.x, window.innerWidth - clampedWidth - 8)),
-      top: Math.max(8, Math.min(point.y, window.innerHeight - height - 8)),
+      top: point.y,
     });
     setOpen(true);
     setOpenSeq(n => n + 1);
-  }, [width, height]);
+  }, [width]);
 
   const toggle = useCallback(() => {
     origin.current = null;
@@ -98,7 +98,7 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
         const clampedWidth = Math.min(width, Math.max(0, window.innerWidth - 16));
         setAnchor(beside ? besideTrigger(rect, clampedWidth, height, gap) : {
           left: Math.max(8, Math.min(rect.right - clampedWidth, window.innerWidth - clampedWidth - 8)),
-          top: Math.max(8, Math.min(rect.bottom + gap, window.innerHeight - height - 8)),
+          top: rect.bottom + gap,
         });
       }
       return true;
@@ -160,9 +160,9 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
 
 /**
  * The menu surface. On an app screen it has 6px corners, a hairline, 36px rows
- * and a short drop-in; in chat it keeps its glass and 28px rows. An app menu
- * is as tall as its rows and moves up when it would pass the window's edge, so
- * `height` is only its first guess.
+ * and a short drop-in; in chat it keeps its glass and 28px rows. A menu is as
+ * tall as its rows and moves up when it would pass the window's edge. In chat,
+ * `height` is the most it grows to before it scrolls.
  */
 export function MenuPanel<T extends HTMLElement>({
   controller,
@@ -179,10 +179,10 @@ export function MenuPanel<T extends HTMLElement>({
   const app = useLook() === "app";
   const [top, setTop] = useState(anchor.top);
   useLayoutEffect(() => {
-    const height = app ? panelRef.current?.offsetHeight ?? 0 : 0;
+    const height = panelRef.current?.offsetHeight || controller.height;
     // oxlint-disable-next-line react/set-state-in-effect -- the panel is placed from its own measured height
-    setTop(height ? Math.max(8, Math.min(anchor.top, window.innerHeight - height - 8)) : anchor.top);
-  }, [app, open, openSeq, anchor.top, panelRef, children]);
+    setTop(Math.max(8, Math.min(anchor.top, window.innerHeight - height - 8)));
+  }, [app, open, openSeq, anchor.top, panelRef, controller.height, children]);
   useEffect(() => {
     if (!open) return;
     const panel = panelRef.current;
@@ -243,10 +243,10 @@ export function MenuPanel<T extends HTMLElement>({
       }}
       style={{
         left: anchor.left,
-        top: anchor.bottom !== undefined ? undefined : app && anchor.room === undefined ? top : anchor.top,
+        top: anchor.bottom !== undefined ? undefined : anchor.room === undefined ? top : anchor.top,
         bottom: anchor.bottom,
         width: controller.width,
-        maxHeight: anchor.room !== undefined ? Math.min(controller.height, anchor.room) : app ? "min(26rem, calc(100dvh - 1rem))" : `min(${controller.height}px, calc(100dvh - ${anchor.top + 8}px))`,
+        maxHeight: anchor.room !== undefined ? Math.min(controller.height, anchor.room) : app ? "min(26rem, calc(100dvh - 1rem))" : `min(${controller.height}px, calc(100dvh - 1rem))`,
       }}
       className={cn(
         "fixed z-50 max-w-[calc(100vw-1rem)] overflow-y-auto p-1.5 text-popover-foreground",

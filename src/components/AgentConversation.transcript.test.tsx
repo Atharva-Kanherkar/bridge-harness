@@ -420,6 +420,28 @@ describe("command rows", () => {
     expect(buttonWith("needs attention")).toBeUndefined();
   });
 
+  it("marks a command that exited nonzero as failed even when its call completed", async () => {
+    await openGroup([command({ exitCode: 2 })]);
+    expect(host.querySelector("[data-tool-row] .text-destructive")).not.toBeNull();
+  });
+
+  it("does not claim a command finished when the turn ended without its result", () => {
+    act(() => {
+      root.render(<AgentConversation session={{ ...session, status: "idle" }} events={[event(1, "command.started", { itemId: "c", title: "bun run migrate", status: "inProgress", data: { type: "commandExecution", command: "bun run migrate" } })]} onResolve={() => {}} />);
+    });
+    act(() => buttonWith("Ran 1 command")!.click());
+    expect(host.querySelector("[data-tool-title]")?.textContent).toBe("Did not finish: bun run migrate");
+  });
+
+  it("shows why an edit failed above the change it tried", () => {
+    mount([event(1, "tool.completed", { itemId: "e", title: "File a.txt", status: "failed", data: { kind: "edit", path: "/repo/a.txt", content: [
+      { type: "diff", path: "/repo/a.txt", oldText: "one\n", newText: "two\n" },
+      { type: "content", content: { type: "text", text: "user denied permission" } },
+    ] } })]);
+    act(() => host.querySelector<HTMLButtonElement>("[data-activity-group] button")!.click());
+    expect(host.textContent).toContain("user denied permission");
+  });
+
   it("says nothing about a zero exit", async () => {
     await openGroup([command({ exitCode: 0 })]);
     expect(host.textContent).not.toMatch(/exit \S/);
@@ -975,6 +997,17 @@ describe("activity timeline", () => {
     expect(group.className).not.toMatch(/\bborder\b/);
     expect(buttonWith("Worked for 4s")).toBeDefined();
     expect(host.textContent).not.toContain("Activity");
+  });
+
+  it("cuts a long summary short instead of pushing the chevron out of a narrow chat", () => {
+    mount([event(1, "command.completed", {
+      title: "git status",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      data: { type: "commandExecution", command: "git status", durationMs: 4000, exitCode: 0 },
+    })]);
+    const summary = [...activityToggle().querySelectorAll("span")].find(span => span.textContent === "Ran 1 command")!;
+    expect(summary.classList.contains("truncate")).toBe(true);
+    expect(summary.classList.contains("shrink-0")).toBe(false);
   });
 
   it("wears the git mark on git work and a connector logo on a known MCP server", () => {

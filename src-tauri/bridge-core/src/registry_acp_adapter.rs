@@ -88,17 +88,7 @@ impl RegistryUnavailable {
                     .unwrap_or_default();
                 format!("{label} did not answer the agent protocol{detail}")
             }
-            Self::NeedsSignIn { methods } if methods.is_empty() => {
-                format!("{label} is installed but not signed in")
-            }
-            Self::NeedsSignIn { methods } => format!(
-                "{label} is installed but not signed in; sign in with {}",
-                methods
-                    .iter()
-                    .map(|method| method.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" or ")
-            ),
+            Self::NeedsSignIn { .. } => format!("{label} is installed but not signed in"),
             Self::ProbeFailed { reason } => format!("{label} could not start: {reason}"),
             Self::Starting => format!("{label} has not finished starting"),
         }
@@ -146,10 +136,24 @@ struct State {
     /// Where the models the last session proved are kept, so a restart can
     /// show them before any session opens.
     remembered: Option<PathBuf>,
+    /// The models of the version this install replaced, shown until this
+    /// version's own first session check lists its models.
+    carried: Option<RememberedModels>,
     notify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl State {
+    /// The newest model list any session proved: this run's, the last one kept
+    /// on disk, or the replaced version's.
+    fn known_models(&self) -> Option<RememberedModels> {
+        self.outcome()
+            .and_then(Result::ok)
+            .filter(|profile| !profile.models.is_empty())
+            .map(|profile| RememberedModels { models: profile.models, default_model: profile.default_model })
+            .or_else(|| self.recall())
+            .or_else(|| self.carried.clone())
+    }
+
     fn methods(&self) -> Vec<AcpAuthMethod> {
         self.methods.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
@@ -244,17 +248,27 @@ impl State {
     }
 }
 
-/// The models a session proved, kept beside the install they came from: a new
-/// version gets a new directory, so an update never shows the old list.
-#[derive(serde::Serialize, serde::Deserialize)]
+/// The models a session proved, kept beside the install they came from. A new
+/// version gets a new directory, so it shows the old list only until its own
+/// first session check (see [`State::carried`]).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RememberedModels {
+pub(crate) struct RememberedModels {
     models: Vec<ModelOption>,
     default_model: Option<String>,
 }
 
 /// File name of [`RememberedModels`] inside an install directory.
 const REMEMBERED_MODELS_FILE: &str = ".bridge-models.json";
+
+/// The executable of every registry agent this process has registered, for
+/// readers outside the adapter registry (the usage reader asks an agent's own
+/// command line for its limits).
+static EXECUTABLES: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
+
+pub(crate) fn installed_executable(agent_id: &str) -> Option<PathBuf> {
+    EXECUTABLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(agent_id).cloned()
+}
 
 /// Marks a session check as running for as long as it lives, announcing both
 /// edges so the settings row and the model picker can show the wait.
@@ -313,7 +327,7 @@ impl RegistryAcpAdapter {
             }
             mapped
         })?;
-        let known = self.state.outcome().and_then(Result::ok).map(|profile| profile.models).unwrap_or_default();
+        let known = self.state.known_models().map(|known| known.models).unwrap_or_default();
         let established = after_session(profile_from(session.capabilities()), &session, &known);
         let selection = acp_harness::Selection { model: request.model, effort: request.effort };
         let started = acp_harness::run_session(
@@ -365,12 +379,35 @@ impl RegistryAcpAdapter {
     /// An adapter for one install. Discovery starts off-thread and announces
     /// itself through `notify` when it lands.
     pub fn new(receipt: AgentReceipt, notify: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
-        let adapter = Self::idle(receipt, notify);
+        Self::updating(receipt, notify, None)
+    }
+
+    /// [`Self::new`] for an install that replaces another version, showing
+    /// that version's models until this one lists its own.
+    pub(crate) fn updating(
+        receipt: AgentReceipt,
+        notify: Option<Arc<dyn Fn() + Send + Sync>>,
+        carried: Option<RememberedModels>,
+    ) -> Self {
+        EXECUTABLES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(receipt.agent_id.clone(), receipt.executable.clone());
+        let adapter = Self::undiscovered(receipt, notify, carried);
         adapter.refresh_in_background();
         adapter
     }
 
+    #[cfg(test)]
     fn idle(receipt: AgentReceipt, notify: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
+        Self::undiscovered(receipt, notify, None)
+    }
+
+    fn undiscovered(
+        receipt: AgentReceipt,
+        notify: Option<Arc<dyn Fn() + Send + Sync>>,
+        carried: Option<RememberedModels>,
+    ) -> Self {
         let remembered = Some(receipt.install_dir.join(REMEMBERED_MODELS_FILE));
         Self {
             receipt,
@@ -380,9 +417,15 @@ impl RegistryAcpAdapter {
                 probing: Mutex::new(()),
                 checking: AtomicBool::new(false),
                 remembered,
+                carried,
                 notify,
             }),
         }
+    }
+
+    /// The models to carry into the version that replaces this install.
+    pub(crate) fn known_models(&self) -> Option<RememberedModels> {
+        self.state.known_models()
     }
 
     pub fn receipt(&self) -> &AgentReceipt {
@@ -431,6 +474,18 @@ impl RegistryAcpAdapter {
                 drop(run_setup(&receipt, &state));
             }
         }));
+    }
+
+    /// Open a session off-thread to list the models again. `initialize` alone
+    /// cannot, so without this a model the agent added stays hidden.
+    fn reread_models_in_background(&self) {
+        if self.checking() {
+            return;
+        }
+        let receipt = self.receipt.clone();
+        let state = self.state.clone();
+        let name: String = format!("{}-models", receipt.agent_id).chars().take(30).collect();
+        drop(thread::Builder::new().name(name).spawn(move || reread_models(&receipt, &state)));
     }
 
     /// Open a session off-thread to learn whether the agent is now signed in:
@@ -671,9 +726,19 @@ fn after_session(mut profile: RegistryProfile, session: &AcpSession, known: &[Mo
 /// What a session check proves: every model, each with its own thinking
 /// levels. Only for a session about to be closed (see
 /// [`acp_harness::probe_model_options`]).
-fn after_probe(mut profile: RegistryProfile, session: &AcpSession) -> RegistryProfile {
+///
+/// A model whose levels could not be read this time keeps the ones in `known`,
+/// unless this agent has no thinking levels at all any more.
+fn after_probe(mut profile: RegistryProfile, session: &AcpSession, known: &[ModelOption]) -> RegistryProfile {
     profile.session_opened = true;
     profile.models = acp_harness::probe_model_options(session);
+    if profile.models.iter().any(|model| !model.supported_effort_levels.is_empty()) {
+        for model in profile.models.iter_mut().filter(|model| model.supported_effort_levels.is_empty()) {
+            if let Some(previous) = known.iter().find(|previous| previous.id == model.id) {
+                model.supported_effort_levels = previous.supported_effort_levels.clone();
+            }
+        }
+    }
     profile.default_model = acp_harness::default_model(&profile.models);
     profile
 }
@@ -724,9 +789,30 @@ fn discover(receipt: &AgentReceipt) -> Outcome {
 /// reported the agent's sign-in methods is a second, `initialize`-only process
 /// started to learn them, because a refusal does not carry them.
 fn run_setup(receipt: &AgentReceipt, state: &State) -> Result<(), RegistryUnavailable> {
+    let outcome = session_check(receipt, state);
+    let result = outcome.as_ref().map(|_| ()).map_err(Clone::clone);
+    state.record(outcome);
+    result
+}
+
+/// A session check asked for only to list the models again. An agent that was
+/// working and could not open a session this time (offline, a slow start) stays
+/// usable with the list it had.
+fn reread_models(receipt: &AgentReceipt, state: &State) {
+    let outcome = session_check(receipt, state);
+    let inconclusive = matches!(outcome, Err(RegistryUnavailable::ProbeFailed { .. } | RegistryUnavailable::NotProtocol { .. }));
+    if inconclusive && matches!(state.outcome(), Some(Ok(_))) {
+        state.announce();
+    } else {
+        state.record(outcome);
+    }
+}
+
+fn session_check(receipt: &AgentReceipt, state: &State) -> Outcome {
     let _in_flight = state.probing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let checking = Checking::start(state);
-    let (outcome, methods) = setup_once(receipt, state.methods());
+    let known = state.known_models().map(|known| known.models).unwrap_or_default();
+    let (outcome, methods) = setup_once(receipt, state.methods(), &known);
     // Cleared before the result is recorded, so the announcement that carries
     // the result also carries the end of the wait.
     drop(checking);
@@ -735,13 +821,11 @@ fn run_setup(receipt: &AgentReceipt, state: &State) -> Result<(), RegistryUnavai
     if !methods.is_empty() {
         state.set_methods(methods);
     }
-    let result = outcome.as_ref().map(|_| ()).map_err(Clone::clone);
-    state.record(outcome);
-    result
+    outcome
 }
 
 /// One session check, and the sign-in methods it learned.
-fn setup_once(receipt: &AgentReceipt, known: Vec<AcpAuthMethod>) -> (Outcome, Vec<AcpAuthMethod>) {
+fn setup_once(receipt: &AgentReceipt, known: Vec<AcpAuthMethod>, models: &[ModelOption]) -> (Outcome, Vec<AcpAuthMethod>) {
     if !receipt.executable.is_file() {
         return (Err(RegistryUnavailable::Missing { path: receipt.executable.clone() }), Vec::new());
     }
@@ -754,7 +838,7 @@ fn setup_once(receipt: &AgentReceipt, known: Vec<AcpAuthMethod>) -> (Outcome, Ve
     let launch = launch_for(receipt, directory.path(), crate::acp_session::DEFAULT_HANDSHAKE_TIMEOUT).ledger_kind("acp.setup");
     match AcpSession::connect(launch) {
         Ok(session) => {
-            let established = after_probe(profile_from(session.capabilities()), &session);
+            let established = after_probe(profile_from(session.capabilities()), &session, models);
             session.shutdown(ShutdownReason::Completed);
             let methods = established.auth_methods.clone();
             (Ok(established), methods)
@@ -783,9 +867,16 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
         self.refresh_in_background();
     }
 
+    fn refresh_models(&self) {
+        self.reread_models_in_background();
+    }
+
     fn descriptor(&self) -> AdapterDescriptor {
         let cached = self.state.outcome();
         let profile = cached.as_ref().and_then(|outcome| outcome.as_ref().ok());
+        let carried = profile
+            .filter(|profile| !profile.session_opened && profile.models.is_empty())
+            .and(self.state.carried.as_ref());
         let unavailable = match &cached {
             Some(Err(reason)) => Some(reason.clone()),
             None => Some(RegistryUnavailable::Starting),
@@ -806,8 +897,14 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
             sandbox_modes: crate::builtin_compatibility::CURSOR_SANDBOXES.to_vec(),
             unavailable_kind: unavailable.as_ref().map(RegistryUnavailable::kind),
             unavailable_reason: unavailable.as_ref().map(|reason| reason.reason(&self.receipt.name)),
-            models: profile.map(|profile| profile.models.clone()).unwrap_or_default(),
-            default_model: profile.and_then(|profile| profile.default_model.clone()),
+            models: carried
+                .map(|carried| carried.models.clone())
+                .or_else(|| profile.map(|profile| profile.models.clone()))
+                .unwrap_or_default(),
+            default_model: match carried {
+                Some(carried) => carried.default_model.clone(),
+                None => profile.and_then(|profile| profile.default_model.clone()),
+            },
             model_catalog: ModelCatalogDiagnostics {
                 source: ModelCatalogSource::RuntimeApi,
                 fetched_at: None,
@@ -873,7 +970,17 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
     }
 
     fn normalize(&self, value: &Value) -> Vec<NormalizedEvent> {
-        acp_harness::decode_event(value).into_iter().collect()
+        let event = acp_harness::decode_event(value);
+        // A sign-in that ended while a chat was open. An agent that takes keys
+        // from the environment is skipped: its chats can run on an added
+        // account, whose refusal says nothing about the default one.
+        let refused = event.as_ref().is_some_and(|event| {
+            event.kind == "error" && event.data.get("code").and_then(Value::as_str) == Some(crate::provider_failure::ACP_SIGN_IN_CODE)
+        });
+        if refused && self.env_var_auth().is_none() {
+            self.state.record(Err(RegistryUnavailable::NeedsSignIn { methods: self.auth_methods() }));
+        }
+        event.into_iter().collect()
     }
 }
 
@@ -1164,7 +1271,7 @@ pub(crate) mod tests {
             None,
         );
         let error = adapter.prepare_setup().unwrap_err().to_string();
-        assert!(error.contains("not signed in") && error.contains("Sign in with Example"), "{error}");
+        assert_eq!(error, "Fake Agent is installed but not signed in", "the methods are buttons, not prose");
         let descriptor = adapter.descriptor();
         assert!(matches!(descriptor.auth_state, AuthState::SignedOut));
         assert_eq!(adapter.auth_methods()[0].id, "oauth");
@@ -1478,6 +1585,87 @@ pub(crate) mod tests {
         assert!(adapter.signed_in(), "the session that listed the models proves sign-in");
         assert_eq!(adapter.descriptor().default_model.as_deref(), Some("neon"));
         assert!(receipt.install_dir.join(REMEMBERED_MODELS_FILE).is_file(), "the next restart starts from them");
+    }
+
+    #[test]
+    fn an_update_shows_the_old_models_until_the_new_version_lists_its_own() {
+        let old = tempfile::tempdir().unwrap();
+        let config = per_model_thinking(old.path());
+        let config_dir = config.to_string_lossy().into_owned();
+        let replaced = RegistryAcpAdapter::idle(fake_receipt(old.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]), None);
+        replaced.prepare_setup().unwrap();
+
+        let new = tempfile::tempdir().unwrap();
+        let new_config = new.path().join("config");
+        std::fs::create_dir_all(&new_config).unwrap();
+        std::fs::write(new_config.join("session.json"), Value::Array(vec![select("model", "model", "argon", &["argon"])]).to_string()).unwrap();
+        let new_config_dir = new_config.to_string_lossy().into_owned();
+        let receipt = fake_receipt(new.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &new_config_dir)]);
+        let updated = RegistryAcpAdapter::undiscovered(receipt, None, replaced.known_models());
+        updated.state.record_discovery(discover(&updated.receipt));
+        assert_eq!(levels(&updated, "carbon"), ["low", "medium", "high"]);
+        assert_eq!(updated.descriptor().default_model.as_deref(), Some("neon"));
+        assert!(updated.state.needs_session_check(), "the old list does not stand in for the check");
+
+        updated.prepare_setup().unwrap();
+        let models: Vec<String> = updated.descriptor().models.into_iter().map(|model| model.id).collect();
+        assert_eq!(models, ["argon"]);
+    }
+
+    #[test]
+    fn check_again_lists_a_model_the_agent_added() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let offer = |models: &[&str]| {
+            std::fs::write(config.join("session.json"), Value::Array(vec![select("model", "model", "a", models)]).to_string()).unwrap();
+        };
+        offer(&["a"]);
+        let config_dir = config.to_string_lossy().into_owned();
+        let adapter = RegistryAcpAdapter::idle(fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]), None);
+        adapter.prepare_setup().unwrap();
+        offer(&["a", "b"]);
+        adapter.refresh_models();
+        eventually(&adapter, |adapter| adapter.descriptor().models.iter().any(|model| model.id == "b"));
+    }
+
+    #[test]
+    fn check_again_keeps_a_working_agent_that_could_not_open_a_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = per_model_thinking(directory.path());
+        let config_dir = config.to_string_lossy().into_owned();
+        let adapter = RegistryAcpAdapter::idle(fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]), None);
+        adapter.prepare_setup().unwrap();
+        let mut offline = adapter.receipt.clone();
+        offline.env.insert("BRIDGE_ACP_FAKE_SESSION_ERROR".into(), "network unreachable".into());
+        reread_models(&offline, &adapter.state);
+        assert!(adapter.signed_in() && !adapter.checking());
+        assert_eq!(levels(&adapter, "carbon"), ["low", "medium", "high"]);
+
+        let mut signed_out = adapter.receipt.clone();
+        signed_out.env.insert("BRIDGE_ACP_FAKE_REQUIRE_AUTH".into(), "1".into());
+        reread_models(&signed_out, &adapter.state);
+        assert!(matches!(adapter.descriptor().auth_state, AuthState::SignedOut));
+    }
+
+    #[test]
+    fn a_turn_refused_for_sign_in_marks_the_agent_signed_out() {
+        let refusal = serde_json::json!({
+            "kind": "error", "status": "failed", "text": "refused",
+            "data": {"code": crate::provider_failure::ACP_SIGN_IN_CODE},
+        });
+        for (methods, signed_out) in [
+            (r#"[{"id":"oauth","name":"Sign in"}]"#, true),
+            (r#"[{"id":"key","name":"API key","type":"env_var","vars":[{"name":"FAKE_KEY"}]}]"#, false),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let adapter = RegistryAcpAdapter::idle(fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_AUTH_METHODS", methods)]), None);
+            adapter.prepare_setup().unwrap();
+            adapter.normalize(&serde_json::json!({"kind": "error", "status": "failed", "data": {"code": "acp_other"}}));
+            assert!(adapter.signed_in(), "another failure says nothing about sign-in");
+            assert_eq!(adapter.normalize(&refusal).len(), 1);
+            assert_eq!(matches!(adapter.descriptor().auth_state, AuthState::SignedOut), signed_out, "{methods}");
+        }
     }
 
     #[test]

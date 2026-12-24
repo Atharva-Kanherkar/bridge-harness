@@ -11,6 +11,9 @@ import { PREWARM_DEBOUNCE_MS } from "./useChatPrewarm";
 // C5 and F1 to F12). C5 pins how a draft is submitted with no warm process, so
 // the prewarm wiring cannot alter what a Send with no reservation asks for.
 
+// The context menus follow their trigger with one, and jsdom has none.
+vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+
 let container: HTMLDivElement | undefined;
 let root: Root | undefined;
 

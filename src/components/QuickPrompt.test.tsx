@@ -46,3 +46,13 @@ it("hides on Escape without sending", async () => {
   expect(emit).toHaveBeenCalledWith(QUICK_HIDE_EVENT);
   expect(emit).not.toHaveBeenCalledWith(QUICK_SUBMIT_EVENT, expect.anything());
 });
+
+it("leaves the Enter and Escape of an input method alone", async () => {
+  const emit = vi.fn(async () => {});
+  await act(async () => { root.render(<QuickPrompt emit={emit} />); });
+  const textarea = host.querySelector("textarea")!;
+  await act(async () => { type(textarea, "かんじ"); });
+  await act(async () => { key(textarea, { key: "Enter", isComposing: true }); key(textarea, { key: "Enter", keyCode: 229 }); key(textarea, { key: "Escape", keyCode: 229 }); });
+  expect(emit).not.toHaveBeenCalled();
+  expect(textarea.value).toBe("かんじ");
+});

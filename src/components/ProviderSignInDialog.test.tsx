@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
+import type { AcpRegistrySnapshot } from "../protocol/generated/protocol";
 import type { Health, TerminalChunk, TerminalExit } from "../types";
 import { ProviderSignInDialog } from "./ProviderSignInDialog";
 
@@ -218,6 +219,55 @@ describe("provider sign-in dialog", () => {
       act(() => buttonByText("Cancel")!.click());
       await flush();
       expect(bridgeApi.cancelProviderLogin).toHaveBeenCalledWith("claude", "personal");
+    });
+  });
+
+  describe("for an agent from the ACP Registry", () => {
+    const google = { id: "oauth-personal", name: "Continue with Google", kind: "agent" as const, terminal: false };
+    const registry = (installed: object, operation: object | null = null) =>
+      ({ agents: [{ id: "antigravity-acp", name: "Google Antigravity", installed: { signInMethods: [google], ...installed }, operation }] }) as unknown as AcpRegistrySnapshot;
+    const openAgent = async (onRetry?: () => void) => {
+      act(() => {
+        root.render(<ProviderSignInDialog provider="antigravity-acp" label="Antigravity" onAuthChanged={() => undefined} onClose={() => undefined} onRetry={onRetry} />);
+      });
+      await flush();
+    };
+
+    it("runs the agent's own sign-in and offers the retry once a session proves it", async () => {
+      const read = vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue(registry({ signedIn: false }));
+      const start = vi.spyOn(bridgeApi, "authenticateAcpAgent").mockImplementation(async () => {
+        const running = registry({ signedIn: false }, { kind: "sign_in", running: true });
+        read.mockResolvedValue(running);
+        return running;
+      });
+      let changed: () => void = () => undefined;
+      vi.spyOn(bridgeApi, "onAdaptersChanged").mockImplementation(async handler => { changed = handler; return () => undefined; });
+      await openAgent(vi.fn());
+      expect(bridgeApi.startProviderLogin).not.toHaveBeenCalled();
+      act(() => buttonByText("Continue with Google")!.click());
+      await flush();
+      await flush();
+      expect(start).toHaveBeenCalledWith("antigravity-acp", "oauth-personal");
+      expect(document.body.textContent).toContain("Finish signing in in your browser");
+      read.mockResolvedValue(registry({ signedIn: true }));
+      act(() => changed());
+      await flush();
+      await flush();
+      expect(document.body.textContent).toContain("Signed in to Antigravity");
+      expect(buttonByText("Retry message")).toBeDefined();
+    });
+
+    it("shows why the agent's sign-in failed and lets the person try again", async () => {
+      vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue(registry({ signedIn: false }, { kind: "sign_in", running: false, error: "The browser window was closed" }));
+      vi.spyOn(bridgeApi, "authenticateAcpAgent").mockResolvedValue(registry({ signedIn: false }, { kind: "sign_in", running: true }));
+      vi.spyOn(bridgeApi, "onAdaptersChanged").mockResolvedValue(() => undefined);
+      await openAgent();
+      expect(document.querySelector('[role="alert"]')).toBeNull();
+      act(() => buttonByText("Continue with Google")!.click());
+      await flush();
+      await flush();
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain("The browser window was closed");
+      expect(buttonByText("Continue with Google")!.disabled).toBe(false);
     });
   });
 

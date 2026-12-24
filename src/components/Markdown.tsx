@@ -191,13 +191,24 @@ function fencedBlock(lang: string, body: string, closed: boolean, richFences = t
 }
 
 export function splitBlocks(source: string, { richFences = true }: { richFences?: boolean } = {}): Block[] {
+  return parseBlocks(source.replaceAll("\r\n", "\n"), richFences).blocks;
+}
+
+/** The blocks of `source`, and the offset each one starts at. */
+function parseBlocks(source: string, richFences: boolean): { blocks: Block[]; starts: number[] } {
   const blocks: Block[] = [];
-  const lines = source.replaceAll("\r\n", "\n").split("\n");
+  const starts: number[] = [];
+  const lines = source.split("\n");
   let index = 0;
+  let offset = 0;
+  let counted = 0;
   while (index < lines.length) {
     const line = lines[index];
     const trimmed = line.trim();
     if (!trimmed) { index += 1; continue; }
+    // Every pass from here on adds exactly one block.
+    while (counted < index) { offset += lines[counted].length + 1; counted += 1; }
+    starts.push(offset);
     const fence = trimmed.match(/^```(\S*)/);
     if (fence) {
       const body: string[] = [];
@@ -261,7 +272,37 @@ export function splitBlocks(source: string, { richFences = true }: { richFences?
     }
     blocks.push({ kind: "para", text: para.join("\n") });
   }
-  return blocks;
+  return { blocks, starts };
+}
+
+/**
+ * `splitBlocks` for text that grows at its end. A block reads only its own
+ * lines and the first line of the next block, which tells it where to stop. So
+ * growth can change the last block and, while that first line is incomplete,
+ * the one before it. Blocks whose source stands keep the same object.
+ */
+export function createBlockSplitter(richFences = true): { split: (text: string) => Block[] } {
+  let held: { source: string; blocks: Block[]; starts: number[] } = { source: "", blocks: [], starts: [] };
+  return {
+    split(text) {
+      const source = text.replaceAll("\r\n", "\n");
+      if (source === held.source) return held.blocks;
+      const previous = held;
+      let kept = Math.max(0, previous.blocks.length - 2);
+      if (kept > 0 && !source.startsWith(previous.source.slice(0, previous.starts[kept]))) kept = 0;
+      const from = kept > 0 ? previous.starts[kept] : 0;
+      const tail = parseBlocks(source.slice(from), richFences);
+      const starts = [...previous.starts.slice(0, kept), ...tail.starts.map(start => start + from)];
+      const blocks = [...previous.blocks.slice(0, kept), ...tail.blocks.map((block, index) => {
+        const at = kept + index;
+        const same = at < previous.blocks.length
+          && source.slice(starts[at], starts[at + 1]) === previous.source.slice(previous.starts[at], previous.starts[at + 1]);
+        return same ? previous.blocks[at] : block;
+      })];
+      held = { source, blocks, starts };
+      return blocks;
+    },
+  };
 }
 
 // ── File links out of prose ────────────────────────────────────────────────
@@ -299,7 +340,8 @@ function InlineCode({ text }: { text: string }) {
     onClick={() => links!.open(ref.path, ref.line)}
     aria-label={`Open ${ref.path} in Files`}
     tooltip={`Open ${ref.path} in Files`}
-  ><code className="whitespace-normal">{text}</code></Button>;
+    className="max-w-full"
+  ><code className="min-w-0 whitespace-normal text-left">{text}</code></Button>;
 }
 
 const MENTION = /(@[\w~@./-]+)/g;
@@ -362,7 +404,8 @@ function MentionRun({ text }: { text: string }) {
         size="inline"
         onClick={() => links.open(path)}
         aria-label={`Open ${path} in Files`}
-      >{part}</Button></Tip>;
+        className="max-w-full"
+      ><span className="min-w-0 whitespace-normal text-left">{part}</span></Button></Tip>;
     }
     return <span key={index}>{part}</span>;
   })}</>;
@@ -782,58 +825,63 @@ function Alert({ kind, children }: { kind: AlertKind; children: React.ReactNode 
 }
 
 function renderBlocks(blocks: Block[]): React.ReactNode[] {
-  return blocks.map((block, index) => {
-    if (block.kind === "code") return <CodeBlock key={index} lang={block.lang} body={block.body} closed={block.closed} />;
-    if (block.kind === "diagram") return <DiagramBlock key={index} spec={block.spec} />;
-    if (block.kind === "mermaid") return <MermaidBlock key={index} code={block.code} />;
-    if (block.kind === "storage-plan") return <StoragePlanCard key={index} body={block.body} />;
-    if (block.kind === "math") return <MathBlock key={index} tex={block.tex} />;
-    if (block.kind === "html") return <HtmlBlock key={index} html={block.html} />;
-    if (block.kind === "heading") {
-      const H = (`h${Math.min(block.level, 4)}`) as keyof JSX.IntrinsicElements;
-      return <H key={index}>{renderInline(block.text)}</H>;
-    }
-    if (block.kind === "rule") return <hr key={index} />;
-    if (block.kind === "quote") {
-      return block.alert
-        ? <Alert key={index} kind={block.alert}>{renderBlocks(block.blocks)}</Alert>
-        : <blockquote key={index}>{renderBlocks(block.blocks)}</blockquote>;
-    }
-    if (block.kind === "table") {
-      return (
-        <table key={index}>
-          <thead><tr>{block.header.map((cell, cellIndex) => <th key={cellIndex}>{renderInline(cell)}</th>)}</tr></thead>
-          <tbody>
-            {block.rows.map((row, rowIndex) => (
-              <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}>{renderInline(cell)}</td>)}</tr>
-            ))}
-          </tbody>
-        </table>
-      );
-    }
-    if (block.kind === "list") {
-      const items = block.items.map((item, itemIndex) => {
-        const task = TASK_ITEM.exec(item.text);
-        if (!task) return <li key={itemIndex}>{renderInline(item.text)}{renderBlocks(item.children)}</li>;
-        // A GitHub task item, which is also how a note's to-do list exports.
-        // Read-only: ticking it here would change nothing anywhere.
-        return (
-          <li key={itemIndex} className="list-none">
-            <Checkbox checked={task[1] !== " "} readOnly aria-label={task[1] === " " ? "Not done" : "Done"} className="-ml-[1.4em] mr-[0.4em] align-[-0.15em]" />
-            {renderInline(task[2])}{renderBlocks(item.children)}
-          </li>
-        );
-      });
-      return block.ordered
-        ? <ol key={index} start={block.start === 1 ? undefined : block.start}>{items}</ol>
-        : <ul key={index}>{items}</ul>;
-    }
-    return <p key={index}>{renderInline(block.text)}</p>;
-  });
+  return blocks.map((block, index) => <BlockView key={index} block={block} />);
 }
+
+/** One block, redrawn only for a new block object: `createBlockSplitter` keeps the finished ones. */
+const BlockView = memo(function BlockView({ block }: { block: Block }) {
+  if (block.kind === "code") return <CodeBlock lang={block.lang} body={block.body} closed={block.closed} />;
+  if (block.kind === "diagram") return <DiagramBlock spec={block.spec} />;
+  if (block.kind === "mermaid") return <MermaidBlock code={block.code} />;
+  if (block.kind === "storage-plan") return <StoragePlanCard body={block.body} />;
+  if (block.kind === "math") return <MathBlock tex={block.tex} />;
+  if (block.kind === "html") return <HtmlBlock html={block.html} />;
+  if (block.kind === "heading") {
+    const H = (`h${Math.min(block.level, 4)}`) as keyof JSX.IntrinsicElements;
+    return <H>{renderInline(block.text)}</H>;
+  }
+  if (block.kind === "rule") return <hr />;
+  if (block.kind === "quote") {
+    return block.alert
+      ? <Alert kind={block.alert}>{renderBlocks(block.blocks)}</Alert>
+      : <blockquote>{renderBlocks(block.blocks)}</blockquote>;
+  }
+  if (block.kind === "table") {
+    return (
+      <div className="md-table"><table>
+        <thead><tr>{block.header.map((cell, cellIndex) => <th key={cellIndex}>{renderInline(cell)}</th>)}</tr></thead>
+        <tbody>
+          {block.rows.map((row, rowIndex) => (
+            <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}>{renderInline(cell)}</td>)}</tr>
+          ))}
+        </tbody>
+      </table></div>
+    );
+  }
+  if (block.kind === "list") {
+    const items = block.items.map((item, itemIndex) => {
+      const task = TASK_ITEM.exec(item.text);
+      if (!task) return <li key={itemIndex}>{renderInline(item.text)}{renderBlocks(item.children)}</li>;
+      // A GitHub task item, which is also how a note's to-do list exports.
+      // Read-only: ticking it here would change nothing anywhere.
+      return (
+        <li key={itemIndex} className="list-none">
+          <Checkbox checked={task[1] !== " "} readOnly aria-label={task[1] === " " ? "Not done" : "Done"} className="-ml-[1.4em] mr-[0.4em] align-[-0.15em]" />
+          {renderInline(task[2])}{renderBlocks(item.children)}
+        </li>
+      );
+    });
+    return block.ordered
+      ? <ol start={block.start === 1 ? undefined : block.start}>{items}</ol>
+      : <ul>{items}</ul>;
+  }
+  return <p>{renderInline(block.text)}</p>;
+});
 
 const TASK_ITEM = /^\[([ xX])\]\s+([\s\S]*)$/;
 
 export const Markdown = memo(function Markdown({ text, richFences = true }: { text: string; richFences?: boolean }) {
-  return <div className={`md select-text ${THEME_HOOKS.text}`}>{renderBlocks(splitBlocks(text, { richFences }))}</div>;
+  const splitter = useMemo(() => createBlockSplitter(richFences), [richFences]);
+  const blocks = useMemo(() => splitter.split(text), [splitter, text]);
+  return <div className={`md select-text ${THEME_HOOKS.text}`}>{renderBlocks(blocks)}</div>;
 });

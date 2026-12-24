@@ -65,10 +65,10 @@ export function ComposerContextStrip({
   onCreateAgent,
   trailing,
 }: ComposerContextStripProps) {
-  const repoMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260 });
-  const branchMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260 });
-  const agentMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260 });
-  const worktreeMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260 });
+  const repoMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260, beside: true });
+  const branchMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260, beside: true });
+  const agentMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260, beside: true });
+  const worktreeMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260, beside: true });
   const worktreeAvailable = !!workspace?.projectId;
   const branchAvailable = worktreeAvailable && !worktree;
   const displayedBranch = currentBranch || workspace?.branch || "No branch";
@@ -90,7 +90,7 @@ export function ComposerContextStrip({
       >
         <FolderGit2 size={13} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />
         <span className="min-w-0 truncate">{workspace?.title ?? "No project"}</span>
-        <ChevronDown size={10} className="shrink-0 opacity-60" aria-hidden="true" />
+        <ChevronDown size={10} className="hidden shrink-0 opacity-60 @sm/composer-context:block" aria-hidden="true" />
       </Button>
       <MenuPanel controller={repoMenu} label="Repository">
         {(locked ? workspace ? [workspace] : [] : workspaces).map(item => (
@@ -124,7 +124,7 @@ export function ComposerContextStrip({
       >
         <GitBranch size={13} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />
         <span className="min-w-0 truncate">{displayedBranch}</span>
-        <ChevronDown size={10} className="shrink-0 opacity-60" aria-hidden="true" />
+        <ChevronDown size={10} className="hidden shrink-0 opacity-60 @sm/composer-context:block" aria-hidden="true" />
       </Button>
       <MenuPanel controller={branchMenu} label="Branch">
         {locked || !branchAvailable ? <>
@@ -167,7 +167,7 @@ export function ComposerContextStrip({
       >
         <GitFork size={13} strokeWidth={1.7} aria-hidden="true" />
         <span className="hidden @xl/composer-context:inline">{worktree ? "Isolated worktree" : "Work on branch"}</span>
-        <ChevronDown size={10} className="shrink-0 opacity-60" aria-hidden="true" />
+        <ChevronDown size={10} className="hidden shrink-0 opacity-60 @sm/composer-context:block" aria-hidden="true" />
       </Button>
       <MenuPanel controller={worktreeMenu} label="Work mode">
         {[false, true].map(isolated => <MenuItem
@@ -203,7 +203,7 @@ export function ComposerContextStrip({
           <APP_GLYPHS.agents size={13} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />
           {/* "No agent" is the default; spelling it out only crowded the row. */}
           {agent && <span className="hidden min-w-0 truncate @xl/composer-context:inline">{agent.name}</span>}
-          <ChevronDown size={10} className="shrink-0 opacity-60" aria-hidden="true" />
+          <ChevronDown size={10} className="hidden shrink-0 opacity-60 @sm/composer-context:block" aria-hidden="true" />
         </Button>
         <MenuPanel controller={agentMenu} label="Agent">
           <MenuItem

@@ -20,14 +20,22 @@ beforeEach(async () => {
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
 describe("the composer row preview", () => {
-  it("draws the picker and the no-picker composer at one width, each with Send and Set up voice", () => {
+  it("draws every state of the row at one width, each with its submit button", () => {
     const cases = [...host.querySelectorAll<HTMLElement>("[data-composer-case]")];
-    expect(cases.map(section => section.dataset.composerCase)).toEqual(["picker", "no-picker"]);
+    expect(cases.map(section => section.dataset.composerCase)).toEqual(["picker", "no-picker", "tools-off", "working", "dictating"]);
     for (const section of cases) {
       expect(section.querySelector<HTMLElement>("[data-composer-width]")?.style.width).toBe("428px");
       expect(section.querySelector('button[type="submit"]')).not.toBeNull();
-      expect([...section.querySelectorAll("button")].some(button => button.textContent === "Set up voice")).toBe(true);
+      expect([...section.querySelectorAll("button")].some(button => button.textContent === "Set up voice")).toBe(section.dataset.composerCase !== "dictating");
     }
+  });
+
+  it("draws the controls that only some chats have", () => {
+    const section = (id: string) => host.querySelector<HTMLElement>(`[data-composer-case="${id}"]`)!;
+    expect(section("tools-off").textContent).toContain("2 off");
+    expect(section("working").querySelector('button[aria-label="Stop"]')).not.toBeNull();
+    expect(section("working").querySelector('button[type="submit"]')!.textContent).toBe("Steer");
+    expect(section("dictating").querySelector('button[aria-label="Stop dictating"]')).not.toBeNull();
   });
 
   it("draws the no-picker composer with the plain harness label and the access chip, as an imported chat does", () => {

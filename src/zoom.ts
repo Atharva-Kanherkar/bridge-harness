@@ -166,7 +166,12 @@ export async function applyZoom(level: number): Promise<number> {
 
 const ZOOM_CHANGED_EVENT = "bridge:window-zoom";
 
+/** The macOS window buttons ignore webview zoom: the room beside them stays
+ *  this many window points. `--traffic-inset` in index.css starts from it. */
+const TRAFFIC_INSET_POINTS = 88;
+
 function announceZoom(level: number): void {
+  document.documentElement.style.setProperty("--traffic-inset", `${TRAFFIC_INSET_POINTS / level}px`);
   window.dispatchEvent(new CustomEvent<number>(ZOOM_CHANGED_EVENT, { detail: level }));
 }
 

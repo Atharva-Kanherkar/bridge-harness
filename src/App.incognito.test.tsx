@@ -115,6 +115,19 @@ describe("incognito chat", () => {
     expect(container.querySelector("[data-incognito-badge]")).toBeNull();
   });
 
+  it("text left on an unsent incognito chat is not carried into the next new chat", async () => {
+    await openIncognito();
+    await type(composer()!, "a private question");
+    const row = [...container.querySelectorAll<HTMLButtonElement>('button[data-tip*=" — "]')]
+      .find(button => !(button.dataset.tip ?? "").startsWith("Usage"))!;
+    await act(async () => row.click());
+    await settle(60);
+    expect(container.querySelector("[data-incognito-intro]")).toBeNull();
+
+    await openDraft();
+    expect(composer()!.value).toBe("");
+  });
+
   it("the incognito draft says what it is and hides the controls it cannot use", async () => {
     // An ordinary draft: the greeting, Auto mode, the project strip and list.
     expect(container.querySelector("[data-incognito-intro]")).toBeNull();

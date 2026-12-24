@@ -65,7 +65,7 @@ interface FailureHints {
 // a frame that says both ("429: monthly quota exceeded") is exhaustion.
 const USAGE_LIMIT = /(usage[\s_-]?limit|\bquota\b|out of (?:usage|credits?|tokens)|insufficient[\s_]?quota|(?:monthly|weekly|daily|plan|usage|spend) limit|usage cap|no (?:remaining|credits)|credit balance is too low)/i;
 const RATE_LIMIT = /(rate[\s_-]?limit|too many requests|\b429\b|retry[\s_-]?after|requests per (?:minute|second|hour))/i;
-const AUTH = /(unauthorized|\b401\b|\b403\b|forbidden|not (?:logged|signed) in|authentication failed|failed to authenticate|authentication_error|oauth session expired|please run \/login|access token could not be refreshed|token has been revoked|sign in again|invalid api key|api[\s_-]?key|expired (?:token|credentials)|please (?:log|sign) ?in|logged out|re-?authenticate)/i;
+const AUTH = /(unauthorized|\b401\b|\b403\b|forbidden|not (?:logged|signed) in|authentication failed|failed to authenticate|authentication_error|authentication required|requires authentication|oauth session expired|please run \/login|access token could not be refreshed|token has been revoked|sign in again|invalid api key|api[\s_-]?key|expired (?:token|credentials)|please (?:log|sign) ?in|logged out|re-?authenticate)/i;
 const NETWORK = /(econnrefused|econnreset|enotfound|etimedout|timed out|network error|\bdns\b|offline|failed to fetch|fetch failed|can't reach the api server|stream disconnected|unable to connect|error sending request|no response from api|connection (?:refused|reset|closed)|unreachable|socket hang up)/i;
 // A spent plan in the wordings that lack "usage limit": Claude's "You've hit
 // your session limit" and "5-hour limit", OpenCode's "Insufficient account
@@ -87,7 +87,7 @@ const ABORTED_EXACT = new Set(["aborted", "request was aborted", "api error: req
 
 // What the text blames, when it names a credential at all.
 const API_KEY_AUTH = /(api[\s_-]?key|apikey|_API_KEY|bearer token)/i;
-const SUBSCRIPTION_AUTH = /(not (?:logged|signed) in|please (?:log|sign) ?in|logged out|sign in again|subscription|oauth|session (?:has )?expired|re-?authenticate|\/login)/i;
+const SUBSCRIPTION_AUTH = /(not (?:logged|signed) in|please (?:log|sign) ?in|logged out|sign in again|authentication required|requires authentication|subscription|oauth|session (?:has )?expired|re-?authenticate|\/login)/i;
 
 /** The human-readable text of anything thrown across the Tauri boundary. */
 export function errorMessage(value: unknown): string {
@@ -187,9 +187,16 @@ export function isThrottleKind(kind: ErrorKind): boolean {
   return kind === "usage-limit" || kind === "rate-limit";
 }
 
+/** Bridge's own words for an agent that refused to work until someone signs
+ * in to it. Whatever the agent added after them, its sign-in is the repair. */
+export function agentAsksForSignIn(raw: string | undefined | null): boolean {
+  return /is installed but not signed in|the agent requires authentication/i.test(raw ?? "");
+}
+
 /** Which credential an auth failure blames, from the provider's own words. */
 export function authModeFromText(raw: string | undefined | null): AuthMode {
   const text = raw ?? "";
+  if (agentAsksForSignIn(text)) return "subscription";
   // A key named explicitly wins: "invalid api key" is unambiguous, while
   // "unauthorized" beside it is just the HTTP status carrying it.
   if (API_KEY_AUTH.test(text)) return "api-key";
@@ -428,7 +435,9 @@ function describeKind(kind: ErrorKind, text: string, options: DescribeOptions, h
         kind,
         authMode,
         title: provider ? `Sign in to ${provider}` : "Authentication needed",
-        message: `${source} needs you to sign in again. Run its /login command, then retry.`,
+        message: agentAsksForSignIn(text)
+          ? `${source} needs you to sign in. Sign in from Settings, Coding agents, then retry.`
+          : `${source} needs you to sign in again. Run its /login command, then retry.`,
       };
     }
     return {

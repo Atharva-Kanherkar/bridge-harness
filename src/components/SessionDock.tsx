@@ -1,4 +1,4 @@
-import { useId, useRef } from "react";
+import { useId } from "react";
 import { FolderGit2, Maximize2, Minimize2, Plus, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -12,6 +12,7 @@ import {
   MIN_DOCK_WIDTH,
   MAX_DOCK_WIDTH,
   clampDockWidth,
+  sheetDockWidth,
   DOCK_BADGE_MAX,
   dockBadgeText,
   dockPaneChord,
@@ -19,6 +20,7 @@ import {
   type DockPaneId,
   type DockState,
 } from "../dockLayout";
+import { useResizeDrag } from "../useResizeDrag";
 import { formatShortcut } from "@/lib/platform";
 import type { SessionPullRequest } from "../protocol/generated/protocol";
 import { DockOverview } from "./DockOverview";
@@ -98,33 +100,24 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
   const hiddenIds = new Set(hiddenPanes.map(pane => pane.id));
   const strip = panes.filter(pane => !hiddenIds.has(pane.id));
   const dockId = useId();
-  const dragging = useRef(false);
   // Expanded means the dock is `flex-1` — the whole split, always wider than
   // the threshold — so the label rides along with it.
   // The stored width is a preference, not a guarantee: the window may have
   // shrunk, or been zoomed, since it was dragged. Split mode renders the
   // clamped width so the conversation always keeps its minimum; the sheet
-  // overlays instead, bounded by `max-w-full`.
-  const width = sheet ? state.width : clampDockWidth(state.width, availableWidth);
+  // overlays instead, and leaves a strip of the scrim to click.
+  const width = sheet ? sheetDockWidth(state.width, availableWidth) : clampDockWidth(state.width, availableWidth);
   const showActiveLabel = state.expanded || width >= DOCK_TAB_LABEL_MIN_WIDTH;
   const overviewShown = overview && !state.open && !sheet && !concealed;
 
-  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    const originX = event.clientX;
-    const originWidth = width;
-    dragging.current = true;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    const move = (pointer: PointerEvent) =>
-      onAction({ type: "set-width", width: originWidth + (originX - pointer.clientX), available: availableWidth });
-    const release = () => {
-      dragging.current = false;
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", release);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", release);
-  };
+  const divider = state.open && !state.expanded && !sheet && !concealed;
+  const { handlers: resizeHandlers } = useResizeDrag<HTMLDivElement>({
+    width,
+    edge: "left",
+    enabled: divider,
+    onResize: next => onAction({ type: "set-width", width: next, available: availableWidth, live: true }),
+    onCommit: next => onAction({ type: "set-width", width: next, available: availableWidth }),
+  });
 
   const onDividerKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -135,7 +128,7 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
 
   return (
     <>
-      {state.open && !state.expanded && !sheet && !concealed && (
+      {divider && (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -144,12 +137,12 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
           aria-valuemin={MIN_DOCK_WIDTH}
           aria-valuemax={clampDockWidth(MAX_DOCK_WIDTH, availableWidth)}
           tabIndex={0}
-          onPointerDown={startResize}
+          {...resizeHandlers}
           onKeyDown={onDividerKeyDown}
           onDoubleClick={() => onAction({ type: "set-width", width: DEFAULT_DOCK_WIDTH, available: availableWidth })}
           // oxlint-disable-next-line bridge/no-native-title-tooltip -- resize handle: a popup over the divider would sit under the pointer while dragging
           title="Drag to resize · double-click to reset"
-          className="group relative z-20 -mr-1.5 w-3 shrink-0 cursor-col-resize"
+          className="group relative z-20 -mr-1.5 w-3 shrink-0 cursor-col-resize touch-none"
         >
           {/* The card's own edge marks the split; the line shows while resizing. */}
           <span className="absolute inset-y-2 left-1.5 w-px bg-transparent transition-colors group-hover:bg-ring/60 group-focus-visible:bg-ring" />

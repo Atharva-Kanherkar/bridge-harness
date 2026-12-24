@@ -22,6 +22,9 @@ const EXAMPLE = "Read this project and suggest one small improvement. Then make 
 
 let container: HTMLDivElement | undefined;
 let root: Root | undefined;
+// The context menus follow their trigger with one, and jsdom has none.
+vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+
 let store: Map<string, string>;
 let api: typeof import("./api");
 /** What the next folder picks answer, in order; the demo folder once empty. */

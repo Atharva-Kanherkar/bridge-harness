@@ -523,7 +523,7 @@ describe("Workflows library", () => {
     expect(tableRows()[0].querySelector(".lucide-inbox")).not.toBeNull();
     expect(tableRows()[2].querySelector(".lucide-archive")).not.toBeNull();
     // A paused workflow cannot be run from its row.
-    expect(container.querySelector<HTMLButtonElement>('[aria-label="Run Archive stale drafts now"]')!.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('[aria-label="Run Archive stale drafts now"]')!.getAttribute("aria-disabled")).toBe("true");
   });
 
   it("keeps the run button outside the button that opens the row", async () => {

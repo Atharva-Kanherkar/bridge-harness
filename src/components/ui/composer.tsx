@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { cn } from "@/lib/utils";
+import { clipBounds, followLayout } from "@/components/ui/clip-bounds";
 import type { CaretPreference } from "@/protocol/generated/protocol";
 import { useCaretSettings } from "@/caretSettings";
 
@@ -55,6 +56,51 @@ export interface ComposerFrameProps {
   children: React.ReactNode;
 }
 
+const POPOVER_GAP = 8;
+const POPOVER_MARGIN = 8;
+const POPOVER_MAX_HEIGHT = 420;
+/** Below this the menu opens under the composer, if there is more room there. */
+const POPOVER_MIN_HEIGHT = 200;
+
+/**
+ * Holds the composer's typeahead menus. A menu is as tall as the room between
+ * the composer and whatever clips it, so its first rows are never cut off, and
+ * it opens downward when the composer sits near the top. The menu inside
+ * shrinks to fit: a flex column with one scrolling part.
+ */
+function ComposerPopover({ children }: { children: React.ReactNode }): React.ReactElement {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const [fit, setFit] = React.useState<{ down: boolean; maxHeight: number } | null>(null);
+  React.useLayoutEffect(() => {
+    const frame = ref.current?.parentElement;
+    if (!frame) return;
+    return followLayout(frame, () => {
+      const rect = frame.getBoundingClientRect();
+      // No box (jsdom, a hidden pane) means nothing to fit to: keep the defaults.
+      if (rect.width === 0 && rect.height === 0) return;
+      const { top, bottom } = clipBounds(frame);
+      const above = Math.max(0, rect.top - top - POPOVER_GAP - POPOVER_MARGIN);
+      const below = Math.max(0, bottom - rect.bottom - POPOVER_GAP - POPOVER_MARGIN);
+      const down = above < POPOVER_MIN_HEIGHT && below > above;
+      const maxHeight = Math.min(POPOVER_MAX_HEIGHT, down ? below : above);
+      setFit(current => current?.down === down && current.maxHeight === maxHeight ? current : { down, maxHeight });
+    });
+  }, []);
+  return (
+    <div
+      ref={ref}
+      data-composer-popover=""
+      className={cn(
+        "absolute inset-x-0 z-20 flex max-h-[min(420px,55vh)] flex-col",
+        fit?.down ? "top-full mt-2" : "bottom-full mb-2",
+      )}
+      style={fit ? { maxHeight: fit.maxHeight } : undefined}
+    >
+      {children}
+    </div>
+  );
+}
+
 /**
  * The composer's outer shell and slots. Owns the frame corner radius,
  * concentric inner padding, popover width anchor, and footer/status alignment
@@ -93,11 +139,7 @@ export function ComposerFrame({
     >
       {/* The frame box anchors any floating composer menus to its exact width. */}
       <div data-composer-frame className="relative">
-        {popover && (
-          <div data-composer-popover="" className="absolute inset-x-0 bottom-full z-20 mb-2">
-            {popover}
-          </div>
-        )}
+        {popover && <ComposerPopover>{popover}</ComposerPopover>}
         <form
           ref={formRef}
           data-slot="composer-host"

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { computeTurnLiveState, type TurnLiveInput } from "./startupNarration";
+import { computeTurnLiveState, openTurnStartedAt, type TurnLiveInput } from "./startupNarration";
+import { asWireKind } from "./transcript/wire";
+import type { AgentEvent, SessionEntry } from "./types";
 
 const base: TurnLiveInput = {
   hasPendingWork: true,
@@ -126,6 +128,7 @@ describe("computeTurnLiveState", () => {
       [{ runningTool: true, now: 3_200 }, { phase: "running_tool", mounted: true, quiet: false, label: "Working" }],
       [{ now: 9_800 }, { phase: "thinking_gap", mounted: true, quiet: false, label: "Thinking" }],
       [{ streamingReply: true, now: 11_000 }, { phase: "streaming_reply", mounted: true, quiet: true, label: "" }],
+      [{ streamingReply: true, replyPaused: true, now: 12_500 }, { phase: "reply_paused", mounted: true, quiet: false, label: "Working" }],
       [{ hasPendingWork: false, now: 14_000 }, { phase: "idle", mounted: false, quiet: false, label: "" }],
     ];
     for (const [override, expected] of steps) {
@@ -147,5 +150,39 @@ describe("computeTurnLiveState", () => {
     expect([drawn.phase, drawn.mounted, drawn.quiet, drawn.label]).toEqual(["streaming_reply", true, true, ""]);
     expect(computeTurnLiveState({ ...base, hiddenWork: true, compactingSince: 0 }).label).toBe("Compacting context");
     expect(computeTurnLiveState({ ...base, hiddenWork: true, hasPendingWork: false }).mounted).toBe(false);
+  });
+});
+
+describe("a reply that has stopped growing", () => {
+  it("says Working with the turn's elapsed time", () => {
+    const view = computeTurnLiveState({ ...base, streamingReply: true, replyPaused: true, now: 21_000 });
+    expect([view.label, view.quiet, view.showElapsed, view.elapsedSeconds]).toEqual(["Working", false, true, 21]);
+  });
+
+  it("changes nothing without a streaming reply", () => {
+    expect(computeTurnLiveState({ ...base, replyPaused: true }).phase).toBe("thinking_gap");
+  });
+});
+
+describe("openTurnStartedAt", () => {
+  const event = (kind: string, createdAt: string) => ({ kind: asWireKind(kind), createdAt }) as AgentEvent;
+  const entry = (kind: string, createdAt: string) => ({ kind, createdAt }) as SessionEntry;
+  const T1 = "2026-12-23T05:00:00Z";
+  const T2 = "2026-12-23T05:10:00Z";
+
+  it("reads the newest turn's start past the rows after it", () => {
+    expect(openTurnStartedAt([event("turn.started", T1), event("turn.completed", T1), event("turn.started", T2), event("message.delta", T2)])).toBe(Date.parse(T2));
+  });
+
+  it("falls back to the stored history only when the live window holds no boundary", () => {
+    const stored = [entry("turn.started", T1), entry("user.message", T1)];
+    expect(openTurnStartedAt([event("message.delta", T2)], stored)).toBe(Date.parse(T1));
+    expect(openTurnStartedAt([event("turn.completed", T2)], stored)).toBeNull();
+  });
+
+  it("is null for a settled turn, no turn, or an unreadable time", () => {
+    expect(openTurnStartedAt([event("turn.started", T1), event("turn.completed", T2)])).toBeNull();
+    expect(openTurnStartedAt([])).toBeNull();
+    expect(openTurnStartedAt([event("turn.started", "now")])).toBeNull();
   });
 });

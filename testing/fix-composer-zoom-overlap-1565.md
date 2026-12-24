@@ -28,9 +28,11 @@ row's text gives way in this order, each tier keeping the ones above it:
 | Composer width | What collapses |
 |---|---|
 | under 42rem (672px) | "Set up voice" / "Retry voice" becomes an icon button; the row's access chip shows only its shield and chevron |
-| under 32rem (512px) | "Tools" hides (was 28rem) |
-| under 28rem (448px) | the picker's harness word hides (as today); the context ring's percentage hides; the row's access and Tools chevrons hide |
-| under 24rem (384px) | the picker chip's effort hides; the voice recovery button hides (the mic stays, and its tooltip says why it is off) |
+| under 36rem (576px) | the word on the send button of a running chat ("Steer", "Queue") hides |
+| under 32rem (512px) | "Tools" hides (was 28rem); the picker's harness word (was 28rem) and its chip's effort (was 24rem) hide, because Stop and "2 off" take their room |
+| under 28rem (448px) | the context ring's percentage hides; the row's access and Tools chevrons hide; "off" after the count of tools hides |
+| under 24rem (384px) | the voice recovery button hides (the mic stays, and its tooltip says why it is off) |
+| under 22rem (352px) | the picker's chevron and the divider after it hide; the gaps between the trailing controls (attach to send) halve |
 
 - Accessible names never change: "Access: Full access" / "Access: User
   approval", "Set up voice" / "Retry voice", "Tools: ...", "Context window: N%
@@ -86,7 +88,7 @@ Vitest + jsdom (class and DOM contract only; jsdom does no layout).
 - `ContextRing.test.tsx`: the percentage hides under `@max-md/composer`; the
   accessible name keeps the percentage.
 - `ChatModelControl.test.tsx`: the effort suffix hides under
-  `@max-sm/composer`; the accessible name keeps the effort.
+  `@max-lg/composer`; the accessible name keeps the effort.
 - `DesignSystemPreview`-style smoke for the new preview: it renders both
   composers without throwing.
 

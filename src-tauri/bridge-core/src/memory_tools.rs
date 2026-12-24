@@ -38,14 +38,18 @@ const MAX_RATIONALE_CHARS: usize = 500;
 /// the agent reads it before it searches.
 pub const SESSION_GUIDANCE: &str = "Bridge memory: memory_search recalls and memory_propose remembers, across every chat, agent and harness in Bridge, and nothing else reaches all of them. When the person asks what you remember, or asks you to remember something for later chats, use these two tools, not another memory tool and not a note. When an answer depends on the person's own past (what they did, own, said or decided before) and the memory packet does not settle it, search before answering: the packet is only the top of what Bridge remembers. Memory keeps short claims, not whole chats, so when it lacks a detail, or the answer counts or adds up things across chats, also search past chats with chats_search.";
 
-/// Harnesses whose adapter attaches the `bridge` MCP server to a chat.
-const HARNESSES_WITH_BRIDGE_TOOLS: [&str; 3] = ["claude", "codex", "opencode"];
+/// Whether this harness's adapter attaches the `bridge` MCP server to a chat.
+/// Every adapter does except Pi's, which runs with MCP off.
+fn attaches_bridge_tools(harness: &str) -> bool {
+    matches!(harness, "claude" | "codex" | "opencode")
+        || (harness != "pi" && crate::slash::is_agent_protocol_harness(harness))
+}
 
 /// Whether a launch should carry [`SESSION_GUIDANCE`]: a top-level chat, on a
 /// harness that attaches the `bridge` server, in a host that serves the
 /// chat-tools route. A frame never names tools the chat will not have.
 pub fn guidance_applies(harness: &str, top_level_chat: bool, tools_served: bool) -> bool {
-    top_level_chat && tools_served && HARNESSES_WITH_BRIDGE_TOOLS.contains(&harness)
+    top_level_chat && tools_served && attaches_bridge_tools(harness)
 }
 
 /// Whether `session_id` will be able to call `memory_search`: the same test
@@ -430,7 +434,12 @@ mod tests {
         assert!(guidance_applies("claude", true, true));
         assert!(guidance_applies("codex", true, true));
         assert!(guidance_applies("opencode", true, true));
-        assert!(!guidance_applies("cursor", true, true), "no bridge server on this harness");
+        for agent in ["cursor", "grok", "antigravity-acp"] {
+            assert!(guidance_applies(agent, true, true), "{agent} gets the bridge server over the agent protocol");
+        }
+        for harness in ["pi", "bridge", ""] {
+            assert!(!guidance_applies(harness, true, true), "no bridge server on {harness:?}");
+        }
         assert!(!guidance_applies("claude", false, true), "workers get no chat tools frame line");
         assert!(!guidance_applies("claude", true, false), "a host without the route");
         assert!(SESSION_GUIDANCE.contains("memory_search") && SESSION_GUIDANCE.contains("memory_propose"));

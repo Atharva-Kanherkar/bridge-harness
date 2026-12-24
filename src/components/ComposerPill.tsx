@@ -3,11 +3,13 @@ import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useSt
 import { flushSync } from "react-dom";
 import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
+import { isImeKey } from "../imeKey";
 import { useLatest } from "../useLatest";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ComposerField, ComposerFrame, type ComposerLayout } from "@/components/ui/composer";
 import { ImagePreview } from "@/components/ui/image-preview";
+import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 import type { ComposerAttachment } from "@/pasteAttachments";
 import { hasPicture, distinctTitle, windowLabel } from "@/appshots";
@@ -62,6 +64,10 @@ export type ComposerPillProps = {
   /// Present when this surface accepts image attachments; renders the preview
   /// chips above the input and lets Enter send with no text at all.
   attachments?: ComposerAttachment[];
+  /// Images still being read. Each shows a placeholder, and Send waits for them.
+  pendingImages?: number;
+  /// Files are held over this chat, so the composer says what a drop does.
+  dropping?: boolean;
   browserSelections?: readonly BrowserSelectionContext[];
   onRemoveBrowserSelection?: (id: string) => void;
   onAttachFiles?: (files: File[]) => void;
@@ -178,6 +184,8 @@ export function ComposerPill(props: ComposerPillProps) {
   onSelectionChange,
   onPaste,
   attachments,
+  pendingImages = 0,
+  dropping = false,
   appshotTarget,
   browserSelections = [],
   onRemoveBrowserSelection,
@@ -332,9 +340,9 @@ export function ComposerPill(props: ComposerPillProps) {
     const command = shell ? shellCommand(text) : null;
     return command !== null ? command.length > 0 : text.trim().length > 0 || hasAttachments;
   };
-  const canSend = !locked && !voiceBusy && sendable(draft);
+  const canSend = !locked && !voiceBusy && pendingImages === 0 && sendable(draft);
   // The same, read from the box itself: a key typed in the frame Enter lands in has not rendered yet.
-  const canSendNow = () => !locked && !voiceBusy && sendable(draftRef.current);
+  const canSendNow = () => !locked && !voiceBusy && pendingImages === 0 && sendable(draftRef.current);
   // Enter stops or sends only if the composer has focus. Dictation starts from
   // a pointer press that may leave focus nowhere, so take it back at both ends.
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -389,7 +397,7 @@ export function ComposerPill(props: ComposerPillProps) {
         propsRef.current.onSubmit();
       }}
       onKeyDownCapture={event => {
-        if (!voiceBusy || event.nativeEvent.isComposing) return;
+        if (!voiceBusy || isImeKey(event.nativeEvent)) return;
         if (event.key === "Escape" || (event.key === "Enter" && !(event.target instanceof Element && event.target.closest("button")))) {
           event.preventDefault();
           event.stopPropagation();
@@ -435,9 +443,10 @@ export function ComposerPill(props: ComposerPillProps) {
           {onRemoveBrowserSelection && <Button variant="ghost" size="icon-compact" aria-label="Remove browser selection" onClick={() => onRemoveBrowserSelection(selection.id)}><X aria-hidden="true" /></Button>}
         </div></Tip>)}
       </div>}
-      {hasAttachments && (
+      {dropping && <div role="status" className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-composer border border-dashed border-foreground/30 bg-composer text-ui text-foreground">Drop images to attach them</div>}
+      {(hasAttachments || pendingImages > 0) && (
         <div className="flex flex-wrap items-center gap-2 px-1 pt-0.5">
-          {attachments!.map(attachment => attachment.window ? (
+          {attachments?.map(attachment => attachment.window ? (
             <div
               key={attachment.id}
               data-appshot=""
@@ -480,6 +489,9 @@ export function ComposerPill(props: ComposerPillProps) {
               )}
             </div>
           ))}
+          {pendingImages > 0 && <SkeletonRegion label="Attaching images" className="flex flex-wrap gap-2">
+            {Array.from({ length: pendingImages }, (_, index) => <Skeleton key={index} index={index} className="size-14 rounded-lg" />)}
+          </SkeletonRegion>}
         </div>
       )}
       <div className={isInline ? "flex items-end gap-1.5" : "contents"}>
@@ -525,19 +537,19 @@ export function ComposerPill(props: ComposerPillProps) {
           }}
           onKeyDown={event => {
             if (voiceBusy) return;
-            if (OWNER_KEYS.has(event.key) && !event.nativeEvent.isComposing) catchUp();
+            if (OWNER_KEYS.has(event.key) && !isImeKey(event.nativeEvent)) catchUp();
             // The owner's handlers as of the catch-up, not this render's.
             const owner = propsRef.current;
             owner.onKeyDown?.(event);
             if (event.defaultPrevented) return;
             // Read the caret live: `showSuggestion` can lag a click that has
             // not yet flushed through `onSelect`.
-            if (event.key === "Tab" && !event.shiftKey && !event.nativeEvent.isComposing && owner.suggestion && caretAtEnd() && owner.onAcceptSuggestion) {
+            if (event.key === "Tab" && !event.shiftKey && !isImeKey(event.nativeEvent) && owner.suggestion && caretAtEnd() && owner.onAcceptSuggestion) {
               event.preventDefault();
               owner.onAcceptSuggestion();
               return;
             }
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            if (event.key === "Enter" && !event.shiftKey && !isImeKey(event.nativeEvent)) {
               event.preventDefault();
               if (canSendNow()) owner.onSubmit();
             }
@@ -558,11 +570,11 @@ export function ComposerPill(props: ComposerPillProps) {
               measures it in a browser. */}
           {(!isInline || modelControl || accessControl) && <div className={cn("flex min-w-0 items-center gap-1.5", !isInline && "flex-1")}>
             {modelControl && <div className="flex min-w-0">{modelControl}</div>}
-            {modelControl && accessControl ? <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border" /> : null}
+            {modelControl && accessControl ? <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border @max-[22rem]/composer:hidden" /> : null}
             {accessControl && <div className="flex shrink-0 items-center gap-1.5">{accessControl}</div>}
           </div>}
 
-          <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
+          <div className="ml-auto flex shrink-0 items-center justify-end gap-1 @max-[22rem]/composer:gap-0.5">
             {trailing}
             {onAttachFiles && <>
               <input ref={attachmentInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="hidden" aria-label="Choose images" onChange={event => {
@@ -599,9 +611,9 @@ export function ComposerPill(props: ComposerPillProps) {
                 size={steerable || shellActive ? "default" : "icon"}
                 disabled={!canSend}
                 aria-label={submitLabel}
-                tooltip={shellActive ? undefined : working ? activeActionNote ?? (activeAction === "queue" ? "Held until the current step finishes" : "Send guidance into the live turn") : undefined}
+                tooltip={pendingImages > 0 ? "Waiting for the image" : shellActive ? undefined : working ? activeActionNote ?? (activeAction === "queue" ? "Held until the current step finishes" : "Send guidance into the live turn") : undefined}
               >
-                {(steerable || shellActive) && <span>{submitLabel}</span>}
+                {(steerable || shellActive) && <span className="@max-xl/composer:hidden">{submitLabel}</span>}
                 <ArrowUp strokeWidth={2.5} aria-hidden="true" />
               </Button>
             )}

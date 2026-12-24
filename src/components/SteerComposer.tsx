@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Navigation } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { friendlyError } from "../errors";
+import { isImeKey } from "../imeKey";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
@@ -86,8 +87,7 @@ function SteerBox({ sessionId, steerable, starting = false, onSteer, label = "St
           value={draft}
           onChange={changed => setDraft(changed.target.value)}
           onKeyDown={pressed => {
-            // Enter that confirms an IME composition is not a send.
-            if (pressed.key === "Enter" && !pressed.shiftKey && !pressed.nativeEvent.isComposing) { pressed.preventDefault(); send(); }
+            if (pressed.key === "Enter" && !pressed.shiftKey && !isImeKey(pressed.nativeEvent)) { pressed.preventDefault(); send(); }
           }}
           rows={1}
           placeholder={label}

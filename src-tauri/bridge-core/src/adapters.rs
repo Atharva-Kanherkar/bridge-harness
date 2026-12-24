@@ -17,7 +17,7 @@ use crate::{
 use serde_json::Value;
 use std::{
     any::Any,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     io::BufRead,
     path::{Path, PathBuf},
@@ -278,6 +278,12 @@ pub trait AdapterRuntime: Send {
         }
     }
     fn interrupt(&self) -> Result<(), BridgeError>;
+    /// The part of the reply that has streamed and not yet been stored, taken
+    /// out of the runtime just before a Stop retires its reader. Only a
+    /// provider that assembles its own final messages has any.
+    fn take_unfinished_reply(&self) -> Vec<crate::agent::NormalizedEvent> {
+        Vec::new()
+    }
     fn stop_subagent(&self, _provider_id: &str, _turn_id: Option<&str>) -> Result<(), BridgeError> {
         Err(BridgeError::Invalid("This harness does not support subagent Stop".into()))
     }
@@ -1137,6 +1143,13 @@ pub trait HarnessAdapter: Send + Sync + Any {
     /// things Bridge does not observe, a sign-in above all.
     fn refresh_availability(&self) {}
 
+    /// Read this harness's models again because a person asked for it.
+    /// An adapter whose availability probe cannot list models overrides this
+    /// with the costlier check that can.
+    fn refresh_models(&self) {
+        self.refresh_availability();
+    }
+
     /// Explicit first-run check for agents whose auth/catalog require session/new.
     /// Discovery remains passive; this check must not send a prompt.
     fn prepare_setup(&self) -> Result<(), BridgeError> {
@@ -1186,6 +1199,10 @@ pub struct AdapterRegistry {
     /// because they come and go while Bridge runs (install, update, remove)
     /// and the built-ins never do; one [`AdapterRegistry::lookup`] serves both.
     registry_agents: RwLock<BTreeMap<String, Arc<dyn HarnessAdapter>>>,
+    /// Provider session ids of agent-protocol chats running a `/compact`
+    /// Bridge sent as a prompt. The protocol has no compaction event, so the
+    /// end of that turn is the only sign the window was compacted.
+    prompted_compactions: Mutex<HashSet<String>>,
 }
 
 /// An adapter found by [`AdapterRegistry::lookup`]: borrowed for a built-in,
@@ -1301,6 +1318,7 @@ impl AdapterRegistry {
         Self {
             adapters: HashMap::new(),
             registry_agents: RwLock::new(BTreeMap::new()),
+            prompted_compactions: Mutex::new(HashSet::new()),
         }
     }
 
@@ -1467,10 +1485,10 @@ impl AdapterRegistry {
 
     pub fn refresh_model_catalogs(&self) {
         for adapter in self.adapters.values() {
-            adapter.refresh_availability();
+            adapter.refresh_models();
         }
         for adapter in self.registry_snapshot() {
-            adapter.refresh_availability();
+            adapter.refresh_models();
         }
     }
 
@@ -1661,7 +1679,48 @@ impl AdapterRegistry {
         events
     }
 
+    /// Send an agent-protocol agent its own `/compact`, and remember that the
+    /// turn it starts is a compaction (see [`Self::settle_prompted_compaction`]).
+    pub fn prompt_compaction(&self, runtime: &dyn AdapterRuntime, focus: Option<&str>) -> Result<(), BridgeError> {
+        let provider_session_id = runtime.provider_session_id().to_owned();
+        let command = match focus.map(str::trim).filter(|focus| !focus.is_empty()) {
+            Some(focus) => format!("/compact {focus}"),
+            None => "/compact".to_owned(),
+        };
+        // Recorded first: a fast agent can end the turn before `send_turn` returns.
+        self.compactions().insert(provider_session_id.clone());
+        runtime.send_turn(&command).inspect_err(|_| {
+            self.compactions().remove(&provider_session_id);
+        })
+    }
+
+    /// Put the `context.compacted` boundary in front of the end of a turn
+    /// [`Self::prompt_compaction`] started, when that turn ended normally. A
+    /// failed or cancelled one compacted nothing and gets no boundary.
+    pub fn settle_prompted_compaction(&self, harness: &str, provider_session_id: &str, events: &mut Vec<agent::NormalizedEvent>) {
+        let Some(end) = events.iter().position(|event| {
+            event.kind == "turn.completed" || (event.kind == "error" && event.status.as_deref() == Some("failed"))
+        }) else {
+            return;
+        };
+        if !self.compactions().remove(provider_session_id) {
+            return;
+        }
+        if events[end].kind == "turn.completed" && events[end].status.as_deref() == Some("end_turn") {
+            let mut boundary = agent::NormalizedEvent::new(agent::NATIVE_COMPACTION_KIND);
+            boundary.data = serde_json::json!({ "harness": harness });
+            boundary.status = Some("completed".into());
+            boundary.title = Some("Context compacted".into());
+            events.insert(end, boundary);
+        }
+    }
+
+    fn compactions(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.prompted_compactions.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub fn forget_session(&self, id: &str, provider_session_id: &str) {
+        self.compactions().remove(provider_session_id);
         if let Some(adapter) = self.lookup(id) {
             adapter.forget_session(provider_session_id);
         }
@@ -3348,6 +3407,71 @@ mod tests {
         }
         fn supports_native_resume(&self) -> bool { true }
         fn normalize(&self, _value: &Value) -> Vec<agent::NormalizedEvent> { vec![] }
+    }
+
+    struct PromptOnly {
+        sent: Mutex<Vec<String>>,
+        refuses: bool,
+    }
+
+    impl AdapterRuntime for PromptOnly {
+        fn process_id(&self) -> u32 { 0 }
+        fn provider_session_id(&self) -> &str { "provider-1" }
+        fn current_turn(&self) -> Arc<Mutex<Option<String>>> { Arc::new(Mutex::new(None)) }
+        fn send_turn(&self, text: &str) -> Result<(), BridgeError> {
+            if self.refuses {
+                return Err(BridgeError::Invalid("closed".into()));
+            }
+            self.sent.lock().unwrap().push(text.to_owned());
+            Ok(())
+        }
+        fn interrupt(&self) -> Result<(), BridgeError> { Ok(()) }
+        fn respond(&self, _request_id: Value, _decision: &str) -> Result<(), BridgeError> { Ok(()) }
+        fn stop(&mut self, _reason: ShutdownReason) {}
+    }
+
+    fn ended(kind: &str, status: &str) -> agent::NormalizedEvent {
+        let mut event = agent::NormalizedEvent::new(kind);
+        event.status = Some(status.into());
+        event
+    }
+
+    fn settled_kinds(registry: &AdapterRegistry, provider_session_id: &str, events: Vec<agent::NormalizedEvent>) -> Vec<String> {
+        let mut events = events;
+        registry.settle_prompted_compaction("antigravity-acp", provider_session_id, &mut events);
+        events.into_iter().map(|event| event.kind).collect()
+    }
+
+    #[test]
+    fn a_prompted_compaction_is_marked_once_when_its_turn_ends_normally() {
+        let registry = AdapterRegistry::empty();
+        let runtime = PromptOnly { sent: Mutex::new(Vec::new()), refuses: false };
+        registry.prompt_compaction(&runtime, Some("  the auth refactor ")).unwrap();
+        assert_eq!(runtime.sent.lock().unwrap().as_slice(), ["/compact the auth refactor"]);
+
+        assert_eq!(settled_kinds(&registry, "provider-1", vec![agent::NormalizedEvent::new("usage.updated")]), ["usage.updated"]);
+        assert_eq!(settled_kinds(&registry, "provider-2", vec![ended("turn.completed", "end_turn")]), ["turn.completed"], "another chat's turn");
+        assert_eq!(
+            settled_kinds(&registry, "provider-1", vec![ended("turn.completed", "end_turn")]),
+            [agent::NATIVE_COMPACTION_KIND, "turn.completed"]
+        );
+        assert_eq!(settled_kinds(&registry, "provider-1", vec![ended("turn.completed", "end_turn")]), ["turn.completed"], "the next turn is ordinary");
+    }
+
+    #[test]
+    fn a_failed_or_cancelled_prompted_compaction_leaves_no_marker() {
+        let registry = AdapterRegistry::empty();
+        for end in [ended("turn.completed", "cancelled"), ended("error", "failed")] {
+            let runtime = PromptOnly { sent: Mutex::new(Vec::new()), refuses: false };
+            registry.prompt_compaction(&runtime, None).unwrap();
+            assert_eq!(runtime.sent.lock().unwrap().as_slice(), ["/compact"]);
+            let kind = end.kind.clone();
+            assert_eq!(settled_kinds(&registry, "provider-1", vec![end]), [kind]);
+            assert_eq!(settled_kinds(&registry, "provider-1", vec![ended("turn.completed", "end_turn")]), ["turn.completed"]);
+        }
+        let refused = PromptOnly { sent: Mutex::new(Vec::new()), refuses: true };
+        assert!(registry.prompt_compaction(&refused, None).is_err());
+        assert_eq!(settled_kinds(&registry, "provider-1", vec![ended("turn.completed", "end_turn")]), ["turn.completed"]);
     }
 
     /// "Check again" reaches every adapter through `refresh_model_catalogs`,

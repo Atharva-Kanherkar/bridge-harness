@@ -94,7 +94,8 @@ folded into the above:
   and stays mounted in the same DOM slot until the turn settles or waits on a
   user card, swapping its label in place (`Thinking`, `Working`, `Compacting
   context`, `Switching to …`, `Stopping…`, or quiet mark-only while visible
-  prose is streaming). It draws `ThinkingRow` and is the sole owner of the live
+  prose is streaming). A reply that has not grown for 1.5 s no longer counts as
+  streaming: the row says `Working` again and the quiet notice can arm. It draws `ThinkingRow` and is the sole owner of the live
   harness mark in the transcript. Its labels never name a model or harness for
   cold-start phases; the mark already says who.
   A surface outside the transcript (the composer, the sidebar, the worker
@@ -193,7 +194,7 @@ Three rules over that table:
   and overwriting it with `completed` would be a lie the reader cannot detect.
 - **Ordinary tool liveness, unlike status, is scoped to its own turn.** The item keeps what the
   wire said; the row stops claiming live work once the turn is over. A call
-  whose completion never arrived settles to the past tense with no spinner, and
+  whose completion never arrived reads `Did not finish` with no spinner, and
   a check it never finished reads `pending` rather than `running` — the state
   that claims nothing. Without this a provider that drops one completion frame
   left "Working · editing files" pulsing under a reply that finished an hour

@@ -181,19 +181,25 @@ pub(crate) fn validate_model(
         .as_ref()
         .map(|id| {
             find_selectable_model(descriptor, id).ok_or_else(|| {
-                invalid(
-                    "Selected model is unavailable or incompatible; choose a model in Settings",
-                )
+                invalid(format!(
+                    "{} does not offer the model {id:?} any more. Choose another model in the model picker",
+                    descriptor.label
+                ))
             })
         })
         .transpose()?;
     if let Some(effort) = effort {
         let model =
             model.ok_or_else(|| invalid("Choose a model before setting thinking effort"))?;
-        if !model
-            .supported_effort_levels
-            .iter()
-            .any(|value| value == effort)
+        // A registry agent's levels are a cache that an update or a server-side
+        // change can outdate, and its start skips a level the session does not
+        // offer (`acp_harness::apply_effort`), so a stale one never refuses.
+        let built_in = agent_config::VALID_HARNESS_IDS.contains(&choice.harness.as_str());
+        if built_in
+            && !model
+                .supported_effort_levels
+                .iter()
+                .any(|value| value == effort)
         {
             return Err(invalid(
                 "Selected model does not support this thinking effort",
@@ -2497,6 +2503,33 @@ mod tests {
         assert!(validate_model(&opus, None, &descriptors, &db).is_err(), "unavailable family model must still be rejected");
         let unknown = ChatModelChoice { harness: "claude".into(), model: Some("retired".into()), account: None };
         assert!(validate_model(&unknown, None, &descriptors, &db).is_err());
+    }
+
+    #[test]
+    fn a_registry_agent_launches_past_a_stale_effort_but_not_a_withdrawn_model() {
+        let (_dir, core) = fixture();
+        let db = core.db.lock().unwrap();
+        let agent: AdapterDescriptor = serde_json::from_value(json!({
+            "id": "antigravity-acp",
+            "label": "Google Antigravity",
+            "available": true,
+            "authState": "unknown",
+            "capabilities": ["messages"],
+            "sandboxModes": ["workspace_write"],
+            "defaultModel": "neon",
+            "models": [
+                {"id": "neon", "label": "Neon", "tier": "standard", "defaultForTier": true, "supportedEffortLevels": ["low", "high"]},
+                {"id": "helium", "label": "Helium", "tier": "fast", "defaultForTier": true, "supportedEffortLevels": []}
+            ]
+        }))
+        .unwrap();
+        let descriptors = [agent];
+        let choice = |model: &str| ChatModelChoice { harness: "antigravity-acp".into(), model: Some(model.into()), account: None };
+        assert!(validate_model(&choice("helium"), Some("high"), &descriptors, &db).is_ok(), "no levels are known for it");
+        assert!(validate_model(&choice("neon"), Some("xhigh"), &descriptors, &db).is_ok(), "a level it no longer lists");
+        let error = validate_model(&choice("carbon"), None, &descriptors, &db).unwrap_err().to_string();
+        assert!(error.contains("Google Antigravity") && error.contains("carbon") && error.contains("model picker"), "{error}");
+        assert!(!error.contains("Settings"), "{error}");
     }
 
 }

@@ -16,6 +16,7 @@ import { agentAvailabilitySentence, friendlyError } from "../errors";
 import type { MenuBarSettings, ProviderUsageOverviews, UsageOverviewSnapshot, UsageQuotaWindow } from "../protocol/generated/protocol";
 import type { AdapterDescriptor } from "../types";
 import { formatReset, type UsageProvider } from "../usage";
+import { usageHarness } from "../providerLogin";
 import { HarnessMark, harnessChartDot } from "./harnessMarks";
 import { harnessLabel } from "../utils";
 import { useMeterClock } from "./meter/MeterReadings";
@@ -261,7 +262,7 @@ function ProviderSection({ snapshot, adapter, nowSeconds, refreshing, onSignIn, 
   const title = snapshotTitle(snapshot);
   return <section aria-label={`${title} usage`} data-account={snapshot.accountId ?? undefined} className="border-b border-border py-2.5 last:border-0">
     <div className="flex min-w-0 items-center gap-1.5 text-ui">
-      <HarnessMark harness={provider === "antigravity" ? "antigravity-acp" : provider} size={12} />
+      <HarnessMark harness={usageHarness(provider)} size={12} />
       <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
       <span className="ml-auto min-w-0 truncate text-caption text-muted-foreground">
         {state === "unavailable" ? "Unavailable"
@@ -380,7 +381,7 @@ export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing
   const worstName = worst == null ? "" : worst.accountLabel ? `${harnessLabel(worst.provider)} · ${worst.accountLabel}` : harnessLabel(worst.provider);
   const stateLabel = worst == null ? "no live usage yet" : `${TIER_LABEL[tier]}, ${percentLabel(worst.used)} of ${worstName} ${worst.window.label} used`;
   const snapshots = orderedSnapshots(overviews);
-  const adapterFor = (provider: string) => adapters?.find(item => item.id === provider);
+  const adapterFor = (provider: string) => adapters?.find(item => item.id === usageHarness(provider as UsageProvider));
 
   const panel = (
     <div

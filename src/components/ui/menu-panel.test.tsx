@@ -147,3 +147,14 @@ it("opens beside its trigger on the side with room and follows it", async () => 
   expect(panel()).toBeNull();
   Reflect.deleteProperty(document, "elementFromPoint");
 });
+
+it("moves up by the height it was drawn at, not by the most it may grow to", async () => {
+  const measured = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(60);
+  await act(async () => root.render(<Harness expose={value => { controller = value; }} />));
+  await act(async () => controller.openAt({ x: 10, y: 500 }));
+  expect(panel()?.style.top).toBe("500px");
+  await act(async () => controller.close());
+  await act(async () => controller.openAt({ x: 10, y: 590 }));
+  expect(panel()?.style.top).toBe("532px");
+  measured.mockRestore();
+});

@@ -5,7 +5,7 @@ import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
 import type { ActiveTurnInput, AppshotDestination, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
-import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
+import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, usageHarness, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { adoptWarming, createChatPrefetch, type HistoryRead, type WarmingRead } from "./chatPrefetch";
 import { ForestCache } from "./forestCache";
@@ -16,7 +16,11 @@ import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
 import { type ClipboardEvent, type ComponentProps, lazy, startTransition, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { appendFileMention, appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
+import { appendFileMention, appendFileMentions, fileMentionQuery, insertFileMention } from "./fileMentions";
+import { isImeKey } from "./imeKey";
+import { voiceIsBusy } from "./components/VoiceControls";
+import { NOT_AN_IMAGE, useBlockStrayFileDrops, useFileDrop } from "./useFileDrop";
+import { usePendingImages } from "./usePendingImages";
 import { useChatChangedFiles } from "./chatChangedFiles";
 import { COMPOSER_MENTION_TRIGGERS, FileMentionMenu } from "./components/FileMentionMenu";
 import { findReferences, insertMention, referenceAlias, removeReferenceToken, type ReferenceChipModel } from "./referenceChip";
@@ -38,11 +42,11 @@ import { isTransportError } from "./webDaemon";
 import { useVoiceConfig } from "./useVoiceConfig";
 import { useVoiceDictation } from "./useVoiceDictation";
 import { voiceProviderLabel } from "./voiceDictation";
-import { type ComposerAttachment, imageFilesFromClipboard, prepareImage } from "./pasteAttachments";
+import { type ComposerAttachment, imageFilesFromClipboard, type PasteFile, prepareImage, prepareImages } from "./pasteAttachments";
 import { appshotAttachment, appshotCaret, appshotField, appshotTargetKey, appshotTargetOf, hasPicture, pendingAttachments, resolveAppshotDestination, type AppshotEvent, type AppshotTarget } from "./appshots";
 import { deliverAppshot, useAppshotInbox } from "./appshotInbox";
 import { scrollBehavior } from "./motion";
-import { ComposerDrafts, EMPTY_DRAFT, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
+import { ComposerDrafts, EMPTY_DRAFT, HeldDraft, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
 import { formatReplyPrompt, parseReplyPrompt, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
 import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter, type LinkClick } from "./externalLinks";
 import { parseNoteLink } from "./noteLinks";
@@ -144,7 +148,7 @@ import { usePinnedAgents } from "./pinnedAgents";
 import { useAgentSpawns } from "./agentSpawns";
 import { workerStatus } from "./components/workerStatus";
 import type { HunkRange } from "./components/DiffView";
-import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
+import { clampDockWidth, DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout, useViewportFitsSplit } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
 import { AppTitleBar } from "./components/AppTitleBar";
 import { ThemeEditorHost } from "./components/themes/ThemeEditorHost";
@@ -294,7 +298,7 @@ const CodePanel = lazy(() => import("./components/CodePanel").then(module => ({ 
 
 type HarnessShortcutOpenResult =
   | { kind: "notShortcut" }
-  | { kind: "opened" }
+  | { kind: "opened"; created: boolean }
   | { kind: "unknownHarness"; requested: string; availableHarnessIds: string[]; suggestion?: string }
   | { kind: "unavailableHarness"; message: string };
 
@@ -529,6 +533,8 @@ function AppContent() {
   // A layout effect, so the swap lands before paint: the chat never shows
   // another chat's draft, even for a frame.
   const drafts = useRef(new ComposerDrafts()).current;
+  const [heldNewChat] = useState(() => new HeldDraft());
+  const { count: pendingImagesOf, track: trackImages } = usePendingImages();
   const draftOwnerRef = useRef(selectedSessionId);
   const liveDraftRef = useRef<ComposerDraft>(EMPTY_DRAFT);
   liveDraftRef.current = { text: composer, attachments, ...(replyTo ? { replyTo } : {}) };
@@ -584,6 +590,16 @@ function AppContent() {
       if (failed.replyTo) setReplyTo(current => mergeFailedReply(current, failed.replyTo));
     } else if (sessionId) {
       drafts.put(sessionId, mergeFailedSend(drafts.peek(sessionId), failed));
+    }
+  };
+  /** Add to a chat's draft after an await, wherever that draft lives by then. */
+  const addToDraft = (sessionId: string | undefined, images: ComposerAttachment[], paths: string[] = []) => {
+    if (draftOwnerRef.current === sessionId) {
+      setAttachments(current => [...current, ...images]);
+      if (paths.length > 0) setComposer(current => appendFileMentions(current, paths));
+    } else if (sessionId) {
+      const held = drafts.peek(sessionId);
+      drafts.put(sessionId, { ...held, text: appendFileMentions(held.text, paths), attachments: [...held.attachments, ...images] });
     }
   };
   const attachBrowserSelection = useCallback((context: BrowserSelectionContext) => {
@@ -1281,7 +1297,13 @@ function AppContent() {
   const [dock, dispatchDock] = useDockLayout(dockKey);
   const dockRef = useRef(dock);
   dockRef.current = dock;
-  const dockSheet = dockSectionWidth < DOCK_SHEET_THRESHOLD;
+  const chatOnScreen = !!session && view === "workspace" && paradigm !== "grid";
+  const dockBesideChat = chatOnScreen && dock.open && !fullscreen;
+  const viewportFitsSplit = useViewportFitsSplit();
+  // The sidebar makes room for an open dock in a window this wide, so a section
+  // measured before it did must not flash the dock as a sheet.
+  const dockSheet = dockSectionWidth < DOCK_SHEET_THRESHOLD && !(dockBesideChat && viewportFitsSplit);
+  const browserInSplit = dockBesideChat && !dock.expanded && !dockSheet && dock.pane === "browser";
   // The Overview card stands in for the shut dock beside a wide conversation.
   const [overviewPreferred, setOverviewPreferred] = useOverviewPreference();
   // A callback ref, so the observer is keyed to the element itself: the
@@ -1398,7 +1420,6 @@ function AppContent() {
     if (session?.id) askForPage(session.id);
     setChatPage(page);
   }, [askForPage, session?.id, setChatPage]);
-  const chatOnScreen = !!session && view === "workspace" && paradigm !== "grid";
   const [mayOpenPage] = useState(pageOpenings);
   useEffect(() => watchLinkCards(), []);
   const pageHost = useLatest({ chat: chatOnScreen ? session?.id : undefined, mayOpen: !fullscreen && !dockSheet, turn: session?.activeTurnId ?? null, browsing: dock.open && dock.pane === "browser", dispatchDock });
@@ -2290,9 +2311,9 @@ function AppContent() {
   const slashMatches = composerSlashMatches(slashCommandsForHarness(slashCommands, session?.harness), slashToken);
   const slashOpen = slashQuery != null && slashMatches.length > 0 && !slashDismissed;
   const slashListRef = useRef<HTMLDivElement>(null);
-  // @file mention: match a token being typed at the end of the composer, at the
-  // start or after whitespace (so email-style name@host fragments are ignored).
-  const mentionQuery = fileMentionQuery(composer);
+  // @file mention: match the token the caret is in, at the start or after
+  // whitespace (so email-style name@host fragments are ignored).
+  const mentionQuery = fileMentionQuery(composer, composerSelection?.[0], composerSelection?.[1]);
   const workspaceFileOptions = useMemo(() => workspaceFiles.map(path => {
     const lowerPath = path.toLowerCase();
     return { path, lowerPath, lowerBase: lowerPath.split("/").pop() ?? lowerPath };
@@ -3239,6 +3260,7 @@ function AppContent() {
       onOpenRecent={setStorageChatId}
       onAsk={question => void askStorage(brief(question)).catch(e => setError(errorMessage(e)))}
       chat={storageSession && <AsideChat
+        key={storageSession.id}
         docked
         tag="storage"
         placeholder="Ask about your storage…"
@@ -3260,6 +3282,8 @@ function AppContent() {
         suggestionSettings={suggestionSettings}
         modelSwitch={modelSwitch?.sessionId === storageSession.id ? modelSwitch : null}
         onSend={(text, attachments) => deliverPrompt(storageSession, brief(text), attachments)}
+        onStop={() => sessionStops.request(storageSession)}
+        stopping={sessionStops.has(storageSession.id)}
         onChangeEffort={async effort => {
           setState(await bridgeApi.updateChatModel(storageSession.id, storageSession.harness, storageSession.model ?? null, effort));
         }}
@@ -3324,6 +3348,8 @@ function AppContent() {
         suggestionSettings={suggestionSettings}
         modelSwitch={modelSwitch?.sessionId === chatSession.id ? modelSwitch : null}
         onSend={(text, attachments) => send(text, message => deliverPrompt(chatSession, message, attachments))}
+        onStop={() => sessionStops.request(chatSession)}
+        stopping={sessionStops.has(chatSession.id)}
         onChangeEffort={async effort => {
           setState(await bridgeApi.updateChatModel(chatSession.id, chatSession.harness, chatSession.model ?? null, effort));
         }}
@@ -3411,10 +3437,10 @@ function AppContent() {
     // still becomes the new chat.
     if (session) {
       await openAside(adapter, shortcut.rest, session.id);
-      return { kind: "opened" };
+      return { kind: "opened", created: true };
     }
-    await openNewChat(shortcut.rest, adapter, alreadyLocked);
-    return { kind: "opened" };
+    const createdId = await openNewChat(shortcut.rest, adapter, alreadyLocked);
+    return { kind: "opened", created: createdId !== undefined };
   }
 
   // Create the aside session, hand it the projected brief of the conversation
@@ -3509,13 +3535,9 @@ function AppContent() {
   }
   // Entry point for the Welcome screen's own composer, which has no session
   // to skip past — a `$harness` prefix there is the only branch either way.
-  // Returns whether the welcome composer should clear its draft. Only a
-  // resolved project needs this: it updates workspace state but creates no
-  // session, so <Welcome> stays mounted and would otherwise keep showing the
-  // URL that was just resolved. Every other path either creates a session
-  // (which unmounts <Welcome> and discards the draft anyway) or fails
-  // (leaving the draft in place so the user can fix and resubmit it) —
-  // both already behaved correctly before this flag existed.
+  // Returns whether the text was used, so the New chat draft can let go of it:
+  // it became a chat's first message or a project was opened from it. A failure
+  // leaves the draft in place to fix and resubmit.
   async function startChatOrShortcut(text?: string, initialAttachments: ComposerAttachment[] = []): Promise<boolean> {
     if (newChatPendingRef.current) return false;
     newChatPendingRef.current = true;
@@ -3524,7 +3546,7 @@ function AppContent() {
         const shortcut = await openHarnessShortcut(text, true);
         if (shortcut.kind !== "notShortcut") {
           setHarnessShortcutFailure(shortcut.kind === "opened" ? undefined : harnessShortcutError(shortcut));
-          return false;
+          return shortcut.kind === "opened" && shortcut.created;
         }
       }
       // A bare repo URL or "owner/repo" typed into the welcome composer is a
@@ -3548,8 +3570,7 @@ function AppContent() {
           workspaces: state.workspaces,
         }),
       };
-      await submitNewChatDraft(draft, text, true, initialAttachments, true);
-      return false;
+      return (await submitNewChatDraft(draft, text, true, initialAttachments, true)) !== undefined;
     } finally {
       newChatPendingRef.current = false;
     }
@@ -3804,24 +3825,33 @@ function AppContent() {
     event.preventDefault();
     attachComposerFiles(files);
   };
-  const attachComposerFiles = (files: Array<{ type: string; size?: number }>) => {
-    void Promise.all(files.map(async file => ({
-      id: crypto.randomUUID(),
-      ...(await prepareImage(file)),
-    })))
-      .then(pasted => setAttachments(current => [...current, ...pasted]))
-      .catch(error => setError(errorMessage(error)));
+  const attachComposerFiles = (files: PasteFile[]) => {
+    const owner = session?.id;
+    const reading = prepareImages(files);
+    trackImages(owner, files.length, reading);
+    void reading.then(({ images, error }) => {
+      addToDraft(owner, images);
+      if (error) setError(errorMessage(error));
+    });
     composerRef.current?.focus();
   };
 
   const pickComposerFiles = async () => {
+    const owner = session?.id;
     try {
-      const { images, paths } = await pickAttachments();
-      setAttachments(current => [...current, ...images]);
-      setComposer(current => appendFileMentions(current, paths));
+      const { images, paths, error } = await pickAttachments((count, work) => trackImages(owner, count, work));
+      addToDraft(owner, images, paths);
+      if (error) setError(errorMessage(error));
     } catch (error) { setError(errorMessage(error)); }
     composerRef.current?.focus();
   };
+  const trackNewChatImages = useCallback((count: number, work: Promise<unknown>) => trackImages(NEW_CHAT_DRAFT_OWNER, count, work), [trackImages]);
+  const composerDrop = useFileDrop({
+    onImages: attachComposerFiles,
+    onRefused: () => setError(NOT_AN_IMAGE),
+    disabled: !session || isWorkerView || session.kind === "harness_subagent" || voiceIsBusy(voice.state),
+  });
+  useBlockStrayFileDrops();
 
   /// The newest user turn with `text` this chat already has, from what the app
   /// holds for it: the live stream always, and the forest when it is the open
@@ -4407,10 +4437,13 @@ function AppContent() {
   // paths become `@path` mentions, which the backend reads as bounded,
   // secret-sanitized, untrusted context at submit time. The draft is never
   // touched, only added to.
-  // Replace the @token being typed at the end of the composer with the picked
-  // path, preserving any leading whitespace the mention started after.
+  // Replace the @token the caret is in with the picked path, keeping the words
+  // on both sides of it.
   function applyFileMention(path: string) {
-    setComposer(current => insertFileMention(current, path));
+    const inserted = insertFileMention(composer, path, composerSelection?.[0]);
+    setComposer(inserted.text);
+    setComposerSelection([inserted.caret, inserted.caret]);
+    requestComposerCaret(inserted.text, inserted.caret);
     setMentionIndex(0);
     setMentionDismissed(true);
   }
@@ -4430,36 +4463,36 @@ function AppContent() {
     composerRef.current?.focus();
   }
   function onComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.nativeEvent.isComposing) return;
+    if (isImeKey(e.nativeEvent)) return;
     if (agentShortcutOpen) {
       if (e.key === "ArrowDown") { e.preventDefault(); setAgentShortcutIndex(index => Math.min(index + 1, agentShortcutMatches.length - 1)); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); setAgentShortcutIndex(index => Math.max(index - 1, 0)); return; }
       if (e.key === "Escape") { e.preventDefault(); setAgentShortcutDismissed(true); return; }
-      if ((e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); applyAgentShortcut(agentShortcutMatches[Math.min(agentShortcutIndex, agentShortcutMatches.length - 1)]); return; }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) { e.preventDefault(); applyAgentShortcut(agentShortcutMatches[Math.min(agentShortcutIndex, agentShortcutMatches.length - 1)]); return; }
     }
     if (mentionOpen) {
       if (e.key === "ArrowDown") { e.preventDefault(); setMentionIndex(index => Math.min(index + 1, fileMatches.length - 1)); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); setMentionIndex(index => Math.max(index - 1, 0)); return; }
       if (e.key === "Escape") { e.preventDefault(); setMentionDismissed(true); return; }
-      if ((e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); applyFileMention(fileMatches[Math.min(mentionIndex, fileMatches.length - 1)]); return; }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) { e.preventDefault(); applyFileMention(fileMatches[Math.min(mentionIndex, fileMatches.length - 1)]); return; }
     }
     if (harnessShortcutOpen) {
       if (e.key === "ArrowDown") { e.preventDefault(); setHarnessShortcutIndex(index => Math.min(index + 1, harnessShortcutMatches.length - 1)); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); setHarnessShortcutIndex(index => Math.max(index - 1, 0)); return; }
       if (e.key === "Escape") { e.preventDefault(); setHarnessShortcutDismissed(true); return; }
-      if ((e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); applyHarnessShortcut(harnessShortcutMatches[Math.min(harnessShortcutIndex, harnessShortcutMatches.length - 1)]); return; }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) { e.preventDefault(); applyHarnessShortcut(harnessShortcutMatches[Math.min(harnessShortcutIndex, harnessShortcutMatches.length - 1)]); return; }
     }
     if (slashOpen) {
       if (e.key === "ArrowDown") { e.preventDefault(); setSlashIndex(index => Math.min(index + 1, slashMatches.length - 1)); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); setSlashIndex(index => Math.max(index - 1, 0)); return; }
       if (e.key === "Escape") { e.preventDefault(); setSlashDismissed(true); return; }
-      if ((e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); void applySlash(slashMatches[Math.min(slashIndex, slashMatches.length - 1)]); return; }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) { e.preventDefault(); void applySlash(slashMatches[Math.min(slashIndex, slashMatches.length - 1)]); return; }
     }
     // Esc in an empty composer lets go of the reply, as the banner's ✕ does.
     // The reply is the nearest layer, so the window's Escape (an expanded
     // dock, fullscreen) waits for the next press.
     if (e.key === "Escape" && replyTo && !composer.trim()) { e.preventDefault(); e.stopPropagation(); setReplyTo(undefined); return; }
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendPrompt(); }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (pendingImagesOf(session?.id) === 0) void sendPrompt(); }
   }
 
   // Every chord in the app resolves through `src/keymap.ts`: this dispatcher,
@@ -4478,7 +4511,15 @@ function AppContent() {
         return;
       case "interrupt-turn":
         // Reachable mid-sentence, so it has to be inert when nothing is running.
-        if (turnActive) requestStop();
+        // A side chat is its own conversation: the chord stops the one being
+        // used, never the chat behind it.
+        {
+          const focused = document.activeElement?.closest<HTMLElement>("[data-side-chat]")?.dataset.sideChat;
+          const floating = chatOnScreen && asideSession?.id !== session?.id ? asideSession?.id : undefined;
+          const sideChat = state.sessions.find(item => item.id === (focused ?? floating));
+          if (!sideChat) { if (turnActive) requestStop(); }
+          else if (sideChat.activeTurnId || sideChat.status === "working") sessionStops.request(sideChat);
+        }
         return;
       case "open-launcher":
         setLauncherOpen(open => !open);
@@ -4934,7 +4975,7 @@ function AppContent() {
   // Account quota lives in the sidebar rail, reading the same provider
   // overviews the menu-bar meter does. The composer shows the model's own
   // context window instead: the two are different things.
-  const usageDot = <ChatUsageDot rail adapters={health?.adapters} onOpenUsage={() => setView("usage")} onSignIn={provider => setLoginTarget({ provider })} />;
+  const usageDot = <ChatUsageDot rail adapters={health?.adapters} onOpenUsage={() => setView("usage")} onSignIn={provider => setLoginTarget({ provider: usageHarness(provider) })} />;
   const contextRing = session ? <ContextRing
     percent={session.contextPercent}
     model={session.model ? modelLabel(session.model) : null}
@@ -5118,6 +5159,7 @@ function AppContent() {
       onArrangeChats={arrangeSidebarChats}
       collapsed={missionView ? !missionSidebarOpen : sidebarCollapsed}
       onCollapsedChange={missionView ? collapsed => setMissionSidebarOpen(!collapsed) : setSidebarCollapsed}
+      dockOpen={dockBesideChat}
       showWindowNav
       canBack={canBack}
       canForward={canForward}
@@ -5155,7 +5197,9 @@ function AppContent() {
     {/* Over a chat, notices float on glass instead of pushing it down: in the
         title row's empty middle, or under the session's toolbar. An app screen
         and Settings give them a row of their own (NoticeTray). */}
-    {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 traffic:top-2.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 traffic:top-15 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
+    {!settingsView && !appView && <div className="@container/notices pointer-events-none absolute inset-x-0 top-0 z-30"><div className={cn("mx-auto flex w-full flex-col gap-1.5 *:pointer-events-auto", isSessionChrome
+      ? "mt-13 max-w-[min(36rem,calc(100%-2rem))] traffic:mt-15"
+      : "mt-1.5 max-w-[min(36rem,calc(100%-18rem))] traffic:mt-2.5 @max-[40rem]/notices:mt-13 @max-[40rem]/notices:max-w-[calc(100%-2rem)] traffic:@max-[40rem]/notices:mt-15")}>{windowBanners}</div></div>}
     <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col contain-layout animate-page-mount">
       {view === "work" ? <Suspense fallback={<WorkScreenLoading />}><WorkView
         board={workBoard}
@@ -5316,6 +5360,7 @@ function AppContent() {
           {/* A user-made delegation floats over the chat it was asked from;
               the chat underneath never moves. See `openAside`. */}
           {asideSession && asideSession.id !== session.id && <AsideChat
+            key={asideSession.id}
             session={asideSession}
             adapters={adapters}
             accounts={providerAccounts}
@@ -5330,6 +5375,8 @@ function AppContent() {
             modelSwitch={modelSwitch?.sessionId === asideSession.id ? modelSwitch : null}
             lifecycle={asideLifecycle}
             initialDraft={asideLifecycle?.recoveryDraft}
+            onStop={() => sessionStops.request(asideSession)}
+            stopping={sessionStops.has(asideSession.id)}
             onSend={async (text, attachments) => {
               try {
                 await deliverPrompt(asideSession, text, attachments);
@@ -5375,7 +5422,7 @@ function AppContent() {
             onPromote={() => { setAsideLifecycle(undefined); openSession(asideSession.id); }}
             onClose={() => setAsideLifecycle(undefined)}
           />}
-          <div data-workspace-area="conversation" className={cn("u-picture-column flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
+          <div data-workspace-area="conversation" {...composerDrop.handlers} className={cn("u-picture-column flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
             <>
               {mergeRainOwed.has(session.id) && <MergeRain key={session.id} onDone={endMergeRain} />}
               {session.incognito && <div className="shrink-0 px-4 pt-3"><IncognitoNotice harness={session.harness} onEnd={() => void archiveChat(session)} busy={busy} /></div>}
@@ -5523,7 +5570,7 @@ function AppContent() {
                     layout="dock"
                     appshotTarget={appshotTargetKey({ kind: "chat", sessionId: session.id })}
                     popover={
-                      agentShortcutOpen ? <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                      agentShortcutOpen ? <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover rounded-float overflow-hidden flex min-h-0 flex-col">
                         <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
                           <span>Dispatch a specialist</span>
                           <span className="normal-case tracking-normal text-muted-foreground/50">{agentShortcutMatches.length}</span>
@@ -5542,8 +5589,8 @@ function AppContent() {
                             </RowButton>;
                           })}
                         </div>
-                      </div> : mentionOpen ? <FileMentionMenu id="file-mention-listbox" optionIdPrefix="file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={COMPOSER_MENTION_TRIGGERS} listRef={mentionListRef} className="max-h-[min(420px,55vh)]" onActiveIndexChange={setMentionIndex} onPick={applyFileMention} />
-                      : slashOpen ? <div id="slash-listbox" role="listbox" aria-label="Commands and skills" className="u-glass-popover rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                      </div> : mentionOpen ? <FileMentionMenu id="file-mention-listbox" optionIdPrefix="file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={COMPOSER_MENTION_TRIGGERS} listRef={mentionListRef} className="min-h-0" onActiveIndexChange={setMentionIndex} onPick={applyFileMention} />
+                      : slashOpen ? <div id="slash-listbox" role="listbox" aria-label="Commands and skills" className="u-glass-popover rounded-float overflow-hidden flex min-h-0 flex-col">
                         <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
                           <span>Commands & skills</span>
                           <span className="normal-case tracking-normal text-muted-foreground/50">{slashMatches.length}</span>
@@ -5555,13 +5602,13 @@ function AppContent() {
                             <Tip label={command.harness === "bridge" ? "Runs locally in Bridge" : "Provider-owned command"}><span className="shrink-0 text-micro text-muted-foreground border border-border rounded-sm px-1 py-px font-medium">{slashOwnershipBadge(command.harness)}</span></Tip>
                           </RowButton>)}
                         </div>
-                      </div> : harnessShortcutOpen ? <div className="u-glass-popover rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                      </div> : harnessShortcutOpen ? <div id="harness-shortcut-listbox" role="listbox" aria-label="Harnesses" className="u-glass-popover rounded-float overflow-hidden flex min-h-0 flex-col">
                         <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
                           <span>Talk to a harness directly</span>
                           <span className="normal-case tracking-normal text-muted-foreground/50">{harnessShortcutMatches.length}</span>
                         </div>
                         <div ref={harnessShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
-                          {harnessShortcutMatches.map((adapter, index) => <RowButton key={adapter.id} size="lg" shape="flush" active={index === harnessShortcutIndex} data-harness-shortcut-index={index} onMouseEnter={() => setHarnessShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyHarnessShortcut(adapter); }}>
+                          {harnessShortcutMatches.map((adapter, index) => <RowButton id={`harness-shortcut-option-${index}`} role="option" aria-selected={index === harnessShortcutIndex} key={adapter.id} size="lg" shape="flush" data-harness-shortcut-index={index} onMouseEnter={() => setHarnessShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyHarnessShortcut(adapter); }}>
                             <span className="font-mono text-meta text-foreground whitespace-nowrap">${adapter.id}</span>
                             <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">Starts a new {adapter.label} chat with what follows</span>
                           </RowButton>)}
@@ -5577,6 +5624,8 @@ function AppContent() {
                     onAttachFiles={attachComposerFiles}
                     onPickFiles={canPickFiles() ? () => void pickComposerFiles() : undefined}
                     attachments={attachments}
+                    pendingImages={pendingImagesOf(session.id)}
+                    dropping={composerDrop.over}
                     browserSelections={browserSelections.filter(context => context.sessionId === session.id)}
                     onRemoveBrowserSelection={id => setBrowserSelections(current => current.filter(context => context.id !== id))}
                     onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
@@ -5591,6 +5640,9 @@ function AppContent() {
                     } : mentionOpen ? {
                       controls: "file-mention-listbox",
                       activeDescendant: `file-mention-option-${mentionIndex}`,
+                    } : harnessShortcutOpen ? {
+                      controls: "harness-shortcut-listbox",
+                      activeDescendant: `harness-shortcut-option-${harnessShortcutIndex}`,
                     } : undefined}
                     suggestion={draftSuggestion?.suggestion}
                     onAcceptSuggestion={acceptSuggestion}
@@ -5760,6 +5812,9 @@ function AppContent() {
           </SessionDock>
         </section>
       </> : <Welcome
+        held={heldNewChat}
+        pendingImages={pendingImagesOf(NEW_CHAT_DRAFT_OWNER)}
+        onTrackImages={trackNewChatImages}
         onOpenThemes={openThemes}
         seed={appChatRequest}
         onSeedTaken={takeAppChatRequest}
@@ -5874,7 +5929,7 @@ function AppContent() {
     {/* One stack. Over a chat: top-right and below the chrome row, because
         bottom-right used to put connector and CI toasts over the composer's
         send button. On an app screen and in Settings: a row of the page. */}
-    {floatingNotices && <NoticeSlot host={noticeHost} floating />}
+    {floatingNotices && <NoticeSlot host={noticeHost} floating clearRight={browserInSplit ? clampDockWidth(dock.width, dockSectionWidth) : 0} />}
     <NoticeTray host={noticeHost}>
     {!floatingNotices && <div className="flex flex-col gap-1.5 px-5 has-data-[slot=alert]:border-b has-data-[slot=alert]:border-foreground/8 has-data-[slot=alert]:py-2">{windowBanners}</div>}
     <AttentionToasts
@@ -6102,8 +6157,13 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 }
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
+const NEW_CHAT_DRAFT_OWNER = "new-chat";
 
-function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ held, pendingImages, onTrackImages, onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+  /** The New chat draft. The app holds it, so opening a chat and coming back keeps it. */
+  held: HeldDraft;
+  pendingImages: number;
+  onTrackImages: (count: number, work: Promise<unknown>) => void;
   onOpenThemes: () => void;
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
@@ -6181,16 +6241,24 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
   const heroLines = useMemo(() => projectGreetingLines(heroProject), [heroProject]);
   const sessionModeHintId = useId();
   const autoModeHintId = useId();
-  const [draft, setDraftValue] = useState("");
-  // Same revisioned draft as the chat composer: dictation must see edits that
-  // land between its start and its transcript.
-  const draftRef = useRef({ text: "", revision: 0 });
+  const [{ text: draft, attachments }, showDraft] = useState(held.current);
+  useLayoutEffect(() => held.subscribe(showDraft), [held]);
+  // An incognito draft is not kept: leaving this screen erases it, along with
+  // any image still being read for it.
+  const incognitoNow = useLatest(incognito);
+  const erased = useRef(false);
+  const eraseIncognito = useCallback(() => {
+    if (!incognitoNow.current) return;
+    erased.current = true;
+    held.update(() => EMPTY_DRAFT);
+  }, [held, incognitoNow]);
+  useEffect(() => {
+    erased.current = false;
+    return eraseIncognito;
+  }, [eraseIncognito]);
   const setDraft = useCallback((change: string | ((current: string) => string)) => {
-    const current = draftRef.current;
-    const text = typeof change === "function" ? change(current.text) : change;
-    draftRef.current = { text, revision: current.revision + 1 };
-    setDraftValue(text);
-  }, []);
+    held.update(current => ({ ...current, text: typeof change === "function" ? change(current.text) : change }));
+  }, [held]);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => {
     if (seed === null || seed === undefined) return;
@@ -6216,23 +6284,23 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
     ownerKey: NEW_CHAT_VOICE_OWNER,
     provider: voiceProvider,
     readDraft: () => {
-      const current = draftRef.current;
+      const { text } = held.current;
       const textarea = inputRef.current;
-      return { ...current, ownerKey: NEW_CHAT_VOICE_OWNER,
-        selectionStart: textarea?.selectionStart ?? current.text.length,
-        selectionEnd: textarea?.selectionEnd ?? current.text.length };
+      return { text, revision: held.textRevision, ownerKey: NEW_CHAT_VOICE_OWNER,
+        selectionStart: textarea?.selectionStart ?? text.length,
+        selectionEnd: textarea?.selectionEnd ?? text.length };
     },
     commit: (text, caret) => {
       setDraft(text);
-      const revision = draftRef.current.revision;
+      const revision = held.textRevision;
       requestAnimationFrame(() => {
-        if (draftRef.current.revision === revision && inputRef.current?.value === text) inputRef.current.setSelectionRange(caret, caret);
+        if (held.textRevision === revision && inputRef.current?.value === text) inputRef.current.setSelectionRange(caret, caret);
       });
     },
   });
   const beginVoice = () => {
     if (!voice.available || voice.isActive()) return;
-    if (draftRef.current.text.trim() === "/voice") setDraft("");
+    if (held.current.text.trim() === "/voice") setDraft("");
     void voice.start();
   };
   const [selection, setSelection] = useState<[number, number]>();
@@ -6251,19 +6319,23 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
     requestWelcomeCaret(inserted.text, inserted.caret);
     setSlashDismissed(true);
   };
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  useAppshotInbox(appshotTargetKey({ kind: "newChat" }), arrived => setAttachments(current => [...current, ...arrived]));
+  const addImages = (images: ComposerAttachment[]) => {
+    if (!erased.current) held.update(current => ({ ...current, attachments: [...current.attachments, ...images] }));
+  };
+  useAppshotInbox(appshotTargetKey({ kind: "newChat" }), addImages);
   const [composerError, setComposerError] = useState<string>();
   const agent = selectedAgent;
   const submit = () => {
     if (voice.isActive()) { void voice.stop(); return; }
-    const typed = draft.trim();
+    if (pendingImages > 0) return;
+    const sent = held.current;
+    const typed = sent.text.trim();
     // A chosen agent rides the same `#agent objective` directive the in-chat shortcut parses.
     const text = typed;
     if (defaultsNotice || defaultsLoading) return;
-    if (typed === "/voice" && attachments.length === 0) { beginVoice(); return; }
-    const started = text || attachments.length > 0 ? onStartChat(text, attachments) : onStartChat();
-    void started.then(cleared => { if (cleared) { setDraft(""); setAttachments([]); } });
+    if (typed === "/voice" && sent.attachments.length === 0) { beginVoice(); return; }
+    const started = text || sent.attachments.length > 0 ? onStartChat(text, sent.attachments) : onStartChat();
+    void started.then(used => { if (used) held.update(current => withoutSent(current, sent)); });
   };
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const items = event.clipboardData?.items;
@@ -6273,30 +6345,32 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
     event.preventDefault();
     attachFiles(files);
   };
-  const attachFiles = (files: Array<{ type: string; size?: number }>) => {
+  const attachFiles = (files: PasteFile[]) => {
     setComposerError(undefined);
-    void Promise.all(files.map(async file => ({
-      id: crypto.randomUUID(),
-      ...(await prepareImage(file)),
-    })))
-      .then(pasted => setAttachments(current => [...current, ...pasted]))
-      .catch(error => setComposerError(friendlyError(error, "Couldn't attach the image.")));
+    const reading = prepareImages(files);
+    onTrackImages(files.length, reading);
+    void reading.then(({ images, error }) => {
+      addImages(images);
+      if (error) setComposerError(friendlyError(error, "Couldn't attach the image."));
+    });
   };
   const pickDraftFiles = async () => {
     setComposerError(undefined);
     try {
-      const { images, paths } = await pickAttachments();
-      setAttachments(current => [...current, ...images]);
+      const { images, paths, error } = await pickAttachments(onTrackImages);
+      addImages(images);
       if (paths.length > 0) {
         setDraft(current => appendFileMentions(current, paths));
         onDraftChange();
       }
+      if (error) setComposerError(friendlyError(error, "Couldn't attach the file."));
     } catch (error) { setComposerError(friendlyError(error, "Couldn't attach the file.")); }
     inputRef.current?.focus();
   };
+  const drop = useFileDrop({ onImages: attachFiles, onRefused: () => setComposerError(NOT_AN_IMAGE), disabled: busy || voiceIsBusy(voice.state) });
   const failure = composerError ?? harnessShortcutFailure;
   const modeToggle = !!workspace && !agent;
-  return <div data-workspace-area="conversation" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
+  return <div data-workspace-area="conversation" {...drop.handlers} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
     {/* An incognito chat is a plain direct chat, so Auto mode is not offered. */}
     <div className="flex min-h-8 shrink-0 justify-center">
       {!incognito && <AutoModeToggle
@@ -6331,10 +6405,10 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       onDismiss={() => { firstRun.onDismiss(); focusComposer(); }}
       onClose={() => { firstRun.onClose(); focusComposer(); }}
     />}
-    <div className="relative">
-    {slashOpen && <ComposerSlashMenu id="welcome-slash-listbox" commands={slashMatches} index={Math.min(slashIndex, slashMatches.length - 1)} onIndex={setSlashIndex} onSelect={applySlash} />}
+    <div>
     <ComposerPill
       layout="hero"
+      popover={slashOpen ? <ComposerSlashMenu id="welcome-slash-listbox" commands={slashMatches} index={Math.min(slashIndex, slashMatches.length - 1)} onIndex={setSlashIndex} onSelect={applySlash} /> : undefined}
       value={draft}
       inputRef={inputRef}
       caretRequest={welcomeCaretRequest}
@@ -6346,7 +6420,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       onAcceptSuggestion={() => { if (completion.result?.suggestion) setDraft(current => current + completion.result!.suggestion); completion.clear(); }}
       onSubmit={submit}
       onKeyDown={event => {
-        if (event.nativeEvent.isComposing) return;
+        if (isImeKey(event.nativeEvent)) return;
         if (slashOpen) {
           if (event.key === "ArrowDown") { event.preventDefault(); setSlashIndex(index => Math.min(index + 1, slashMatches.length - 1)); return; }
           if (event.key === "ArrowUp") { event.preventDefault(); setSlashIndex(index => Math.max(index - 1, 0)); return; }
@@ -6359,8 +6433,10 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       onAttachFiles={attachFiles}
       onPickFiles={canPickFiles() ? () => void pickDraftFiles() : undefined}
       attachments={attachments}
+      pendingImages={pendingImages}
+      dropping={drop.over}
+      onRemoveAttachment={id => held.update(current => ({ ...current, attachments: current.attachments.filter(attachment => attachment.id !== id) }))}
       appshotTarget={appshotTargetKey({ kind: "newChat" })}
-      onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
       voiceAvailable={voice.available}
       voiceState={voice.state}
       voicePreview={voice.preview}
@@ -6394,7 +6470,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       // the mode toggle stays flush with the composer's right edge.
       // An incognito chat runs outside any project, so there is no project,
       // branch, worktree or agent to pick.
-      footer={workspaces.length > 0 && !incognito ? <div className="flex min-w-0 items-center gap-2">
+      footer={workspaces.length > 0 && !incognito ? <div className="@container/new-chat-footer flex min-w-0 items-center gap-2">
         <div className="min-w-0 flex-1"><ComposerContextStrip
         workspaces={workspaces}
         workspace={workspace}

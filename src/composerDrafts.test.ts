@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { ComposerDrafts, EMPTY_DRAFT, isEmptyDraft, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurn, sameReplyTarget, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText } from "./composerDrafts";
+import { describe, expect, it, vi } from "vitest";
+import { ComposerDrafts, EMPTY_DRAFT, HeldDraft, isEmptyDraft, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurn, sameReplyTarget, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText } from "./composerDrafts";
 import type { ComposerAttachment } from "./pasteAttachments";
 
 const image = (id: string): ComposerAttachment => ({ id, mediaType: "image/png", dataUri: `data:image/png;base64,${id}` });
@@ -173,5 +173,30 @@ describe("the reply a draft holds", () => {
     expect(mergeFailedReply(second, first)).toBe(second);
     expect(mergeFailedSend(EMPTY_DRAFT, { text: "go", attachments: [], replyTo: first })).toEqual({ text: "go", attachments: [], replyTo: first });
     expect(restoreFailedTurn({ text: "", attachments: [], replyTo: second }, { text: "go", attachments: [], replyTo: first }).replyTo).toBe(second);
+  });
+});
+
+describe("HeldDraft", () => {
+  it("keeps the draft for the next screen that shows it", () => {
+    const held = new HeldDraft();
+    const first = vi.fn();
+    const leave = held.subscribe(first);
+    held.update(current => ({ ...current, text: "half a thought", attachments: [image("a")] }));
+    leave();
+    held.update(current => ({ ...current, text: "half a thought more" }));
+    expect(first).toHaveBeenCalledTimes(2);
+
+    const second = vi.fn();
+    held.subscribe(second);
+    expect(second.mock.calls).toEqual([[{ text: "half a thought more", attachments: [image("a")] }]]);
+  });
+
+  it("counts text edits only, an edit away and back included", () => {
+    const held = new HeldDraft();
+    held.update(current => ({ ...current, attachments: [image("a")] }));
+    expect(held.textRevision).toBe(0);
+    held.update(current => ({ ...current, text: "a" }));
+    held.update(current => ({ ...current, text: "" }));
+    expect(held.textRevision).toBe(2);
   });
 });

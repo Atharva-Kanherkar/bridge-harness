@@ -212,7 +212,7 @@ describe("ContextLensDialog", () => {
     expect(dialog()).toBeNull();
   });
 
-  it("compacts the selected window through its own harness, or says Bridge checkpoints instead", async () => {
+  it("compacts the selected window through its own harness, or says when Bridge may checkpoint instead", async () => {
     vi.spyOn(bridgeApi, "contextWindows").mockResolvedValue(result);
     const onCompact = vi.fn().mockResolvedValue(undefined);
     await mount({ onCompact });
@@ -230,8 +230,11 @@ describe("ContextLensDialog", () => {
     expect(onCompact).toHaveBeenLastCalledWith("w1");
 
     await act(async () => tabs()[2].click());
-    expect(button().textContent).toBe("Checkpoint");
-    expect(dialog()!.textContent).toContain("Cursor has no compact command, so Bridge saves a checkpoint instead.");
+    expect(button().textContent).toBe("Compact");
+    expect(dialog()!.textContent).toContain("Asks Cursor to compact this window. If it has no compact command, Bridge saves a checkpoint instead");
+    await act(async () => button().click());
+    expect(button().textContent).toBe("Requested");
+    expect(dialog()!.textContent).toContain("Asked Cursor to compact.");
   });
 
   it("shows why a compaction was refused", async () => {

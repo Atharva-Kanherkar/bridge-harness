@@ -15,6 +15,7 @@ pub mod acp_harness;
 pub mod acp_registry;
 pub mod acp_registry_install;
 pub mod acp_session;
+pub(crate) mod acp_tools;
 pub mod adapters;
 pub mod agent_availability;
 pub mod device_tools;

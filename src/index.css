@@ -750,9 +750,21 @@ html[data-flush-window] {
     --radius-window-control: 10px;
 }
 
-/* Traffic-light inset (`pl-20`) is only real in a windowed Tauri frame.
-   Vite, and native macOS fullscreen (lights auto-hide), sit the panel on
-   the left edge. Unlayered so this beats the utility. */
+/* The traffic lights keep their size when the webview zooms, so zoom.ts keeps
+   `--traffic-inset` at 88 window points. The inset is only real in a windowed
+   Tauri frame: Vite, and native macOS fullscreen (lights auto-hide), sit the
+   panel on the left edge. Unlayered so this beats a padding utility. */
+:root {
+    --traffic-inset: 88px;
+}
+.u-traffic-inset {
+    padding-left: var(--traffic-inset);
+}
+@media (width < 40rem) {
+    html[data-tauri]:not([data-native-fullscreen]) .u-drawer-traffic-inset {
+        padding-left: var(--traffic-inset);
+    }
+}
 html:not([data-tauri]) .u-traffic-inset,
 html[data-native-fullscreen] .u-traffic-inset {
     padding-left: 0.5rem;
@@ -2145,6 +2157,7 @@ html[data-native-fullscreen] .u-traffic-inset {
   line-height: 1.7;
   letter-spacing: -0.006em;
   color: var(--color-foreground);
+  overflow-wrap: anywhere;
 }
 
 .md > :first-child { margin-top: 0; }
@@ -2187,9 +2200,16 @@ html[data-native-fullscreen] .u-traffic-inset {
   border: 0;
   border-top: 1px solid var(--color-border);
 }
+/* `anywhere` lets a table column shrink to one character and rebreaks labels a
+   drawing has already measured, so both go back to whole words. */
+.md :is(table, svg) { overflow-wrap: normal; }
+.md-table {
+  max-width: 100%;
+  margin: 0.8em 0;
+  overflow-x: auto;
+}
 .md table {
   width: 100%;
-  margin: 0.8em 0;
   border-collapse: collapse;
   font-size: 0.92em;
 }
@@ -2197,6 +2217,12 @@ html[data-native-fullscreen] .u-traffic-inset {
   border: 1px solid var(--color-border);
   padding: 0.35em 0.6em;
   text-align: left;
+}
+/* The floor keeps Japanese, which may break after any character, readable. */
+.md :is(th, td) {
+  min-width: 4em;
+  max-width: 24rem;
+  overflow-wrap: break-word;
 }
 .md th { background: var(--color-muted); font-weight: 600; }
 

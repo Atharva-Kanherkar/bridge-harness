@@ -121,6 +121,40 @@ describe("sidebar keyboard resizing", () => {
   });
 });
 
+describe("sidebar width in a small window", () => {
+  const original = window.innerWidth;
+  const resizeWindow = (width: number) => act(() => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    window.dispatchEvent(new Event("resize"));
+  });
+  afterEach(() => { Object.defineProperty(window, "innerWidth", { configurable: true, value: original }); });
+  const drawn = () => container.querySelector("aside")!.style.getPropertyValue("--sidebar-w");
+
+  it("gives way to the chat and the dock without forgetting the chosen width", () => {
+    localStorage.setItem("bridge.sidebar.width", "400");
+    mount();
+    resizeWindow(700);
+    expect(drawn()).toBe("260px");
+    const handle = container.querySelector<HTMLElement>('[role="separator"]')!;
+    expect(handle.getAttribute("aria-valuemax")).toBe("260");
+    act(() => { handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+    expect(localStorage.getItem("bridge.sidebar.width")).toBe("400");
+    resizeWindow(1100);
+    expect(drawn()).toBe("400px");
+    mount({ dockOpen: true });
+    expect(drawn()).toBe("340px");
+    expect(localStorage.getItem("bridge.sidebar.width")).toBe("400");
+  });
+
+  it("resets on a double click", () => {
+    localStorage.setItem("bridge.sidebar.width", "320");
+    mount();
+    act(() => { container.querySelector('[role="separator"]')!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    expect(drawn()).toBe("248px");
+    expect(localStorage.getItem("bridge.sidebar.width")).toBe("248");
+  });
+});
+
 describe("BridgeSidebar group folding", () => {
   it("hides a group's chats but keeps its header and count", () => {
     localStorage.setItem(CHAT_VIEW_KEY, DATE_VIEW);

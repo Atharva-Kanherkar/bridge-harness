@@ -65,7 +65,7 @@ export function PromptMutationApprovalCard({ item, onResolve }: {
       <b className="text-ui font-semibold text-foreground">Review prompt change</b>
       {pending && <small className="text-caption text-warning">waiting for you</small>}
     </header>
-    <div className="space-y-3 px-3.5 pt-2 text-ui sm:px-4">
+    <div className="@container space-y-3 px-3.5 pt-2 text-ui sm:px-4">
       <p className="text-foreground">Append to the <b>{role}</b> role default · Shared role guidance</p>
       <p className="leading-relaxed text-muted-foreground">Shared by all sessions with this role. Applies the next time Bridge starts or relaunches a matching role. Running turns keep their current instructions.</p>
       <p className="break-words text-meta text-muted-foreground">Requested by {text(item.data, "actorRole")} · session <code className="font-mono">{text(item.data, "actorSessionId")}</code></p>
@@ -73,7 +73,7 @@ export function PromptMutationApprovalCard({ item, onResolve }: {
         <span className="font-medium text-foreground">Reason for the change</span>
         <p className="mt-1 whitespace-pre-wrap break-words leading-relaxed text-muted-foreground">{text(item.data, "rationale")}</p>
       </div>
-      <div className="grid min-w-0 gap-3 md:grid-cols-2">
+      <div className="grid min-w-0 gap-3 @xl:grid-cols-2">
         {(["Before", "After"] as const).map(label => {
           const content = text(item.data, label === "Before" ? "beforeText" : "afterText");
           return <div key={label} className="min-w-0">
