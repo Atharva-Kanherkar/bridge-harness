@@ -1956,13 +1956,7 @@ mod provider_tests {
         assert!(cached_provider_windows(&core, "unknown-harness").unwrap().is_empty());
     }
 
-    #[test]
-    #[ignore]
-    fn bench_usage_overview_and_summary() {
-        let dir = tempfile::tempdir().unwrap();
-        let core = crate::runtime::BridgeCore::for_tests_on_disk(dir.path(), true);
-        let db_path = core.reads.path().expect("file-backed db").to_path_buf();
-        let today = Utc::now().date_naive();
+    fn seed_bench_usage_store(core: &BridgeCore, today: NaiveDate) {
         let models = [
             "claude-sonnet-4-5-20250929",
             "claude-opus-4-6[1m]",
@@ -1970,59 +1964,74 @@ mod provider_tests {
             "gpt-4.1",
             "gemini-2.5-pro",
         ];
+        let db = core.db.lock().unwrap();
+        let tx = db.unchecked_transaction().unwrap();
+        tx.execute(
+            "INSERT INTO usage_rate_cache(id,fetched_at,source_url,body)
+             VALUES(1,'2026-09-01T00:00:00Z','https://example.invalid',?1)",
+            [crate::usage_pricing::BUNDLED_RATES_JSON],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO agent_usage_sources(id,agent,provider,location_fingerprint,coverage_state,records_imported,records_skipped,importer_version,created_at,updated_at)
+             VALUES('src-claude','claude','anthropic','fp-claude','complete',50000,0,'1','2026-09-12T00:00:00Z','2026-09-12T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        for s in 0..500usize {
+            let sid = format!("imp-sess-{s}");
+            let native = format!("native-{s}");
+            tx.execute(
+                "INSERT INTO agent_usage_sessions(id,source_id,native_session_id,agent,provider,created_at,updated_at)
+                 VALUES(?1,'src-claude',?2,'claude','anthropic','2026-09-12T00:00:00Z','2026-09-12T00:00:00Z')",
+                params![sid, native],
+            )
+            .unwrap();
+        }
         {
-            let db = core.db.lock().unwrap();
-            let tx = db.unchecked_transaction().unwrap();
-            tx.execute(
-                "INSERT INTO usage_rate_cache(id,fetched_at,source_url,body)
-                 VALUES(1,'2026-09-01T00:00:00Z','https://example.invalid',?1)",
-                [crate::usage_pricing::BUNDLED_RATES_JSON],
-            ).unwrap();
-            tx.execute(
-                "INSERT INTO agent_usage_sources(id,agent,provider,location_fingerprint,coverage_state,records_imported,records_skipped,importer_version,created_at,updated_at)
-                 VALUES('src-claude','claude','anthropic','fp-claude','complete',50000,0,'1','2026-09-12T00:00:00Z','2026-09-12T00:00:00Z')",
-                [],
-            ).unwrap();
-            for s in 0..500usize {
-                let sid = format!("imp-sess-{s}");
-                let native = format!("native-{s}");
-                tx.execute(
-                    "INSERT INTO agent_usage_sessions(id,source_id,native_session_id,agent,provider,created_at,updated_at)
-                     VALUES(?1,'src-claude',?2,'claude','anthropic','2026-09-12T00:00:00Z','2026-09-12T00:00:00Z')",
-                    params![sid, native],
-                ).unwrap();
-            }
-            {
-                let mut ins_live = tx.prepare(
+            let mut ins_live = tx
+                .prepare(
                     "INSERT INTO usage_ledger(workspace_id,session_id,uncached_input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,reasoning_tokens,harness,model,source,created_at)
                      VALUES('w',?1,1200,45000,3000,450,100,?2,?3,?4,?5)",
-                ).unwrap();
-                for i in 0..50_000usize {
-                    let day = today - Duration::days((i % 180) as i64);
-                    let ts = format!("{}T{:02}:{:02}:{:02}Z", day, (i / 3600) % 24, (i / 60) % 60, i % 60);
-                    let harness = if i % 2 == 0 { "codex" } else { "claude" };
-                    let source = format!("provider.{harness}");
-                    let model = models[i % models.len()];
-                    let sid = format!("live-sess-{}", i % 500);
-                    ins_live.execute(params![sid, harness, model, source, ts]).unwrap();
-                }
+                )
+                .unwrap();
+            for i in 0..50_000usize {
+                let day = today - Duration::days((i % 180) as i64);
+                let ts = format!("{}T{:02}:{:02}:{:02}Z", day, (i / 3600) % 24, (i / 60) % 60, i % 60);
+                let harness = if i % 2 == 0 { "codex" } else { "claude" };
+                let source = format!("provider.{harness}");
+                let model = models[i % models.len()];
+                let sid = format!("live-sess-{}", i % 500);
+                ins_live.execute(params![sid, harness, model, source, ts]).unwrap();
             }
-            {
-                let mut ins_obs = tx.prepare(
+        }
+        {
+            let mut ins_obs = tx
+                .prepare(
                     "INSERT INTO agent_usage_observations(id,source_id,session_id,native_record_id,occurred_at,model,input_semantics,output_semantics,uncached_input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,reasoning_tokens,exact_total_formula,importer_version,created_at)
                      VALUES(?1,'src-claude',?2,'nr-' || ?1,?3,?4,'exclusive','standard',800,32000,2000,350,0,'exclusive','1',?3)",
-                ).unwrap();
-                for i in 0..50_000usize {
-                    let day = today - Duration::days((i % 180) as i64);
-                    let ts = format!("{}T{:02}:{:02}:{:02}Z", day, (i / 3600) % 24, (i / 60) % 60, i % 60);
-                    let model = models[i % models.len()];
-                    let sid = format!("imp-sess-{}", i % 500);
-                    let id = format!("obs-{i}");
-                    ins_obs.execute(params![id, sid, ts, model]).unwrap();
-                }
+                )
+                .unwrap();
+            for i in 0..50_000usize {
+                let day = today - Duration::days((i % 180) as i64);
+                let ts = format!("{}T{:02}:{:02}:{:02}Z", day, (i / 3600) % 24, (i / 60) % 60, i % 60);
+                let model = models[i % models.len()];
+                let sid = format!("imp-sess-{}", i % 500);
+                let id = format!("obs-{i}");
+                ins_obs.execute(params![id, sid, ts, model]).unwrap();
             }
-            tx.commit().unwrap();
         }
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_usage_overview_and_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::runtime::BridgeCore::for_tests_on_disk(dir.path(), true);
+        let db_path = core.reads.path().expect("file-backed db").to_path_buf();
+        let today = Utc::now().date_naive();
+        seed_bench_usage_store(&core, today);
 
         let external = Connection::open(&db_path).unwrap();
         let req_30d = UsageSummaryRequest {
@@ -2042,7 +2051,6 @@ mod provider_tests {
             ..req_30d.clone()
         };
 
-        // 1. Cold 30-day summarize
         let mut t_30d = Vec::new();
         for _ in 0..7 {
             let start = Instant::now();
@@ -2053,7 +2061,6 @@ mod provider_tests {
         t_30d.sort_by(|a, b| a.total_cmp(b));
         println!("BENCH summarize_30d: median={:.2}ms samples={t_30d:.2?}", t_30d[t_30d.len() / 2]);
 
-        // 2. Cold 1-day summarize
         let mut t_1d = Vec::new();
         for _ in 0..7 {
             let start = Instant::now();
@@ -2064,8 +2071,7 @@ mod provider_tests {
         t_1d.sort_by(|a, b| a.total_cmp(b));
         println!("BENCH summarize_1d: median={:.2}ms samples={t_1d:.2?}", t_1d[t_1d.len() / 2]);
 
-        // 3. provider_snapshots with unrelated DB writes between polls
-        let _ = with_reader(&core, |db| provider_snapshots_from(&core, db, Utc::now(), today, chrono_tz::UTC)).unwrap();
+        with_reader(&core, |db| provider_snapshots_from(&core, db, Utc::now(), today, chrono_tz::UTC)).unwrap();
         let mut t_poll = Vec::new();
         for i in 0..7usize {
             external.execute(
@@ -2081,7 +2087,6 @@ mod provider_tests {
         t_poll.sort_by(|a, b| a.total_cmp(b));
         println!("BENCH provider_snapshots_after_unrelated_write: median={:.2}ms samples={t_poll:.2?}", t_poll[t_poll.len() / 2]);
 
-        // 4. Workflow quota check under unrelated writes (cached_provider_windows path)
         let mut t_wf = Vec::new();
         for i in 0..7usize {
             external.execute(
@@ -2092,7 +2097,7 @@ mod provider_tests {
             let start = Instant::now();
             let verdict = crate::workflow_run::quota_for_cached_provider(&core, "claude", 25);
             t_wf.push(start.elapsed().as_secs_f64() * 1000.0);
-            let _ = verdict;
+            drop(verdict);
         }
         t_wf.sort_by(|a, b| a.total_cmp(b));
         println!("BENCH workflow_quota_check: median={:.2}ms samples={t_wf:.2?}", t_wf[t_wf.len() / 2]);
