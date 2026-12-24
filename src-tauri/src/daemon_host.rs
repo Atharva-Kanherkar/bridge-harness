@@ -651,6 +651,12 @@ impl Launcher {
         self.ensure_with_deadline(START_DEADLINE)
     }
 
+    /// [`Launcher::ensure`], given up when `cancelled` is set: a daemon it
+    /// started is stopped again.
+    pub fn ensure_unless(&mut self, cancelled: &AtomicBool) -> Result<Vec<Arc<DaemonClient>>, LaunchError> {
+        self.ensure_with_stop(START_DEADLINE, Some(cancelled))
+    }
+
     fn ensure_with_deadline(
         &mut self,
         start_deadline: Duration,

@@ -210,7 +210,7 @@ fn refresh_due(
 
 /// Called after selecting the backend, on AppKit's main thread. The old meter
 /// remains an internal escape hatch until supported-OS parity is complete.
-pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, String> {
+pub fn install(app: &tauri::AppHandle, host: Arc<OnceLock<HostMode>>) -> Result<bool, String> {
     if std::env::var("BRIDGE_LEGACY_METER").as_deref() == Ok("1") {
         return Ok(false);
     }
@@ -222,7 +222,7 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
     #[cfg(target_os = "macos")]
     {
         let (send, receive) = mpsc::sync_channel(8);
-        let handle = app.handle().clone();
+        let handle = app.clone();
         NATIVE
             .set(NativeHost {
                 app: handle.clone(),

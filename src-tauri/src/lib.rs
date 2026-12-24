@@ -25,6 +25,7 @@ mod nightly_updater;
 mod export_file;
 mod preview_isolation;
 mod recovery_prompt;
+mod host_start;
 
 use bridge_core::api;
 use bridge_core::managed_agents;
@@ -5411,10 +5412,15 @@ fn linux_default_data_dir() -> Option<PathBuf> {
     Some(base.join("dev.bridge.deck"))
 }
 
+/// The start of this process's host, and the webview calls waiting for it.
+type DesktopHostStart = host_start::HostStart<Result<HostMode, FailedHostStart>, tauri::ipc::Invoke<tauri::Wry>>;
+
+/// Open the window and begin starting the host behind it. `ended` runs on the
+/// main thread once that start has ended.
 fn select_host(
     app: &tauri::App,
-    host: &std::sync::OnceLock<HostMode>,
-    damaged: &std::sync::Mutex<Option<recovery_prompt::DamagedStart>>,
+    start: &Arc<DesktopHostStart>,
+    ended: impl FnOnce(&AppHandle) + Send + 'static,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let data = daemon_host::desktop_data_dir(
         app.path().app_data_dir()?,
@@ -5497,33 +5503,80 @@ fn select_host(
     } else {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../browser-extension")
     };
-    match start_host(app, &data, &extension_path) {
-        Ok(mode) => {
-            let _ = host.set(mode);
-            Ok(())
+    let (handle, ending) = (app.handle().clone(), app.handle().clone());
+    start.begin(
+        move |cancelled| {
+            diagnostics::native_boundary(|| start_host(&handle, &data, &extension_path, cancelled))
+                .unwrap_or_else(|panic| Err(HostStartError::Other(panic.into())))
+                .map_err(|error| match error {
+                    HostStartError::Damaged { detail, recover_with } => {
+                        FailedHostStart::Damaged(recovery_prompt::DamagedStart { data, extension_path, detail, recover_with })
+                    }
+                    HostStartError::Other(error) => FailedHostStart::Other(error.to_string()),
+                })
+        },
+        move || {
+            let app = ending.clone();
+            if let Err(error) = ending.run_on_main_thread(move || ended(&app)) {
+                diagnostics::record(&format!("Bridge could not finish starting on the main thread: {error}"));
+            }
+        },
+    )?;
+    Ok(())
+}
+
+/// Why the host did not start, as the main thread acts on it.
+enum FailedHostStart {
+    /// The recovery prompt starts the host once a person has chosen, or quits.
+    Damaged(recovery_prompt::DamagedStart),
+    /// Today's "Bridge could not start".
+    Other(String),
+}
+
+/// The menu-bar meter and Everywhere. Both are best-effort: neither may fail
+/// startup. Both read their settings from the host as they start, so they
+/// start once it is up. The panel is built hidden and up front so the first
+/// click shows a rendered window rather than booting one.
+fn install_native_surfaces(app: &AppHandle, host: &Arc<std::sync::OnceLock<HostMode>>, started: bool) {
+    let native_menu = if started {
+        diagnostics::native_boundary(|| menu_bar::install(app, host.clone())).and_then(|r| r)
+    } else { Ok(false) };
+    if !matches!(native_menu, Ok(true)) {
+        if let Err(error) = native_menu { diagnostics::record(&format!("Native Menu Bar unavailable: {error}")); }
+        if let Err(error) = meter_tray::build_panel(app) {
+            eprintln!("bridge: could not create the usage panel ({error})");
         }
-        // The host stays unset: the recovery prompt shown at Ready starts it
-        // once a person has chosen, or quits.
-        Err(HostStartError::Damaged { detail, recover_with }) => {
-            diagnostics::record(&format!("Bridge's database is damaged: {detail}"));
-            *damaged.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(recovery_prompt::DamagedStart { data, extension_path, detail, recover_with });
-            Ok(())
+        if let Err(error) = meter_tray::build(app) {
+            eprintln!("bridge: could not create the usage tray ({error})");
         }
-        Err(HostStartError::Other(error)) => Err(error),
+    }
+    if started {
+        let everywhere = diagnostics::native_boundary(|| everywhere_native::install(app, host.clone())).and_then(|r| r);
+        if let Err(error) = everywhere {
+            diagnostics::record(&format!("Bridge Everywhere unavailable: {error}"));
+        }
     }
 }
 
 /// Start the host `BRIDGE_DESKTOP_HOST` selects.
-fn start_host(app: &tauri::App, data: &std::path::Path, extension_path: &std::path::Path) -> Result<HostMode, HostStartError> {
+///
+/// `cancelled` is set when the app quits meanwhile. The daemon launch then
+/// gives up, and the in-app host never takes its place.
+fn start_host(
+    app: &AppHandle,
+    data: &std::path::Path,
+    extension_path: &std::path::Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<HostMode, HostStartError> {
     let preference = daemon_host::host_preference().map_err(|error| HostStartError::Other(error.into()))?;
     let (data, extension_path) = (data.to_path_buf(), extension_path.to_path_buf());
     match preference {
         daemon_host::HostPreference::EmbeddedOnly => {
-            setup_embedded(app.handle(), data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
+            setup_embedded(app, data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
         }
-        preference => match start_daemon_host(app.handle().clone(), data.clone(), extension_path.clone(), None) {
+        preference => match start_daemon_host(app.clone(), data.clone(), extension_path.clone(), None, cancelled) {
             Ok(proxy) => Ok(HostMode::Daemon(proxy)),
+            Err(error) if cancelled.load(std::sync::atomic::Ordering::SeqCst) => Err(HostStartError::Other(error.into())),
             Err(error) => match after_daemon_failure(preference, &error) {
                 AfterDaemonFailure::PromptRecovery => Err(HostStartError::Damaged {
                     detail: error.to_string(),
@@ -5531,7 +5584,7 @@ fn start_host(app: &tauri::App, data: &std::path::Path, extension_path: &std::pa
                 }),
                 AfterDaemonFailure::RunEmbedded => {
                     eprintln!("bridge: daemon host unavailable ({error}); running embedded");
-                    setup_embedded(app.handle(), data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
+                    setup_embedded(app, data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
                 }
                 AfterDaemonFailure::Fail => {
                     eprintln!("bridge: {error}");
@@ -5585,6 +5638,7 @@ fn start_daemon_host(
     data_dir: PathBuf,
     browser_extension: PathBuf,
     recovery: Option<bridge_core::database_recovery::RecoveryChoice>,
+    cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Arc<DaemonHostRuntime>, daemon_host::LaunchError> {
     let mut launcher = daemon_host::Launcher::new(
         data_dir,
@@ -5594,7 +5648,7 @@ fn start_daemon_host(
     if let Some(choice) = recovery {
         launcher = launcher.with_recovery(choice);
     }
-    let clients = launcher.ensure()?;
+    let clients = launcher.ensure_unless(cancelled)?;
     eprintln!("bridge: attached to bridged (desktop runs as a daemon client)");
     let proxy = Arc::new(daemon_host::DaemonProxy::default());
     let supervisor_proxy = proxy.clone();
@@ -5780,11 +5834,8 @@ pub fn run() -> i32 {
     let host: Arc<std::sync::OnceLock<HostMode>> = Arc::new(std::sync::OnceLock::new());
     let setup_slot = host.clone();
     let exit_host = host.clone();
-    // Filled in setup when the database is damaged; taken at Ready to ask
-    // a person what to do.
-    let damaged: Arc<std::sync::Mutex<Option<recovery_prompt::DamagedStart>>> =
-        Arc::new(std::sync::Mutex::new(None));
-    let setup_damaged = damaged.clone();
+    let host_start = DesktopHostStart::new();
+    let (setup_start, exit_start) = (host_start.clone(), host_start.clone());
     let embedded_commands: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             health,
@@ -6371,6 +6422,23 @@ pub fn run() -> i32 {
             github_prepare_open_pull_request,
             github_open_pull_request
         ]);
+    // One webview call through whichever host runs.
+    let call_host = host.clone();
+    let host_calls: Arc<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
+        Arc::new(move |invoke| match call_host.get() {
+            Some(HostMode::Daemon(runtime)) => daemon_host::proxy_invoke(runtime.proxy.clone(), invoke),
+            Some(HostMode::Embedded) => embedded_commands(invoke),
+            Some(HostMode::Failed(message)) => {
+                invoke.resolver.reject(message.clone());
+                true
+            }
+            // A damaged database is waiting for a person's choice.
+            None => {
+                invoke.resolver.reject(recovery_prompt::not_ready_message());
+                true
+            }
+        });
+    let setup_calls = host_calls.clone();
     let application = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| {
             // A second launch hands its argv over here and exits.
@@ -6410,34 +6478,47 @@ pub fn run() -> i32 {
             // Tauri panics on a setup Err inside tao's non-unwinding Cocoa
             // did_finish_launching callback. Preserve the actual error and
             // show it once Ready arrives, outside the setup callback.
-            let result = diagnostics::native_boundary(|| select_host(app, &setup_slot, &setup_damaged))
+            let (started_slot, start, calls) = (setup_slot.clone(), setup_start.clone(), setup_calls.clone());
+            let ended = move |app: &AppHandle| {
+                let Some(outcome) = start.take_outcome() else {
+                    return;
+                };
+                let mut damaged = None;
+                let mut failure = None;
+                match outcome {
+                    Ok(mode) => {
+                        let _ = started_slot.set(mode);
+                    }
+                    Err(FailedHostStart::Damaged(start)) => {
+                        diagnostics::record(&format!("Bridge's database is damaged: {}", start.detail));
+                        damaged = Some(start);
+                    }
+                    Err(FailedHostStart::Other(error)) => {
+                        let message = format!("Bridge could not start: {error}");
+                        diagnostics::record(&message);
+                        let _ = started_slot.set(HostMode::Failed(message.clone()));
+                        failure = Some(message);
+                    }
+                }
+                for call in start.release() {
+                    calls(call);
+                }
+                install_native_surfaces(app, &started_slot, failure.is_none());
+                if packaged_smoke {
+                    start_packaged_smoke(app, started_slot.get());
+                } else if let Some(start) = damaged {
+                    recovery_prompt::show(app.clone(), started_slot, start);
+                } else if let Some(message) = failure {
+                    show_startup_failure(app, &message);
+                }
+            };
+            let result = diagnostics::native_boundary(|| select_host(app, &setup_start, ended))
                 .and_then(|result| result.map_err(|error| error.to_string()));
-            // The menu-bar meter is best-effort: neither the panel nor the
-            // tray may fail startup. The panel is built hidden and up front so
-            // the first click shows a rendered window rather than booting one.
-            let native_menu = if result.is_ok() {
-                diagnostics::native_boundary(|| menu_bar::install(app, setup_slot.clone())).and_then(|r| r)
-            } else { Ok(false) };
-            if !matches!(native_menu, Ok(true)) {
-                if let Err(error) = native_menu { diagnostics::record(&format!("Native Menu Bar unavailable: {error}")); }
-                if let Err(error) = meter_tray::build_panel(app) {
-                    eprintln!("bridge: could not create the usage panel ({error})");
-                }
-                if let Err(error) = meter_tray::build(app) {
-                    eprintln!("bridge: could not create the usage tray ({error})");
-                }
-            }
-            // Everywhere is best-effort too: without it the app runs as before.
-            if result.is_ok() {
-                let everywhere = diagnostics::native_boundary(|| everywhere_native::install(app, setup_slot.clone())).and_then(|r| r);
-                if let Err(error) = everywhere {
-                    diagnostics::record(&format!("Bridge Everywhere unavailable: {error}"));
-                }
-            }
             if let Err(error) = result {
                 let message = format!("Bridge could not start: {error}");
                 diagnostics::record(&message);
                 let _ = setup_slot.set(HostMode::Failed(message));
+                install_native_surfaces(app.handle(), &setup_slot, false);
             }
             Ok(())
         })
@@ -6500,22 +6581,16 @@ pub fn run() -> i32 {
             if dev_capture::COMMANDS.contains(&invoke.message.command()) {
                 return dev_capture::commands(invoke);
             }
-            match host.get() {
-                Some(HostMode::Daemon(runtime)) => {
-                    daemon_host::proxy_invoke(runtime.proxy.clone(), invoke)
+            // The page loads while the host starts; what it asks for waits.
+            let invoke = if host.get().is_none() {
+                match host_start.hold(invoke) {
+                    Some(invoke) => invoke,
+                    None => return true,
                 }
-                Some(HostMode::Embedded) => embedded_commands(invoke),
-                Some(HostMode::Failed(message)) => {
-                    invoke.resolver.reject(message.clone());
-                    true
-                }
-                // Invokes cannot arrive before setup finishes; refuse rather
-                // than panic if that assumption ever breaks.
-                None => {
-                    invoke.resolver.reject(recovery_prompt::not_ready_message());
-                    true
-                }
-            }
+            } else {
+                invoke
+            };
+            host_calls(invoke)
         })
         .build(tauri::generate_context!());
     let app = match application {
@@ -6528,16 +6603,14 @@ pub fn run() -> i32 {
     diagnostics::install(app.path().app_log_dir().ok());
     app.run_return(move |app, event| {
         if matches!(event, tauri::RunEvent::Ready) {
-            let damaged_start = damaged
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            if packaged_smoke {
-                start_packaged_smoke(app, exit_host.get());
-            } else if let Some(start) = damaged_start {
-                recovery_prompt::show(app.clone(), exit_host.clone(), start);
-            } else if let Some(HostMode::Failed(message)) = exit_host.get() {
-                show_startup_failure(app, message);
+            // Only setup itself can have failed by now; the host start ends on
+            // this thread after it.
+            if let Some(HostMode::Failed(message)) = exit_host.get() {
+                if packaged_smoke {
+                    start_packaged_smoke(app, exit_host.get());
+                } else {
+                    show_startup_failure(app, message);
+                }
             }
         }
         // A Dock-icon click brings back a main window that close hid.
@@ -6570,6 +6643,12 @@ pub fn run() -> i32 {
             menu_bar::shutdown();
             everywhere_native::shutdown();
             bridge_core::provider_usage::shutdown();
+            // A quit during the start: stop it, and take over a host that came
+            // up in the meantime so it is shut down like any other.
+            exit_start.cancel();
+            if let Some(Ok(mode)) = exit_start.take_outcome() {
+                let _ = exit_host.set(mode);
+            }
             match exit_host.get() {
                 Some(HostMode::Daemon(runtime)) => runtime.shutdown(),
                 Some(HostMode::Embedded) => {
