@@ -9,7 +9,7 @@ The dock's Agents tab lists the agents a chat has running now, and nothing else.
 - [x] Nothing running reads "No agents running".
 - [x] A row expands in place to the worker's own transcript (`WorkerDetail`, embedded: a region, never a dialog) and collapses again.
 - [x] A pinned worker is listed first and open, and stays listed after it finishes, until unpinned. A finished row offers no Stop.
-- [x] Stop and the shells row route through the host.
+- [x] Stop routes through the host. Terminal shells are neither listed nor counted.
 
 ## Pins — `src/pinnedAgents.test.ts`
 

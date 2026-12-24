@@ -36,8 +36,8 @@ The unknown-pane persistence fixture moves to a still-unknown id.
 | 1.1 | Worker rows speak the house status vocabulary | a working worker renders WORKING and its task family; a completed one renders DONE with its reported summary |
 | 1.2 | Retries stay attributed | a runtime with retries renders the retry count on its row |
 | 1.3 | A queued delegation states why | the row carries the queue status and the request reason, with its objective |
-| 1.4 | Shells are one row | the terminal activity renders as a running-shells row |
-| 1.5 | Nothing running says so | with no workers, queue, or shells, the pane states there is nothing in flight |
+| 1.4 | Shells are not agents | terminal shells are neither listed here nor counted on the tab; the Terminal tab counts them |
+| 1.5 | Nothing running says so | with no workers or queue, the pane states there is nothing in flight |
 
 ## 2. Failures persist until acknowledged — same file
 
@@ -53,7 +53,6 @@ The unknown-pane persistence fixture moves to a still-unknown id.
 | 3.1 | A worker row opens its session | the open action calls onOpenSession with the worker's session id |
 | 3.2 | A worker row expands its detail | the expand action calls onExpandWorker with the session id |
 | 3.3 | Only a failed worker offers retry | retry renders on the failed row only and calls onRetryWorker with its session id |
-| 3.4 | The shells row routes to the terminal pane | it calls onOpenTerminal, and nothing else |
 
 ## 4. App wiring — `src/App.test.tsx` (extended)
 

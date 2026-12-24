@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session, WorkerRuntimeRecord } from "../types";
 import type { QueuedWorkerRequest } from "../protocol/generated/protocol";
 import { bridgeApi } from "../api";
-import { TasksPane, activeAgentRows, agentLineage, descendantIds, worktreeLabel } from "./TasksPane";
+import { TasksPane, activeAgentRows, agentsBadge, agentLineage, descendantIds, worktreeLabel } from "./TasksPane";
 import { agentName } from "./agentIdentity";
 
 // The Agents pane lists the agents this chat has running now, and pinned ones,
@@ -231,12 +231,20 @@ describe("a row", () => {
     await click(byLabel(`Stop worker ${agentName("w1")}`));
     expect(onStopWorker).toHaveBeenCalledWith("w1");
   });
+});
 
-  it("routes the shells row to the terminal pane", async () => {
-    const onOpenTerminal = vi.fn();
-    await mount({ terminalActivity: { running: 1, attention: false }, onOpenTerminal });
-    await click(byLabel("Reveal shells in the terminal pane"));
-    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+describe("the tab's count", () => {
+  it("is empty while a chat only has background commands running", () => {
+    expect(agentsBadge("chat", [{ ...chat, backgroundTasks: 2 }], [])).toEqual({ running: 0, attention: false });
+  });
+
+  it("counts a subagent once, whatever commands it runs", () => {
+    const subagent = session("sub", { kind: "harness_subagent", backgroundTasks: 3 });
+    expect(agentsBadge("chat", [chat, subagent], [])).toEqual({ running: 1, attention: false });
+  });
+
+  it("marks an agent that waits on the person without counting it as running", () => {
+    expect(agentsBadge("chat", [chat, session("asking", { status: "waiting" })], [])).toEqual({ running: 0, attention: true });
   });
 });
 
