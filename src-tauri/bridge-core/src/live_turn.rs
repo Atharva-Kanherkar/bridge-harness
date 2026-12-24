@@ -2749,6 +2749,10 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
             adapters::ShutdownReason::Replaced,
         )?;
     }
+    // An agent that died unused left its mark, which is not this one's.
+    if when == StartWhen::Always {
+        core.unused_starts.forget(&session_id);
+    }
     // Past the hot return: this call is really going to start a process. The
     // delivered prompt is compiled WITHOUT restoration context — the same bytes
     // the hot check audited — because only the CheckpointRestored arms below
@@ -13686,6 +13690,7 @@ fn persist_delivered_turn(
     delivery: DeliveryMode,
     repository_state: Option<crate::repo_stamp::Prepared>,
 ) -> Result<(), BridgeError> {
+    state.unused_starts.forget(session_id);
     let (db, repository_state) = match repository_state {
         Some(prepared) => {
             let (guard, prepared) = prepared.lock_current(&state.db, session_id)?;
@@ -14491,7 +14496,6 @@ fn submit_input_internal(
         resumed = true;
         timing.mark("resume");
     }
-    core.unused_starts.forget(&session_id);
 
     // A pending OpenCode question is not "a turn in flight that can take more
     // input" — it is the reason the turn cannot reach a boundary at all. Check

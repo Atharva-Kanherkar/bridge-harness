@@ -579,6 +579,27 @@ fn a_thread_that_does_not_load_waits_for_the_send() {
     }
 }
 
+#[test]
+fn the_first_message_by_any_path_ends_the_short_life() {
+    let (_dir, core, script) = live();
+    let chat = released(&core, &script, "claude");
+    let unused = || core.unused_starts.snapshot().contains_key(&chat);
+    let agent_ends = || assert!(core.adapters.lock().unwrap().remove(&chat).is_some());
+    assert!(resume_before_send(&core, &chat).unwrap());
+    assert!(unused());
+    session_input::enqueue(&core.db.lock().unwrap(), &chat, "a worker is done", "a worker is done").unwrap();
+    assert!(drain_queued_input(&core, &chat));
+    assert!(!unused(), "a queued message is a use too");
+
+    core.db.lock().unwrap().execute("UPDATE sessions SET status='ready' WHERE id=?1", [&chat]).unwrap();
+    agent_ends();
+    assert!(resume_before_send(&core, &chat).unwrap());
+    agent_ends();
+    assert!(unused(), "it died before a message");
+    start_chat(&core, chat.clone()).unwrap();
+    assert!(!unused(), "the next agent is not that one");
+}
+
 /// The time the lists show for a chat and sort it by.
 fn place_of(core: &BridgeCore, chat: &str) -> String {
     store::session(&core.db.lock().unwrap(), chat).unwrap().unwrap().started_at.unwrap()
