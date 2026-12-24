@@ -300,8 +300,8 @@ impl LoginShellRead {
 #[cfg(all(unix, any(target_os = "macos", test)))]
 mod login_shell;
 
-/// A build identity for an executable: FNV-1a-64 over the file's bytes,
-/// hex-encoded.
+/// A build identity for an executable: an FNV-style 64-bit hash over the
+/// file, eight bytes a step, hex-encoded.
 ///
 /// Exists because `ServerInfo.version` cannot tell two dev builds apart — the
 /// workspace version is a constant — and a desktop app attaching to a daemon
@@ -309,24 +309,39 @@ mod login_shell;
 /// FNV rather than `DefaultHasher` because the comparison crosses process and
 /// toolchain boundaries, and `DefaultHasher` guarantees stability across
 /// neither. Not cryptographic on purpose: this distinguishes builds, it does
-/// not authenticate them (the socket token does that).
+/// not authenticate them (the socket token does that). Every launch waits for
+/// it twice, on a file of about 60 MB, so it reads words and not bytes.
 pub fn file_identity(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut hash = FNV_OFFSET;
+    // The rotation carries a word's high bits back down; multiplying alone
+    // only ever moves them up.
+    let mut mix = |value: u64| hash = (hash.rotate_left(5) ^ value).wrapping_mul(FNV_PRIME);
     let mut file = fs::File::open(path)?;
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; 256 * 1024];
+    let mut length = 0u64;
     loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
+        // Fill the buffer, so where a read happens to stop never changes the id.
+        let mut filled = 0;
+        while filled < buffer.len() {
+            match file.read(&mut buffer[filled..])? {
+                0 => break,
+                read => filled += read,
+            }
+        }
+        let mut words = buffer[..filled].chunks_exact(8);
+        for word in &mut words {
+            mix(word.iter().rev().fold(0, |word, byte| word << 8 | u64::from(*byte)));
+        }
+        words.remainder().iter().for_each(|byte| mix(u64::from(*byte)));
+        length += filled as u64;
+        if filled < buffer.len() {
             break;
         }
-        for byte in &buffer[..read] {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(FNV_PRIME);
-        }
     }
+    mix(length);
     Ok(format!("{hash:016x}"))
 }
 
@@ -693,6 +708,26 @@ mod tests {
         assert_eq!(first, file_identity(&b).unwrap(), "a function of content, not path");
         fs::write(&b, b"the same bytez").unwrap();
         assert_ne!(first, file_identity(&b).unwrap(), "one byte, one id");
+    }
+
+    #[test]
+    fn file_identity_covers_every_byte_and_the_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon");
+        // Longer than one buffer, and no multiple of eight.
+        let original: Vec<u8> = (0..300_003u32).map(|index| (index % 251) as u8).collect();
+        let identity = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            file_identity(&path).unwrap()
+        };
+        let mut seen = std::collections::HashSet::from([identity(&original)]);
+        for index in [0, 7, 8, 150_000, 262_143, 262_144, 299_999, 300_000, 300_002] {
+            let mut changed = original.clone();
+            changed[index] ^= 0x80;
+            assert!(seen.insert(identity(&changed)), "byte {index} is part of the id");
+        }
+        assert!(seen.insert(identity(&original[..300_002])), "one byte shorter");
+        assert!(seen.insert(identity(&[&original[..], &[0]].concat())), "one zero byte longer");
     }
 
     #[cfg(unix)]
