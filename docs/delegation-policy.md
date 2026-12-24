@@ -116,6 +116,8 @@ pending_adoption ─┬─ adopted            fast-forward merge into the task w
 empty                                   isolated writer that changed nothing
 ```
 
+A person decides, except in one case: a chat with Full access that works in its own linked worktree takes in changes whose checks passed, once no turn is running (`worker_adoption::ready_to_adopt`). It goes through the same call as the person's click, so every check below still applies, and the chat says what was merged. It is tried once per worker; a refusal leaves the card for the person. A waived check, a chat in the project's own folder and any other access level always ask.
+
 A parent session cannot become ready while any child sits in `pending_adoption`, so a "verified" change can no longer leave the workspace untouched. Adoption refuses to run against a dirty or active task worktree and refuses a non-fast-forward, leaving the work pending rather than losing it. A child worktree is removed only once its row is terminal, and a dirty one is retained rather than force-removed. Restart recovery reconciles pending rows whose worktree no longer exists, so a missing directory cannot block a parent forever.
 
 ## Repository evidence for worker claims

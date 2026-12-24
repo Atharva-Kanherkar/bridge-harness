@@ -364,41 +364,48 @@ describe("new-chat draft prewarm", () => {
     await mount("demo-1");
     const { prewarm } = warmingHost();
     await act(async () => byLabel("New Chat")!.click());
+    await settle(700);
     await pickModel("GPT Terra");
     await settle(700);
-    expect(prewarm).toHaveBeenCalledTimes(1);
-    expect(prewarm.mock.calls[0][0].overrides.model).toMatchObject({ harness: "codex" });
+    expect(prewarm).toHaveBeenCalledTimes(2);
+    expect(prewarm.mock.calls[1][0]).toMatchObject({ reservedId: "reserved-1", overrides: { model: { harness: "codex" } } });
     await pickModel("Claude Sonnet");
     await settle(700);
-    expect(prewarm).toHaveBeenCalledTimes(2);
-    expect(prewarm.mock.calls[1][0]).toMatchObject({ reservedId: "reserved-1", overrides: { model: { harness: "claude", model: "sonnet" } } });
+    expect(prewarm).toHaveBeenCalledTimes(3);
+    expect(prewarm.mock.calls[2][0]).toMatchObject({ reservedId: "reserved-1", overrides: { model: { harness: "claude", model: "sonnet" } } });
   });
 
-  it("F9: a worktree draft warms nothing", async () => {
+  it("F9: a draft that turns to a worktree lets go of its warm agent", async () => {
     claudeByDefault();
     await mount("demo-1");
-    const { prewarm } = warmingHost();
+    const { prewarm, cancel } = warmingHost();
     await act(async () => byLabel("New Chat")!.click());
+    await settle(700);
+    expect(prewarm).toHaveBeenCalledTimes(1);
     const menu = container!.querySelector<HTMLButtonElement>('[aria-label^="Work mode:"]')!;
     await act(async () => menu.click());
     const isolated = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Work mode"] [role="menuitemradio"]')]
       .find(option => option.textContent === "Isolated worktree")!;
     await act(async () => isolated.click());
     await settle(700);
-    expect(prewarm).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledWith("reserved-1");
+    expect(prewarm).toHaveBeenCalledTimes(1);
   });
 
-  it("F9: an agent draft warms nothing", async () => {
+  it("F9: a draft that turns to an agent lets go of its warm agent", async () => {
     claudeByDefault();
     await mount("demo-1");
-    const { prewarm } = warmingHost();
+    const { prewarm, cancel } = warmingHost();
     await act(async () => byLabel("New Chat")!.click());
+    await settle(700);
+    expect(prewarm).toHaveBeenCalledTimes(1);
     await act(async () => container!.querySelector<HTMLButtonElement>('[aria-label="Agent: None"]')!.click());
     const specialist = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Agent"] [role="menuitemradio"]')]
       .find(item => item.textContent !== "No agent")!;
     await act(async () => specialist.click());
     await settle(700);
-    expect(prewarm).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledWith("reserved-1");
+    expect(prewarm).toHaveBeenCalledTimes(1);
   });
 
   it("F11: in mock mode no reservation reaches the create", async () => {
