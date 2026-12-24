@@ -28,6 +28,8 @@ import { Activity, Bot, Braces, Bug, Check, Clock3, FileCode2, FileDiff, FolderG
 import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
 import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
 import { WarmStartDialog } from "./components/WarmStartDialog";
+import { FolderTrustToast } from "./components/FolderTrustToast";
+import { useFolderTrust } from "./folderTrust";
 import { watchLinkCards } from "./linkCard";
 import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, isMissingMethod, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
@@ -2038,6 +2040,10 @@ function AppContent() {
   const askWarmStart = draftOpen && asksBeforeWarmStart(prewarmHarness) && warmStart.choices !== undefined
     && warmStart.choices[prewarmHarness] === undefined && !warmStartDismissed.has(prewarmHarness) ? prewarmHarness : undefined;
   const askWarmStartName = askWarmStart ? adapters.find(adapter => adapter.id === askWarmStart)?.label ?? registryAgentName(askWarmStart) ?? askWarmStart : "";
+  const folderTrust = useFolderTrust(
+    draftOpen && prewarmHarness === "claude" ? resolvedWelcomeWorkspaceId : null,
+    (prewarmOverrides.model ?? draftSettings.settings?.model)?.account,
+  );
   // Every settled resolution is what the next new chat should start on, and it
   // carries the catalog label the pill can show before discovery lands.
   const resolvedDraftHarness = draftSettings.settings?.model.harness as Harness | undefined;
@@ -5910,6 +5916,12 @@ function AppContent() {
       }}
       onDismiss={key => setTrailToasts(current => current.filter(item => item.key !== key))}
     />
+    {folderTrust.question && <FolderTrustToast
+      key={folderTrust.question.folder}
+      question={folderTrust.question}
+      onAnswer={folderTrust.answer}
+      onDismiss={folderTrust.dismiss}
+    />}
     {linkedTheme && <LinkedThemeToast
       key={linkedTheme.theme.id}
       added={linkedTheme}

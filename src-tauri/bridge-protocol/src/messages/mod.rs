@@ -626,6 +626,7 @@ typed_methods![
     (ResetPhoneLink, _, PhoneLinkStatus),
     (GetAppPreferences, _, AppPreferences),
     (SaveAppPreferences, SaveAppPreferencesParams, AppPreferences),
+    (GetFolderTrust, GetFolderTrustParams, FolderTrust),
     (ListThemes, _, ThemeLibrary),
     (SaveTheme, SaveThemeParams, ThemeWriteResult),
     (RemoveTheme, RemoveThemeParams, ThemeWriteResult),
