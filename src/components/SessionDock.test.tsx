@@ -316,6 +316,27 @@ describe("SessionDock", () => {
 });
 
 
+describe("SessionDock over a theme's picture", () => {
+  const glass = () => container.querySelector("[data-dock-glass]");
+
+  it("lies on glass beside the chat, and is solid over it", () => {
+    mount();
+    expect(glass()!.className).toContain("u-picture-glass");
+    expect(container.querySelector("aside")!.className).toContain("picture:bg-transparent");
+    mount({ state: open({ expanded: true }) });
+    expect(glass()).not.toBeNull();
+    mount({ sheet: true });
+    expect(glass()).toBeNull();
+    expect(container.querySelector("aside")!.className).not.toContain("picture:bg-transparent");
+  });
+
+  it("keeps the panes out of the blurred layer, where fixed parts would move", () => {
+    mount();
+    expect(glass()!.childElementCount).toBe(0);
+    expect(container.querySelector("[role=tabpanel]")!.closest(".u-picture-glass")).toBeNull();
+  });
+});
+
 describe("dock keyboard navigation", () => {
   it("takes each tab's chord from DOCK_PANES, so a pane drawn first borrows no digit", () => {
     mount({ panes: [{ id: "work", label: "Work", icon: Code2, available: true }, ...ALL_PANES] });

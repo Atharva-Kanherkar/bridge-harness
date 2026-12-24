@@ -219,7 +219,7 @@ export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible 
   const canBack = active.historyIndex > 0;
   const canForward = active.historyIndex < active.history.length - 1;
   const pageError = live?.error;
-  return <div ref={root} className="flex h-full min-w-0 flex-col bg-background" onKeyDown={event => {
+  return <div ref={root} className="flex h-full min-w-0 flex-col bg-background picture:bg-transparent" onKeyDown={event => {
     if (!visible || event.defaultPrevented) return;
     const command = event.metaKey || event.ctrlKey;
     if (event.key === "Escape") { cancelSelection(); return; }
@@ -267,7 +267,7 @@ export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible 
       {workspace.tabs.map(tab => <div key={tab.id} id={`browser-page-${tab.id}`} role="tabpanel" aria-labelledby={`browser-tab-${tab.id}`} className={cn("h-full", tab.id !== active.id && "hidden")}>
         <BrowserPage ref={page => { if (page) pages.current.set(tab.id, page); else pages.current.delete(tab.id); }} sessionId={sessionId} tabId={tab.id} initialUrl={tab.url} visible={visible && tab.id === active.id && !!tab.url && !snapshots[tab.id]?.error && !selection} onSnapshot={next => acceptSnapshot(tab.id, next)} onError={message => { if (stateRef.current.activeTabId === tab.id) setError(message); }} />
       </div>)}
-      {!active.url && <div className="absolute inset-0 bg-background"><PaneState icon={Globe} title="New browser tab">Enter an address above to open a page.</PaneState></div>}
+      {!active.url && <div className="absolute inset-0 bg-background picture:bg-transparent"><PaneState icon={Globe} title="New browser tab">Enter an address above to open a page.</PaneState></div>}
       {pageError && <div className="absolute inset-0 overflow-auto bg-background"><PaneState role="alert" icon={Globe} title="Page could not load" action={<><Button variant="outline" size="sm" onClick={() => act("reload")}>Retry</Button><Button variant="outline" size="sm" onClick={() => void run(() => openExternalUrl(active.url))}>Open in system browser</Button></>}>{friendlyError(pageError, "The page didn't load. Check the address and try again.")}</PaneState></div>}
       {selection && <section aria-label="Selected page element" className="absolute inset-0 flex flex-col gap-3 overflow-auto bg-background p-4">
         <h3 className="font-display text-sm font-semibold">Selected element</h3>

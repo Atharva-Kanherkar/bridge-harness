@@ -805,7 +805,7 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
           {surfaceTab === "pulls" && <FilterMenu label="Pull request filters" value={facet} options={pageFacets} onChange={setFacet} icon={ListFilter} />}
         </>} />}
       {status?.repository && surfaceTabs}
-    </header> : <header className="flex shrink-0 flex-col gap-1.5 border-b border-border bg-background p-1.5">
+    </header> : <header className="flex shrink-0 flex-col gap-1.5 border-b border-border bg-background picture:bg-transparent p-1.5">
       <div className="flex h-8 items-center gap-1.5">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="inline-flex size-7 shrink-0 items-center justify-center text-muted-foreground">
