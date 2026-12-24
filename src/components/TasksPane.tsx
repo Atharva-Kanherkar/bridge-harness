@@ -5,13 +5,11 @@ import { Kbd } from "@/components/ui/kbd";
 import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
 import { formatShortcut } from "@/lib/platform";
-import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Circle, Clock3, Hand, ListTree, Square, X, type LucideIcon } from "lucide-react";
-import { APP_GLYPHS } from "../apps/registry";
+import { ArrowUpRight, Check, ChevronLeft, Circle, Clock3, Hand, ListTree, Square, X, type LucideIcon } from "lucide-react";
 import { Pin, Pinned } from "./pinIcons";
 import type { AgentEvent, BridgeEvent, Session, WorkerRuntimeRecord } from "../types";
 import type { QueuedWorkerRequest } from "../protocol/generated/protocol";
 import { workerStatus, type WorkerTone } from "./workerStatus";
-import type { TerminalActivity } from "./TerminalPane";
 import { workerClock } from "./WorkerControls";
 import { AgentChat } from "./AgentChat";
 import { agentName, agentRole, agentTopic } from "./agentIdentity";
@@ -86,6 +84,13 @@ export function activeAgentRows(chatId: string, sessions: readonly Session[], ru
     rows.push({ session, pinned: isPinned });
   }
   return rows.sort((left, right) => Number(right.pinned) - Number(left.pinned) || (left.session.startedAt ?? "").localeCompare(right.session.startedAt ?? ""));
+}
+
+/// The Agents tab's count: the working agents the pane lists. A terminal shell
+/// is not an agent: the Terminal tab counts those once its pane has opened.
+export function agentsBadge(chatId: string, sessions: readonly Session[], runtimes: readonly WorkerRuntimeRecord[]): { running: number; attention: boolean } {
+  const tones = activeAgentRows(chatId, sessions, runtimes, new Set()).map(row => workerStatus(row.session, row.runtime).tone);
+  return { running: tones.filter(tone => tone === "working").length, attention: tones.includes("waiting") };
 }
 
 export type LineageRow = AgentRow & { depth: number };
@@ -172,12 +177,11 @@ function queueReason(request: unknown): string | undefined {
 /// spawn or click reopens it after Back.
 export type AgentFocus = { sessionId: string | null; nonce: number };
 
-export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], terminalActivity, pinned, onTogglePin, focus, liveEvents, reasons, onOpenSession, onSteer, onStopWorker, onOpenTerminal }: {
+export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], pinned, onTogglePin, focus, liveEvents, reasons, onOpenSession, onSteer, onStopWorker }: {
   chatSessionId: string;
   sessions: Session[];
   runtimes?: WorkerRuntimeRecord[];
   queue?: QueuedWorkerRequest[];
-  terminalActivity?: TerminalActivity;
   pinned: ReadonlySet<string>;
   onTogglePin: (sessionId: string) => void;
   focus?: AgentFocus;
@@ -187,7 +191,6 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
   onOpenSession: (sessionId: string) => void;
   onSteer?: (sessionId: string, text: string) => Promise<void>;
   onStopWorker?: (sessionId: string) => Promise<void>;
-  onOpenTerminal?: () => void;
 }) {
   const [selected, setSelected] = useState<string | undefined>(() => focus?.sessionId ?? undefined);
   useResetOnChange([focus], () => { if (focus) setSelected(focus.sessionId ?? undefined); });
@@ -260,8 +263,7 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
   }
 
   const queued = queue.filter(item => item.queueStatus === "queued" && (item.parentSessionId === chatSessionId || mine.has(item.parentSessionId)));
-  const shellCount = terminalActivity?.running ?? 0;
-  const empty = rows.length === 0 && queued.length === 0 && shellCount === 0;
+  const empty = rows.length === 0 && queued.length === 0;
   const lineage = agentLineage(chatSessionId, rows, sessions);
   const tones = new Map(rows.map(row => [row.session.id, workerStatus(row.session, row.runtime)]));
   const running = rows.filter(row => tones.get(row.session.id)?.tone === "working").length;
@@ -367,16 +369,6 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
           {paneDigit && <><Kbd>{formatShortcut({ meta: true, alt: true }, paneDigit)}</Kbd><span>this pane</span><span aria-hidden="true">·</span></>}
           <Kbd>↵</Kbd><span>open worker</span>
         </div>}
-      </div>}
-
-      {shellCount > 0 && <div className="px-4 pt-3">
-        <RowButton size="bare" tone="default" shape="card"
-          onClick={() => onOpenTerminal?.()}
-          aria-label="Reveal shells in the terminal pane"><span className="flex w-full items-center gap-2.5 px-3 py-2.5">
-          <APP_GLYPHS.terminals size={12} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate text-meta text-foreground">{shellCount} shell{shellCount === 1 ? "" : "s"} running</span>
-          <ChevronRight size={12} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-        </span></RowButton>
       </div>}
     </div>
   </div>;

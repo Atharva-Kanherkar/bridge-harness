@@ -139,10 +139,9 @@ import { TranscriptPane, TRANSCRIPT_PAGE_SIZE } from "./components/TranscriptPan
 import type { TerminalActivity } from "./components/TerminalPane";
 import { requestTerminalRun } from "./terminal/runQueue";
 import type { FleetFocus } from "./components/AgentFleet";
-import { TasksPane, activeAgentRows, type AgentFocus } from "./components/TasksPane";
+import { TasksPane, agentsBadge, type AgentFocus } from "./components/TasksPane";
 import { usePinnedAgents } from "./pinnedAgents";
 import { useAgentSpawns } from "./agentSpawns";
-import { workerStatus } from "./components/workerStatus";
 import type { HunkRange } from "./components/DiffView";
 import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
@@ -1300,15 +1299,10 @@ function AppContent() {
     observer.observe(element);
     dockSectionObserver.current = observer;
   }, []);
-  // Counted from the same rows the pane lists, so the tab's number is the
-  // number of agents you will find behind it.
-  const dockTaskBadge = useMemo(() => {
-    const rows = session ? activeAgentRows(session.id, visibleSessions, forest?.workerRuntimes ?? [], new Set()) : [];
-    const tones = rows.map(row => workerStatus(row.session, row.runtime).tone);
-    const running = tones.filter(tone => tone === "working").length + (terminalActivity?.running ?? 0);
-    const attention = tones.includes("waiting");
-    return { running, attention };
-  }, [session, forest?.workerRuntimes, visibleSessions, terminalActivity?.running]);
+  const dockTaskBadge = useMemo(
+    () => session ? agentsBadge(session.id, visibleSessions, forest?.workerRuntimes ?? []) : { running: 0, attention: false },
+    [session, forest?.workerRuntimes, visibleSessions],
+  );
   // Connector inbox state, declared here because the dock descriptor below
   // reads its unread count. The rest of the glue is further down.
   const [connectorToasts, setConnectorToasts] = useState<ConnectorToast[]>([]);
@@ -1370,7 +1364,7 @@ function AppContent() {
     { id: "work", label: "Work", icon: ListChecks, available: true, badge: (chatPrs.prs.length + backgroundTaskCount) || undefined, alert: chatPrs.prs.some(pr => ["failing", "conflicts"].includes(chatPrStatus(pr).phase)) || undefined },
     { id: "changes", label: "Changes", icon: FileCode2, available: hasRepo && !!workspace, unavailableReason: "Changes needs a repository. This chat has no worktree to diff.", badge: review?.files || undefined },
     { id: "code", label: "Files", icon: FolderTree, available: hasRepo && !!workspace, unavailableReason: "Files needs a repository. This chat has no worktree to read files from." },
-    { id: "terminal", label: "Terminal", icon: APP_GLYPHS.terminals, available: hasRepo && !!workspace, unavailableReason: "The terminal needs a repository. This chat has no worktree to run a shell in.", badge: terminalActivity && terminalActivity.running > 1 ? terminalActivity.running : undefined, alert: terminalActivity?.attention || undefined },
+    { id: "terminal", label: "Terminal", icon: APP_GLYPHS.terminals, available: hasRepo && !!workspace, unavailableReason: "The terminal needs a repository. This chat has no worktree to run a shell in.", badge: terminalActivity?.running || undefined, alert: terminalActivity?.attention || undefined },
     // One browser: your own pages.
     { id: "browser", label: "Browser", icon: Monitor, available: true },
     { id: "device", label: "Device", icon: Smartphone, available: true },
@@ -5694,7 +5688,6 @@ function AppContent() {
                 sessions={visibleSessions}
                 runtimes={forest?.workerRuntimes}
                 queue={forest?.workerQueue}
-                terminalActivity={terminalActivity}
                 pinned={pinnedAgents}
                 onTogglePin={togglePinnedAgent}
                 focus={agentFocus}
@@ -5703,7 +5696,6 @@ function AppContent() {
                 onOpenSession={openSession}
                 onSteer={steerWorker}
                 onStopWorker={stopWorker}
-                onOpenTerminal={() => dispatchDock({ type: "open-pane", pane: "terminal" })}
               />;
               if (pane === "browser") return <BrowserPane
                 key={session.id}

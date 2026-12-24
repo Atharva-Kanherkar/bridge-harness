@@ -17,16 +17,16 @@ Worker rows come from the forest's runtime records joined to their sessions
 through the existing workerStatus vocabulary — tone, label, detail — with
 elapsed activity, retry count, and the reported summary where one exists.
 Queue rows state why they wait: the queue status and the request's reason,
-never an unexplained pending. A shells row summarises the terminal
-activity and routes to the terminal pane. Failed and stalled rows read
+never an unexplained pending. Terminal shells are not agents, so the pane
+does not list them. Failed and stalled rows read
 differently from everything else and stay until dismissed; dismissal hands
 the session id to the host, which keeps the acknowledged set. Rows act
 through existing wiring only: open the worker's session, expand its detail
 panel, retry a failed worker through the existing retry path. In App the
 tasks pane joins the dock last (the sixth chord), available in every
 session, and the switcher badge is computed from the forest whether or not
-the pane has ever mounted: the count of running workers plus running
-shells, and the attention mark while any unacknowledged failure exists.
+the pane has ever mounted: the count of running workers and subagents,
+and the attention mark while any unacknowledged failure exists.
 The unknown-pane persistence fixture moves to a still-unknown id.
 
 ## 1. The roster — `src/components/TasksPane.test.tsx`
@@ -36,8 +36,8 @@ The unknown-pane persistence fixture moves to a still-unknown id.
 | 1.1 | Worker rows speak the house status vocabulary | a working worker renders WORKING and its task family; a completed one renders DONE with its reported summary |
 | 1.2 | Retries stay attributed | a runtime with retries renders the retry count on its row |
 | 1.3 | A queued delegation states why | the row carries the queue status and the request reason, with its objective |
-| 1.4 | Shells are one row | the terminal activity renders as a running-shells row |
-| 1.5 | Nothing running says so | with no workers, queue, or shells, the pane states there is nothing in flight |
+| 1.4 | Shells are not agents | terminal shells are neither listed here nor counted on the tab (asserted in 4.3) |
+| 1.5 | Nothing running says so | with no workers or queue, the pane states there is nothing in flight |
 
 ## 2. Failures persist until acknowledged — same file
 
@@ -53,7 +53,6 @@ The unknown-pane persistence fixture moves to a still-unknown id.
 | 3.1 | A worker row opens its session | the open action calls onOpenSession with the worker's session id |
 | 3.2 | A worker row expands its detail | the expand action calls onExpandWorker with the session id |
 | 3.3 | Only a failed worker offers retry | retry renders on the failed row only and calls onRetryWorker with its session id |
-| 3.4 | The shells row routes to the terminal pane | it calls onOpenTerminal, and nothing else |
 
 ## 4. App wiring — `src/App.test.tsx` (extended)
 
@@ -61,6 +60,7 @@ The unknown-pane persistence fixture moves to a still-unknown id.
 |---|---|---|
 | 4.1 | The sixth chord opens the pane with the live roster | the seeded workers render: a WORKING implementation worker and a DONE verification worker, and the queued request with its reason |
 | 4.2 | The badge tells without the pane ever mounting | in a fresh session view, the tasks descriptor carries the running count from the forest |
+| 4.3 | An open shell is not an agent | with one shell open and no agents, the Terminal tab reads 1, the Agents tab has no count, and the pane reads "No agents running" |
 
 Explicitly **not** changed: the policy engine and every approval flow; the
 worker retry path; Mission Control and WorkerDetail as the deep surfaces
