@@ -601,6 +601,12 @@ fn a_failure_before_any_message_waits_for_the_send() {
     assert_eq!(row_of(&core, &chat), row);
     assert_eq!(entries(), history);
 
+    // What the agent was asked for without a message, a compaction, is a turn.
+    assert!(resume_before_send(&core, &chat).unwrap());
+    let failed = |turn: Option<&str>| crate::chat_warmup::failed_unused(&core, &chat, &Mutex::new(turn.map(str::to_owned)), &failed_turn());
+    assert!(failed(None) && !failed(Some("turn-1")));
+    assert!(core.adapters.lock().unwrap().remove(&chat).is_some());
+
     // The same failure of an agent that a send started is the chat's.
     script.lock().unwrap().output = vec![failed_turn()];
     start_chat(&core, chat.clone()).unwrap();

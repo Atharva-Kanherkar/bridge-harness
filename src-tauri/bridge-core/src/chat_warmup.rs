@@ -57,13 +57,14 @@ impl UnusedStarts {
     }
 }
 
-/// Whether `frame` is the failure of an agent that has had no message yet.
+/// Whether `frame` is the failure of an agent with no message and no `turn` yet.
 /// Claude says only after its start that it cannot load a conversation. The
 /// send starts it again and reports what comes of that.
-pub(crate) fn failed_unused(core: &BridgeCore, session_id: &str, frame: &serde_json::Value) -> bool {
+pub(crate) fn failed_unused(core: &BridgeCore, session_id: &str, turn: &Mutex<Option<String>>, frame: &serde_json::Value) -> bool {
     frame.get("type").and_then(serde_json::Value::as_str) == Some("result")
         && crate::agent::claude_result_failed(frame)
         && core.unused_starts.all().contains_key(session_id)
+        && turn.lock().unwrap_or_else(PoisonError::into_inner).is_none()
 }
 
 /// Answers at once. A failure is only logged: the send that follows tries
