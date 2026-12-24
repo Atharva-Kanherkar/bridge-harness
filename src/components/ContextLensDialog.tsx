@@ -215,8 +215,9 @@ function EarlierList({ earlier }: { earlier: EarlierContextWindow[] }) {
   </>;
 }
 
-// Harnesses with their own compaction command. Anything else falls back to a
-// Bridge checkpoint, which summarises history for a later cold start without
+// Harnesses Bridge knows to have their own compaction command. Any other is
+// asked for one it advertised in the chat, and otherwise gets a Bridge
+// checkpoint, which summarises history for a later cold start without
 // freeing provider tokens (`docs/compaction-and-resume.md`).
 const NATIVE_COMPACT = new Set(["claude", "codex", "opencode"]);
 
@@ -238,18 +239,18 @@ function CompactAction({ window, owner, urgent, onCompact }: {
   const native = owner ? owner === "harness" : NATIVE_COMPACT.has(window.harness);
   const how = native
     ? `Runs ${harness}'s own /compact on this window.`
-    : `${harness} has no compact command, so Bridge saves a checkpoint instead. It does not shrink this window.`;
+    : `Asks ${harness} to compact this window. If it has no compact command, Bridge saves a checkpoint instead, which does not shrink it.`;
   const compact = async () => {
     setState({ phase: "sending" });
     try {
       await onCompact(window.sessionId);
       setState({ phase: "sent" });
     } catch (error) {
-      setState({ phase: "failed", message: friendlyError(error, native ? `Couldn't compact this ${harness} window.` : "Couldn't save a checkpoint.") });
+      setState({ phase: "failed", message: friendlyError(error, native ? `Couldn't compact this ${harness} window.` : `Couldn't ask ${harness} to compact.`) });
     }
   };
   const note = state.phase === "sent"
-    ? (native ? `${harness} is compacting. The reading updates after it finishes.` : "Checkpoint requested.")
+    ? (native ? `${harness} is compacting. The reading updates after it finishes.` : `Asked ${harness} to compact. The chat shows whether it did or Bridge saved a checkpoint.`)
     : state.phase === "failed" ? state.message
     : how;
   return <div data-slot="compact-action" className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-t border-border px-4 py-3 @md:px-5">
@@ -263,7 +264,7 @@ function CompactAction({ window, owner, urgent, onCompact }: {
       aria-label={`Compact ${roleTitle(window)}`}
     >
       <Minimize2 className="size-3.5" aria-hidden="true" />
-      {state.phase === "sent" ? "Compacting" : native ? "Compact" : "Checkpoint"}
+      {state.phase !== "sent" ? "Compact" : native ? "Compacting" : "Requested"}
     </Button>
   </div>;
 }
@@ -298,7 +299,7 @@ function WindowDetail({ window, bridge, earlier, onCompact }: { window: ContextW
   const observed = observedLabel(reading.observedAt);
   const owner = reading.compactionOwner === "harness"
     ? `${harness} compacts this window itself. A Bridge checkpoint is saved separately and does not shrink it.`
-    : "This harness does not compact its own window; Bridge checkpoints it when pressure is high.";
+    : `Bridge has not seen ${harness} compact its own window, so it saves a checkpoint when pressure is high.`;
 
   return <div>
     <section aria-label="Context pressure" className={cn("overflow-hidden rounded-card border transition-colors duration-300", PRESSURE_CARD[level])}>

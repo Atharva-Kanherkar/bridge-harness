@@ -1,6 +1,6 @@
 import { asWireKind } from "./transcript/wire";
 import { describe, expect, it } from "vitest";
-import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload } from "./providerLogin";
+import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, usageHarness, userPromptPayload } from "./providerLogin";
 import type { ConversationItem } from "./conversation";
 
 describe("provider login recovery", () => {
@@ -27,6 +27,17 @@ describe("provider login recovery", () => {
     for (const message of ["403 forbidden", "429 rate limit", "connection refused", "write scope rejected"])
       expect(needsProviderSignIn("codex", message)).toBeNull();
     expect(needsProviderSignIn("external", "authentication required")).toBeNull();
+  });
+  it("offers a registry agent its own sign-in", () => {
+    expect(needsProviderSignIn("antigravity-acp", "Google Antigravity is installed but not signed in")).toBe("antigravity-acp");
+    expect(needsProviderSignIn("antigravity-acp", "the agent requires authentication: set an API key or log in")).toBe("antigravity-acp");
+    expect(providerSignInForEvent("antigravity-acp", { kind: asWireKind("error"), text: "the agent requires authentication: expired" })).toBe("antigravity-acp");
+    expect(needsProviderSignIn("grok", "the agent requires authentication: expired")).toBeNull();
+    expect(needsProviderSignIn("antigravity-acp", "connection refused")).toBeNull();
+  });
+  it("signs in to the registry agent behind Antigravity's limits", () => {
+    expect(usageHarness("antigravity")).toBe("antigravity-acp");
+    expect(usageHarness("codex")).toBe("codex");
   });
 });
 
@@ -55,6 +66,11 @@ describe("sign-in target", () => {
     expect(signInTarget("opencode", { harness: "opencode", account: "go" })).toBeNull();
     expect(signInTarget("cursor", { harness: "cursor", account: "team" })).toBeNull();
     expect(signInTarget("cursor", { harness: "cursor", account: null })).toEqual({ provider: "cursor" });
+  });
+
+  it("never signs in the default login for a registry agent's account", () => {
+    expect(signInTarget("antigravity-acp", { harness: "antigravity-acp", account: null })).toEqual({ provider: "antigravity-acp" });
+    expect(signInTarget("gemini", { harness: "gemini", account: "work" })).toBeNull();
   });
 
   it("names an account Settings no longer lists by its id", () => {

@@ -220,6 +220,14 @@ describe("describeError", () => {
     expect(key.message).toContain("rejected the API key");
     expect(key.message).toContain("a different credential");
 
+    for (const text of ["Google Antigravity is installed but not signed in", "the agent requires authentication: set an API key or log in"]) {
+      const agent = describeError(text, { provider: "Antigravity" });
+      expect(agent.kind).toBe("auth");
+      expect(agent.authMode).toBe("subscription");
+      expect(agent.message).toContain("Sign in from Settings, Coding agents");
+      expect(agent.message).not.toContain("/login");
+    }
+
     const unclear = describeError("403 Forbidden", { provider: "OpenCode" });
     expect(unclear.authMode).toBe("unknown");
     expect(unclear.message).toContain("if it uses an API key");

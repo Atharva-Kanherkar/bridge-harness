@@ -118,6 +118,13 @@ describe("UsageDot", () => {
     expect(html).toContain("Refresh usage");
   });
 
+  it("reads Antigravity's sign-in from the registry agent behind it", () => {
+    const agent = (authState: string, available: boolean) => [{ id: "antigravity-acp", label: "Google Antigravity", available, authState, capabilities: [], unavailableReason: available ? null : "Google Antigravity is installed but not signed in", unavailableKind: available ? null : "not_ready", models: [] }] as never;
+    const render = (adapters: never) => renderToStaticMarkup(<UsageDot overviews={overviews(snapshot("antigravity", []))} adapters={adapters} nowMs={NOW_MS} />);
+    expect(render(agent("signed_out", false))).toContain(">Sign in<");
+    expect(render(agent("signed_in", true))).not.toContain(">Sign in<");
+  });
+
   it.each([
     ["codex", "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer."],
     ["claude", "Claude Code needs Node.js 18 or newer. No node was found on PATH."],
