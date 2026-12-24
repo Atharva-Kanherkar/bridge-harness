@@ -35,9 +35,9 @@ import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSu
 import { canPickFiles, pickPath } from "./pathPicker";
 import { pickAttachments } from "./pickAttachments";
 import { isTransportError } from "./webDaemon";
+import { useVoiceConfig } from "./useVoiceConfig";
 import { useVoiceDictation } from "./useVoiceDictation";
 import { voiceProviderLabel } from "./voiceDictation";
-import type { VoiceConfigResult } from "./protocol/generated/protocol";
 import { type ComposerAttachment, imageFilesFromClipboard, prepareImage } from "./pasteAttachments";
 import { scrollBehavior } from "./motion";
 import { ComposerDrafts, EMPTY_DRAFT, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
@@ -2222,15 +2222,9 @@ function AppContent() {
   );
   const activeTurnInput = useActiveTurnInput(currentChatConfiguration);
   const activeAction = activeTurnAction(adapters.find(adapter => adapter.id === session?.harness)?.capabilities, activeTurnInput);
-  const [voiceConfig, setVoiceConfig] = useState<VoiceConfigResult>();
+  const [voiceConfig, refreshVoiceConfig] = useVoiceConfig();
   const voiceProvider: "local" | "cloud" = voiceConfig?.provider === "cloud" ? "cloud" : "local";
   const activeVoiceProviderLabel = voiceProviderLabel(voiceConfig);
-  const refreshVoiceConfig = useCallback(() => {
-    void bridgeApi.voiceConfigGet()
-      .then(cfg => setVoiceConfig(cfg))
-      .catch(cause => { console.warn("[bridge] voiceConfigGet failed", cause); });
-  }, []);
-  useEffect(() => { refreshVoiceConfig(); }, [refreshVoiceConfig]);
   const voice = useVoiceDictation({
     ownerKey: composerOwnerRef.current,
     sessionId: session?.id,

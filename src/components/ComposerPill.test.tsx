@@ -384,6 +384,32 @@ describe("ComposerPill", () => {
     expect(onVoiceStop).not.toHaveBeenCalled();
   });
 
+  it("finishes a held take when the window loses focus, and never cancels it", () => {
+    const onVoiceStop = vi.fn();
+    const onVoiceCancel = vi.fn();
+    render({ voiceAvailable: true, onVoiceStart: vi.fn(), onVoiceStop, onVoiceCancel });
+    const mic = container.querySelector<HTMLButtonElement>('button[aria-label="Hold to dictate"]')!;
+    act(() => mic.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true })));
+    render({ voiceAvailable: true, voiceState: "recording", onVoiceStart: vi.fn(), onVoiceStop, onVoiceCancel });
+    act(() => window.dispatchEvent(new Event("blur")));
+    expect(onVoiceStop).toHaveBeenCalledTimes(1);
+    expect(onVoiceCancel).not.toHaveBeenCalled();
+  });
+
+  it("leaves a take that is not being held alone when the window loses focus", () => {
+    const onVoiceStop = vi.fn();
+    render({ voiceAvailable: true, voiceState: "recording", onVoiceStart: vi.fn(), onVoiceStop });
+    act(() => window.dispatchEvent(new Event("blur")));
+    expect(onVoiceStop).not.toHaveBeenCalled();
+  });
+
+  it("finishes the take when the composer leaves the screen", () => {
+    const onVoiceStop = vi.fn();
+    render({ voiceAvailable: true, voiceState: "recording", onVoiceStart: vi.fn(), onVoiceStop });
+    act(() => root.render(null));
+    expect(onVoiceStop).toHaveBeenCalledTimes(1);
+  });
+
   it("accepts assistive-technology activation as a toggle", () => {
     const onVoiceStart = vi.fn();
     const onVoiceStop = vi.fn();

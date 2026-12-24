@@ -72,6 +72,42 @@ function microphoneError(error: unknown): Error {
   return error instanceof Error ? error : new Error("Could not access the microphone. Please retry."); // raw-error: passes the Error on; voiceDictation shows it through friendlyError
 }
 
+/** How long a silent interruption may last before the take ends with what it has. */
+const INTERRUPTION_MS = 2_000;
+const FLUSH_TIMEOUT_MS = 2_000;
+
+/**
+ * macOS can pause capture without ending it: sleep, a call taking the input,
+ * or the system's own mute. No frames or only silence arrive then, while the
+ * composer still says "Listening". Try to resume, and report it if that fails.
+ */
+function watchInterruptions(context: AudioContext, tracks: MediaStreamTrack[], onError: (error: Error) => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let muted = false;
+  const update = () => {
+    if (context.state === "closed") return;
+    const running = context.state === "running";
+    if (running && !muted) { clearTimeout(timer); timer = undefined; return; }
+    if (!running) void context.resume().catch(() => undefined);
+    timer ??= setTimeout(() => onError(new Error("The microphone was interrupted. Check your input device and try again.")), INTERRUPTION_MS);
+  };
+  const onMute = () => { muted = true; update(); };
+  const onUnmute = () => { muted = false; update(); };
+  context.onstatechange = update;
+  for (const track of tracks) {
+    track.addEventListener?.("mute", onMute);
+    track.addEventListener?.("unmute", onUnmute);
+  }
+  return () => {
+    clearTimeout(timer);
+    context.onstatechange = null;
+    for (const track of tracks) {
+      track.removeEventListener?.("mute", onMute);
+      track.removeEventListener?.("unmute", onUnmute);
+    }
+  };
+}
+
 export class VoiceCapture {
   private stopping?: Promise<void>;
 
@@ -140,7 +176,7 @@ export class VoiceCapture {
           const timer = setTimeout(() => {
             pendingFlush = undefined;
             reject(new Error("The microphone audio processor did not flush in time."));
-          }, 1_000);
+          }, FLUSH_TIMEOUT_MS);
           pendingFlush = { resolve, reject, timer };
           worklet.port.postMessage({ type: "flush" });
         });
@@ -168,7 +204,9 @@ export class VoiceCapture {
       node.connect(mute);
       mute.connect(context.destination);
       if (context.state === "suspended") await context.resume();
-      return new VoiceCapture(stream, context, node, source, mute, onEnded, flush, detach);
+      const unwatch = watchInterruptions(context, stream.getTracks(), onError);
+      const detachNode = detach;
+      return new VoiceCapture(stream, context, node, source, mute, onEnded, flush, () => { unwatch(); detachNode(); });
     } catch (error) {
       try { source?.disconnect(); } catch { /* best-effort partial setup cleanup */ }
       try { node?.disconnect(); } catch { /* best-effort partial setup cleanup */ }
