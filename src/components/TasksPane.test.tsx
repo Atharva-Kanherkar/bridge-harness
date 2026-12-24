@@ -234,17 +234,25 @@ describe("a row", () => {
 });
 
 describe("the tab's count", () => {
-  it("is empty while a chat only has background commands running", () => {
-    expect(agentsBadge("chat", [{ ...chat, backgroundTasks: 2 }], [])).toEqual({ running: 0, attention: false });
+  const subagent = (id: string, overrides: Partial<Session> = {}) => session(id, { kind: "harness_subagent", ...overrides });
+
+  it("counts running workers and subagents at any depth", () => {
+    const sessions = [chat, session("w1"), session("w2", { parentSessionId: "w1" }), subagent("sub")];
+    expect(agentsBadge("chat", sessions, [runtime("w1"), runtime("w2", { parentSessionId: "w1" })])).toEqual({ running: 3, attention: false });
   });
 
-  it("counts a subagent once, whatever commands it runs", () => {
-    const subagent = session("sub", { kind: "harness_subagent", backgroundTasks: 3 });
-    expect(agentsBadge("chat", [chat, subagent], [])).toEqual({ running: 1, attention: false });
-  });
-
-  it("marks an agent that waits on the person without counting it as running", () => {
+  it("marks a worker that waits on the person without counting it as running", () => {
     expect(agentsBadge("chat", [chat, session("asking", { status: "waiting" })], [runtime("asking", { lifecycleState: "waiting" })])).toEqual({ running: 0, attention: true });
+  });
+
+  it("marks a subagent that waits on the person without counting it as running", () => {
+    expect(agentsBadge("chat", [chat, subagent("asking", { status: "waiting" })], [])).toEqual({ running: 0, attention: true });
+  });
+
+  it("leaves out finished, failed and other chats' agents", () => {
+    const sessions = [chat, session("done", { status: "completed" }), session("failed", { status: "failed" }), session("elsewhere", { parentSessionId: "another-chat" }), subagent("ended", { status: "completed" })];
+    const runtimes = [runtime("done", { lifecycleState: "completed" }), runtime("failed", { lifecycleState: "failed" }), runtime("elsewhere", { parentSessionId: "another-chat" })];
+    expect(agentsBadge("chat", sessions, runtimes)).toEqual({ running: 0, attention: false });
   });
 });
 

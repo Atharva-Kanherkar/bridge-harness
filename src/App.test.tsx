@@ -779,6 +779,21 @@ describe("the dock in the session view", () => {
     expect(agentsTab.textContent).toContain("1");
   });
 
+  it("counts an open shell on the Terminal tab and never as an agent", async () => {
+    await mountApp();
+    await click(chatRows().find(row => row.textContent?.includes("Write the event ledger migration"))!);
+    await key({ ...chord, code: "Digit3", key: "3" });
+    await settle(4);
+    const tab = (label: string) => dockAside()!.querySelector(`[role="tab"][aria-label="${label}"]`)!;
+    expect(tab("Terminal").textContent).toMatch(/1$/);
+    await key({ ...chord, code: "Digit6", key: "6" });
+    await settle(3);
+    expect(tab("Terminal").textContent).toMatch(/1$/);
+    expect(tab("Agents").textContent).not.toMatch(/\d/);
+    expect(dockAside()!.textContent).toContain("No agents running");
+    expect(dockAside()!.textContent).not.toMatch(/shells? running/);
+  });
+
   it("mounts the context ring beside a worker's steer composer", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
