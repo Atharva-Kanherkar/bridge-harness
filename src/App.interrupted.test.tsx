@@ -50,6 +50,8 @@ async function settle(rounds = 6) {
 const TITLE = "Write the event ledger migration";
 const cutOffRow = () => [...container.querySelectorAll<HTMLButtonElement>("button[data-tip]")]
   .find(row => (row.dataset.tip ?? "").startsWith(`${TITLE} — `));
+const otherRow = () => [...container.querySelectorAll<HTMLButtonElement>("button[data-tip]")].find(row => row.dataset.tip?.startsWith("New chat — "));
+const staysOpen = () => act(async () => { await new Promise(resolve => setTimeout(resolve, WARM_OPEN_MS + 200)); });
 const composer = () => [...container.querySelectorAll<HTMLTextAreaElement>("textarea")]
   .find(field => field.placeholder.startsWith("Message Bridge") || field.placeholder.startsWith("Send a follow-up"));
 const marker = () => container.querySelector<HTMLElement>("[data-interrupted-marker]");
@@ -158,10 +160,8 @@ describe("a chat Bridge closed mid-turn", () => {
   it("keeps its warning while it is only opened: its agent starts at the first keystroke", async () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const warm = vi.spyOn(bridgeApi, "warmChat").mockResolvedValue(true);
-    const staysOpen = () => act(async () => { await new Promise(resolve => setTimeout(resolve, WARM_OPEN_MS + 200)); });
     await act(async () => { window.dispatchEvent(new Event("focus")); });
-    const other = [...container.querySelectorAll<HTMLButtonElement>("button[data-tip]")].find(row => row.dataset.tip?.startsWith("New chat — "));
-    await click(other!);
+    await click(otherRow()!);
     await staysOpen();
     expect(warm, "any other chat is started when it is opened").toHaveBeenCalledTimes(1);
 
@@ -171,6 +171,18 @@ describe("a chat Bridge closed mid-turn", () => {
     expect(marker()).toBeTruthy();
     await type("carry on");
     expect(warm).toHaveBeenLastCalledWith("session-interrupted");
+  }, 15_000);
+
+  it("is not the only one that waits: opening any chat that has ended does not reopen it", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const warm = vi.spyOn(bridgeApi, "warmChat").mockResolvedValue(true);
+    await act(async () => { await bridgeApi.stopSession("session-2"); });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await click(otherRow()!);
+    await staysOpen();
+    expect(warm).not.toHaveBeenCalled();
+    await type("carry on");
+    expect(warm).toHaveBeenLastCalledWith("session-2");
   }, 15_000);
 
   it("stops saying cut off, in the transcript and the sidebar, once the person sends", async () => {
