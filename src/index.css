@@ -758,6 +758,242 @@ html[data-native-fullscreen] .u-traffic-inset {
     padding-left: 0.5rem;
 }
 
+/* ── Next kit ───────────────────────────────────────────────────────────────
+   The proposed parts, shown only at `?preview=design-system-next`. `WindowKit`
+   (src/components/ui/look.tsx) marks <html>. Corners grow with the surface,
+   and an item inside a padded surface takes that surface's corner less the
+   padding and border between them. The button recipe is button-next.ts. */
+html[data-kit="next"] {
+    --spacing-control: 32px;
+    --spacing-control-sm: 26px;
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 10px;
+    --radius-xl: 12px;
+    --radius-2xl: 16px;
+    --radius-3xl: 16px;
+    --radius-4xl: 16px;
+    --radius-control: 8px;
+    --radius-chip: 6px;
+    --radius-badge: 9999px;
+    --radius-composer: 26px;
+    --radius-bubble: 16px;
+    --radius-code-block: 10px;
+    --radius-card: 12px;
+    --radius-panel: 12px;
+    --radius-tile: 8px;
+    --radius-float: 12px;
+    --radius-float-card: 12px;
+    --radius-app: 8px;
+    --radius-app-field: 10px;
+    --radius-launcher: 16px;
+
+    /* One value per state, whatever the part: a control's line at rest, under
+       the pointer and focused, and the fill and line of a chosen item. */
+    --color-kit-line: color-mix(in srgb, var(--color-foreground) 14%, transparent);
+    --color-kit-line-hover: color-mix(in srgb, var(--color-foreground) 24%, transparent);
+    --color-kit-line-focus: color-mix(in srgb, var(--color-foreground) 40%, transparent);
+    --color-kit-chosen: color-mix(in srgb, var(--color-foreground) 9%, transparent);
+    --color-kit-chosen-line: color-mix(in srgb, var(--color-foreground) 70%, transparent);
+}
+
+@layer utilities {
+  /* `h-control` and its siblings compile to the shipped size, so the next one
+     is set on the class. */
+  html[data-kit="next"] {
+    & .h-control { height: var(--spacing-control); }
+    & .min-h-control { min-height: var(--spacing-control); }
+    & .h-control-sm { height: var(--spacing-control-sm); }
+    & .size-control-sm { width: var(--spacing-control-sm); height: var(--spacing-control-sm); }
+
+    & .u-segmented-item {
+      border-radius: calc(var(--radius-control) - 2px);
+      font-size: var(--text-ui);
+    }
+
+    & [data-slot="switch"],
+    & [data-slot="switch-track"] { width: 36px; border-radius: 9999px; }
+    & [data-slot="switch-thumb"] { border-radius: 9999px; }
+    & [data-slot="switch-thumb"].translate-x-3\.5 { translate: 16px 0; }
+
+    & [data-slot="composer-host"] button[type="submit"] { border-radius: 9999px; }
+    & [data-slot="list-row"].rounded-control { border-radius: var(--radius-card); }
+
+    & [data-slot="kbd"] {
+      border-radius: var(--radius-sm);
+      background: color-mix(in srgb, var(--color-foreground) 8%, transparent);
+      box-shadow: none;
+    }
+    /* On a filled button or a tooltip, the key takes the ink it sits on. */
+    & :is(button, [data-slot="tooltip-popup"]) [data-slot="kbd"] {
+      background: color-mix(in srgb, currentColor 14%, transparent);
+      color: inherit;
+    }
+
+    & [data-slot="badge"] { padding-inline: 6px; }
+
+    & .lucide { stroke-width: 1.75; }
+    & [data-slot="select-icon"] .lucide { width: 14px; height: 14px; }
+    & [data-slot="list-row"] > span > .lucide { width: 16px; height: 16px; }
+
+    & :focus-visible { outline-offset: 1px; }
+    /* A track clips what is drawn outside its items. */
+    & :is(.u-segmented-item, [data-slot="tabs-tab"]):focus-visible {
+      outline: 2px solid var(--color-ring);
+      outline-offset: -2px;
+      box-shadow: none;
+    }
+
+    & :is([data-slot="checkbox"], [data-slot="radio"], [data-slot="tabs-tab"], [data-slot="select-item"])[data-disabled],
+    & :is(.u-segmented-item, [data-slot="select-button"]):disabled { opacity: 0.4; }
+    & [data-slot="label"]:has([data-disabled]) {
+      opacity: 0.4;
+      & [data-disabled] { opacity: 1; }
+    }
+
+    & :is([data-slot="checkbox"], [data-slot="radio"]) {
+      box-shadow: none;
+      &::before { display: none; }
+      &:not([data-checked], [aria-invalid="true"]) {
+        border-color: color-mix(in srgb, var(--color-foreground) 26%, transparent);
+        background: transparent;
+      }
+    }
+
+    & [data-slot="input-group"] [data-slot="input"] { height: calc(var(--spacing-control) - 2px); }
+    & [data-slot="input-control"][data-size="sm"],
+    & :is([data-slot="select-trigger"], [data-slot="select-button"]).h-control-sm { border-radius: var(--radius-chip); }
+    & [data-slot="input-control"][data-size="sm"] > input,
+    & :is([data-slot="select-trigger"], [data-slot="select-button"]).h-control-sm { padding-inline: 10px; }
+    & [data-slot="textarea-control"]:not([data-size="bare"], [data-size="sm"]) > textarea { padding: 8px 12px; }
+    & [data-slot="input-group-addon"][data-align="inline-start"] { padding-inline-start: 12px; }
+    & [data-slot="input-group-addon"][data-align="inline-end"] { padding-inline-end: 12px; }
+    & [data-slot="input-group-addon"][data-align="block-end"] { padding: 0 12px 8px; }
+    & [data-slot="input-group-addon"][data-align="block-start"] { padding: 8px 12px 0; }
+
+    & :is([data-slot="select-trigger"], [data-slot="select-button"]) {
+      &:hover { border-color: var(--color-kit-line-hover); }
+      &[data-popup-open] { background: color-mix(in srgb, var(--color-foreground) 7%, transparent); }
+    }
+    & [data-slot="select-label"] {
+      margin: 0;
+      font-size: var(--text-ui);
+      line-height: 20px;
+    }
+    & [data-slot="select-item"] { font-size: var(--text-ui); }
+
+    /* The boxed tab strip is a segmented control: same track, same raised item. */
+    & [data-slot="tabs-list"].bg-muted {
+      background: color-mix(in srgb, var(--color-foreground) 6%, transparent);
+      & [data-slot="tab-indicator"] {
+        background: var(--color-card);
+        box-shadow:
+          0 1px 2px color-mix(in srgb, var(--color-black) 12%, transparent),
+          0 0 0 1px color-mix(in srgb, var(--color-foreground) 10%, transparent);
+      }
+      & [data-slot="tabs-tab"] { padding-inline: 11px; }
+    }
+    &.dark [data-slot="tabs-list"].bg-muted [data-slot="tab-indicator"] { background: var(--color-selection); }
+    & [data-slot="tabs-list"].bg-muted[data-orientation="horizontal"] [data-slot="tabs-tab"] { height: calc(var(--spacing-control) - 4px); }
+    & [data-slot="tabs-tab"] {
+      cursor: default;
+      color: color-mix(in srgb, var(--color-foreground) 68%, transparent);
+      font-weight: 400;
+      &:hover { color: var(--color-foreground); }
+      &[data-active] { color: var(--color-foreground); font-weight: 500; }
+    }
+
+    /* A chosen outlined item takes an ink line. Blue is left to keyboard focus. */
+    & [data-slot="row"].border:not([class*="u-surface"]):is([aria-pressed="true"], [aria-checked="true"]) {
+      border-color: var(--color-kit-chosen-line);
+      background: color-mix(in srgb, var(--color-foreground) 6%, transparent);
+      box-shadow: inset 0 0 0 1px var(--color-kit-chosen-line);
+    }
+    & [data-slot="data-cell"] {
+      border-radius: var(--radius-tile);
+      &[aria-pressed="true"]:not(:focus-visible) { box-shadow: inset 0 0 0 1.5px var(--color-kit-chosen-line); }
+    }
+
+    /* The fill of the current line of a list reaches past its words, so they
+       stay on the page's text edge without touching the fill's. */
+    & :is([data-slot="list-row"], [data-slot="data-grid"] > [role="row"]).bg-foreground\/5 {
+      isolation: isolate;
+      background: transparent;
+      &::before {
+        content: "";
+        position: absolute;
+        z-index: -1;
+        inset: 0 -12px;
+        border-radius: var(--radius-control);
+        background: var(--color-kit-chosen);
+      }
+      & [data-slot="list-row-title"] { background: transparent; }
+    }
+
+    & :is([data-slot="alert"], [data-slot="card-description"], [data-slot="empty-description"], [data-slot="empty-content"]) {
+      font-size: var(--text-ui);
+      line-height: 20px;
+    }
+    & [data-slot="alert"] { align-content: center; }
+    & [data-slot="empty-title"] {
+      font-size: var(--text-heading);
+      font-weight: 600;
+    }
+
+    & :is([data-slot="input-control"], [data-slot="textarea-control"], [data-slot="input-group"]).rounded-control:not(:has([aria-invalid="true"], :disabled)) {
+      &:hover { border-color: var(--color-kit-line-hover); }
+      &:focus-within { border-color: var(--color-kit-line-focus); }
+    }
+
+    & :is([data-slot="checkbox"], [data-slot="radio"])::after {
+      content: "";
+      position: absolute;
+      inset: -8px -6px;
+    }
+
+    & :is([role="menu"], [data-slot="popover-popup"], [data-slot="select-popup"] > div) {
+      box-shadow:
+        0 8px 24px color-mix(in srgb, var(--color-black) 12%, transparent),
+        0 2px 8px color-mix(in srgb, var(--color-black) 8%, transparent);
+    }
+    &.dark :is([role="menu"], [data-slot="popover-popup"], [data-slot="select-popup"] > div) {
+      box-shadow:
+        0 8px 24px color-mix(in srgb, var(--color-black) 30%, transparent),
+        0 2px 8px color-mix(in srgb, var(--color-black) 18%, transparent);
+    }
+    & [role="menu"] > [role="separator"],
+    & [data-slot="select-separator"] { margin-inline: -4px; }
+    & [role="menuitemradio"][aria-checked="true"],
+    & [data-slot="select-item"][data-selected] { background: var(--color-kit-chosen); }
+
+    & [role="menu"] { padding: 4px; }
+    & [role="menu"] [role^="menuitem"] {
+      height: 32px;
+      border-radius: calc(var(--radius-float) - 5px);
+    }
+    & [data-slot="select-item"] {
+      min-height: 32px;
+      border-radius: calc(var(--radius-float) - 5px);
+    }
+
+    & [data-slot="card"] { border-radius: var(--radius-card); }
+    & [data-slot="card"]::before { border-radius: calc(var(--radius-card) - 1px); }
+    & [data-slot="tooltip-popup"] {
+      border-color: transparent;
+      border-radius: var(--radius-control);
+      background: var(--color-foreground);
+      color: var(--color-background);
+    }
+    & [data-slot="tooltip-popup"]::before { display: none; }
+    & [data-slot="tooltip-popup"] .text-muted-foreground { color: color-mix(in srgb, currentColor 70%, transparent); }
+    & [data-slot="dialog-footer"] {
+      background: color-mix(in srgb, var(--color-foreground) 3%, transparent);
+      border-bottom-left-radius: calc(var(--radius-launcher) - 1px);
+      border-bottom-right-radius: calc(var(--radius-launcher) - 1px);
+    }
+  }
+}
+
 @layer base {
   * {
     @apply border-border;
@@ -2495,6 +2731,15 @@ html[data-native-fullscreen] .u-traffic-inset {
 .rich-block-copy:hover {
   color: var(--color-foreground);
   background: var(--color-accent);
+}
+
+/* Out here because the rules above sit in no layer, and those win over any layer. */
+html[data-kit="next"] :is(.code-block-copy, .rich-block-copy) {
+  min-height: var(--spacing-control-sm);
+  padding: 0 10px;
+  border-radius: var(--radius-chip);
+  font-size: var(--text-meta);
+  font-weight: 500;
 }
 
 /* Two or more hover actions share one anchored row instead of stacking on the

@@ -4,9 +4,12 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/u
 import { Badge } from "@/components/ui/badge";
 import { Button, type standardButton } from "@/components/ui/button";
 import { ComposerCaretPreview, ComposerField, ComposerFrame } from "@/components/ui/composer";
+import { BlockAction } from "@/components/ui/block-action";
+import { Card, CardDescription, CardFooter, CardHeader, CardPanel, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText, InputGroupTextarea } from "@/components/ui/input-group";
+import { Kbd } from "@/components/ui/kbd";
 import { Label } from "@/components/ui/label";
 import { Radio, RadioGroup } from "@/components/ui/radio-group";
 import { RowButton, type RowButtonProps } from "@/components/ui/row";
@@ -30,6 +33,74 @@ const actions = examples<ReturnType<typeof standardButton>["variant"]>({
   default: "Main action", outline: "Alternative", secondary: "Row action", ghost: "Quiet action",
   destructive: "Confirm removal", "destructive-ghost": "Offer removal", link: "Within text",
 });
+
+/** A shortcut inside a button. The next kit tints the key from the button's own ink. */
+export function ButtonShortcuts() {
+  const [sent, setSent] = useState("");
+  return <div className="flex flex-wrap items-center gap-3 text-ui">
+    <Button onClick={() => setSent("Approved")}>Approve<Kbd>↵</Kbd></Button>
+    <Button variant="outline" onClick={() => setSent("Skipped")}>Skip<Kbd>S</Kbd></Button>
+    <Button variant="secondary" onClick={() => setSent("Opened")}>Open<Kbd>O</Kbd></Button>
+    <Button variant="ghost" onClick={() => setSent("Cancelled")}>Cancel<Kbd>Esc</Kbd></Button>
+    <Button variant="outline" size="compact" onClick={() => setSent("Searched")}>Search<Kbd>/</Kbd></Button>
+    <span role="status" className="text-meta text-muted-foreground">{sent}</span>
+  </div>;
+}
+
+/** Every part that can share a line, on one line. `data-together` names the
+ *  height they must agree on; check-design-system.mjs measures it. */
+export function Together() {
+  const [range, setRange] = useState("week");
+  const [view, setView] = useState<"list" | "board">("list");
+  const [saved, setSaved] = useState(false);
+  const ranges = [{ value: "week", label: "Weekly" }, { value: "month", label: "Monthly" }];
+  return <div className="space-y-5 text-ui">
+    <div data-together="control" className="flex flex-wrap items-center gap-2">
+      <InputGroup className="w-48">
+        <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+        <InputGroupInput aria-label="Find a workflow" placeholder="Find a workflow" />
+      </InputGroup>
+      <Input aria-label="Owner" placeholder="Owner" className="w-28" />
+      <SelectField label="Schedule" className="w-28" value={range} onChange={setRange} options={ranges} />
+      <Segmented label="Layout" value={view} onChange={setView} options={[{ value: "list", label: "List" }, { value: "board", label: "Board" }]} />
+      <Tabs defaultValue="all"><TabsList aria-label="Owner filter"><TabsTab value="all">All</TabsTab><TabsTab value="mine">Mine</TabsTab></TabsList></Tabs>
+      <Toggle variant="outline">Paused</Toggle>
+      <Button variant="outline" size="icon" tooltip="Filters"><SlidersHorizontal aria-hidden="true" /></Button>
+      <Button variant="outline">Export</Button>
+      <Button><Plus aria-hidden="true" />New</Button>
+    </div>
+    <div data-together="control-sm" className="flex flex-wrap items-center gap-2">
+      <Input size="sm" aria-label="Branch name" placeholder="Branch name" className="w-48" />
+      <Select defaultValue="main">
+        <SelectTrigger size="sm" aria-label="Base branch" className="w-28"><SelectValue /></SelectTrigger>
+        <SelectPopup aria-label="Base branch"><SelectItem value="main">main</SelectItem><SelectItem value="dev">dev</SelectItem></SelectPopup>
+      </Select>
+      <Toggle size="sm" variant="outline">Draft</Toggle>
+      <Button variant="outline" size="icon-compact" tooltip="Copy branch"><Copy aria-hidden="true" /></Button>
+      <Button variant="outline" size="compact">Compare</Button>
+      <Button size="compact">Create</Button>
+      <BlockAction>Copy</BlockAction>
+    </div>
+    <Card className="max-w-xl">
+      <CardHeader><CardTitle>New workflow</CardTitle><CardDescription>Runs on this Mac.</CardDescription></CardHeader>
+      <CardPanel><div className="space-y-4">
+        <div className="space-y-2"><Label htmlFor="together-name">Name</Label><Input id="together-name" placeholder="Ship the release notes" /></div>
+        <div className="space-y-2"><Label htmlFor="together-steps">Steps</Label><Textarea id="together-steps" placeholder="Describe each step" rows={2} /></div>
+        <div className="flex flex-wrap items-center gap-5">
+          <Label><Checkbox defaultChecked />Run now</Label>
+          <Label><Checkbox />Notify me</Label>
+          <Badge variant={saved ? "success" : "muted"}>{saved ? "Saved" : "Draft"}</Badge>
+        </div>
+      </div></CardPanel>
+      <CardFooter className="justify-end">
+        <div className="flex gap-2">
+          <Button variant="ghost" onClick={() => setSaved(false)}>Discard</Button>
+          <Button onClick={() => setSaved(true)}>Save</Button>
+        </div>
+      </CardFooter>
+    </Card>
+  </div>;
+}
 
 export function Buttons() {
   const [action, setAction] = useState("");

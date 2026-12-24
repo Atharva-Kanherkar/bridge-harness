@@ -14,6 +14,7 @@ const selectors = {
   "filter-menu": 'button[aria-label^="Date range"]',
   look: 'body[data-look="app"]',
   composer: '[data-slot="composer-frame"] [data-slot="composer-field"]',
+  "image-preview": '[role=dialog][data-slot="image-preview"]',
   "menu-panel": '[role=menu][aria-label="View options"]',
   "more-menu": 'button[aria-label="More actions"]',
   pane: '[role=alert] h2',
@@ -34,6 +35,51 @@ const server = await createServer({
   server: { host: "127.0.0.1", port: 1421, strictPort: false, watch: null },
   optimizeDeps: { entries: ["index.html", "src/previews/DesignSystemPreview.tsx"] },
 });
+// Parts drawn on one line must look like one set. Each trait may have one value
+// per row; a trait a part does not have (no text, no border, no icon) is left out.
+async function checkTogether(page, theme) {
+  await page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await Promise.allSettled(document.getAnimations().filter(motion => motion instanceof CSSTransition).map(motion => motion.finished));
+  });
+  const rows = await page.locator("[data-together]").evaluateAll(nodes => nodes.map(row => {
+    const traits = { height: {}, corner: {}, centre: {}, text: {}, border: {}, stroke: {} };
+    const note = (trait, value, name) => (traits[trait][value] ??= []).push(name);
+    const top = row.getBoundingClientRect().top;
+    for (const child of row.children) {
+      if (!child.getClientRects().length || child.getBoundingClientRect().width <= 1) continue;
+      const part = child.matches('[data-slot="tabs"]') ? child.querySelector('[data-slot="tabs-list"]') : child;
+      const name = part.getAttribute("aria-label") ?? part.textContent.trim();
+      const label = `${part.dataset.slot} ${name}`.trim();
+      const box = part.getBoundingClientRect();
+      const style = getComputedStyle(part);
+      note("height", box.height, label);
+      note("corner", style.borderRadius, label);
+      note("centre", box.top + box.height / 2 - top, label);
+      const words = part.querySelector("input:not([aria-hidden])") ?? (part.textContent.trim() ? part : null);
+      if (words) note("text", getComputedStyle(words).fontSize, label);
+      if (style.borderTopWidth !== "0px") note("border", style.borderTopColor, label);
+      for (const icon of part.querySelectorAll("svg")) note("stroke", getComputedStyle(icon).strokeWidth, label);
+    }
+    return { row: row.dataset.together, traits };
+  }));
+  assert.deepEqual(rows.map(row => row.row), ["control", "control-sm"], "The rows of the combined example");
+  for (const { row, traits } of rows) for (const [trait, values] of Object.entries(traits)) {
+    assert.equal(Object.keys(values).length, 1, `${theme} ${row}: ${trait} differs ${JSON.stringify(values)}`);
+  }
+  const faded = await page.locator(":disabled, [data-disabled]").evaluateAll(nodes => {
+    const strengths = {};
+    for (const node of nodes) {
+      const box = node.getBoundingClientRect();
+      if (box.width <= 1 || box.height <= 1) continue;
+      let strength = 1;
+      for (let part = node; part; part = part.parentElement) strength *= Number(getComputedStyle(part).opacity);
+      (strengths[strength.toFixed(2)] ??= []).push(`${node.dataset.slot ?? node.tagName} ${node.textContent.trim()}`.trim());
+    }
+    return strengths;
+  });
+  assert.equal(Object.keys(faded).length, 1, `${theme}: disabled parts fade differently ${JSON.stringify(faded)}`);
+}
 let browser;
 try {
   await server.listen();
@@ -42,9 +88,18 @@ try {
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
-  await page.goto(server.resolvedUrls.local[0] + "?preview=design-system", { timeout: 60000 });
   const button = name => page.getByRole("button", { name, exact: true });
   const tab = name => page.getByRole("tab", { name, exact: true });
+  await page.goto(server.resolvedUrls.local[0] + "?preview=design-system-next", { timeout: 60000 });
+  await page.locator('html[data-kit="next"] [data-together]').first().waitFor({ timeout: 60000 });
+  await page.evaluate(() => document.fonts.ready);
+  await checkTogether(page, "light");
+  await button("Dark").click();
+  await page.locator('html[data-theme="dark"]').waitFor();
+  await checkTogether(page, "dark");
+  console.log("next: parts used together agree in light and dark");
+
+  await page.goto(server.resolvedUrls.local[0] + "?preview=design-system", { timeout: 60000 });
   await tab("Components").waitFor({ timeout: 60000 });
 
   for (const theme of ["light", "dark"]) {
@@ -111,6 +166,11 @@ try {
             await page.locator(selectors[key]).waitFor({ state: "hidden" });
             await page.waitForFunction(text => document.activeElement?.textContent === text, trigger);
           }
+          await button("Open Dune backdrop").click();
+          await page.locator(selectors["image-preview"]).waitFor();
+          await checkCoverage();
+          await page.keyboard.press("Escape");
+          await page.locator(selectors["image-preview"]).waitFor({ state: "hidden" });
           await button("Frame").click();
           await page.locator('[data-slot="card-frame"]').waitFor();
           await button("Expand").click();

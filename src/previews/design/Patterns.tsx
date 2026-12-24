@@ -11,6 +11,7 @@ import { DataCell } from "@/components/ui/data-cell";
 import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { FilterMenu } from "@/components/ui/filter-menu";
+import { ImagePreview } from "@/components/ui/image-preview";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { ListRow } from "@/components/ui/list-row";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
@@ -20,6 +21,7 @@ import { Popover, PopoverClose, PopoverDescription, PopoverPopup, PopoverTitle, 
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SkeletonCards, SkeletonDot, SkeletonPanel, SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skeleton";
 import { SwitchTrack } from "@/components/ui/switch";
+import dune from "@/themes/scenes/dune.webp";
 
 export function Menus() {
   const [range, setRange] = useState<"7" | "30">("30");
@@ -69,6 +71,7 @@ export function Overlays() {
       </PopoverPopup>
     </Popover>
     <Button variant="outline" onClick={() => setNotice(true)}>Show notification</Button>
+    <div className="h-control w-16 overflow-hidden rounded-control"><ImagePreview src={dune} alt="Dune backdrop" className="size-full" /></div>
     {notice && <TransientAlert title="Workflow paused" message="Scheduled runs are on hold." variant="success" onDismiss={() => setNotice(false)} />}
   </div>;
 }

@@ -6,7 +6,8 @@ import { cva, type VariantProps } from "class-variance-authority";
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { chatButtonVariants } from "@/components/ui/button-chat";
-import { useLook } from "@/components/ui/look";
+import { nextButtonVariants } from "@/components/ui/button-next";
+import { useKit, useLook } from "@/components/ui/look";
 import { pendingClass } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 
@@ -118,6 +119,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       ...props
     } = allProps;
     const look = useLook();
+    const standard = useKit() === "next" ? nextButtonVariants : buttonVariants;
     const isDisabled: boolean = Boolean(loading || disabledProp);
     const typeValue: React.ButtonHTMLAttributes<HTMLButtonElement>["type"] =
       render ? undefined : "button";
@@ -126,7 +128,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       children,
       // A busy button keeps its label and wears the skeleton's sweep.
       className: cn(
-        look === "chat" ? chatButtonVariants({ shape, variant, size: CHAT_SIZE[size as StandardSize] ?? (size as ChatSize | undefined) }) : buttonVariants(standardButton(variant, size)),
+        look === "chat" ? chatButtonVariants({ shape, variant, size: CHAT_SIZE[size as StandardSize] ?? (size as ChatSize | undefined) }) : standard(standardButton(variant, size)),
         className,
         pendingClass(loading),
       ),

@@ -5,11 +5,12 @@ import { AppPage, SectionHeading } from "@/components/ui/app-page";
 import { AppTabs } from "@/components/ui/app-tabs";
 import { AppToolbar, ToolbarSeparator } from "@/components/ui/app-toolbar";
 import { Button } from "@/components/ui/button";
-import { WindowLook } from "@/components/ui/look";
+import { WindowKit, WindowLook, type Kit } from "@/components/ui/look";
 import { PaneState } from "@/components/ui/pane";
 import { SearchReveal } from "@/components/ui/search-reveal";
-import { Palette, Typography, Geometry, Motion } from "./design/Foundations";
-import { Buttons, Composers, Badges, Alerts, Fields, Choices, Rows, Toggles, TabExamples } from "./design/Controls";
+import { Segmented } from "@/components/ui/segmented";
+import { Palette, Typography, Geometry, Corners, Motion } from "./design/Foundations";
+import { Buttons, ButtonShortcuts, Together, Composers, Badges, Alerts, Fields, Choices, Rows, Toggles, TabExamples } from "./design/Controls";
 import { Blocks, Menus, Overlays, Waiting, PaneExamples, Loading } from "./design/Patterns";
 import { Chat, Editor, Settings, Workflows } from "./design/Screens";
 
@@ -44,7 +45,7 @@ const gallery: Record<Layer, Example[]> = {
   ],
   Patterns: [
     { title: "Menus and shortcuts", description: "Try the filter, view options and pin action. Escape returns to the trigger.", terms: "FilterMenu MoreMenu MenuPanel Kbd SwitchTrack", draw: Menus },
-    { title: "Overlays", description: "Use a dialog for a decision and a popover for extra context.", terms: "Dialog Popover notification toast TransientAlert", draw: Overlays },
+    { title: "Overlays", description: "Use a dialog for a decision and a popover for extra context.", terms: "Dialog Popover notification toast TransientAlert ImagePreview", draw: Overlays },
     { title: "Activity card", description: "Expand the run history to scroll within the card.", terms: "Card DataCell BlockAction ScrollArea calendar", draw: Blocks },
     { title: "Waiting for approval", description: "Keep the request and its action together.", terms: "ListRow review", draw: Waiting },
     { title: "Empty and failed panes", description: "Explain what happened and offer a way forward.", terms: "Empty PaneState error retry", draw: PaneExamples },
@@ -58,9 +59,21 @@ const gallery: Record<Layer, Example[]> = {
   ],
 };
 
+const additions: Partial<Record<Layer, Example[]>> = {
+  Foundations: [{ title: "Corners by role", description: "Corners grow with the size of the surface. A row inside a menu takes the menu's corner less its padding.", terms: "radius nesting concentric scale", draw: Corners }],
+  Components: [
+    { title: "Used together", description: "Parts on one line share a height, a corner, a text size and a border.", terms: "consistency toolbar form alignment", draw: Together },
+    { title: "Shortcuts in buttons", description: "The key takes the button's own ink and sits as close to the end as it does to the top.", terms: "Kbd keyboard hint", draw: ButtonShortcuts },
+  ],
+};
+
 const normalize = (text: string) => text.toLowerCase().replace(/[\s-]/g, "");
 
-export function DesignSystemPreview() {
+const kits: readonly { value: Kit; label: string }[] = [{ value: "current", label: "Current" }, { value: "next", label: "Next" }];
+
+/** `kit="next"` opens the proposed parts, with a switch back to the shipped ones to compare. */
+export function DesignSystemPreview({ kit: opened = "current" }: { kit?: Kit }) {
+  const [kit, setKit] = useState(opened);
   const [layer, select] = useState<Layer>("Components");
   const [query, search] = useState("");
   const [theme, setTheme] = useState(() => resolveTheme(readThemePreference()));
@@ -70,11 +83,16 @@ export function DesignSystemPreview() {
   useLayoutEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [layer, query]);
 
   const term = normalize(query);
-  const results = term ? layers.flatMap(group => gallery[group].filter(example =>
-    [group, example.title, example.description, example.terms].some(text => normalize(text).includes(term)))) : gallery[layer];
+  const examples = (group: Layer) => {
+    const added = opened === "next" ? additions[group] : undefined;
+    return added ? [...added, ...gallery[group]] : gallery[group];
+  };
+  const results = term ? layers.flatMap(group => examples(group).filter(example =>
+    [group, example.title, example.description, example.terms].some(text => normalize(text).includes(term)))) : examples(layer);
 
-  return <WindowLook look="app"><div className="@container/main h-dvh bg-background text-foreground">
+  return <WindowKit kit={kit}><WindowLook look="app"><div className="@container/main h-dvh bg-background text-foreground">
     <AppPage lead="tabs" scrollRef={scroll} toolbar={<AppToolbar icon={Grid2X2} name="Design system">
+      {opened === "next" && <Segmented label="Version" value={kit} options={kits} onChange={setKit} />}
       <SearchReveal label="Search examples" value={query} onChange={search} />
       <ToolbarSeparator />
       <Button variant="outline" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "Light" : "Dark"}</Button>
@@ -89,5 +107,5 @@ export function DesignSystemPreview() {
         {!results.length && <PaneState icon={Search} title="No matching examples">Try a component name or a shorter phrase.</PaneState>}
       </main>
     </AppPage>
-  </div></WindowLook>;
+  </div></WindowLook></WindowKit>;
 }
