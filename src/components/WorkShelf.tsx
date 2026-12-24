@@ -20,7 +20,7 @@ import { RowButton } from "@/components/ui/row";
 export const SHELF_TONE: Record<ShelfTone, string> = {
   danger: "text-destructive",
   success: "text-success",
-  info: "text-info",
+  merged: "text-pr-merged",
   neutral: "text-muted-foreground",
   faint: "text-faint",
 };

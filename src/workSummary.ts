@@ -8,7 +8,7 @@ import type { BackgroundTaskView } from "./backgroundTasks";
 // pane can never word the same PR two ways.
 
 /** Ink for a phrase. Running stays neutral: only an outcome earns color. */
-export type ShelfTone = "danger" | "success" | "info" | "neutral" | "faint";
+export type ShelfTone = "danger" | "success" | "merged" | "neutral" | "faint";
 
 export type ShelfPhrase = { text: string; tone: ShelfTone };
 
@@ -36,7 +36,7 @@ export function shelfPhrase(pr: SessionPullRequest): ShelfPhrase {
   const phase = chatPrStatus(pr).phase;
   const draft = pr.isDraft && pr.state === "open" ? "Draft · " : "";
   switch (phase) {
-    case "merged": return { text: "Merged", tone: "info" };
+    case "merged": return { text: "Merged", tone: "merged" };
     case "closed": return { text: "Closed", tone: "faint" };
     case "conflicts": return { text: `${draft}Merge conflicts`, tone: "danger" };
     case "failing": {
@@ -67,7 +67,7 @@ export function prCounts(prs: readonly SessionPullRequest[]): CountPart[] {
     { count: tally.failing, label: "failing", tone: "danger" },
     { count: tally.running, label: "running", tone: "neutral" },
     { count: tally.passing, label: "passed", tone: "success" },
-    { count: tally.merged, label: "merged", tone: "info" },
+    { count: tally.merged, label: "merged", tone: "merged" },
     { count: tally.closed, label: "closed", tone: "faint" },
   ];
   return parts.filter(part => part.count > 0);
@@ -88,7 +88,7 @@ export type SidebarPrChip = {
 function sidebarWord(pr: SessionPullRequest): { text: string; tone: ShelfTone } {
   const status = chatPrStatus(pr);
   switch (status.phase) {
-    case "merged": return { text: "merged", tone: "info" };
+    case "merged": return { text: "merged", tone: "merged" };
     case "closed": return { text: "closed", tone: "faint" };
     case "conflicts": return { text: "conflicts", tone: "danger" };
     case "failing": return { text: `${pr.checks.failed} failing`, tone: "danger" };

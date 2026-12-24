@@ -77,13 +77,13 @@ describe("WorkShelf", () => {
     expect(onFix).toHaveBeenCalledWith(failing);
   });
 
-  it("stays quiet when green and says merged in info ink", () => {
+  it("stays quiet when green and says merged in purple", () => {
     render([passing]);
     expect(phrase()!.textContent).toBe("Checks passed");
     expect(phrase()!.className).toContain("text-success");
     render([merged]);
     expect(phrase()!.textContent).toBe("Merged");
-    expect(phrase()!.className).toContain("text-info");
+    expect(phrase()!.className).toContain("text-pr-merged");
   });
 
   it("collapses several PRs into counts, worst first", () => {

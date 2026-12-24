@@ -566,7 +566,7 @@
       "destructive": "#be3d3d",
       "destructive-foreground": "#fafaf9",
       "merged": "#8250df",
-      "pr-merged": "#3d6fa5",
+      "pr-merged": "#8250df",
       "pr-closed": "#66666b",
       "syn-comment": "#6b6b60",
       "syn-keyword": "#7a3fae",
