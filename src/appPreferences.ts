@@ -1,4 +1,4 @@
-// App preferences follow the core. Theme, skin and transcript display are
+// App preferences follow the core. Theme, skin, transcript display and the caret are
 // drawn by this app, but the core keeps their record so a chat (through
 // `settings_change`), another window or the web client can change them. localStorage stays the first-paint cache: every value the core
 // sends is written there with the same writers Settings uses, and the same
@@ -12,11 +12,12 @@ import {
   AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY, isToolCallsInChat, SHOW_THINKING_EVENT, SHOW_THINKING_STORAGE_KEY, TOOL_CALLS_IN_CHAT_STORAGE_KEY,
   writeAutoExpandEditActivity, writeShowThinking, writeToolCallsInChat,
 } from "./transcriptSettings";
+import { CARET_EVENT, readStoredCaret, sameCaret, writeCaret } from "./caretSettings";
 
 type Key = keyof AppPreferenceValues;
 const THEME_KEYS: Key[] = ["theme", "skin"];
 const TRANSCRIPT_KEYS: Key[] = ["showThinking", "autoExpandEdits", "toolCallsInChat"];
-const KEYS: Key[] = [...THEME_KEYS, ...TRANSCRIPT_KEYS];
+const KEYS: Key[] = [...THEME_KEYS, ...TRANSCRIPT_KEYS, "caret"];
 
 export type AppPreferencesApi = {
   getAppPreferences: () => Promise<AppPreferences>;
@@ -52,6 +53,8 @@ export function readLocalPreferences(storage: Pick<Storage, "getItem"> = localSt
   if (autoExpandEdits !== undefined) values.autoExpandEdits = autoExpandEdits;
   const toolCallsInChat = raw(storage, TOOL_CALLS_IN_CHAT_STORAGE_KEY);
   if (isToolCallsInChat(toolCallsInChat)) values.toolCallsInChat = toolCallsInChat;
+  const caret = readStoredCaret(storage);
+  if (caret) values.caret = caret;
   return values;
 }
 
@@ -59,7 +62,11 @@ export function readLocalPreferences(storage: Pick<Storage, "getItem"> = localSt
 export function changedKeys(next: AppPreferenceValues, base: AppPreferenceValues): AppPreferenceValues {
   const out: Record<string, unknown> = {};
   for (const key of KEYS) {
-    if (next[key] !== undefined && next[key] !== null && next[key] !== base[key]) out[key] = next[key];
+    const value = next[key];
+    if (value === undefined || value === null) continue;
+    // The caret is an object: compare its parts, not its identity.
+    const same = key === "caret" ? sameCaret(next.caret, base.caret) : value === base[key];
+    if (!same) out[key] = value;
   }
   return out as AppPreferenceValues;
 }
@@ -73,8 +80,10 @@ export function applyLocalPreferences(values: AppPreferenceValues, storage: Stor
   if (typeof values.showThinking === "boolean") writeShowThinking(values.showThinking, storage);
   if (typeof values.autoExpandEdits === "boolean") writeAutoExpandEditActivity(values.autoExpandEdits, storage);
   if (values.toolCallsInChat) writeToolCallsInChat(values.toolCallsInChat, storage);
+  if (values.caret) writeCaret(values.caret, storage);
   if (THEME_KEYS.some(key => values[key] != null)) target.dispatchEvent(new Event(THEME_EVENT));
   if (TRANSCRIPT_KEYS.some(key => values[key] != null)) target.dispatchEvent(new Event(SHOW_THINKING_EVENT));
+  if (values.caret) target.dispatchEvent(new Event(CARET_EVENT));
 }
 
 /**
@@ -195,6 +204,7 @@ export function startAppPreferenceSync(api: AppPreferencesApi, storage: Store = 
 
   target.addEventListener(THEME_EVENT, onLocalChange);
   target.addEventListener(SHOW_THINKING_EVENT, onLocalChange);
+  target.addEventListener(CARET_EVENT, onLocalChange);
   let unlisten: (() => void) | undefined;
   void api.onAppPreferencesChanged(() => { void pull(); }).then(off => {
     if (stopped) off();
@@ -207,6 +217,7 @@ export function startAppPreferenceSync(api: AppPreferencesApi, storage: Store = 
     if (retryTimer) clearTimeout(retryTimer);
     target.removeEventListener(THEME_EVENT, onLocalChange);
     target.removeEventListener(SHOW_THINKING_EVENT, onLocalChange);
+    target.removeEventListener(CARET_EVENT, onLocalChange);
     unlisten?.();
   };
 }

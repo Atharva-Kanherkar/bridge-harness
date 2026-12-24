@@ -1182,6 +1182,55 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: caret-blink 1s steps(1, end) infinite;
 }
 
+/* The composer's drawn caret (ui/composer.tsx). The outer box moves with
+   `transform` only; the inner ink blinks, so a blink never fights a move.
+   The ink stays solid while the caret moves and blinks from "on" once it
+   rests, which restarts the animation. Timings follow VS Code's 1.06s cycle. */
+.composer-caret[data-glide="true"] {
+  transition: transform 80ms ease-out;
+}
+
+.composer-caret-ink[data-resting="true"][data-blinking="blink"] {
+  animation: caret-blink 1.06s steps(1, end) infinite;
+}
+
+.composer-caret-ink[data-resting="true"][data-blinking="smooth"] {
+  animation: caret-smooth 1.06s ease-in-out infinite;
+}
+
+.composer-caret-ink[data-resting="true"][data-blinking="phase"] {
+  animation: caret-phase 1.06s ease-in-out infinite;
+}
+
+.composer-caret-ink[data-resting="true"][data-blinking="expand"] {
+  animation: caret-expand 1.06s ease-in-out infinite;
+}
+
+@keyframes caret-smooth {
+  0%, 20% { opacity: 1; }
+  60%, 80% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+@keyframes caret-phase {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@keyframes caret-expand {
+  0%, 20% { transform: scaleY(1); }
+  50%, 70% { transform: scaleY(0); }
+  100% { transform: scaleY(1); }
+}
+
+/* Reduced motion: no glide, and the soft styles blink without a fade. */
+@media (prefers-reduced-motion: reduce) {
+  .composer-caret[data-glide="true"] { transition: none; }
+  .composer-caret-ink[data-resting="true"]:is([data-blinking="smooth"], [data-blinking="phase"], [data-blinking="expand"]) {
+    animation: caret-blink 1.06s steps(1, end) infinite;
+  }
+}
+
 /* Soft breathing dot used instead of loading spinners. */
 @keyframes thinking-pulse {
   0%, 100% { opacity: 0.3; transform: scale(0.72); }

@@ -27,6 +27,16 @@
             "null"
           ]
         },
+        "caret": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CaretPreference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "showThinking": {
           "type": [
             "boolean",
@@ -76,6 +86,82 @@
         }
       },
       "type": "object"
+    },
+    "CaretBlinking": {
+      "description": "How the composer caret blinks, after VS Code's `editor.cursorBlinking`.",
+      "enum": [
+        "blink",
+        "smooth",
+        "phase",
+        "expand",
+        "solid"
+      ],
+      "type": "string"
+    },
+    "CaretColor": {
+      "description": "The composer caret's color: the text's, or the theme's accent.",
+      "enum": [
+        "text",
+        "accent"
+      ],
+      "type": "string"
+    },
+    "CaretMotion": {
+      "description": "When the composer caret glides to its new place, after VS Code's `editor.cursorSmoothCaretAnimation`. `Explicit` glides only when a key or a click moved it, never while typing.",
+      "enum": [
+        "off",
+        "explicit",
+        "on"
+      ],
+      "type": "string"
+    },
+    "CaretPreference": {
+      "additionalProperties": false,
+      "description": "How the composer draws its caret. Saved as a whole: a window always sends every part of it.",
+      "properties": {
+        "blinking": {
+          "$ref": "#/definitions/CaretBlinking"
+        },
+        "color": {
+          "$ref": "#/definitions/CaretColor"
+        },
+        "motion": {
+          "$ref": "#/definitions/CaretMotion"
+        },
+        "style": {
+          "$ref": "#/definitions/CaretStyle"
+        },
+        "width": {
+          "$ref": "#/definitions/CaretWidth"
+        }
+      },
+      "required": [
+        "blinking",
+        "color",
+        "motion",
+        "style",
+        "width"
+      ],
+      "type": "object"
+    },
+    "CaretStyle": {
+      "description": "The shape of the composer caret, after VS Code's `editor.cursorStyle`.",
+      "enum": [
+        "line",
+        "thinLine",
+        "block",
+        "blockOutline",
+        "underline",
+        "thinUnderline"
+      ],
+      "type": "string"
+    },
+    "CaretWidth": {
+      "description": "The width of a `Line` caret in CSS pixels, from 1 to 4.",
+      "format": "uint8",
+      "maximum": 4.0,
+      "minimum": 1.0,
+      "type": "integer"
     },
     "ThemePreference": {
       "enum": [

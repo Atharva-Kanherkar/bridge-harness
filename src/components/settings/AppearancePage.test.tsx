@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SHOW_WORKER_CHATS_STORAGE_KEY } from "../../missionControlSettings";
 import { AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY, SHOW_THINKING_STORAGE_KEY, TOOL_CALLS_IN_CHAT_STORAGE_KEY } from "../../transcriptSettings";
+import { CARET_STORAGE_KEY, DEFAULT_CARET } from "../../caretSettings";
 import { AppearancePage } from "./AppearancePage";
 
 let host: HTMLDivElement;
@@ -99,4 +100,50 @@ it("offers the Omarchy skin only once the shell reports Omarchy, and defaults to
   expect(localStorage.getItem("bridge.skin")).toBe("graphite");
   expect(document.documentElement.style.getPropertyValue("--background")).toBe("");
   resetOmarchyTheme();
+});
+
+it("shows the saved caret in each control, saves a change, and offers width only for the Line type", async () => {
+  localStorage.setItem(CARET_STORAGE_KEY, JSON.stringify({ style: "line", blinking: "phase", motion: "explicit", width: 3, color: "accent" }));
+  await render();
+  const trigger = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  const options = (label: string) => [...document.querySelectorAll<HTMLElement>(`[role="listbox"][aria-label="${label}"] [role="option"]`)];
+  const radio = (group: string, name: string) => [...host.querySelectorAll<HTMLElement>(`[role="radiogroup"][aria-label="${group}"] [role="radio"]`)]
+    .find(item => item.textContent === name)!;
+  const stored = () => JSON.parse(localStorage.getItem(CARET_STORAGE_KEY) ?? "null");
+  const pick = async (label: string, name: string) => {
+    await act(async () => { trigger(label).click(); });
+    const option = options(label).find(item => item.textContent?.startsWith(name))!;
+    await act(async () => {
+      option.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      option.click();
+    });
+  };
+
+  expect(trigger("Caret type").textContent).toContain("Line");
+  expect(trigger("Caret blinking").textContent).toContain("Phase");
+  expect(trigger("Caret smooth motion").textContent).toContain("Explicit");
+  expect(radio("Caret width", "3 px").getAttribute("aria-checked")).toBe("true");
+  expect(radio("Caret color", "Accent").getAttribute("aria-checked")).toBe("true");
+  expect(host.querySelector('[data-caret-preview] [data-caret-ink]')?.getAttribute("data-blinking")).toBe("phase");
+
+  await act(async () => { radio("Caret width", "1 px").click(); });
+  expect(stored()).toEqual({ style: "line", blinking: "phase", motion: "explicit", width: 1, color: "accent" });
+
+  await act(async () => { trigger("Caret type").click(); });
+  expect(options("Caret type").map(item => item.textContent)).toEqual(["Line", "Thin line", "Block", "Block outline", "Underline", "Thin underline"]);
+  await act(async () => { trigger("Caret type").click(); });
+  await pick("Caret type", "Block outline");
+  expect(stored().style).toBe("blockOutline");
+  expect(host.querySelector('[role="radiogroup"][aria-label="Caret width"]')).toBeNull();
+  expect(host.querySelector('[data-caret-preview] [data-composer-caret]')?.getAttribute("data-caret-style")).toBe("blockOutline");
+
+  await pick("Caret blinking", "Solid");
+  await pick("Caret smooth motion", "On");
+  await act(async () => { radio("Caret color", "Text").click(); });
+  expect(stored()).toEqual({ style: "blockOutline", blinking: "solid", motion: "on", width: 1, color: "text" });
+
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Reset caret"]')!.click(); });
+  expect(stored()).toEqual(DEFAULT_CARET);
+  expect(host.querySelector('button[aria-label="Reset caret"]')).toBeNull();
+  expect(radio("Caret width", "2 px").getAttribute("aria-checked")).toBe("true");
 });

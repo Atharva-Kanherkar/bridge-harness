@@ -662,10 +662,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 ///
 /// **1.141 proposes that sandbox's setup**: `sessions/get_auto_sandbox`.
 /// Additive: a 1.140 client still pairs; a 1.140 daemon refuses a 1.141 client.
+///
+/// **1.142 adds `caret` to app preferences**: how the composer draws its
+/// caret. Additive: a 1.141 client still pairs and ignores it; a 1.141 daemon
+/// refuses a 1.142 client, which would save a field it does not know.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: AUTO_SANDBOX_SETUP_MINOR,
+    minor: CARET_MINOR,
 };
+
+/// The minor that added the composer caret preference.
+pub const CARET_MINOR: u32 = 142;
 
 /// The minor that proposes the sandbox of an Auto plan.
 pub const AUTO_SANDBOX_SETUP_MINOR: u32 = 141;
@@ -2479,5 +2486,14 @@ mod tests {
         assert!(setups.accepts(before), "a 1.140 client writes its own setup");
         assert!(!before.accepts(setups), "a 1.140 daemon has nothing to propose");
         assert!(MethodName::parse("sessions/get_auto_sandbox").is_some());
+    }
+
+    #[test]
+    fn the_caret_preference_is_additive_over_1_141() {
+        let before = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_SETUP_MINOR };
+        let caret = ProtocolVersion { major: 1, minor: CARET_MINOR };
+        assert_eq!(CARET_MINOR, AUTO_SANDBOX_SETUP_MINOR + 1);
+        assert!(caret.accepts(before), "a 1.141 client still pairs with a 1.142 daemon");
+        assert!(!before.accepts(caret), "a 1.142 client saves a field a 1.141 daemon refuses");
     }
 }

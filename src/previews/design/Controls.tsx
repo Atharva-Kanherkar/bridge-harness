@@ -3,7 +3,7 @@ import { ArrowUp, FolderGit2, Paperclip, Copy, HelpCircle, Plus, Search, Sliders
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, type standardButton } from "@/components/ui/button";
-import { ComposerField, ComposerFrame } from "@/components/ui/composer";
+import { ComposerCaretPreview, ComposerField, ComposerFrame } from "@/components/ui/composer";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText, InputGroupTextarea } from "@/components/ui/input-group";
@@ -249,6 +249,11 @@ export function Composers() {
             <Button type="submit" variant={heroDraft.trim() ? "default" : "secondary"} size="icon" aria-label="Send"><ArrowUp aria-hidden="true" /></Button>
           </div>
         </ComposerFrame>
+        <div className="flex flex-wrap items-center gap-6">
+          <ComposerCaretPreview caret={{ style: "line", blinking: "blink", motion: "off", width: 2, color: "text" }} />
+          <ComposerCaretPreview caret={{ style: "block", blinking: "smooth", motion: "off", width: 2, color: "accent" }} />
+          <ComposerCaretPreview caret={{ style: "underline", blinking: "solid", motion: "off", width: 2, color: "text" }} />
+        </div>
       </div>
   );
 }
