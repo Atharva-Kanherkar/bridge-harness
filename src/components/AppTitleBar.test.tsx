@@ -50,15 +50,15 @@ describe("AppTitleBar", () => {
 
   it("leaves the traffic lights their corner in a windowed Tauri frame", () => {
     mount();
-    expect(header().className).toContain("pl-22");
     expect(header().className).toContain("u-traffic-inset");
   });
 
   it("can sit flush beside a sidebar without a hairline", () => {
     mount({ flush: true, hideBrand: true });
     expect(header().className).not.toContain("border-b");
-    expect(header().className).not.toContain("pl-22");
     expect(header().className).not.toContain("u-traffic-inset");
+    // The rail is a drawer in a narrow window, whatever its desktop state.
+    expect(header().className).toContain("u-drawer-traffic-inset");
     expect(header().className).toContain("traffic:h-13");
     expect(header().textContent).not.toContain("bridge");
   });
@@ -100,7 +100,6 @@ describe("AppTitleBar", () => {
       leading: <button type="button">Show sidebar</button>,
     });
     expect(header().className).toContain("u-traffic-inset");
-    expect(header().className).toContain("pl-22");
     // First in the row, and desktop-only — the drawer keeps its own toggle below sm.
     const cluster = header().firstElementChild as HTMLElement;
     expect(cluster.textContent).toBe("Show sidebar");
@@ -113,7 +112,7 @@ describe("AppTitleBar", () => {
   it("renders no leading cluster while the rail owns the leading edge", () => {
     mount({ flush: true, hideBrand: true });
     expect(header().querySelector("button[type='button']:not([aria-label])")).toBeNull();
-    expect(header().className).not.toContain("pl-22");
+    expect(header().className).not.toContain("u-traffic-inset");
   });
 
   it("docks the actions cluster at the right edge", () => {

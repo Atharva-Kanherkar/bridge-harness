@@ -130,7 +130,7 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
   return <nav aria-label="Settings" className="u-vibrancy-sidebar flex w-full shrink-0 flex-col border-b border-foreground/10 bg-sidebar md:h-full md:w-[230px] md:border-r md:border-b-0">
     {/* The inset plus the button's margin lands on the search field's edge when
         the traffic lights are away, and just past them when they are not. */}
-    <div data-tauri-drag-region="deep" className="flex h-14 shrink-0 items-center u-traffic-inset pl-22 pr-2 traffic:h-13">
+    <div data-tauri-drag-region="deep" className="flex h-14 shrink-0 items-center u-traffic-inset pr-2 traffic:h-13">
       {onExit && <Button variant="ghost" className="ml-2" onClick={onExit}><ArrowLeft aria-hidden="true" />Back to app</Button>}
     </div>
     <div className="flex shrink-0 items-center gap-2 px-4 pb-3">

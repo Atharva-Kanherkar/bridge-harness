@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 // Layout state for the right-hand dock: a trailing pane beside the
 // conversation that hosts Changes, Code, and Terminal without covering the
@@ -23,7 +23,8 @@ export type DockState = {
 export type DockAction =
   | { type: "toggle" }
   | { type: "open-pane"; pane: DockPaneId }
-  | { type: "set-width"; width: number; available: number }
+  /** `live`: a frame of a drag, on screen but not saved. */
+  | { type: "set-width"; width: number; available: number; live?: boolean }
   | { type: "toggle-expanded" };
 
 // The order is the ⌥⌘N chord order: new panes append, so no existing chord moves.
@@ -46,6 +47,37 @@ export const DEFAULT_DOCK_WIDTH = 440;
 /** Below this section width a split starves one side or the other, so an
  * open dock renders as an overlay sheet instead. */
 export const DOCK_SHEET_THRESHOLD = MIN_DOCK_WIDTH + MIN_CONVERSATION_WIDTH;
+
+export const MIN_SIDEBAR_WIDTH = 200;
+export const MAX_SIDEBAR_WIDTH = 400;
+/** The narrowest window that holds the sidebar, the chat and the dock side by side. */
+export const SPLIT_VIEWPORT_WIDTH = MIN_SIDEBAR_WIDTH + DOCK_SHEET_THRESHOLD;
+
+/** The widest the sidebar may be drawn: what is beside it keeps its minimum. */
+export function sidebarMaxWidth(viewport: number, dockOpen: boolean): number {
+  const beside = dockOpen && viewport >= SPLIT_VIEWPORT_WIDTH ? DOCK_SHEET_THRESHOLD : MIN_CONVERSATION_WIDTH;
+  return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, viewport - beside));
+}
+
+/** The part of the chat an open sheet leaves on show, to click it shut. */
+const SHEET_MARGIN = 48;
+
+export function sheetDockWidth(width: number, available: number): number {
+  return Math.max(0, Math.min(width, available - SHEET_MARGIN));
+}
+
+function subscribeViewport(onChange: () => void): () => void {
+  window.addEventListener("resize", onChange);
+  return () => window.removeEventListener("resize", onChange);
+}
+
+export function useViewportWidth(): number {
+  return useSyncExternalStore(subscribeViewport, () => window.innerWidth, () => 1280);
+}
+
+export function useViewportFitsSplit(): boolean {
+  return useSyncExternalStore(subscribeViewport, () => window.innerWidth >= SPLIT_VIEWPORT_WIDTH, () => true);
+}
 
 const DEFAULT_PANE: DockPaneId = "changes";
 
@@ -139,7 +171,7 @@ export function writeDockState(key: string, state: DockState, storage: Pick<Stor
 /**
  * Dock state for one workspace (or one direct chat), restored synchronously so
  * the first paint already has the remembered layout, and written through on
- * every action. Changing key swaps to that key's stored state — two
+ * every action but a live resize. Changing key swaps to that key's stored state: two
  * workspaces are two docks.
  */
 export function useDockLayout(key: string | undefined): [DockState, (action: DockAction) => void] {
@@ -156,7 +188,7 @@ export function useDockLayout(key: string | undefined): [DockState, (action: Doc
   const dispatch = useCallback((action: DockAction) => {
     setState(previous => {
       const next = dockReducer(previous, action);
-      if (key) writeDockState(key, next);
+      if (key && !(action.type === "set-width" && action.live)) writeDockState(key, next);
       return next;
     });
   }, [key]);

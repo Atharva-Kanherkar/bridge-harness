@@ -194,6 +194,29 @@ describe("SessionDock", () => {
     expect(onAction).toHaveBeenCalledWith({ type: "set-width", width: 900 - MIN_CONVERSATION_WIDTH - 16, available: 900 });
   });
 
+  it("shows a drag as it goes and saves it once, on release", () => {
+    const onAction = vi.fn();
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => frames.push(callback));
+    mount({ state: open({ width: 440 }), onAction });
+    const divider = container.querySelector<HTMLElement>('[role="separator"]')!;
+    const send = (type: string, clientX: number, buttons: number) => act(() => {
+      divider.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons, clientX }));
+    });
+    send("pointerdown", 500, 1);
+    send("pointermove", 480, 1);
+    act(() => frames.forEach(frame => frame(0)));
+    expect(onAction).toHaveBeenLastCalledWith({ type: "set-width", width: 460, available: 1280, live: true });
+    send("pointerup", 470, 0);
+    expect(onAction).toHaveBeenLastCalledWith({ type: "set-width", width: 470, available: 1280 });
+    raf.mockRestore();
+  });
+
+  it("leaves a strip of the chat beside a sheet wider than the window", () => {
+    mount({ state: open({ width: 1080 }), availableWidth: 700, sheet: true });
+    expect(container.querySelector<HTMLElement>('aside[aria-label="Dock"]')!.style.width).toBe("652px");
+  });
+
   it("hides the divider in sheet mode and offers the scrim instead", () => {
     const onAction = vi.fn();
     mount({ sheet: true, onAction });

@@ -532,6 +532,7 @@ describe("theme tokens", () => {
   it("drops the traffic-light inset when those buttons are not on the frame", () => {
     expect(css).toMatch(/html:not\(\[data-tauri\]\) \.u-traffic-inset/);
     expect(css).toMatch(/html\[data-native-fullscreen\] \.u-traffic-inset/);
+    expect(css).toMatch(/html\[data-tauri\]:not\(\[data-native-fullscreen\]\) \.u-drawer-traffic-inset/);
   });
 
   it("keeps the default graphite shell fully opaque so no wallpaper tint bleeds through", () => {

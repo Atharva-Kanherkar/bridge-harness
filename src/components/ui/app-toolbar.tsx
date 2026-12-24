@@ -43,7 +43,7 @@ export function AppToolbar({ icon: Icon, name, crumbs = [], children, className 
       data-slot="app-toolbar"
       className={cn(
         "flex min-h-12 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-foreground/8 px-5 py-2 @max-[440px]/main:px-3 traffic:min-h-13 text-ui font-medium text-foreground",
-        chrome?.sidebarHidden && "u-traffic-inset pl-22",
+        chrome && (chrome.sidebarHidden ? "u-traffic-inset" : "u-drawer-traffic-inset"),
         className,
       )}
     >

@@ -343,3 +343,12 @@ describe("in a browser tab", () => {
     uninstall();
   });
 });
+
+it("keeps the room beside the window buttons, which do not zoom", async () => {
+  const zoom = await withMockedInvoke();
+  zoom.openGate();
+  await zoom.setZoomLevel(0.8);
+  expect(parseFloat(document.documentElement.style.getPropertyValue("--traffic-inset"))).toBeCloseTo(110);
+  await zoom.setZoomLevel(1);
+  expect(parseFloat(document.documentElement.style.getPropertyValue("--traffic-inset"))).toBeCloseTo(88);
+});

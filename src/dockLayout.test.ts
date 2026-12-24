@@ -10,6 +10,8 @@ import {
   dockPaneChord,
   dockReducer,
   readDockState,
+  sheetDockWidth,
+  sidebarMaxWidth,
   writeDockState,
   type DockState,
 } from "./dockLayout";
@@ -49,6 +51,29 @@ describe("readDockState", () => {
     const storage = memoryStorage();
     storage.setItem("bridge.dock.v1.ws-1", JSON.stringify({ open: true, expanded: false, width: 420, pane: "work" }));
     expect(readDockState("ws-1", storage)).toMatchObject({ pane: "work", visited: ["work"] });
+  });
+});
+
+describe("sidebarMaxWidth", () => {
+  it("keeps the chat's minimum beside the sidebar", () => {
+    expect(sidebarMaxWidth(1380, false)).toBe(400);
+    expect(sidebarMaxWidth(800, false)).toBe(360);
+    expect(sidebarMaxWidth(640, false)).toBe(200);
+    expect(sidebarMaxWidth(500, false)).toBe(200);
+  });
+
+  it("keeps room for an open dock once the window can hold all three", () => {
+    expect(sidebarMaxWidth(1100, true)).toBe(340);
+    expect(sidebarMaxWidth(960, true)).toBe(200);
+    expect(sidebarMaxWidth(959, true)).toBe(400);
+    expect(sidebarMaxWidth(1380, true)).toBe(400);
+  });
+});
+
+describe("sheetDockWidth", () => {
+  it("always leaves some of the chat to click", () => {
+    expect(sheetDockWidth(440, 700)).toBe(440);
+    expect(sheetDockWidth(1080, 700)).toBe(652);
   });
 });
 

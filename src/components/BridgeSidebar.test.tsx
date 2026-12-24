@@ -178,6 +178,13 @@ describe("BridgeSidebar responsive rail", () => {
     expect(html).toContain("+1");
     expect(html).toContain("PR #990 · Merge conflicts\nPR #985 · Merged");
     expect(html.match(/data-sidebar-pr=/g)).toHaveLength(1);
+    // The PR needs the room, so live agents drop their verb beside it.
+    const busy = render({
+      chats: [session("landed", { status: "ready", title: "Landed" })],
+      pullRequests: { landed: [merged] },
+      liveAgents: new Map([["landed", ["w1", "w2"]]]),
+    });
+    expect(busy).toContain(">2 agents<");
   });
 
   it("says agent, not agents, for one", () => {
@@ -219,7 +226,6 @@ describe("BridgeSidebar responsive rail", () => {
 
   it("puts panel beside the traffic lights and chevrons on the right of that strip", () => {
     const html = render();
-    expect(html).toContain("pl-22");
     expect(html).toContain("u-traffic-inset");
     expect(html).toContain("pr-3 traffic:h-13");
     expect(html).toContain("Hide sidebar");

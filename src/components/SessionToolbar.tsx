@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
-import type { DockPaneId } from "../dockLayout";
+import { dockPaneChord, type DockPaneId } from "../dockLayout";
 import type { DockPaneDescriptor } from "./SessionDock";
 import { formatShortcut } from "@/lib/platform";
 import type { TrailSummary } from "@/protocol/generated/protocol";
@@ -82,7 +82,7 @@ export type SessionToolbarProps = {
 };
 
 const MENU_WIDTH = 208;
-const MENU_HEIGHT_ESTIMATE = 316;
+const MENU_MAX_HEIGHT = 480;
 // Panes that live behind the overflow menu. Anything left off this list keeps
 // a button on the strip — GitHub does, because a review is a place a session
 // returns to rather than a panel it peeks at.
@@ -119,7 +119,7 @@ export function SessionToolbar({
   onEnd,
   busy = false,
 }: SessionToolbarProps) {
-  const menu = useMenuPanel<HTMLButtonElement>({ width: MENU_WIDTH, height: MENU_HEIGHT_ESTIMATE });
+  const menu = useMenuPanel<HTMLButtonElement>({ width: MENU_WIDTH, height: MENU_MAX_HEIGHT });
   const overflowPanes = dockPanes?.filter(pane => OVERFLOW_PANE_IDS.includes(pane.id)) ?? [];
   const paneAlert = dockPanes?.some(pane => !OVERFLOW_PANE_IDS.includes(pane.id) && pane.available && pane.alert) ?? false;
   const overflowAlert = overflowPanes.some(pane => pane.available && pane.alert);
@@ -133,7 +133,7 @@ export function SessionToolbar({
         // sidebar: viewport breakpoints kept the trail chip on screen while
         // the title beside it had already collapsed to a single letter.
         "@container/toolbar relative flex h-11 shrink-0 select-none items-center gap-2 u-picture-strip border-b border-border pr-4 picture:border-transparent sm:pr-6 traffic:h-13",
-        sidebarHidden ? "u-traffic-inset pl-22" : "pl-4 sm:pl-6",
+        sidebarHidden ? "u-traffic-inset" : "u-drawer-traffic-inset pl-4 sm:pl-6",
       )}
       // The window has no native titlebar, so this strip is the grab handle:
       // "deep" makes the whole row draggable while buttons keep their clicks.
@@ -263,8 +263,8 @@ export function SessionToolbar({
       <MenuPanel controller={menu} label="Session actions">
         {overflowPanes.map(pane => {
           const Icon = pane.icon;
-          const chordIndex = (dockPanes?.findIndex(item => item.id === pane.id) ?? 0) + 1;
-          const shortcut = <span className="shrink-0 font-mono text-micro text-muted-foreground">{formatShortcut({ meta: true, alt: true }, String(chordIndex))}</span>;
+          const chord = dockPaneChord(pane.id);
+          const shortcut = chord ? <span className="shrink-0 font-mono text-micro text-muted-foreground">{formatShortcut({ meta: true, alt: true }, chord)}</span> : undefined;
           const mark = (
             <span className="relative inline-flex shrink-0">
               <Icon size={13} strokeWidth={1.7} className={cn("text-muted-foreground", !pane.available && "opacity-40")} aria-hidden="true" />
