@@ -28,6 +28,7 @@ import { Activity, Bot, Braces, Bug, Check, Clock3, FileCode2, FileDiff, FolderG
 import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
 import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
 import { WarmStartDialog } from "./components/WarmStartDialog";
+import { watchLinkCards } from "./linkCard";
 import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, isMissingMethod, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
@@ -1371,6 +1372,7 @@ function AppContent() {
   }, [askForPage, session?.id, setChatPage]);
   const chatOnScreen = !!session && view === "workspace" && paradigm !== "grid";
   const [mayOpenPage] = useState(pageOpenings);
+  useEffect(() => watchLinkCards(), []);
   const pageHost = useLatest({ chat: chatOnScreen ? session?.id : undefined, mayOpen: !fullscreen && !dockSheet, turn: session?.activeTurnId ?? null, browsing: dock.open && dock.pane === "browser", dispatchDock });
   useEffect(() => {
     let alive = true;

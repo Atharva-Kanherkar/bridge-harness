@@ -6,7 +6,7 @@
 
 import { bridgeApi } from "./api";
 import { themeBlockIn } from "./themes/shareQuestion";
-import type { Artifact } from "./types";
+import type { Artifact, ArtifactsChangedPayload } from "./types";
 
 export const CARD_WIDTH = 1200;
 export const CARD_HEIGHT = 630;
@@ -142,6 +142,7 @@ export async function refreshLinkCard(artifact: Artifact, doc: Document = docume
       await doc.fonts?.ready;
       const png = (block !== null && await themePng(block, doc)) || linkCardPng({ title, summary }, doc);
       if (!png) return;
+      sent.delete(id);
       await bridgeApi.putArtifactOgImage(id, png);
       sent.set(id, key);
     } catch (cause) {
@@ -152,6 +153,30 @@ export async function refreshLinkCard(artifact: Artifact, doc: Document = docume
   chains.set(id, chain);
   await chain;
   if (chains.get(id) === chain) chains.delete(id);
+}
+
+const REDRAWN_ON: ReadonlySet<ArtifactsChangedPayload["reason"]> = new Set(["published", "shared", "link_reset"]);
+
+/**
+ * Keep every public link's card current while Bridge is open. A publish that
+ * changes the title or summary drops the card in the cloud, and an agent, an
+ * approval card or an automatic update publishes with no panel open to draw
+ * the next one.
+ */
+export function watchLinkCards(): () => void {
+  let live = true;
+  let unlisten: (() => void) | undefined;
+  const redraw = async ({ pageId, reason }: ArtifactsChangedPayload) => {
+    if (!REDRAWN_ON.has(reason)) return;
+    try {
+      const artifact = await bridgeApi.pageArtifact(pageId);
+      if (live && artifact) await refreshLinkCard(artifact);
+    } catch (cause) {
+      console.warn("[link-card] could not read the changed page", cause);
+    }
+  };
+  void bridgeApi.onArtifactsChanged(payload => void redraw(payload)).then(stop => { if (live) unlisten = stop; else stop(); });
+  return () => { live = false; unlisten?.(); };
 }
 
 /** Tests only. */

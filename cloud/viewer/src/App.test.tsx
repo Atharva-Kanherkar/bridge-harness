@@ -7,6 +7,7 @@ import { App, REVALIDATE_MS } from "./App";
 import type { Boot } from "./boot";
 import { NOT_CHECKED } from "./Page";
 import shellHtml from "../index.html?raw";
+import entrySource from "./main.tsx?raw";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -338,6 +339,21 @@ describe("reading a page", () => {
     expect(fetch).toHaveBeenCalledWith(`/a/${ART}/bundle/${"c".repeat(64)}.json`, expect.anything());
     expect(host.textContent).toContain("You're reading an earlier version.");
     expect(host.querySelector(`a[href="/a/${ART}"]`)).not.toBeNull();
+  });
+
+  it("reads in the same type as a note in Bridge, before and after the page lands", async () => {
+    expect(entrySource).toContain('import "@/fonts";');
+    window.history.replaceState(null, "", "/p/pub_token");
+    let answer: (response: Response) => void = () => {};
+    vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise<Response>((resolve) => { answer = resolve; }));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    // The note style spaces the page. A gap or a flex column of the page's own would add to it.
+    const reads = () => [/^note-md(?! flex)/.test(host.querySelector("article")!.className) && !host.querySelector("article")!.className.includes("gap-"), host.querySelector("article h1")?.classList.contains("font-reading")];
+    expect(reads()).toEqual([true, true]);
+    await act(async () => answer(Response.json(bundle("Ready to ship."))));
+    for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(host.textContent).toContain("Ready to ship.");
+    expect(reads()).toEqual([true, true]);
   });
 
   it("shows the page's shape with its title while the bundle is on the way, then the page", async () => {
