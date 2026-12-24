@@ -57,3 +57,21 @@ sleep 1
 expect "@bridge ready v2 started" "$(run setup v2 upload)" "a crashed server starts again"
 [ "$(stat -c %a "$server/data/daemon.token")" = 600 ] || { echo "FAILED: the token is readable by others"; exit 1; }
 echo "ok: the token is private"
+
+offer() { cp "$archives"/bridge-server-linux-*.tar.gz "$server/incoming/$1.tar.gz"; }
+offer 1.10
+expect "@bridge ready 1.10 started" "$(run restart 1.10 upload)" "a release replaces a local build"
+rm "$server/versions/1.10/node/bin/npm"
+offer 1.10
+expect "@bridge ready 1.10 started" "$(run restart 1.10 upload)" "the same version can be installed again"
+[ -e "$server/versions/1.10/node/bin/npm" ] || { echo "FAILED: the damaged files were kept"; exit 1; }
+offer 1.10
+expect "@bridge ready 1.10 started" "$(run restart 1.9 upload)" "an older app never puts an older server in place"
+kill "$(pid)"
+while kill -0 "$(pid)" 2>/dev/null; do sleep 0.1; done
+expect "@bridge ready 1.10 started" "$(run setup 1.9 upload)" "a stopped newer server starts again for an older app"
+
+mkdir "$HOME/tools"
+find /usr/bin /bin -maxdepth 1 ! -type d ! -name ldd -exec ln -sf {} "$HOME/tools/" ';'
+offer 1.11
+expect "@bridge ready 1.11 started" "$(PATH="$HOME/tools"; run restart 1.11 upload)" "a machine without ldd is not called too old"

@@ -1,7 +1,9 @@
 # Runs on the other machine, fed to `sh -s` over SSH. It installs the Bridge
 # server for this user, starts it, and answers in lines that begin "@bridge".
 # Running it again is safe: a server that is up is reused, never stopped,
-# unless $1 is "restart".
+# unless $1 is "restart", which also installs its files anew. A newer server
+# than $2 is kept: it works with an older app, and an older one could not read
+# its data.
 set -eu
 umask 077
 action=$1
@@ -20,7 +22,7 @@ esac
 case "$version" in
   '' | .* | *[!A-Za-z0-9._-]*) fail "The server version is not valid." ;;
 esac
-for tool in git tar gzip setsid flock; do
+for tool in git tar gzip sha256sum setsid flock; do
   command -v "$tool" >/dev/null 2>&1 || fail "This machine needs $tool. Install it, then connect again."
 done
 
@@ -46,6 +48,14 @@ running_version() {
   printf '%s' "${exe%%/*}"
 }
 
+# Whether release $1 is newer than release $2. Local builds have no order.
+later() {
+  for release in "$1" "$2"; do
+    case "$release" in *[!0-9.]* | .* | *. | *.*.*) return 1 ;; *.*) ;; *) return 1 ;; esac
+  done
+  [ "${1%%.*}" -gt "${2%%.*}" ] || { [ "${1%%.*}" -eq "${2%%.*}" ] && [ "${1#*.}" -gt "${2#*.}" ]; }
+}
+
 wait_ready() {
   tries=0
   while [ "$tries" -lt 300 ]; do
@@ -69,8 +79,13 @@ if current=$(running_version) && [ "$action" != restart ]; then
   ready "$current" reused
 fi
 
+for installed in "$root"/versions/*; do
+  if later "${installed##*/}" "$version"; then version=${installed##*/}; fi
+done
 target="$root/versions/$version"
-if [ ! -x "$target/bin/bridged" ]; then
+partial="$root/versions/.partial"
+rm -rf "$partial"
+if [ "$action" = restart ] || [ ! -x "$target/bin/bridged" ]; then
   archive="$root/incoming/$version.tar.gz"
   if [ ! -s "$archive" ]; then
     if [ "$base_url" = upload ]; then
@@ -100,8 +115,6 @@ if [ ! -x "$target/bin/bridged" ]; then
     mv "$archive.part" "$archive"
   fi
   say "progress Installing the Bridge server"
-  partial="$root/versions/.partial"
-  rm -rf "$partial"
   mkdir "$partial"
   if ! tar -xzf "$archive" -C "$partial" --no-same-owner; then
     rm -rf "$partial" "$archive"
@@ -109,12 +122,10 @@ if [ ! -x "$target/bin/bridged" ]; then
   fi
   rm -f "$archive"
   [ -x "$partial/bin/bridged" ] || fail "The Bridge server download is incomplete."
-  if missing=$(ldd "$partial/bin/bridged" 2>&1 | grep 'not found' | head -n 1) && [ -n "$missing" ]; then
+  if command -v ldd >/dev/null 2>&1 && missing=$(ldd "$partial/bin/bridged" 2>&1 | grep 'not found' | head -n 1) && [ -n "$missing" ]; then
     rm -rf "$partial"
     fail "This Linux is too old for the Bridge server ($missing)."
   fi
-  rm -rf "$target"
-  mv "$partial" "$target"
 fi
 
 if running_version >/dev/null; then
@@ -127,6 +138,11 @@ if running_version >/dev/null; then
     tries=$((tries + 1))
     sleep 0.1
   done
+fi
+
+if [ -d "$partial" ]; then
+  rm -rf "$target"
+  mv "$partial" "$target"
 fi
 
 say "progress Starting the Bridge server"
