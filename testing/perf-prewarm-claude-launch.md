@@ -690,7 +690,9 @@ leave the chat as it found it.
 - **V8** `a_failure_before_any_message_waits_for_the_send`: Claude says that a
   conversation does not load only after its start returned. With no message sent
   yet, that writes no history, does not mark the chat failed and stops the agent.
-  The send starts it again and records what comes of it.
+  The send starts it again and records what comes of it. A failure of what the
+  agent was asked for without a message, `/compact` in a chat just opened, is
+  reported as in any chat.
 - **V9** `session_supervisor::tests::restart_leaves_a_chat_whose_agent_had_no_message`:
   Bridge was killed while such an agent ran. The next start of Bridge stops the
   agent and leaves the chat as it was, not failed.
