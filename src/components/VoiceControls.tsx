@@ -51,7 +51,7 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
   const busy = voiceIsBusy(state);
   const pointer = useRef<{ id: number; at: number; alreadyActive: boolean }>();
   const heldKey = useRef(false);
-  const latest = useLatest({ onStop, onCancel });
+  const latest = useLatest({ onStop, busy });
   useEffect(() => {
     if (!busy) { heldKey.current = false; pointer.current = undefined; }
   }, [busy]);
@@ -60,17 +60,22 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
     const release = (event: KeyboardEvent) => {
       if (event.key === " " && heldKey.current) { heldKey.current = false; latest.current.onStop(); }
     };
+    // Its release will never arrive here, so losing focus ends the hold. That
+    // finishes the take: another window taking focus is not a request to
+    // throw away what was said. Only Cancel and Escape do that.
     const blur = () => {
       if (heldKey.current || pointer.current) {
         heldKey.current = false;
         pointer.current = undefined;
-        latest.current.onCancel?.();
+        latest.current.onStop();
       }
     };
     window.addEventListener("keyup", release);
     window.addEventListener("blur", blur);
     return () => { window.removeEventListener("keyup", release); window.removeEventListener("blur", blur); };
   }, [latest]);
+  // With these controls gone nothing on screen shows or stops the microphone.
+  useEffect(() => () => { if (latest.current.busy) latest.current.onStop(); }, [latest]);
   const recoveryAction = error && recovery !== "setup" ? "retry" : recovery;
   const recover = recoveryAction === "setup" && onSetup ? { label: "Set up voice", icon: Settings, run: onSetup }
     : recoveryAction === "retry" && onRetry ? { label: "Retry voice", icon: RotateCcw, run: onRetry } : undefined;
@@ -101,8 +106,8 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
         if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
         if (press.alreadyActive || Date.now() - press.at >= 300) onStop();
       }}
-      onPointerCancel={() => { pointer.current = undefined; onCancel?.(); }}
-      onLostPointerCapture={() => { if (pointer.current) { pointer.current = undefined; onCancel?.(); } }}
+      onPointerCancel={() => { pointer.current = undefined; onStop(); }}
+      onLostPointerCapture={() => { if (pointer.current) { pointer.current = undefined; onStop(); } }}
       onClick={event => { if (event.detail === 0) { if (busy) onStop(); else onStart(); } }}
       onKeyDown={event => {
         if (event.key !== " ") return;

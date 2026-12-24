@@ -42,11 +42,17 @@ use std::time::{Duration, Instant};
 /// steer must not wait behind a state snapshot or a Git scan. Stop has its own
 /// lane on top of that, since a submission can legitimately take a while to
 /// start a turn and the person pressing Stop is trying to end exactly that.
+///
+/// Dictation sends a piece of audio about twelve times a second and each one
+/// waits for its answer, so on shared lanes a usage refresh or Git scan of a
+/// few seconds held the microphone's audio back. It has two lanes: a cancel
+/// must get through while an append or the final decode is still running.
 const GENERAL_LANES: usize = 4;
 const GITHUB_LANES: usize = 2;
 const INPUT_LANES: usize = 2;
 const STOP_LANES: usize = 1;
-const POOL_SIZE: usize = GENERAL_LANES + GITHUB_LANES + INPUT_LANES + STOP_LANES;
+const VOICE_LANES: usize = 2;
+const POOL_SIZE: usize = GENERAL_LANES + GITHUB_LANES + INPUT_LANES + STOP_LANES + VOICE_LANES;
 
 // A Claude marketplace action may spend 300 seconds in login, up to 50
 // discovering the auth target, and up to 40 finishing a pre-action probe
@@ -72,6 +78,7 @@ const CONNECTIONS: usize = POOL_SIZE + 1;
 const MAX_INVOKE_JOBS: usize = (GENERAL_LANES + GITHUB_LANES) * 4;
 const MAX_INPUT_JOBS: usize = INPUT_LANES * 4;
 const MAX_STOP_JOBS: usize = STOP_LANES * 4;
+const MAX_VOICE_JOBS: usize = VOICE_LANES * 4;
 
 /// How long an invoke waits for a live connection before failing. Covers the
 /// small window while the supervisor is reconnecting after a daemon restart.
@@ -314,6 +321,7 @@ enum LaneClass {
     Github,
     Input,
     Stop,
+    Voice,
 }
 
 impl LaneClass {
@@ -329,6 +337,10 @@ impl LaneClass {
             | MethodName::SendTurn
             | MethodName::ResolveApproval
             | MethodName::ResolveQuestion => Self::Input,
+            MethodName::VoiceStart
+            | MethodName::VoiceAppend
+            | MethodName::VoiceStop
+            | MethodName::VoiceCancel => Self::Voice,
             _ if method.domain() == "github" => Self::Github,
             _ => Self::General,
         }
@@ -338,11 +350,13 @@ impl LaneClass {
         const GITHUB: usize = GENERAL_LANES;
         const INPUT: usize = GITHUB + GITHUB_LANES;
         const STOP: usize = INPUT + INPUT_LANES;
+        const VOICE: usize = STOP + STOP_LANES;
         match self {
             Self::General => 0..GENERAL_LANES,
             Self::Github => GITHUB..INPUT,
             Self::Input => INPUT..STOP,
-            Self::Stop => STOP..POOL_SIZE,
+            Self::Stop => STOP..VOICE,
+            Self::Voice => VOICE..POOL_SIZE,
         }
     }
 
@@ -351,6 +365,7 @@ impl LaneClass {
             Self::General | Self::Github => MAX_INVOKE_JOBS,
             Self::Input => MAX_INPUT_JOBS,
             Self::Stop => MAX_STOP_JOBS,
+            Self::Voice => MAX_VOICE_JOBS,
         }
     }
 }
@@ -391,6 +406,7 @@ pub struct DaemonProxy {
     active_invokes: AtomicUsize,
     active_inputs: AtomicUsize,
     active_stops: AtomicUsize,
+    active_voice: AtomicUsize,
 }
 
 struct InvokePermit {
@@ -412,6 +428,7 @@ impl DaemonProxy {
             LaneClass::General | LaneClass::Github => &self.active_invokes,
             LaneClass::Input => &self.active_inputs,
             LaneClass::Stop => &self.active_stops,
+            LaneClass::Voice => &self.active_voice,
         }
     }
 
@@ -1584,8 +1601,40 @@ mod tests {
             let lanes = lane_range(method, POOL_SIZE);
             assert!(lanes.clone().all(|lane| !stop.contains(&lane) && !input.contains(&lane)));
         }
-        assert_eq!(stop.end, POOL_SIZE);
         assert_eq!(pick_lane(&input, 0, |lane| lane < input.start), input.start);
+    }
+
+    #[test]
+    fn dictation_never_shares_a_connection_or_a_budget_with_other_calls() {
+        let voice = lane_range(MethodName::VoiceAppend, POOL_SIZE);
+        assert_eq!(voice.len(), VOICE_LANES);
+        assert_eq!(voice.end, POOL_SIZE);
+        for method in [MethodName::VoiceStart, MethodName::VoiceStop, MethodName::VoiceCancel] {
+            assert_eq!(lane_range(method, POOL_SIZE), voice);
+        }
+        // Voice settings read the Keychain and the disk, so they stay with the
+        // slow calls instead of standing in front of the audio.
+        for method in [
+            MethodName::GetState,
+            MethodName::GithubPullRequests,
+            MethodName::SubmitInput,
+            MethodName::InterruptTurn,
+            MethodName::VoiceConfigGet,
+            MethodName::VoiceLocalPrewarm,
+        ] {
+            let lanes = lane_range(method, POOL_SIZE);
+            assert!(lanes.clone().all(|lane| !voice.contains(&lane)), "{method:?} shares a voice lane");
+        }
+        // A cancel finds a free lane while an append is still running.
+        assert_eq!(pick_lane(&voice, 0, |lane| lane == voice.start), voice.start + 1);
+
+        let proxy = Arc::new(DaemonProxy::default());
+        let background = (0..MAX_INVOKE_JOBS)
+            .map(|_| proxy.reserve_invoke(MethodName::GetState).expect("slot available"))
+            .collect::<Vec<_>>();
+        assert!(proxy.reserve_invoke(MethodName::GetState).is_none());
+        assert!(proxy.reserve_invoke(MethodName::VoiceAppend).is_some());
+        drop(background);
     }
 
     /// The decision table. `ours` is the launcher's binary identity, `theirs`

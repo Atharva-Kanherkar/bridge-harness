@@ -12,12 +12,21 @@ pub mod sherpa;
 use crate::{BridgeCore, BridgeError};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bridge_protocol::messages as wire;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 pub const SAMPLE_RATE: u32 = 16_000;
 pub const CHANNELS: u16 = 1;
 pub const MAX_CHUNK_BYTES: u32 = 64 * 1024;
 pub const MAX_SESSION_BYTES: u32 = 4 * 1024 * 1024;
+/// How long a new take waits for the previous one to let go.
+const RELEASE_WAIT: Duration = Duration::from_secs(3);
+/// A client that sends nothing for this long is gone: a live microphone
+/// delivers audio many times a second, silence included.
+const IDLE_LIMIT: Duration = Duration::from_secs(60);
+/// The window ends a take at 2 minutes of audio. This only bounds a client
+/// that never does.
+const TAKE_LIMIT: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
 pub struct VoiceService {
@@ -217,16 +226,24 @@ pub fn start(
             "Voice draft owner must contain 1 to 256 bytes".into(),
         ));
     }
-    let _admission = core.voice.admission.lock().unwrap();
-    // Local admission owns the bounded wait for a cancelled/finished helper
-    // to be reaped. Rejecting its busy flag here bypassed that wait for both
-    // daemon and desktop callers, so immediate retries still failed.
-    if (params.provider != wire::VoiceProviderId::Local && core.voice.local.is_busy())
-        || (params.provider != wire::VoiceProviderId::Cloud && core.voice.cloud.is_busy())
+    let _admission = core
+        .voice
+        .admission
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    // The previous take may still be releasing its engine or connection when
+    // the next press arrives, also right after a switch between local and
+    // cloud. Local admission does this same bounded wait for its own helper.
+    let release_deadline = Instant::now() + RELEASE_WAIT;
+    while core.voice.cloud.is_busy()
+        || (params.provider != wire::VoiceProviderId::Local && core.voice.local.is_busy())
     {
-        return Err(BridgeError::Invalid(
-            "A dictation is active or still releasing its engine".into(),
-        ));
+        if Instant::now() >= release_deadline {
+            return Err(BridgeError::Invalid(
+                "A dictation is active or still releasing its engine".into(),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
     if params.provider == wire::VoiceProviderId::Local {
         return core.voice.local.start(params, core.events.clone());
@@ -312,6 +329,30 @@ mod tests {
             language: None,
         });
         assert!(result.unwrap_err().to_string().contains("disabled"));
+    }
+
+    #[test]
+    fn a_new_take_waits_for_a_cloud_take_to_release() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = std::sync::Arc::new(BridgeCore::for_tests(fixture.path()));
+        core.voice.cloud.occupy_for_tests();
+        let releasing = core.clone();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            releasing.voice.cloud.cancel("occupied");
+        });
+        let result = start(
+            &core,
+            wire::VoiceStartParams {
+                owner_key: "draft".into(),
+                session_id: None,
+                provider: wire::VoiceProviderId::Local,
+                language: None,
+            },
+        );
+        release.join().unwrap();
+        // It got past admission and reached the local engine's own check.
+        assert!(result.unwrap_err().to_string().contains("setup"));
     }
 
     #[test]
