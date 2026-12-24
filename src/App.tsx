@@ -3076,7 +3076,8 @@ function AppContent() {
       try {
         const overrides = draft.overrides ?? {};
         const reviewed = draftSettings.settings?.workspaceId === draft.workspaceId ? draftSettings.settings : undefined;
-        const settings = await bridgeApi.resolveChatSettings({workspaceId:draft.workspaceId,overrides,expectedRevision:reviewed?.revision});
+        const settings = draftSettings.settingsFor(draft.workspaceId, overrides)
+          ?? await bridgeApi.resolveChatSettings({workspaceId:draft.workspaceId,overrides,expectedRevision:reviewed?.revision});
         markFlight(latency, "resolve_chat_settings");
         const agent = settings.target.kind === "agent" ? settings.target : undefined;
         const mention = configuredAgentMention(text, agentShortcutTargets);
