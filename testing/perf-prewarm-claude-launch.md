@@ -416,7 +416,7 @@ A `useChatPrewarm` hook owned by `App.tsx`:
 | An older client against the new daemon works; result shapes unchanged. | PR1 to PR3 |
 | Process ledger recovery semantics. | `process_ledger::tests::recover_kills_only_dead_supervisor_identity_matches`, `..::recover_skips_live_supervisor`, `..::record_launch_writes_and_guard_removes` unchanged |
 | Every launch still writes one `latency.launch` row (one new optional field). | C1 asserts the row and its existing keys |
-| A chat that is only opened keeps its place in the lists, its history, its notices and its model's thread, and its model is sent nothing. | V1 to V4, V7, F13 |
+| A chat that is only opened keeps its place in the lists, its history, its notices and its model's thread, and its model is sent nothing. | V1 to V4, V7 to V9, F13 |
 | Send latency benchmark. | `live_turn::tests::send_latency::measure` (release, ignored): the new-chat p95 must not regress (no warm process in that workload, so no fingerprint is computed) |
 
 ## Characterization tests (land first, green before and after)
@@ -657,8 +657,8 @@ adopts it opens the thread or session.
 
 ### An agent started before its message (`live_turn::tests`, `provider_threads::launch_tests`)
 
-Opening a chat used in the last day, and typing in any chat, start its stopped
-agent (`sessions/warm_chat`). The message may never come, so such a start must
+Opening a chat that was used in the last day and has not ended, and typing in any
+chat, start its stopped agent (`sessions/warm_chat`). The message may never come, so such a start must
 leave the chat as it found it.
 
 - **V1** `a_thread_that_does_not_load_waits_for_the_send`: a failed resume
@@ -687,6 +687,13 @@ leave the chat as it found it.
   orchestrator far behind its base is told so in a turn of its own. A start
   ahead of a message sends the model nothing; the first message brings the
   notice.
+- **V8** `a_failure_before_any_message_waits_for_the_send`: Claude says that a
+  conversation does not load only after its start returned. With no message sent
+  yet, that writes no history, does not mark the chat failed and stops the agent.
+  The send starts it again and records what comes of it.
+- **V9** `session_supervisor::tests::restart_leaves_a_chat_whose_agent_had_no_message`:
+  Bridge was killed while such an agent ran. The next start of Bridge stops the
+  agent and leaves the chat as it was, not failed.
 
 ### Workers and other launchers
 
@@ -727,8 +734,10 @@ leave the chat as it found it.
 - **F11** mock mode: no `reservedId` reaches the create.
 - **F12** a rejected prewarm shows no error and the Send still works; after
   "method not found" no further calls.
-- **F13** opening a chat whose last turn was cut off starts nothing, since a
-  start clears that notice; typing in it starts the agent.
+- **F13** opening a chat that has ended (stopped, cut off, or running when Bridge
+  quit) starts nothing, since a start reopens it: that clears the notice of a
+  cut-off turn, and an open chat keeps its project from switching branches.
+  Typing in it starts the agent.
 - **F14** the entries of a start do not make a chat recent (`chatWarmup.test.ts`):
   one that is opened every day only to read stops starting its agent a day
   after its last use.
