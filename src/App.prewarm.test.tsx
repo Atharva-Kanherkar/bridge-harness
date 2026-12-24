@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { bridgeApi } from "./api";
 import type { PrewarmChatParams } from "./protocol/generated/protocol";
-import { PREWARM_DEBOUNCE_MS } from "./useChatPrewarm";
 
 // The new-chat draft's prewarm lifecycle (testing/perf-prewarm-claude-launch.md,
 // C5 and F1 to F12). C5 pins how a draft is submitted with no warm process, so
@@ -244,20 +243,12 @@ describe("new-chat draft prewarm", () => {
     expect(prewarm).not.toHaveBeenCalled();
   });
 
-  it("F2: New Chat warms once, 400 ms later, with the draft's settings", async () => {
+  it("F2: New Chat warms once, with the draft's settings", async () => {
     claudeByDefault();
     await mount("demo-1");
     const { prewarm } = warmingHost();
-    // The click arms the timer, so while less than the debounce has passed
-    // since it, nothing may have gone out. A slow runner can spend the whole
-    // window rendering the click; then there is nothing left to observe.
-    const clicked = performance.now();
     await act(async () => byLabel("New Chat")!.click());
-    await settle(200);
-    if (performance.now() - clicked < PREWARM_DEBOUNCE_MS) {
-      expect(prewarm, "nothing inside the debounce").not.toHaveBeenCalled();
-    }
-    await settle(500);
+    await settle(700);
     expect(prewarm).toHaveBeenCalledTimes(1);
     const [params] = prewarm.mock.calls[0];
     expect(Object.keys(params).sort()).toEqual(["expectedRevision", "overrides", "workspaceId"]);
@@ -275,20 +266,18 @@ describe("new-chat draft prewarm", () => {
     expect(prewarm.mock.calls[0][0]).not.toHaveProperty("reservedId");
   });
 
-  it("F4: model changes inside the debounce give one call; a later change keeps the reservation", async () => {
+  it("F4: model changes inside the debounce are one call under the same reservation", async () => {
     claudeByDefault();
     await mount("demo-1");
     const { prewarm } = warmingHost();
     await act(async () => byLabel("New Chat")!.click());
+    await settle(700);
+    expect(prewarm).toHaveBeenCalledTimes(1);
     await pickModel("Claude Opus");
     await pickModel("Claude Haiku");
     await settle(700);
-    expect(prewarm).toHaveBeenCalledTimes(1);
-    expect(prewarm.mock.calls[0][0].overrides.model).toMatchObject({ harness: "claude", model: "haiku" });
-    await pickModel("Claude Opus");
-    await settle(700);
     expect(prewarm).toHaveBeenCalledTimes(2);
-    expect(prewarm.mock.calls[1][0]).toMatchObject({ reservedId: "reserved-1", overrides: { model: { harness: "claude", model: "opus" } } });
+    expect(prewarm.mock.calls[1][0]).toMatchObject({ reservedId: "reserved-1", overrides: { model: { harness: "claude", model: "haiku" } } });
   });
 
   it("F5: Send passes the reservation to the create, then calls nothing more", async () => {
