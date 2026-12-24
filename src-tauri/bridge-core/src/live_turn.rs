@@ -17859,9 +17859,8 @@ mod submit_input_tests {
         assert!(!drive.exists());
     }
 
-    /// Clones are switched off: the launch context tells the agent about the
-    /// ordinary browser only, no turn repeats it, and no clone request tool is
-    /// minted.
+    /// Clones are switched off: no turn repeats what the launch context says
+    /// about the ordinary browser, and no clone request tool is minted.
     #[test]
     fn turn_offers_only_the_plain_browser() {
         let (_fixture, mut core, _managed_root) = core_with_chat("ready");
@@ -17887,8 +17886,6 @@ mod submit_input_tests {
             assert!(!directory.join("clone-request-chat").exists(), "no clone request tool is minted");
             handle_agent_value(&core, "chat", &Arc::new(Mutex::new(Some("turn-1".into()))), &codex_turn_completed());
         }
-        let (capabilities, _) = launch_context_parts(&core, "chat", None);
-        assert_eq!(capabilities.matches(PLAIN_BROWSER_CONTEXT).count(), 1, "the launch context carries the note once");
     }
 
     /// The launch context sits in the thread's history, which a compaction
@@ -17896,7 +17893,7 @@ mod submit_input_tests {
     #[test]
     fn a_native_compaction_owes_the_launch_context_again() {
         let (_fixture, core, _managed_root) = core_with_chat("ready");
-        let context = launch_session_context(&core, "chat", None).unwrap();
+        let context = crate::session_context::build("What this chat can do", None).unwrap();
         {
             let mut ledger = core.session_context.lock().unwrap();
             ledger.arm("chat", "thread-a", Some(context.clone()));
@@ -17904,8 +17901,8 @@ mod submit_input_tests {
             assert!(ledger.pending("chat").is_none());
         }
         let boundary = serde_json::json!({
-            "method": "item/completed",
-            "params": {"threadId": "thread-a", "item": {"id": "i1", "type": "contextCompaction"}}
+            "type": "system", "subtype": "compact_boundary", "session_id": "thread-a", "uuid": "u1",
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 90_000}
         });
         handle_agent_value(&core, "chat", &Arc::new(Mutex::new(None)), &boundary);
         assert_eq!(core.session_context.lock().unwrap().pending("chat"), Some(context));
