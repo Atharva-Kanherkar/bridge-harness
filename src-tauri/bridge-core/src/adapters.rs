@@ -2515,6 +2515,10 @@ impl HarnessAdapter for CodexAdapter {
     fn start_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
         codex_adapter::start_chat(request, tools).map(StartedAdapter::from)
     }
+    fn start_completion(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        validate_start_compatibility(&self.descriptor(), &request)?;
+        codex_adapter::start_completion(request).map(StartedAdapter::from)
+    }
     /// The process with no thread in it ([`codex_adapter::WarmCodex`]).
     fn prewarm_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
         let warmed = codex_adapter::prewarm_chat(request, tools)?;
