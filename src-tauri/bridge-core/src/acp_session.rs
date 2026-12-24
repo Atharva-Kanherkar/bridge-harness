@@ -83,7 +83,7 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Arc, Mutex, OnceLock,
+        mpsc, Arc, Mutex, OnceLock, PoisonError,
     },
     task::Poll,
     thread,
@@ -899,7 +899,7 @@ impl Shared {
         drop(replay);
         self.tools
             .lock()
-            .expect("acp tool ledger poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .absorb(&mut event);
         let ended_message = self.accumulate(&mut event);
         // Prose first, then the thought: a delta of either kind closes an open
@@ -980,12 +980,12 @@ impl Shared {
             .lock()
             .expect("acp turn thought poisoned")
             .reset();
-        self.tools.lock().expect("acp tool ledger poisoned").reset();
+        self.tools.lock().unwrap_or_else(PoisonError::into_inner).reset();
     }
 
     /// Whether a newer turn was announced while `turn_id` was still ending.
     fn superseded(&self, turn_id: Option<&str>) -> bool {
-        let announced = self.announced_turn.lock().expect("acp announced turn poisoned");
+        let announced = self.announced_turn.lock().unwrap_or_else(PoisonError::into_inner);
         matches!((turn_id, announced.as_deref()), (Some(own), Some(latest)) if own != latest)
     }
 
@@ -1446,7 +1446,7 @@ impl AcpSession {
             .shared
             .announced_turn
             .lock()
-            .expect("acp announced turn poisoned") = Some(turn_id.to_owned());
+            .unwrap_or_else(PoisonError::into_inner) = Some(turn_id.to_owned());
     }
 
     /// [`Self::prompt_blocks`] for a turn the caller announced.
@@ -1512,7 +1512,7 @@ impl AcpSession {
         self.shared
             .events
             .lock()
-            .expect("acp event queue poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .push(runtime_failed_event(error.code(), &error.to_string()));
     }
 
@@ -1627,7 +1627,7 @@ impl AcpSession {
         self.cancel_outstanding_approvals();
         drop(self.commands.unbounded_send(AcpCommand::Shutdown));
         self.commands.close_channel();
-        if let Some(halt) = self.halt.lock().expect("acp halt slot poisoned").take() {
+        if let Some(halt) = self.halt.lock().unwrap_or_else(PoisonError::into_inner).take() {
             drop(halt.send(()));
         }
         let finished = self
@@ -1981,7 +1981,7 @@ async fn serve(
             }
         };
         // A stop overtakes whatever was still queued: nothing starts after it.
-        if shared.stopping.lock().expect("acp stopping slot poisoned").is_some() {
+        if shared.stopping.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
             break;
         }
         match command {
@@ -2256,7 +2256,7 @@ async fn run_turn(
                     shared
                         .exit
                         .lock()
-                        .expect("acp exit slot poisoned")
+                        .unwrap_or_else(PoisonError::into_inner)
                         .get_or_insert_with(|| error.to_string());
                     return Err(error);
                 }
@@ -2465,7 +2465,7 @@ fn handle_notification(
 /// such as an agent's own child session. A reload reads another session on
 /// purpose, so nothing is filtered while one is in flight.
 fn names_another_session(shared: &Shared, session_id: &SessionId) -> bool {
-    let reloading = shared.replay.lock().expect("acp replay buffer poisoned").is_some();
+    let reloading = shared.replay.lock().unwrap_or_else(PoisonError::into_inner).is_some();
     !reloading
         && shared
             .session_id
@@ -2496,7 +2496,7 @@ fn park_approval(
     let id = request.tool_call.tool_call_id.0.to_string();
     let tool_call = serde_json::to_value(&request.tool_call).unwrap_or(serde_json::Value::Null);
     let (announced, completed) = {
-        let mut tools = shared.tools.lock().expect("acp tool ledger poisoned");
+        let mut tools = shared.tools.lock().unwrap_or_else(PoisonError::into_inner);
         (tools.announce(&id, &tool_call), tools.complete(&id, &tool_call))
     };
     let ended = announced.as_ref().map(|_| {
@@ -2508,7 +2508,7 @@ fn park_approval(
         request
     });
     let event = permission_request_event(request_id, completed.as_ref().unwrap_or(request));
-    let mut events = shared.events.lock().expect("acp event queue poisoned");
+    let mut events = shared.events.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((message, thought)) = ended {
         events.extend(message.into_iter().chain(thought));
     }

@@ -545,7 +545,7 @@ export function ComposerPill(props: ComposerPillProps) {
               measures it in a browser. */}
           {(!isInline || modelControl || accessControl) && <div className={cn("flex min-w-0 items-center gap-1.5", !isInline && "flex-1")}>
             {modelControl && <div className="flex min-w-0">{modelControl}</div>}
-            {modelControl && accessControl ? <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border" /> : null}
+            {modelControl && accessControl ? <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border @max-[22rem]/composer:hidden" /> : null}
             {accessControl && <div className="flex shrink-0 items-center gap-1.5">{accessControl}</div>}
           </div>}
 
@@ -584,11 +584,12 @@ export function ComposerPill(props: ComposerPillProps) {
                 type="submit"
                 variant={canSend ? "default" : "secondary"}
                 size={steerable || shellActive ? "default" : "icon"}
+                className={steerable || shellActive ? "@max-xl/composer:size-control @max-xl/composer:px-0" : undefined}
                 disabled={!canSend}
                 aria-label={submitLabel}
                 tooltip={pendingImages > 0 ? "Waiting for the image" : shellActive ? undefined : working ? activeActionNote ?? (activeAction === "queue" ? "Held until the current step finishes" : "Send guidance into the live turn") : undefined}
               >
-                {(steerable || shellActive) && <span className="@max-lg/composer:hidden">{submitLabel}</span>}
+                {(steerable || shellActive) && <span className="@max-xl/composer:hidden">{submitLabel}</span>}
                 <ArrowUp strokeWidth={2.5} aria-hidden="true" />
               </Button>
             )}

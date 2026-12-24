@@ -101,7 +101,7 @@ describe("ChatModelControl accounts", () => {
   it("never hides the account in a narrow composer, only the harness word", async () => {
     await act(async () => root.render(<ChatModelControl adapters={[...claudeAdapters, adapters[0]]} accounts={accounts} account="work" harness="codex" model="gpt-balanced" onChange={vi.fn()} />));
     expect(trigger().textContent).toBe("Work · Codex · GPT Balanced");
-    const hidden = [...trigger().querySelectorAll("span")].filter(span => span.className.split(/\s+/).includes("@max-md/composer:hidden"));
+    const hidden = [...trigger().querySelectorAll("span")].filter(span => span.className.split(/\s+/).includes("@max-lg/composer:hidden"));
     expect(hidden.map(span => span.textContent)).toEqual(["Codex · "]);
   });
 
@@ -191,7 +191,7 @@ describe("ChatModelControl", () => {
     const label = trigger().querySelector<HTMLElement>(".text-ellipsis")!;
     expect(label.textContent).toBe("Codex · GPT Balanced");
     const prefix = [...label.querySelectorAll("span")].find(span => span.textContent === "Codex · ")!;
-    expect(prefix.className.split(/\s+/)).toContain("@max-md/composer:hidden");
+    expect(prefix.className.split(/\s+/)).toContain("@max-lg/composer:hidden");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Codex GPT Balanced");
   });
 
@@ -440,7 +440,7 @@ describe("ChatModelControl pill effort", () => {
     await act(async () => root.render(
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
     ));
-    expect(pillEffort()!.className.split(/\s+/)).toContain("@max-sm/composer:hidden");
+    expect(pillEffort()!.className.split(/\s+/)).toContain("@max-lg/composer:hidden");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Claude Claude Sonnet, High thinking");
   });
 

@@ -6149,14 +6149,15 @@ function Welcome({ held, pendingImages, onTrackImages, onOpenThemes, seed, onSee
   // any image still being read for it.
   const incognitoNow = useLatest(incognito);
   const erased = useRef(false);
+  const eraseIncognito = useCallback(() => {
+    if (!incognitoNow.current) return;
+    erased.current = true;
+    held.update(() => EMPTY_DRAFT);
+  }, [held, incognitoNow]);
   useEffect(() => {
     erased.current = false;
-    return () => {
-      if (!incognitoNow.current) return;
-      erased.current = true;
-      held.update(() => EMPTY_DRAFT);
-    };
-  }, [held, incognitoNow]);
+    return eraseIncognito;
+  }, [eraseIncognito]);
   const setDraft = useCallback((change: string | ((current: string) => string)) => {
     held.update(current => ({ ...current, text: typeof change === "function" ? change(current.text) : change }));
   }, [held]);

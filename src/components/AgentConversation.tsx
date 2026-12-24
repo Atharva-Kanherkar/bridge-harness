@@ -1378,7 +1378,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     streamingReply,
     hiddenWork: hidesWork && turnActive && hasWorkSince(visibleItems, settledAnswer),
   };
-  const turnStartedAt = useMemo(() => hasPendingWork ? openTurnStartedAt(events, forestEntries) : null, [hasPendingWork, events, forestEntries]);
+  const turnStartedAt = hasPendingWork ? openTurnStartedAt(events, forestEntries) : null;
   if (!session && !preview && !readOnly) return <Empty title="No chat yet" copy="Start a chat from the sidebar, or open a workspace agent."/>;
   if (readOnly && !visibleItems.length) return <Empty title={events.length ? "No displayable transcript content" : "No recorded messages"} copy="This history segment has no renderable conversation events." />;
   // Selecting a chat commits `session` a commit before its forest snapshot

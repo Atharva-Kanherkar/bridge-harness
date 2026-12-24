@@ -286,8 +286,12 @@ const ChatRow = memo(function ChatRow({
         {/* The fork origin is extra context, not a replacement for the status
             line: a fork still has to show whether it is working and when it
             last moved, like any other chat. */}
-        <span className="flex min-w-0 items-center gap-1.5 truncate text-caption leading-3.5 text-muted-foreground">
-          {status && <><span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", status.dot)} aria-hidden="true" /><span className="min-w-0 truncate">{statusText}</span></>}
+        <span className={cn(
+          "flex min-w-0 items-center gap-x-1.5 truncate text-caption leading-3.5 text-muted-foreground",
+          // One line high, so a time that does not fit beside the status wraps out of sight.
+          !(status && pr) && !forkLabel && "h-3.5 flex-wrap",
+        )}>
+          {status && <span className="flex min-w-0 max-w-full items-center gap-1.5"><span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", status.dot)} aria-hidden="true" /><span className="min-w-0 truncate">{statusText}</span></span>}
           {/* The PR comes before the time: on a narrow rail the time is what
               truncates, never the word saying whether the PR landed. The
               number lives in the hover and the screen-reader text. */}
@@ -302,10 +306,10 @@ const ChatRow = memo(function ChatRow({
           </>}
           {/* Working plus a PR already fills the line, and a working chat is
               current anyway, so the time steps aside rather than clip. */}
-          {time && !(status && pr) && <>
+          {time && !(status && pr) && <span className="flex shrink-0 items-center gap-1.5">
             {(status || pr) && <span aria-hidden="true">·</span>}
-            <span className="shrink-0 tabular-nums text-faint">{time}</span>
-          </>}
+            <span className="tabular-nums text-faint">{time}</span>
+          </span>}
           {forkLabel && <>
             {(status || time || pr) && <span aria-hidden="true">·</span>}
             <GitFork size={9} strokeWidth={1.6} className="shrink-0 text-faint" aria-hidden="true" />

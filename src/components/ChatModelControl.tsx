@@ -304,7 +304,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   const harnessWord = modelWithHarness === modelLabel ? null : `${baseHarnessName} · `;
   const pillLabel = <>
     {activeAccountLabel && `${activeAccountLabel} · `}
-    {harnessWord && <span className="@max-md/composer:hidden">{harnessWord}</span>}
+    {harnessWord && <span className="@max-lg/composer:hidden">{harnessWord}</span>}
     {modelLabel}
   </>;
   const effortLevels = effortLevelsFrom(currentModel?.supportedEffortLevels?.filter(value => !allowedEfforts || allowedEfforts.includes(value)));
@@ -617,8 +617,8 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
         ? <><Skeleton className="size-3.5 shrink-0 rounded-full" /><Skeleton className="h-2.5 w-20" /></>
         // The effort sits outside the truncating label, so a narrow pill
         // shortens the model name and still says how hard it thinks.
-        : <><HarnessMark harness={activeHarness} size={14} /><span className="flex min-w-0 items-baseline"><span className="whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span>{pillEffort && <span data-pill-effort="" className="shrink-0 whitespace-pre @max-sm/composer:hidden">{` · ${pillEffort}`}</span>}</span></>}
-      <ChevronDown size={compact ? 14 : 12} className={cn("shrink-0 text-muted-foreground transition-transform", open && "rotate-180", disabled && "opacity-40")} aria-hidden="true" />
+        : <><HarnessMark harness={activeHarness} size={14} /><span className="flex min-w-0 items-baseline"><span className="shrink-[999] whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span>{pillEffort && <span data-pill-effort="" className="overflow-hidden text-ellipsis whitespace-pre @max-lg/composer:hidden">{` · ${pillEffort}`}</span>}</span></>}
+      <ChevronDown size={compact ? 14 : 12} className={cn("shrink-0 text-muted-foreground transition-transform", compact && "@max-[22rem]/composer:hidden", open && "rotate-180", disabled && "opacity-40")} aria-hidden="true" />
     </Button>
     {open && <>
       <div className="fixed inset-0 z-30" onClick={closePicker} />

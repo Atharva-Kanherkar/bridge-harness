@@ -154,7 +154,7 @@ describe("ComposerPill", () => {
   it("drops the submit label in a narrow composer and keeps its name", () => {
     render({ value: "go on", working: true, activeAction: "steer" });
     const submit = container.querySelector<HTMLButtonElement>('button[aria-label="Steer"]')!;
-    expect(submit.querySelector("span")!.className).toBe("@max-lg/composer:hidden");
+    expect(submit.querySelector("span")!.className).toBe("@max-xl/composer:hidden");
   });
 
   it("renders a leading control beside the attach button", () => {
