@@ -205,9 +205,15 @@ fn entry_hits(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// When a chat was last active: its newest entry, else when it started.
+/// When a chat was last active: its newest entry, else when it started. What
+/// an agent writes as it starts is not activity, since opening a chat to read
+/// it starts one.
 const LAST_ACTIVE_SQL: &str = "coalesce(
-    (SELECT e.created_at FROM session_entries e WHERE e.session_id = s.id ORDER BY e.sequence DESC LIMIT 1),
+    (SELECT e.created_at FROM session_entries e
+     WHERE e.session_id = s.id
+       AND e.kind NOT IN ('session.started','session.status','session.context','capability.discovery',
+                          'commands.updated','mode.updated','config.updated','usage.updated','provider.unknown')
+     ORDER BY e.sequence DESC LIMIT 1),
     s.listed_at, s.started_at, '')";
 
 fn digest_hits(
@@ -581,11 +587,16 @@ mod tests {
         chat(&db, "a", "codex", "Pelican migration");
         say_at(&db, "a", "step one", "2026-09-29T12:00:00+00:00");
         db.execute("UPDATE sessions SET listed_at='2026-09-29T11:00:00+00:00', started_at='2026-09-30T14:00:00+00:00' WHERE id='a'", []).unwrap();
+        for kind in ["session.started", "session.status", "commands.updated", "usage.updated"] {
+            say(&db, "a", kind, "");
+        }
         for query in ["yesterday in codex", "pelican migration yesterday"] {
             let found = search(&db, query);
             assert_eq!(ids(&found), vec!["a"], "{query}");
             assert_eq!(found.candidates[0].started_at.as_deref(), Some("2026-09-29T11:00:00+00:00"), "{query}");
+            assert_eq!(found.candidates[0].last_active_at, "2026-09-29T12:00:00+00:00", "{query}");
         }
+        assert!(ids(&search(&db, "today in codex")).is_empty(), "it was only opened today");
     }
 
     #[test]
