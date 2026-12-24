@@ -53,7 +53,11 @@ pub const TOOLS: [&str; 3] = [SEARCH, READ, HISTORY];
 /// the app do this?" with no mention of an earlier chat, agents read the code
 /// and the commit and stopped there in about half of the runs. A commit says
 /// what changed; what the person asked for is only in their chats.
-pub const WHY_GUIDANCE: &str = "Why the project works as it does: when the person asks why this project, its app or one of its features behaves the way it does, code and commits only show how. The reason is what the person asked for, and that is in their earlier chats. Look for it with chats_search and chats_read even when a commit message seems to explain it. Answer in plain words: what they asked for and when, what changed since, then the chat and pull request it came from. If no chat has the reason, say so. Name files or code only when they ask for them.";
+///
+/// It gives the full name of the search tool because Codex looks a tool up by
+/// name in a list that is cut before it reaches the `chats_*` tools, and then
+/// answered that it found no past chat.
+pub const WHY_GUIDANCE: &str = "Why the app works as it does: when the person asks why this project, its app or feature behaves as it does (not how its code works), first search past chats with chats_search (mcp__bridge__chats_search, {query}), before you read code or ask which app. Code and commits only show how. The reason is what they asked for, in a past chat: open it with chats_read ({id}). Answer in plain words: what they asked for and when, what changed since, its chat and pull request. If no chat has the reason, say so. Name files only if asked.";
 
 /// [`WHY_GUIDANCE`] for `session_id`, when the chat will have the tools.
 pub fn why_guidance(db: &Connection, session_id: &str) -> Option<&'static str> {
@@ -631,7 +635,7 @@ mod tests {
         assert_eq!(why_guidance_when(&db, "cursor", true), None, "no bridge server on this harness");
         assert_eq!(why_guidance_when(&db, "worker", true), None, "a worker has no history tools");
         assert_eq!(why_guidance_when(&db, "ghost", true), None);
-        assert!(WHY_GUIDANCE.contains(SEARCH) && WHY_GUIDANCE.contains(READ));
+        assert!(WHY_GUIDANCE.contains(&format!("mcp__bridge__{SEARCH}")) && WHY_GUIDANCE.contains(READ));
         assert!(WHY_GUIDANCE.len() <= 700, "{} bytes in every chat", WHY_GUIDANCE.len());
     }
 
