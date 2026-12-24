@@ -3686,12 +3686,13 @@ async fn create_chat(
 async fn approve_auto_plan(
     session_id: String,
     plan_id: String,
+    sandbox: Option<wire::AutoSandboxSetup>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<wire::AutoRunActionResult, BridgeError> {
     // Approval starts the provider, which can take a while: keep it on the
     // blocking pool, as a chat start is.
     let core = state.inner().clone();
-    blocking("Auto plan approval", move || api::approve_auto_plan(&core, &session_id, &plan_id)).await
+    blocking("Auto plan approval", move || api::approve_auto_plan(&core, &session_id, &plan_id, sandbox)).await
 }
 
 #[tauri::command]
@@ -6567,6 +6568,7 @@ pub fn run() -> i32 {
             if let Some(HostMode::Embedded) = exit_host.get() {
                 if let Some(core) = app.try_state::<Arc<BridgeCore>>() {
                     core.chat_prewarm.shutdown(core.inner());
+                    core.auto_runs.cancel_all();
                 }
             }
         }

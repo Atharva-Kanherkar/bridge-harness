@@ -59,7 +59,7 @@ fn healthy_msb() -> Arc<FakeMsb> {
 fn service_full(engine: Option<Arc<FakeEngine>>, e2b: bool, msb: Option<Arc<FakeMsb>>, env: &'static [(&'static str, &'static str)]) -> SandboxService {
     let mut service = service_with(engine, e2b, env);
     if let Some(msb) = msb {
-        service.microsandbox = MicrosandboxProvider::new(Ok(msb as Arc<dyn MsbCli>), Ok(()), MicrosandboxConfig::from_env(|_| None));
+        service.microsandbox = Arc::new(MicrosandboxProvider::new(Ok(msb as Arc<dyn MsbCli>), Ok(()), MicrosandboxConfig::from_env(|_| None)));
     }
     service
 }

@@ -68,6 +68,7 @@ fn run(provider: &Arc<FakeSandboxProvider>, executor: &DirectExecutor, closed: C
         db: None,
         delivery: None,
         closed: Some(closed),
+        on_stage: None,
     })
 }
 

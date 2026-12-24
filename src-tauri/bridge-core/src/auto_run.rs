@@ -21,6 +21,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::agent::NormalizedEvent;
+use crate::auto::runner::RunStage;
+use crate::auto::sandbox_run::{parse_chat, SandboxChat};
 use crate::BridgeError;
 use crate::events::CoreEvent;
 use crate::model::{AgentEvent, Session};
@@ -36,6 +38,8 @@ pub const EVENT_RUN_CANCELLED: &str = "auto.run_cancelled";
 /// The end of an approved run: `status` is `completed` or `failed` on the host
 /// path (the sandbox path also writes `timed_out` and `cancelled`).
 pub const EVENT_RUN_COMPLETED: &str = "auto.run_completed";
+/// A sandbox run began its next stage: `data.stage` is a [`RunStage`].
+pub const EVENT_RUN_STAGE: &str = "auto.run_stage";
 
 /// Failure text when the user stops an in-flight read-only planning turn.
 pub const PLANNING_STOPPED: &str = "Planning stopped. Send a message or retry to draft a plan.";
@@ -184,12 +188,12 @@ fn schema_installed(connection: &Connection) -> Result<bool, BridgeError> {
     if !proposal_names.iter().any(|name| name == "goal_spec_json") {
         return Ok(false);
     }
-    let has_runs_table: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='auto_runs')",
+    let has_run_tables: bool = connection.query_row(
+        "SELECT COUNT(*)=2 FROM sqlite_master WHERE type='table' AND name IN ('auto_runs','auto_sandbox_chats')",
         [],
         |row| row.get(0),
     )?;
-    Ok(has_runs_table)
+    Ok(has_run_tables)
 }
 
 /// Install the Auto mode columns on `sessions`, the `auto_plan_proposals`
@@ -248,7 +252,11 @@ pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeErr
             updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_auto_runs_session
-            ON auto_runs(session_id, created_at DESC);",
+            ON auto_runs(session_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS auto_sandbox_chats (
+            session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            chat_json TEXT NOT NULL
+        );",
     )?;
     store::add_column_if_missing(
         &transaction,
@@ -1617,7 +1625,7 @@ pub fn transition_state(
     Ok(next)
 }
 
-fn publish_events(core: &Arc<BridgeCore>, events: Vec<AgentEvent>) {
+pub(crate) fn publish_events(core: &Arc<BridgeCore>, events: Vec<AgentEvent>) {
     for event in events {
         core.events.publish(CoreEvent::Agent(event));
     }
@@ -1936,7 +1944,7 @@ pub fn launch_with_full_access(db: &Connection, session_id: &str) -> Result<bool
     let Some((auto_mode, raw_state)) = row else {
         return Ok(false);
     };
-    if auto_mode == 0 {
+    if auto_mode == 0 || works_in_sandbox(db, session_id) {
         return Ok(false);
     }
     let state = raw_state.as_deref().and_then(state_from_storage);
@@ -2049,6 +2057,9 @@ pub fn handle_submit_input(
     text: &str,
     has_attachments: bool,
 ) -> Result<bool, BridgeError> {
+    if crate::auto::sandbox_run::take_message(core, session_id, text, has_attachments)? {
+        return Ok(true);
+    }
     let pending_plan_id = {
         let db = core.try_db()?;
         let meta = read_session_meta(&db, session_id)?;
@@ -2082,10 +2093,17 @@ pub fn handle_submit_input(
     Ok(true)
 }
 
+/// What approving a plan with a sandbox adds to approving it.
+struct SandboxApproval<'a> {
+    chat: &'a SandboxChat,
+    left_out: usize,
+}
+
 fn finalize_approved_plan(
     db: &Connection,
     session_id: &str,
     plan_id: &str,
+    sandbox: Option<&SandboxApproval<'_>>,
 ) -> Result<AutoActionOutcome, BridgeError> {
     let meta = read_session_meta(db, session_id)?;
     let latest = read_latest_proposal_row(db, session_id)?.ok_or_else(|| {
@@ -2103,7 +2121,15 @@ fn finalize_approved_plan(
         "UPDATE auto_plan_proposals SET status='approved', updated_at=?2 WHERE plan_id=?1",
         params![latest.proposal.plan_id, now],
     )?;
-    set_session_state(&tx, session_id, AutoRunState::Running, Some(true))?;
+    // The flag gives agents on the host full access. A sandbox needs none.
+    set_session_state(&tx, session_id, AutoRunState::Running, Some(sandbox.is_none()))?;
+    if let Some(approval) = sandbox {
+        tx.execute(
+            "INSERT INTO auto_sandbox_chats(session_id, chat_json) VALUES(?1, ?2)
+             ON CONFLICT(session_id) DO UPDATE SET chat_json=excluded.chat_json",
+            params![session_id, json!(approval.chat).to_string()],
+        )?;
+    }
     let event = store::session_event_in_transaction(
         &tx,
         session_id,
@@ -2124,6 +2150,12 @@ fn finalize_approved_plan(
                 "summary": latest.proposal.summary,
                 "steps": latest.proposal.steps,
                 "goalSpec": latest.proposal.goal_spec,
+                "runsIn": if sandbox.is_some() { "closedSandbox" } else { "host" },
+                "sandbox": sandbox.map(|approval| json!({
+                    "sites": approval.chat.setup.sites,
+                    "install": approval.chat.setup.install,
+                    "uncommittedFiles": approval.left_out,
+                })),
             }),
         },
         &json!({ "adapter": meta.harness, "autoMode": true }),
@@ -2170,7 +2202,7 @@ pub fn approve_with_events(
     }
     let outcome = {
         let db = core.try_db()?;
-        finalize_approved_plan(&db, session_id, plan_id)?
+        finalize_approved_plan(&db, session_id, plan_id, None)?
     };
     core.sleep_guard.acquire(session_id);
     publish_events(core, outcome.events);
@@ -2301,6 +2333,163 @@ pub fn revise_with_events_and_spec(
     begin_revision_planning_turn(core, session_id, plan_id, feedback, goal_spec)
 }
 
+/// Whether this chat's runs work in a closed sandbox. Its agents never write
+/// on this computer again: every launch and every message asks here. Fails
+/// towards the sandbox.
+pub fn works_in_sandbox(db: &Connection, session_id: &str) -> bool {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM auto_sandbox_chats WHERE session_id=?1)", params![session_id], |row| row.get(0))
+        .unwrap_or(true)
+}
+
+pub(crate) fn sandbox_chat(db: &Connection, session_id: &str) -> Result<Option<SandboxChat>, BridgeError> {
+    let stored: Option<String> = db
+        .query_row("SELECT chat_json FROM auto_sandbox_chats WHERE session_id=?1", params![session_id], |row| row.get(0))
+        .optional()?;
+    stored.as_deref().map(parse_chat).transpose()
+}
+
+pub(crate) struct SandboxFacts {
+    pub harness: String,
+    pub account: Option<String>,
+    pub model: Option<String>,
+    pub workspace_id: Option<String>,
+}
+
+pub(crate) fn sandbox_facts(db: &Connection, session_id: &str) -> Result<SandboxFacts, BridgeError> {
+    Ok(db.query_row("SELECT harness, account, model, workspace_id FROM sessions WHERE id=?1", params![session_id], |row| {
+        Ok(SandboxFacts { harness: row.get(0)?, account: row.get(1)?, model: row.get(2)?, workspace_id: row.get(3)? })
+    })?)
+}
+
+pub(crate) fn run_state(db: &Connection, session_id: &str) -> Result<AutoRunState, BridgeError> {
+    Ok(read_session_meta(db, session_id)?.auto_run_state.unwrap_or(AutoRunState::Planning))
+}
+
+/// The goal and plan waiting for approval.
+pub(crate) fn plan_to_approve(db: &Connection, session_id: &str, plan_id: &str) -> Result<(String, AutoPlanProposal), BridgeError> {
+    let (_, stored) = approvable_plan(db, session_id, plan_id)?;
+    Ok((stored.goal, stored.proposal))
+}
+
+pub(crate) fn approved_plan(db: &Connection, session_id: &str) -> Result<Option<(String, AutoPlanProposal)>, BridgeError> {
+    let latest = read_latest_proposal_row(db, session_id)?.filter(|stored| stored.status == "approved");
+    Ok(latest.map(|stored| (stored.goal, stored.proposal)))
+}
+
+/// Approves the plan and hands the chat to its sandbox, in one transaction.
+pub(crate) fn approve_for_sandbox(
+    db: &Connection,
+    session_id: &str,
+    plan_id: &str,
+    chat: &SandboxChat,
+    left_out: usize,
+) -> Result<AutoActionOutcome, BridgeError> {
+    approvable_plan(db, session_id, plan_id)?;
+    finalize_approved_plan(db, session_id, plan_id, Some(&SandboxApproval { chat, left_out }))
+}
+
+/// Records a reply and sets the ended run going again.
+pub(crate) fn continue_in_sandbox(db: &Connection, session_id: &str, text: &str) -> Result<AgentEvent, BridgeError> {
+    let meta = read_session_meta(db, session_id)?;
+    let tx = db.unchecked_transaction()?;
+    set_session_state(&tx, session_id, AutoRunState::Running, Some(false))?;
+    let event = record_user_message(&tx, session_id, &meta.harness, text)?;
+    tx.commit()?;
+    Ok(event)
+}
+
+pub(crate) fn record_run_stage(
+    db: &Connection,
+    session_id: &str,
+    run_id: &str,
+    plan_id: &str,
+    stage: RunStage,
+) -> Result<AgentEvent, BridgeError> {
+    let meta = read_session_meta(db, session_id)?;
+    let tx = db.unchecked_transaction()?;
+    let event = store::session_event_in_transaction(
+        &tx,
+        session_id,
+        &NormalizedEvent {
+            kind: EVENT_RUN_STAGE.into(),
+            item_id: Some(format!("auto-run:{run_id}")),
+            role: Some("system".into()),
+            status: Some("running".into()),
+            title: None,
+            text: None,
+            data: json!({ "runId": run_id, "planId": plan_id, "stage": stage }),
+        },
+        &json!({ "adapter": meta.harness, "autoMode": true }),
+    )?;
+    tx.commit()?;
+    Ok(event)
+}
+
+/// How a sandbox run ended.
+pub(crate) struct SandboxRunEnd {
+    pub outcome: TurnOutcome,
+    /// The run's own word for it, such as `timed_out`.
+    pub status: &'static str,
+    pub data: serde_json::Value,
+    pub error: Option<String>,
+    /// The agent's last message.
+    pub message: Option<String>,
+}
+
+/// Ends a sandbox run. A chat that is no longer running, because the person
+/// cancelled, stays as it is.
+pub(crate) fn settle_sandbox_run(db: &Connection, session_id: &str, end: &SandboxRunEnd) -> Result<Vec<AgentEvent>, BridgeError> {
+    let meta = read_session_meta(db, session_id)?;
+    let Some(current) = meta.auto_run_state.filter(|state| matches!(state, AutoRunState::Running | AutoRunState::Verifying)) else {
+        return Ok(Vec::new());
+    };
+    let next = end.outcome.state();
+    require_transition(current, next)?;
+    let mut data = end.data.clone();
+    data["status"] = json!(end.status);
+    data["planId"] = json!(approved_plan_id(db, session_id)?);
+    data["previousState"] = json!(state_to_storage(current));
+    data["error"] = json!(end.error);
+    let run_id = data["runId"].as_str().unwrap_or_default().to_owned();
+    let raw = json!({ "adapter": meta.harness, "autoMode": true });
+    let tx = db.unchecked_transaction()?;
+    set_session_state(&tx, session_id, next, Some(false))?;
+    let mut events = Vec::new();
+    if let Some(message) = &end.message {
+        events.push(store::session_event_in_transaction(
+            &tx,
+            session_id,
+            &NormalizedEvent {
+                kind: "message.completed".into(),
+                item_id: Some(format!("auto-run-message:{run_id}")),
+                role: Some("assistant".into()),
+                status: Some("completed".into()),
+                title: None,
+                text: Some(message.clone()),
+                data: json!({}),
+            },
+            &raw,
+        )?);
+    }
+    let completed = end.outcome == TurnOutcome::Completed;
+    events.push(store::session_event_in_transaction(
+        &tx,
+        session_id,
+        &NormalizedEvent {
+            kind: EVENT_RUN_COMPLETED.into(),
+            item_id: Some(format!("auto-run:{run_id}")),
+            role: Some("system".into()),
+            status: Some(end.status.into()),
+            title: Some(if completed { "Auto run completed" } else { "Auto run failed" }.into()),
+            text: Some(end.error.clone().unwrap_or_else(|| "The run finished.".into())),
+            data,
+        },
+        &raw,
+    )?);
+    tx.commit()?;
+    Ok(events)
+}
+
 /// Re-enter `Running` from `Completed` when a follow-up reply in the same chat
 /// resumes the run on the existing task branch.
 pub fn resume_completed_run(db: &Connection, session_id: &str) -> Result<AutoRunState, BridgeError> {
@@ -2348,12 +2537,12 @@ pub fn cancel_with_events(
     core: &Arc<BridgeCore>,
     session_id: &str,
 ) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
+    // First the chat, then its sandbox: a run that notices the cancel must
+    // find it recorded, or it would end as failed.
+    let cancelled = core.try_db().and_then(|db| cancel_run(&db, session_id));
     core.auto_runs.cancel(session_id);
     core.sleep_guard.release(session_id);
-    let outcome = {
-        let db = core.try_db()?;
-        cancel_run(&db, session_id)?
-    };
+    let outcome = cancelled?;
     publish_events(core, outcome.events);
     Ok((outcome.session, outcome.proposal))
 }

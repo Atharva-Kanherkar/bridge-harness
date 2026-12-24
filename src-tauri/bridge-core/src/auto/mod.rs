@@ -6,6 +6,7 @@
 //! parses evidence contents to decide pass/fail, or gates run completion on
 //! evidence content.
 
+pub mod claude_login;
 pub mod closed;
 pub mod delivery;
 pub mod evidence;
@@ -13,6 +14,7 @@ pub mod host_delivery;
 pub mod memory_queue;
 pub mod recipes;
 pub mod runner;
+pub mod sandbox_run;
 pub mod toolchain;
 
 #[cfg(test)]

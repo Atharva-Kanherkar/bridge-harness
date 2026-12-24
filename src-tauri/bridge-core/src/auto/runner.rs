@@ -14,12 +14,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use bridge_protocol::messages::{WorkspaceSessionKind, AutoGoalSpec, AutoResourceRequest};
 use chrono::Utc;
 use rusqlite::Connection;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::closed::{self, ClosedRun, ClosedRunReport};
@@ -32,6 +33,7 @@ use super::evidence::{
     DEFAULT_EXPORT_MAX_BYTES, REPORTED_BY_AGENT,
 };
 use super::memory_queue::{MemoryQueue, MemoryShare};
+use super::sandbox_run::RunHost;
 use super::recipes::{
     default_base_snapshot_recipe, recipe_for_harness, snapshot_cache_digest,
     DEFAULT_AUTO_BASE_IMAGE,
@@ -67,6 +69,7 @@ struct ActiveAutoRun {
 pub struct AutoRunRegistry {
     active: Mutex<HashMap<String, ActiveAutoRun>>,
     memory: Arc<MemoryQueue>,
+    host: OnceLock<Arc<dyn RunHost>>,
 }
 
 impl std::fmt::Debug for AutoRunRegistry {
@@ -224,6 +227,21 @@ impl AutoRunRegistry {
             cb();
         }
         true
+    }
+
+    /// Cancels every run and removes its sandbox, for a Bridge that quits.
+    pub fn cancel_all(&self) {
+        let sessions: Vec<String> = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect();
+        std::thread::scope(|scope| {
+            for session_id in &sessions {
+                scope.spawn(move || self.cancel(session_id));
+            }
+        });
+    }
+
+    /// What runs use of this computer, built on first use.
+    pub(super) fn host(&self, build: impl FnOnce() -> Arc<dyn RunHost>) -> Arc<dyn RunHost> {
+        self.host.get_or_init(build).clone()
     }
 
     /// Returns `true` when `session_id` currently holds the active run lock.
@@ -650,6 +668,28 @@ pub struct ExecuteAutoRunParams<'a> {
     /// Closes the network before the agent starts. `None` leaves it open to
     /// every public address.
     pub closed: Option<ClosedRun<'a>>,
+    /// Told each [`RunStage`] as it begins.
+    pub on_stage: Option<&'a (dyn Fn(RunStage) + Sync)>,
+}
+
+impl ExecuteAutoRunParams<'_> {
+    fn stage(&self, stage: RunStage) {
+        if let Some(tell) = self.on_stage {
+            tell(stage);
+        }
+    }
+}
+
+/// What a run is doing, in order. A run with an open network skips two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunStage {
+    WaitingForMemory,
+    Creating,
+    Installing,
+    Closing,
+    Working,
+    Saving,
 }
 
 /// Event payloads suitable for emission on Bridge's session event stream.
@@ -677,6 +717,9 @@ pub struct AutoRunOutcome {
     pub snapshot_cache_key: Option<String>,
     pub snapshot_built: Option<SnapshotHandle>,
     pub delivered_pr: Option<DeliveredPullRequest>,
+    /// Why there is no pull request for work that has one coming. The branch
+    /// is in the repository either way.
+    pub delivery_error: Option<String>,
     pub record: AutoRunRecord,
     /// `None` for a run with an open network, or one that never closed.
     pub closed: Option<ClosedRunReport>,
@@ -1134,6 +1177,7 @@ fn build_cancelled_outcome(
         snapshot_cache_key: None,
         snapshot_built: None,
         delivered_pr: None,
+        delivery_error: None,
         record,
         closed: None,
         events: AutoRunEventPayloads {
@@ -1215,7 +1259,8 @@ fn maybe_deliver_pr(
         &pr_exp,
         &draft,
         target.existing_pr_number,
-        target.prior_head_sha.as_deref(),
+        // Only a pull request says that the earlier head was ever pushed.
+        target.existing_pr_number.and(target.prior_head_sha.as_deref()),
         delivery_cfg.token,
         &delivery_cfg.target,
         delivery_cfg.pulls,
@@ -1255,6 +1300,7 @@ struct CompletedRunArtifacts {
     cache_digest: String,
     snapshot_built: Option<SnapshotHandle>,
     delivered_pr: Option<DeliveredPullRequest>,
+    delivery_error: Option<String>,
     closed: Option<ClosedRunReport>,
 }
 
@@ -1324,6 +1370,7 @@ fn finalize_auto_run(
         "ledgerDigest": done.ledger.digest,
         "prNumber": pr_number,
         "prUrl": pr_url,
+        "deliveryError": done.delivery_error,
         "isLocalOnly": done.target.is_local_only,
         "lastMessage": last_message,
         "closedNetwork": done.closed,
@@ -1346,6 +1393,7 @@ fn finalize_auto_run(
         snapshot_cache_key: done.snapshot_built.as_ref().map(|_| done.cache_digest),
         snapshot_built: done.snapshot_built,
         delivered_pr: done.delivered_pr,
+        delivery_error: done.delivery_error,
         record,
         closed: done.closed,
         events: AutoRunEventPayloads {
@@ -1434,30 +1482,44 @@ fn wait_for_memory(params: &ExecuteAutoRunParams<'_>, guard: &AutoRunGuard) -> R
     if !matches!(params.provider.kind(), SandboxProviderKind::Microsandbox | SandboxProviderKind::Container) {
         return Ok(None);
     }
+    params.stage(RunStage::WaitingForMemory);
     let mib = params.goal_spec.resources.memory_mib.into();
     params.registry.memory().wait(mib, || guard.is_cancelled()).map(Some).ok_or(CancelledWhileWaiting)
 }
 
-/// Runs an approved Auto goal end to end inside a sandbox.
-pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutcome, SandboxError> {
-    let guard = params.registry.acquire(params.session_id, params.run_id)?;
+/// What can be refused before a sandbox exists.
+fn check_run(params: &ExecuteAutoRunParams<'_>) -> Result<(), SandboxError> {
     if params.delivery.is_some() && params.provider.kind() == SandboxProviderKind::Container {
         return Err(SandboxError::invalid(
             "sandbox.delivery_unsupported",
             "The container sandbox provider does not support host branch export for Auto PR delivery. Use microsandbox or e2b instead.",
         ));
     }
-    closed::check(&params)?;
+    closed::check(params)?;
     preflight_provider_resources(params.provider.as_ref(), &params.goal_spec.resources)?;
+    Ok(())
+}
+
+/// Runs an approved Auto goal end to end inside a sandbox.
+pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutcome, SandboxError> {
+    let guard = params.registry.acquire(params.session_id, params.run_id)?;
+    execute_acquired_run(params, &guard)
+}
+
+/// [`execute_auto_run`] for a caller that took the session's run lock itself,
+/// so that a cancel in between is not lost.
+pub fn execute_acquired_run(params: ExecuteAutoRunParams<'_>, guard: &AutoRunGuard) -> Result<AutoRunOutcome, SandboxError> {
+    check_run(&params)?;
 
     let target = resolve_run_target(&params)?;
     let door_pass = closed::new_pass();
     let redactor = build_redactor(&params, &door_pass);
     let wall_clock_secs = params.goal_spec.resources.max_wall_clock_secs.max(1);
     // Declared before the sandbox, so it is given back after the sandbox is gone.
-    let Ok(_memory) = wait_for_memory(&params, &guard) else {
+    let Ok(_memory) = wait_for_memory(&params, guard) else {
         return Ok(build_cancelled_outcome(&params, target, Utc::now().to_rfc3339(), AutoExecOutcome::default(), None));
     };
+    params.stage(RunStage::Creating);
     let (handle, teardown) = prepare_auto_sandbox(&params, &target)?;
     guard.attach_teardown(teardown.cancel_callback());
 
@@ -1494,7 +1556,7 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
 
     // Before anything else runs, so the agent cannot start in an open sandbox.
     let doors = match params.closed.as_ref().filter(|_| !guard.is_cancelled()) {
-        Some(run) => match closed::close(run, &door_pass, &mut exec_ctx) {
+        Some(run) => match closed::close(run, &door_pass, &mut exec_ctx, &|stage| params.stage(stage)) {
             Ok(doors) => Some(doors),
             Err(_) if guard.is_cancelled() => None,
             Err(err) => return Err(err),
@@ -1504,12 +1566,14 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
     let exec_outcome = if guard.is_cancelled() {
         AutoExecOutcome::default()
     } else {
+        params.stage(RunStage::Working);
         params.executor.execute(&mut exec_ctx)?
     };
     if exec_ctx.was_cancelled() || guard.is_cancelled() {
         return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, Some(&teardown)));
     }
 
+    params.stage(RunStage::Saving);
     let timed_out = exec_ctx.was_timed_out();
     let after_inventory = capture_inventory(params.provider.as_ref(), &handle);
     let observed = extract_observed_installs(exec_ctx.observed_commands());
@@ -1534,7 +1598,9 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
     if guard.is_cancelled() {
         return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, Some(&teardown)));
     }
-    let delivered_pr = maybe_deliver_pr(&params, &target, &handle, exported.as_ref(), &evidence, &ledger)?;
+    let delivery = maybe_deliver_pr(&params, &target, &handle, exported.as_ref(), &evidence, &ledger);
+    let delivery_error = delivery.as_ref().err().map(|error| redactor.text(&error.to_string()).0);
+    let delivered_pr = delivery.ok().flatten();
     if guard.is_cancelled() {
         return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, Some(&teardown)));
     }
@@ -1543,7 +1609,7 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
     teardown.teardown_now()?;
     finalize_auto_run(&params, CompletedRunArtifacts {
         target, started_at, head_sha, timed_out, exec_outcome, ledger,
-        exported, evidence, cache_digest, snapshot_built, delivered_pr, closed,
+        exported, evidence, cache_digest, snapshot_built, delivered_pr, delivery_error, closed,
     })
 }
 

@@ -655,10 +655,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.139 adds attaching any file from the composer**:
 /// `workspaces/read_image_file`. Additive: a 1.138 client still pairs and
 /// never calls it; a 1.138 daemon refuses a 1.139 client.
+///
+/// **1.140 runs an Auto plan in a closed sandbox**: `sandbox` on
+/// `sessions/approve_auto_plan`. Additive: a 1.139 client still pairs and its
+/// approvals run on this computer; a 1.139 daemon refuses a 1.140 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: ATTACH_FILES_MINOR,
+    minor: AUTO_SANDBOX_MINOR,
 };
+
+/// The minor that let an Auto plan run in a closed sandbox.
+pub const AUTO_SANDBOX_MINOR: u32 = 140;
 
 /// The minor that added attaching any file from the composer.
 pub const ATTACH_FILES_MINOR: u32 = 139;
@@ -2447,5 +2454,14 @@ mod tests {
         assert!(attach.accepts(before), "a 1.138 client never reads a picked image");
         assert!(!before.accepts(attach), "a 1.139 client calls workspaces/read_image_file");
         assert!(MethodName::parse("workspaces/read_image_file").is_some());
+    }
+
+    #[test]
+    fn auto_sandboxes_are_additive_over_1_139() {
+        let before = ProtocolVersion { major: 1, minor: ATTACH_FILES_MINOR };
+        let sandboxes = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_MINOR };
+        assert_eq!(AUTO_SANDBOX_MINOR, ATTACH_FILES_MINOR + 1);
+        assert!(sandboxes.accepts(before), "a 1.139 client approves plans for this computer");
+        assert!(!before.accepts(sandboxes), "a 1.139 daemon cannot run a plan in a sandbox");
     }
 }

@@ -32,7 +32,7 @@ use chrono::{DateTime, Utc};
 use zeroize::Zeroizing;
 
 use super::agent_gateway::{
-    self, DoorRefusal, ModelRoute, Registry, MAX_MODEL_BODY_BYTES, MODEL_PREFIX,
+    self, DoorRefusal, ModelCredential, ModelRoute, Registry, MAX_MODEL_BODY_BYTES, MODEL_PREFIX,
 };
 use super::egress::{Denial, Destination, EgressPolicy};
 use super::git_gateway::{self, GatewayRefusal, GitCall, GitService, GATEWAY_PREFIX, MAX_COMMAND_BYTES, MAX_PKT_LEN};
@@ -880,23 +880,43 @@ fn model_door(inner: &Inner, mut client: TcpStream, head: &RequestHead, leftover
     for what in &checked.removed {
         inner.record(&grant.sandbox_id, &format!("model:{what}"), 0, "model_part_removed");
     }
-    let (name, credential) = route.credential.header();
     let mut request = inner
         .http
         .post(format!("{}{path}", route.upstream.trim_end_matches('/')))
-        .header("Content-Type", "application/json")
-        .header(name, credential.as_str());
+        .header("Content-Type", "application/json");
     for name in MODEL_FORWARDED {
         if let Some(value) = head.header(name) {
             request = request.header(name, value);
         }
     }
-    match request.body(checked.body).send() {
-        Ok(response) => relay(inner, client, response, &MODEL_RETURNED),
-        Err(error) => {
+    match send_signed(&route.credential, &request.body(checked.body)) {
+        Ok(Ok(response)) => relay(inner, client, response, &MODEL_RETURNED),
+        Ok(Err(error)) => {
             respond(&mut client, 502, "Bad Gateway", &[], &format!("The model provider could not be reached: {}\n", error.without_url())).ok();
         }
+        Err(reason) => {
+            let error = serde_json::json!({ "type": "error", "error": { "type": "authentication_error", "message": reason } });
+            respond(&mut client, 401, "Unauthorized", &[("X-Should-Retry", "false")], &error.to_string()).ok();
+        }
     }
+}
+
+/// Sends with the credential of the moment. A login renewed on the host in
+/// the meantime was refused, so that call goes out once more with the new one.
+fn send_signed(credential: &ModelCredential, unsigned: &reqwest::blocking::RequestBuilder) -> Result<reqwest::Result<reqwest::blocking::Response>, String> {
+    let send = |secret: &str| {
+        let (name, value) = credential.header(secret);
+        let request = unsigned.try_clone().ok_or("The model request could not be sent.")?;
+        Ok::<_, String>(request.header(name, value.as_str()).send())
+    };
+    let secret = credential.secret(None)?;
+    let answer = send(&secret)?;
+    if answer.as_ref().is_ok_and(|response| response.status() == reqwest::StatusCode::UNAUTHORIZED) {
+        if let Some(renewed) = credential.secret(Some(&secret)).ok().filter(|renewed| *renewed != secret) {
+            return send(&renewed);
+        }
+    }
+    Ok(answer)
 }
 
 /// A connection whose first bytes were already read.

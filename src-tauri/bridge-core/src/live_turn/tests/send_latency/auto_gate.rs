@@ -139,7 +139,7 @@ fn sending_a_goal_plans_read_only_then_relaunches_full_on_approval() -> TestResu
     assert_eq!(before_entries, repo_entry_names(&fixture.repo)?, "workspace must stay unchanged before approval");
 
     // Approving stops the read-only adapter and relaunches with WriteMode::Full + sleep_guard.
-    let approved = api::approve_auto_plan(&fixture.core, &session, &proposal.plan_id)?;
+    let approved = api::approve_auto_plan(&fixture.core, &session, &proposal.plan_id, None)?;
     assert_eq!(approved.session.auto_run_state, Some(AutoRunState::Running));
     assert_eq!(approved.session.auto_non_interactive, Some(true));
     assert_eq!(fixture.core.sleep_guard.active_count(), 1);
@@ -193,7 +193,7 @@ fn pending_plan_waits_for_approval_and_refuses_attachments_in_planning_and_gate(
         run_state(&fixture, &session)?,
         Some(AutoRunState::AwaitingPlanApproval)
     );
-    assert!(api::approve_auto_plan(&fixture.core, &session, "not-the-plan").is_err());
+    assert!(api::approve_auto_plan(&fixture.core, &session, "not-the-plan", None).is_err());
     let refused = api::submit_input_with_attachments(
         &fixture.core,
         session.clone(),
@@ -204,13 +204,13 @@ fn pending_plan_waits_for_approval_and_refuses_attachments_in_planning_and_gate(
     assert!(lock(&fixture.script)?.asked.is_empty());
     assert!(lock(&fixture.reader)?.is_none());
 
-    let approved = api::approve_auto_plan(&fixture.core, &session, &plan_id)?;
+    let approved = api::approve_auto_plan(&fixture.core, &session, &plan_id, None)?;
     assert_eq!(approved.session.auto_run_state, Some(AutoRunState::Running));
     assert_eq!(fixture.core.sleep_guard.active_count(), 1);
     let reader = lock(&fixture.reader)?
         .take()
         .ok_or("approval did not launch the adapter")?;
-    assert!(api::approve_auto_plan(&fixture.core, &session, &plan_id).is_err());
+    assert!(api::approve_auto_plan(&fixture.core, &session, &plan_id, None).is_err());
     assert_eq!(lock(&fixture.script)?.sent.len(), 1);
 
     api::archive_chat(&fixture.core, &session)?;
@@ -236,7 +236,7 @@ fn approved_run(fixture: &Fixture) -> TestResult<ApprovedRun> {
             other => return Err(format!("expected proposal, got {other:?}").into()),
         }
     };
-    api::approve_auto_plan(&fixture.core, &session, &plan_id)?;
+    api::approve_auto_plan(&fixture.core, &session, &plan_id, None)?;
     let reader = lock(&fixture.reader)?
         .take()
         .ok_or("auto approve did not launch the adapter")?;
@@ -941,7 +941,7 @@ fn active_auto_run_auto_approves_permissions_except_protected_branch_pushes() ->
             .plan_id
     };
 
-    api::approve_auto_plan(&fixture.core, &session, &plan_id)?;
+    api::approve_auto_plan(&fixture.core, &session, &plan_id, None)?;
     let reader = lock(&fixture.reader)?.take().ok_or("no reader")?;
     let (thread, turn) = {
         let runtimes = lock(&fixture.core.adapters)?;
@@ -1104,7 +1104,7 @@ fn revision_turn_rewrites_plan_and_rejects_stale_plan_id() -> TestResult {
     assert_eq!(v2.summary, "Streaming Parquet invoice export");
     assert!(!v2.steps.iter().any(|s| s.contains("csv.rs")));
     // Stale v1 planId is rejected for both approve and revise.
-    assert!(api::approve_auto_plan(&fixture.core, &session, &v1.plan_id).is_err());
+    assert!(api::approve_auto_plan(&fixture.core, &session, &v1.plan_id, None).is_err());
     assert!(api::revise_auto_plan(&fixture.core, &session, &v1.plan_id, "more").is_err());
     // Still only one ReadOnly launch across initial plan + warm revision.
     assert_eq!(
@@ -1213,7 +1213,7 @@ fn approve_rolls_back_to_pending_when_full_relaunch_fails() -> TestResult {
             .plan_id
     };
 
-    assert!(api::approve_auto_plan(&fixture.core, &session, &plan_id).is_err());
+    assert!(api::approve_auto_plan(&fixture.core, &session, &plan_id, None).is_err());
     assert_eq!(
         run_state(&fixture, &session)?,
         Some(AutoRunState::AwaitingPlanApproval)
