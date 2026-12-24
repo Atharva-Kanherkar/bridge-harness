@@ -747,6 +747,7 @@ leave the chat as it found it.
 - **F8** Auto mode on cancels and stops calls; off resumes them.
 - **F9** a Codex draft calls, and switching it to Claude calls again; a harness
   with no warm verb, an agent target, worktree on, carry or trail drafts: no call.
+  A draft that turns to a worktree or an agent after its first call cancels it.
 - **F10** touches: typing for 2.5 minutes touches twice; no typing, no touch.
 - **F11** mock mode: no `reservedId` reaches the create.
 - **F12** a rejected prewarm shows no error and the Send still works; after
