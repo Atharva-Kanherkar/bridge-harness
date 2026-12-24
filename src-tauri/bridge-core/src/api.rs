@@ -9005,6 +9005,14 @@ fn adopt_shared_capability_with(
     shared_capabilities_with(core, harness, host)
 }
 
+/// A warm OpenCode process may sign in with what this change replaced: 2.x
+/// keeps its keys in a database, which no launch fingerprint reads. A change
+/// that reports an error may still have stored one, so it stops either way.
+fn opencode_auth_changed<T>(core: &Arc<BridgeCore>, change: Result<T, BridgeError>) -> Result<T, BridgeError> {
+    core.chat_prewarm.stop_harness(core, "opencode");
+    change
+}
+
 pub fn set_opencode_provider_api_key(
     core: &Arc<BridgeCore>,
     provider_id: &str,
@@ -9024,16 +9032,18 @@ pub fn set_opencode_provider_api_key(
             &crate::provider_accounts::HostHomes::from_env(),
         )?;
         let settings = core.adapter_registry.opencode_settings()?;
-        return opencode_adapter::set_provider_api_key_for(&settings, &directory, provider_id, api_key, Some(&launch));
+        let saved = opencode_adapter::set_provider_api_key_for(&settings, &directory, provider_id, api_key, Some(&launch));
+        return opencode_auth_changed(core, saved);
     }
     let save = || core.adapter_registry
         .set_opencode_provider_api_key(&directory, provider_id, api_key);
-    if provider_id == "opencode-go" {
+    let saved = if provider_id == "opencode-go" {
         ensure_opencode_auth_is_mutable()?;
         crate::usage_overview::with_opencode_auth_change(core, save)
     } else {
         save()
-    }
+    };
+    opencode_auth_changed(core, saved)
 }
 
 pub fn remove_opencode_provider_auth(
@@ -9044,12 +9054,13 @@ pub fn remove_opencode_provider_auth(
     let directory = opencode_directory(directory)?;
     let remove = || core.adapter_registry
         .remove_opencode_provider_auth(&directory, provider_id);
-    if provider_id == "opencode-go" {
+    let removed = if provider_id == "opencode-go" {
         ensure_opencode_auth_is_mutable()?;
         crate::usage_overview::with_opencode_auth_change(core, remove)
     } else {
         remove()
-    }
+    };
+    opencode_auth_changed(core, removed)
 }
 
 fn ensure_opencode_auth_is_mutable() -> Result<(), BridgeError> {

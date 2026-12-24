@@ -1,5 +1,5 @@
 //! Codex and OpenCode start ahead of the first message as a process with no
-//! conversation in it (`testing/perf-prewarm-claude-launch.md`: U1 to U5).
+//! conversation in it (`testing/perf-prewarm-claude-launch.md`: U1 to U5, U9).
 
 use super::*;
 use crate::chat_prewarm::tests::fake::*;
@@ -148,6 +148,24 @@ fn the_switch_and_a_settings_save_stop_it() {
         assert_eq!(world.core.chat_prewarm.warm_id(), Some(reserved), "{harness}");
         save(harness);
         assert_eq!(world.core.chat_prewarm.warm_id(), None, "{harness}");
+    }
+}
+
+/// U9: a provider key of OpenCode, saved or removed, stops its warm process
+/// and no other harness's. These changes fail here, and may have stored a key.
+#[test]
+fn a_provider_key_change_stops_it() {
+    let changes: [fn(&World); 2] = [
+        |world| assert!(crate::api::set_opencode_provider_api_key(&world.core, "openrouter", "not-a-real-key", None, None).is_err()),
+        |world| assert!(crate::api::remove_opencode_provider_auth(&world.core, "openrouter", None).is_err()),
+    ];
+    for change in changes {
+        for harness in HARNESSES {
+            let world = world();
+            let reserved = warm(&world, &on(harness));
+            change(&world);
+            assert_eq!(world.core.chat_prewarm.warm_id(), (harness == "codex").then_some(reserved), "{harness}");
+        }
     }
 }
 
