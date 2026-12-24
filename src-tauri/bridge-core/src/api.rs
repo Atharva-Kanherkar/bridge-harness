@@ -6285,6 +6285,16 @@ fn apply_provider_login_account(
     }
 }
 
+/// Codex's normal sign-in ends with the browser calling back to localhost. On
+/// a remote machine that is a different localhost, so it uses the one-time
+/// code instead.
+fn codex_login_args(topology: crate::credential_policy::ExecutionTopology) -> &'static [&'static str] {
+    match topology {
+        crate::credential_policy::ExecutionTopology::RemoteRunner => &["login", "--device-auth"],
+        _ => &["login"],
+    }
+}
+
 /// The vendor's own documented login entry point for `provider`. Bridge only
 /// launches the process — any browser handoff is started by the vendor
 /// command itself, and Bridge never reads, stores, or logs the credential it
@@ -6304,7 +6314,7 @@ fn provider_login_command(core: &Arc<BridgeCore>, provider: &str, method: Option
             let binary = crate::codex_adapter::resolve_runtime()
                 .ok_or_else(|| BridgeError::Invalid("Codex binary is not installed".into()))?;
             let mut command = CommandBuilder::new(binary);
-            command.args(["login"]);
+            command.args(codex_login_args(crate::credential_policy::active().topology));
             Ok(command)
         }
         // The adapter's own resolution rather than a bare binary::resolve: it
@@ -6589,6 +6599,14 @@ mod provider_login_tests {
 
     /// Fuzz the ids a renderer can send: no two distinct (provider, account)
     /// pairs share a sign-in terminal, and none collides with a default login.
+    #[test]
+    fn codex_signs_in_with_a_code_on_a_remote_machine() {
+        use crate::credential_policy::ExecutionTopology;
+        assert_eq!(codex_login_args(ExecutionTopology::RemoteRunner), ["login", "--device-auth"]);
+        assert_eq!(codex_login_args(ExecutionTopology::LocalDaemon), ["login"]);
+        assert_eq!(codex_login_args(ExecutionTopology::Embedded), ["login"]);
+    }
+
     #[test]
     fn login_terminals_never_collide() {
         let mut seed: u64 = 0xdead_beef_cafe_f00d;
