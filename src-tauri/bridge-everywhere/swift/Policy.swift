@@ -29,6 +29,9 @@ struct EverywhereNativeSettings: Codable, Equatable {
     var pausedUntil: String?
     var showEdgeHandle: Bool
     var apps: [EverywhereAppRule]
+    /// Both Option keys attach the front app's window to a chat. A host older
+    /// than protocol 1.143 omits it: off.
+    var appshots: Bool?
 }
 
 /// What Everywhere may do in an app. `skip` can never be changed by a setting.
@@ -76,6 +79,26 @@ struct EverywhereConfig: Codable, Equatable {
         let lower = title.lowercased()
         return policy.privateWindowPatterns.contains { lower.contains($0.lowercased()) }
     }
+
+    /// Why an appshot of this window is refused, or nil when it may be taken.
+    /// Only what Everywhere skips whatever the settings say: an appshot is a
+    /// deliberate press, so the off-by-default list does not apply.
+    func appshotRefusal(bundleId: String, windowTitle: String) -> String? {
+        let bundle = bundleId.trimmingCharacters(in: .whitespaces)
+        if bundle.isEmpty { return "That window has no app Bridge can name." }
+        if policy.hardSkippedBundles.contains(where: { $0.caseInsensitiveCompare(bundle) == .orderedSame }) { return "Bridge never captures a password manager." }
+        if isPrivateWindow(windowTitle) { return "Bridge never captures a private window." }
+        return nil
+    }
+
+    /// May an app that hides its text until asked (Electron) be asked for it?
+    /// Appshots reads any window it may capture, with Everywhere off or on.
+    func mayAskForText(bundleId: String, everywhereActive: Bool) -> Bool {
+        if everywhereActive, access(bundleId: bundleId, windowTitle: "", role: "", subrole: nil).readable { return true }
+        return appshotsOn && appshotRefusal(bundleId: bundleId, windowTitle: "") == nil
+    }
+
+    var appshotsOn: Bool { settings.appshots == true }
 
     /// May text from an app with this access be kept (activity text, samples)?
     func remembersText(_ access: EverywhereAccess) -> Bool {

@@ -1,4 +1,4 @@
-import type { ConversationItem } from "./conversation";
+import { attachmentUris, type ConversationItem } from "./conversation";
 
 /** The error row a failed turn ended on, and the user message it answers. */
 export interface FailedTurn {
@@ -27,7 +27,10 @@ export function failedTurn(items: readonly ConversationItem[]): FailedTurn | nul
       if (item.type === "message") return null;
       continue;
     }
-    if (item.type === "message" && item.role === "user") return { errorKey, prompt: item };
+    if (item.type === "message" && item.role === "user") {
+      // A turn that was only a window kept its name, not its text: there is nothing to send again.
+      return item.text.trim() || attachmentUris(item.data).length > 0 ? { errorKey, prompt: item } : null;
+    }
   }
   return null;
 }

@@ -32,6 +32,12 @@ describe("failedTurn", () => {
     expect(failedTurn([prompt, error("Reconnecting... 1/5", "retrying")])).toBeNull();
   });
 
+  it("offers no retry for a turn that was only a window, whose text was not kept", () => {
+    const only = (data: Record<string, unknown>) => failedTurn([row("message", { role: "user", data }), error()]);
+    expect(only({ windows: [{ appName: "Safari", windowTitle: "Docs" }] })).toBeNull();
+    expect(only({ attachments: [{ dataUri: "data:image/png;base64,AAA" }] })).not.toBeNull();
+  });
+
   it("offers nothing once a reply follows the error", () => {
     expect(failedTurn([user("go"), error(), reply("recovered")])).toBeNull();
   });

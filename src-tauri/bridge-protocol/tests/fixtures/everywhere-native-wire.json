@@ -101,6 +101,25 @@
       "params": {
         "paused": true
       }
+    },
+    "appshot": {
+      "method": "everywhere/appshot",
+      "params": {
+        "bundleId": "com.apple.Safari",
+        "appName": "Safari",
+        "windowTitle": "PAY-19 · Linear",
+        "windowId": 812,
+        "text": "PAY-19 Invoice totals are off by one cent\nAssigned to Tom Becker"
+      }
+    },
+    "appshotRefused": {
+      "method": "everywhere/appshot",
+      "params": {
+        "bundleId": "com.1password.1password",
+        "appName": "1Password",
+        "windowTitle": "",
+        "refused": "Bridge never captures a password manager."
+      }
     }
   },
   "replies": {

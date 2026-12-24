@@ -11,6 +11,9 @@ final class KeyTap {
 
     static let tabCode: Int64 = 48
     static let escapeCode: Int64 = 53
+    /// NX_DEVICELALTKEYMASK and NX_DEVICERALTKEYMASK: which Option key is down.
+    static let leftOptionBit: UInt64 = 0x20
+    static let rightOptionBit: UInt64 = 0x40
 
     func start() -> Bool {
         if tap != nil { return true }
@@ -74,7 +77,9 @@ final class KeyTap {
             shift: flags.contains(.maskShift),
             command: flags.contains(.maskCommand),
             option: flags.contains(.maskAlternate),
-            control: flags.contains(.maskControl))
+            control: flags.contains(.maskControl),
+            leftOption: flags.rawValue & leftOptionBit != 0,
+            rightOption: flags.rawValue & rightOptionBit != 0)
     }
 
     /// The same reduction for an AppKit event (the practice field's local monitor).
@@ -90,7 +95,10 @@ final class KeyTap {
         } else {
             kind = .other
         }
-        return KeyStroke(kind: kind, shift: flags.contains(.shift), command: flags.contains(.command), option: flags.contains(.option), control: flags.contains(.control))
+        let raw = UInt64(flags.rawValue)
+        return KeyStroke(
+            kind: kind, shift: flags.contains(.shift), command: flags.contains(.command), option: flags.contains(.option), control: flags.contains(.control),
+            leftOption: raw & leftOptionBit != 0, rightOption: raw & rightOptionBit != 0)
     }
 }
 

@@ -126,10 +126,91 @@ do {
     check(router.key(stroke(.modifiers, command: true, option: true), suggestionShowing: false, now: 40) == RouterResult(consume: false, effects: []), "with Ask off the chord does nothing")
 }
 
+// MARK: Appshots: both Option keys
+
+func options(left: Bool, right: Bool, command: Bool = false, shift: Bool = false, control: Bool = false) -> KeyStroke {
+    KeyStroke(kind: .modifiers, shift: shift, command: command, option: left || right, control: control, leftOption: left, rightOption: right)
+}
+
+do {
+    var keys = AppshotKeys()
+    check(!keys.key(options(left: true, right: false)), "one Option down does nothing yet")
+    check(!keys.key(options(left: true, right: true)), "both down waits for the release")
+    check(!keys.key(options(left: false, right: true)), "one released keeps the press")
+    check(keys.key(options(left: false, right: false)), "left then right, released: one appshot")
+    check(keys.state == .idle, "ready for the next press")
+
+    check(!keys.key(options(left: false, right: true)) && !keys.key(options(left: true, right: true)), "right first")
+    check(keys.key(options(left: false, right: false)), "right then left fires too, and both released at once")
+
+    check(!keys.key(options(left: true, right: false)), "left alone")
+    check(!keys.key(options(left: false, right: false)), "a single Option tap never fires")
+    check(!keys.key(options(left: true, right: false)) && !keys.key(options(left: false, right: false)), "a second tap of the same Option never fires")
+
+    _ = keys.key(options(left: true, right: true))
+    check(!keys.key(stroke(.other, option: true)), "a key between")
+    check(!keys.key(options(left: false, right: false)), "⌥ with a key is a shortcut, not an appshot")
+
+    _ = keys.key(options(left: true, right: false))
+    _ = keys.key(stroke(.other, option: true))
+    _ = keys.key(options(left: true, right: true))
+    check(!keys.key(options(left: false, right: false)), "a key typed before the second Option cancels the press")
+
+    _ = keys.key(options(left: true, right: true))
+    keys.click()
+    check(!keys.key(options(left: false, right: false)), "a click while both are down is a ⌥-click")
+
+    _ = keys.key(options(left: true, right: true))
+    _ = keys.key(options(left: true, right: true, command: true))
+    check(!keys.key(options(left: false, right: false)), "⌘ joining the press cancels it")
+    _ = keys.key(options(left: true, right: true, shift: true))
+    check(!keys.key(options(left: false, right: false)), "⇧ with both Options is not an appshot")
+    _ = keys.key(options(left: true, right: true, control: true))
+    check(!keys.key(options(left: false, right: false)), "⌃ with both Options is not an appshot")
+
+    _ = keys.key(options(left: true, right: false, command: true))
+    _ = keys.key(options(left: true, right: true, command: true))
+    _ = keys.key(options(left: true, right: true))
+    check(!keys.key(options(left: false, right: false)), "⌥⌘ for Ask never turns into an appshot")
+
+    _ = keys.key(options(left: true, right: true))
+    check(keys.key(options(left: false, right: false)), "the next clean press fires again")
+    check(!keys.key(options(left: false, right: false)), "a second release with nothing down does not fire twice")
+
+    keys.click()
+    check(keys.state == .idle, "a click with no Option down changes nothing")
+    _ = keys.key(options(left: true, right: true))
+    keys.reset()
+    check(!keys.key(options(left: false, right: false)), "reset drops a press in progress")
+
+    var router = KeyRouter()
+    router.askEnabled = true
+    check(router.key(options(left: true, right: true), suggestionShowing: false, now: 50) == RouterResult(consume: false, effects: []), "the Ask router ignores both Options alone")
+}
+
 check(EverywhereMode.tabTwice(text: "", selected: "") == .write, "an empty field gets a whole reply")
 check(EverywhereMode.tabTwice(text: " \n ", selected: "") == .write, "a field of blanks is empty")
 check(EverywhereMode.tabTwice(text: "call tom re invoice", selected: "") == .expand, "notes are expanded")
 check(EverywhereMode.tabTwice(text: "we cant ship friday", selected: "cant ship") == .rewrite, "a selection is rewritten")
+
+// MARK: Appshots: which window is captured
+
+do {
+    let frame = CGRect(x: 100, y: 80, width: 900, height: 700)
+    let windows = [
+        AppshotWindowInfo(number: 1, pid: 9, layer: 0, bounds: CGRect(x: 0, y: 0, width: 300, height: 200)),
+        AppshotWindowInfo(number: 2, pid: 42, layer: 3, bounds: CGRect(x: 0, y: 0, width: 40, height: 20)),
+        AppshotWindowInfo(number: 3, pid: 42, layer: 0, bounds: CGRect(x: 0, y: 0, width: 600, height: 400)),
+        AppshotWindowInfo(number: 4, pid: 42, layer: 0, bounds: CGRect(x: 101, y: 79.5, width: 899, height: 701)),
+        AppshotWindowInfo(number: 5, pid: 42, layer: 0, bounds: CGRect(x: 0, y: 0, width: 0, height: 0)),
+    ]
+    check(Appshot.pick(windows, pid: 42, frame: frame)?.number == 4, "the window at the focused window's frame, within rounding")
+    check(Appshot.pick(windows, pid: 42, frame: CGRect(x: 500, y: 500, width: 10, height: 10))?.number == 3, "no frame match: the app's frontmost ordinary window")
+    check(Appshot.pick(windows, pid: 42, frame: nil)?.number == 3, "no frame: the frontmost ordinary window")
+    check(Appshot.pick([windows[1]], pid: 42, frame: nil)?.number == 2, "only a panel: that panel")
+    check(Appshot.pick(windows, pid: 7, frame: frame) == nil, "never another app's window")
+    check(Appshot.pick([windows[4]], pid: 42, frame: nil) == nil, "an empty window is not captured")
+}
 
 // MARK: Overlay geometry
 
@@ -303,6 +384,39 @@ do {
     snapshot["extra"] = "ignored"
     let snapshotData = try JSONSerialization.data(withJSONObject: snapshot)
     check(EverywhereConfig.decode(snapshotData) == config, "the host's whole snapshot decodes, extra fields and all")
+
+    check(!config.appshotsOn, "an older host's settings, with no appshots field, leave Appshots off")
+    var shots = config
+    shots.settings.appshots = true
+    shots.settings.enabled = false
+    check(shots.appshotsOn && !shots.active(noon), "Appshots works with Everywhere off")
+    check(shots.appshotRefusal(bundleId: "com.1password.1password", windowTitle: "Vault") != nil, "a password manager is never captured")
+    check(shots.appshotRefusal(bundleId: "com.google.Chrome", windowTitle: "New Incognito Tab") != nil, "a private window is never captured")
+    check(shots.appshotRefusal(bundleId: "dev.bridge.deck", windowTitle: "Bridge") == nil, "Bridge's own window can be captured")
+    check(Appshot.readOwn(nil, config: shots).refused != nil, "with no Bridge window there is nothing to capture")
+
+    func settled(_ axTitle: String, server: String, bundle: String = "com.google.Chrome") -> AppshotParams {
+        var params = AppshotParams(bundleId: bundle, appName: "Chrome", windowTitle: axTitle, windowId: nil, text: nil, refused: nil)
+        Appshot.settle(&params, picked: AppshotWindowInfo(number: 7, pid: 42, layer: 0, bounds: .zero, title: server), config: shots)
+        return params
+    }
+    check(settled("", server: "New Incognito Tab").refused != nil && settled("", server: "New Incognito Tab").windowId == nil, "a private window with no Accessibility title is refused by its window-server name")
+    check(settled("Docs", server: "Docs (Incognito)").refused != nil, "either title marks a private window")
+    check(settled("Docs (Incognito)", server: "").refused != nil, "the Accessibility title alone does too")
+    check(settled(" ", server: "Docs").windowTitle == "Docs" && settled(" ", server: "Docs").windowId == 7, "the window server names a window Accessibility cannot")
+    check(settled("Docs", server: "Docs - Chrome").windowTitle == "Docs", "the Accessibility title comes first")
+
+    check(shots.mayAskForText(bundleId: "com.tinyspeck.slackmacgap", everywhereActive: false), "Appshots alone may ask an Electron app for its text")
+    check(shots.mayAskForText(bundleId: "com.microsoft.VSCode", everywhereActive: true), "also one that is off by default for suggestions")
+    check(!shots.mayAskForText(bundleId: "com.1password.1password", everywhereActive: true), "never a password manager")
+    var noShots = shots
+    noShots.settings.appshots = false
+    check(!noShots.mayAskForText(bundleId: "com.tinyspeck.slackmacgap", everywhereActive: false), "with both off, no app is asked")
+    check(!noShots.mayAskForText(bundleId: "com.microsoft.VSCode", everywhereActive: true), "without Appshots an off app is not asked")
+    check(shots.appshotRefusal(bundleId: "", windowTitle: "") != nil, "a window with no app is refused")
+    check(shots.appshotRefusal(bundleId: "com.apple.Terminal", windowTitle: "zsh") == nil, "off-by-default apps can be captured: the press is deliberate")
+    shots.settings.apps = [EverywhereAppRule(bundleId: "com.apple.mail", name: "Mail", access: "off")]
+    check(shots.appshotRefusal(bundleId: "com.apple.mail", windowTitle: "Inbox") == nil, "an app set to off for suggestions can still be captured")
 } catch {
     check(false, "policy fixture: \(error)")
 }
@@ -336,6 +450,10 @@ do {
         ("assist", try encoder.encode(AssistParams(assistId: "a1", outcome: "partial", acceptedText: " $4,180.00,", finalText: "The October invoice total was $4,180.00,"))),
         ("assistDismissed", try encoder.encode(AssistParams(assistId: "a2", outcome: "dismissed", acceptedText: "", finalText: nil))),
         ("pause", try encoder.encode(PauseParams(paused: true))),
+        ("appshot", try encoder.encode(AppshotParams(bundleId: "com.apple.Safari", appName: "Safari", windowTitle: "PAY-19 · Linear", windowId: 812,
+                                                     text: "PAY-19 Invoice totals are off by one cent\nAssigned to Tom Becker", refused: nil))),
+        ("appshotRefused", try encoder.encode(AppshotParams(bundleId: "com.1password.1password", appName: "1Password", windowTitle: "", windowId: nil,
+                                                            text: nil, refused: "Bridge never captures a password manager."))),
     ]
     check(encoded.count == requests.count, "every request in the fixture is encoded here")
     for (name, data) in encoded {

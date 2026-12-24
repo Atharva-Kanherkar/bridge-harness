@@ -4052,6 +4052,14 @@ pub fn submit_input_with_preference(
     live_turn::submit_input_with_preference(core, session_id, text, attachments, preference)
 }
 
+/// The same with other apps' windows attached (Appshots).
+pub fn submit_input_with_windows(
+    core: &Arc<BridgeCore>, session_id: String, text: String,
+    attachments: Vec<wire::TurnImage>, windows: Vec<wire::TurnWindow>, preference: Option<wire::ActiveTurnInput>,
+) -> Result<wire::SubmitInputResult, BridgeError> {
+    live_turn::submit_input_with_windows(core, session_id, text, attachments, windows, preference)
+}
+
 /// Resolve and dispatch a leading `#agent` directive without starting or
 /// steering the parent provider. The live-turn layer owns the lifecycle path.
 pub fn dispatch_agent_shortcut(

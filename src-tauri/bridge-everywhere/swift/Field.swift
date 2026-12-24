@@ -486,13 +486,13 @@ enum AX {
     /// Static text and other fields' text in a window: what the person is
     /// looking at while they type. Bounded in nodes, depth, characters and
     /// time, and never a password field's.
-    static func visibleText(in window: AXUIElement, skipping focused: AXUIElement, limit: Int) -> String {
-        let deadline = EverywhereMain.clock + 0.06
+    static func visibleText(in window: AXUIElement, skipping focused: AXUIElement, limit: Int, nodes: Int = 400, seconds: TimeInterval = 0.06) -> String {
+        let deadline = EverywhereMain.clock + seconds
         var pieces: [String] = []
         var total = 0
         var visited = 0
         var stack: [(AXUIElement, Int)] = [(window, 0)]
-        while let (node, depth) = stack.popLast(), visited < 400, total < limit, EverywhereMain.clock < deadline {
+        while let (node, depth) = stack.popLast(), visited < nodes, total < limit, EverywhereMain.clock < deadline {
             visited += 1
             if CFEqual(node, focused) { continue }
             let role = string(node, kAXRoleAttribute) ?? ""

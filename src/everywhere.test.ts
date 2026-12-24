@@ -11,7 +11,7 @@ const settings = (patch: Partial<EverywhereSettings> = {}): EverywhereSettings =
   showEdgeHandle: true, apps: [], connectorLookups: "ask", connectors: [], ...patch,
 });
 
-const granted: EverywhereNativeStatus = { supported: true, accessibility: true, running: true, lastTry: null };
+const granted: EverywhereNativeStatus = { supported: true, accessibility: true, screenRecording: true, running: true, lastTry: null };
 
 describe("everywhere helpers", () => {
   it("formats durations the way a person reads them", () => {
@@ -44,7 +44,7 @@ describe("everywhere helpers", () => {
     expect(statusLine(settings({ paused: true }), granted, now).label).toBe("Paused");
     expect(statusLine(settings(), { ...granted, accessibility: false }, now).label).toBe("Needs Accessibility");
     expect(statusLine(settings(), granted, now)).toMatchObject({ label: "On", tone: "success" });
-    expect(statusLine(settings(), { supported: false, accessibility: false, running: false, lastTry: null }, now).detail).toContain("Mac app");
+    expect(statusLine(settings(), { supported: false, accessibility: false, screenRecording: false, running: false, lastTry: null }, now).detail).toContain("Mac app");
   });
 
   it("says why nothing appeared on the last try, in words a person reads", () => {

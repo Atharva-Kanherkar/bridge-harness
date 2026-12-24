@@ -2,7 +2,7 @@
 //! composer's suggestion settings, read with safe defaults when absent.
 
 use bridge_protocol::messages::{
-    EverywhereAccess, EverywhereCaptureLevel, EverywhereConnectorLookups, EverywhereSettings,
+    AppshotDestination, EverywhereAccess, EverywhereCaptureLevel, EverywhereConnectorLookups, EverywhereSettings,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -41,6 +41,8 @@ pub fn default_settings() -> EverywhereSettings {
         connector_lookups: EverywhereConnectorLookups::Ask,
         connectors: Vec::new(),
         unrestricted_harnesses: Vec::new(),
+        appshots: false,
+        appshot_destination: AppshotDestination::Automatic,
     }
 }
 

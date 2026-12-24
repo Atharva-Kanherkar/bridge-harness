@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { appendAgentEventBatch } from "./agentEvents";
-import { answeredPending, attachmentUris, compactionReasonLabel, delegationChildSessionId, deliveryNotes, undeliveredPending, userTurnWatermark, delegationFacet, foldWorkerDelegations, isInternalCompactionEnvelope, itemIdentity, mergeConversationProjections, projectSessionConversation, reasoningDisplayText, reduceConversation, selectActiveBranch, toolCallDisplay, workerResultSummary, type ConversationItem } from "./conversation";
+import { answeredPending, attachedWindowLabels, attachmentUris, compactionReasonLabel, delegationChildSessionId, deliveryNotes, undeliveredPending, userTurnWatermark, delegationFacet, foldWorkerDelegations, isInternalCompactionEnvelope, itemIdentity, mergeConversationProjections, projectSessionConversation, reasoningDisplayText, reduceConversation, selectActiveBranch, toolCallDisplay, workerResultSummary, type ConversationItem } from "./conversation";
 import type { AgentEvent, SessionEntry } from "./types";
 import { asWireKind } from "./transcript/wire";
 
@@ -1046,6 +1046,21 @@ describe("toolCallDisplay", () => {
 
   it("does not mistake a title echoed as the body for output", () => {
     expect(toolCallDisplay(call({ title: "bun test", text: "bun test", data: { type: "commandExecution" } })).output).toBeUndefined();
+  });
+});
+
+describe("a turn sent without words", () => {
+  const sent = (data: Record<string, unknown>, role = "user") => reduceConversation([event(1, "message.completed", { itemId: "u", role, text: "", status: "completed", data })]);
+  it("stays in the transcript when it carried a window or an image", () => {
+    const windows = [{ appName: "Safari", windowTitle: "Docs" }];
+    expect(attachedWindowLabels(sent({ windows })[0].data)).toEqual(["Safari · Docs"]);
+    expect(sent({ attachments: [{ mediaType: "image/png", dataUri: "data:image/png;base64,AAA" }] })).toHaveLength(1);
+    expect(attachedWindowLabels({ text: "", data: { windows } })).toEqual(["Safari · Docs"]);
+  });
+  it("is still dropped when there is nothing to show", () => {
+    expect(sent({})).toHaveLength(0);
+    expect(sent({ windows: [null, {}] })).toHaveLength(0);
+    expect(sent({ windows: [{ appName: "Safari" }] }, "assistant")).toHaveLength(0);
   });
 });
 
