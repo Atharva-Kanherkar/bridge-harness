@@ -348,7 +348,6 @@ mod harness_e2e {
             slug: &RepoSlug,
             _token: &str,
             number: u64,
-            _title: &str,
             _body: &str,
         ) -> Result<PullRef, DeliveryError> {
             Ok(PullRef {
@@ -1027,6 +1026,10 @@ mod harness_e2e {
         assert!(run1.record.snapshot_digest.is_none(), "msb must not store fake snapshot_digest");
         let files_run1 = run_git(&run1.repo_path, &["show", "--stat", "--name-only", run1.record.head_sha.as_deref().unwrap()]);
         assert!(files_run1.contains("one.txt") && !files_run1.contains(".bridge/"), "unexpected run1 files: {files_run1}");
+
+        let on_this_mac = run_git(&run1.repo_path, &["var", "GIT_AUTHOR_IDENT"]);
+        let author = run_git(&run1.repo_path, &["log", "-1", "--format=%an <%ae>", run1.record.head_sha.as_deref().unwrap()]);
+        assert!(on_this_mac.starts_with(author.trim()), "the commit is by {author}");
 
         let run2 = run_probe_step(
             provider.clone(), &ws_root, &data_dir, &spec, "live-resume", "live-resume-2", Some("Add two.txt"), Some(&run1.record),

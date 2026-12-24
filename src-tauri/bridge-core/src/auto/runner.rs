@@ -32,6 +32,7 @@ use super::evidence::{
     collect_evidence, CollectEvidenceParams, EvidenceCollectionResult, AGENT_MANIFEST_PATH,
     DEFAULT_EXPORT_MAX_BYTES, REPORTED_BY_AGENT,
 };
+use super::host_delivery::derive_pr_title;
 use super::memory_queue::{MemoryQueue, MemoryShare};
 use super::sandbox_run::RunHost;
 use super::recipes::{
@@ -1065,6 +1066,32 @@ fn ensure_bridge_git_exclude(provider: &dyn SandboxProvider, handle: &SandboxHan
     provider.exec(handle, &spec).ok();
 }
 
+/// The name and email git signs this person's commits with in `repo`. `None`
+/// when they set none: git's guess from the host name is not an identity.
+fn git_identity(repo: &Path) -> Option<(String, String)> {
+    let out = crate::git::git_command(repo).args(["-c", "user.useConfigOnly=true", "var", "GIT_AUTHOR_IDENT"]).output().ok()?;
+    let ident = String::from_utf8(out.stdout).ok().filter(|_| out.status.success())?;
+    let (name, rest) = ident.trim().split_once(" <")?;
+    let (email, _) = rest.split_once('>')?;
+    let usable = |value: &str| !value.is_empty() && !value.starts_with('-') && !value.chars().any(char::is_control);
+    (usable(name) && usable(email)).then(|| (name.to_owned(), email.to_owned()))
+}
+
+/// The commits land on the person's branch, so they carry their name. Without
+/// one, the sandbox keeps its own.
+fn commit_as_the_person(provider: &dyn SandboxProvider, handle: &SandboxHandle, repo: &Path) {
+    let Some((name, email)) = git_identity(repo) else { return };
+    for (key, value) in [("user.name", name), ("user.email", email)] {
+        let spec = ExecSpec {
+            argv: ["git", "config", key, &value].map(String::from).to_vec(),
+            env: BTreeMap::new(),
+            workdir: None,
+            timeout: Duration::from_secs(15),
+        };
+        provider.exec(handle, &spec).ok();
+    }
+}
+
 /// Expands a resumed branch export (`prior_head..new_head`) back to the original
 /// PR base (`base_ref..new_head`) so workflow guards and PR commit listings cover
 /// the full branch rather than only the follow-up slice.
@@ -1238,7 +1265,9 @@ fn maybe_deliver_pr(
         .sandbox_digest
         .as_deref()
         .unwrap_or(params.provider.kind().as_str());
-    let title = pr_title(params.goal_title);
+    // The first commit is what the branch is about; a reply only adds to it.
+    let first_subject = commits.iter().map(|(_, subject)| subject.as_str()).find(|subject| !subject.trim().is_empty());
+    let title = pr_title(&derive_pr_title(None, Some(params.goal_title), first_subject, pr_exp.branch.as_str()));
     let body = render_evidence_pr_body(
         params.goal_title,
         sandbox_label,
@@ -1529,6 +1558,7 @@ pub fn execute_acquired_run(params: ExecuteAutoRunParams<'_>, guard: &AutoRunGua
     }
 
     ensure_bridge_git_exclude(params.provider.as_ref(), &handle);
+    commit_as_the_person(params.provider.as_ref(), &handle, &target.repo_path);
     let base_inventory = capture_inventory(params.provider.as_ref(), &handle);
     let prompt = build_sandbox_prompt(
         params.goal_title,

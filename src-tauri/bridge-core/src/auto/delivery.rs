@@ -164,12 +164,12 @@ pub trait GithubPulls: Send + Sync {
         token: &str,
         number: u64,
     ) -> Result<bool, DeliveryError>;
+    /// Replaces the description. The title stays: a person may have changed it.
     fn update(
         &self,
         slug: &RepoSlug,
         token: &str,
         number: u64,
-        title: &str,
         body: &str,
     ) -> Result<PullRef, DeliveryError>;
 }
@@ -377,7 +377,6 @@ impl GithubPulls for GithubRest {
         slug: &RepoSlug,
         token: &str,
         number: u64,
-        title: &str,
         body: &str,
     ) -> Result<PullRef, DeliveryError> {
         let response = self
@@ -386,10 +385,7 @@ impl GithubPulls for GithubRest {
                 &format!("/repos/{}/{}/pulls/{number}", slug.owner(), slug.name()),
                 token,
             )
-            .json(&json!({
-                "title": title,
-                "body": body,
-            }))
+            .json(&json!({ "body": body }))
             .send()
             .map_err(|error| DeliveryError::Transport(error.without_url().to_string()))?;
         let status = response.status().as_u16();
@@ -897,7 +893,7 @@ pub fn deliver_or_update(
     if let Some(number) = existing_pr_number {
         if pulls.is_open(slug, token, number).map_err(scrubbed)? {
             let found = pulls
-                .update(slug, token, number, &draft.title, &draft.body)
+                .update(slug, token, number, &draft.body)
                 .map_err(scrubbed)?;
             return Ok(DeliveredPullRequest {
                 number: found.number,
@@ -927,7 +923,7 @@ pub fn deliver_or_update(
                     message: "GitHub says a pull request exists but lists none open".into(),
                 })?;
             let refreshed = pulls
-                .update(slug, token, open.number, &draft.title, &draft.body)
+                .update(slug, token, open.number, &draft.body)
                 .map_err(scrubbed)?;
             (refreshed, false, true)
         }
