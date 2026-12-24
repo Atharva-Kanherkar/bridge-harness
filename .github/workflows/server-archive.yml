@@ -13,6 +13,8 @@ on:
   pull_request:
     paths:
       - scripts/build-server-archive.sh
+      - scripts/server-release.sh
+      - scripts/test/server-release.test.mjs
       - src-tauri/src/machines/setup.sh
       - scripts/test-server-setup.sh
       - .github/workflows/server-archive.yml
@@ -78,6 +80,11 @@ jobs:
   publish:
     needs: [plan, archive]
     if: needs.plan.outputs.publish == 'true'
+    # Every commit publishes to the same release, so one at a time.
+    concurrency:
+      group: server-release
+      queue: max
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
