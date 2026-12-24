@@ -659,10 +659,16 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.140 runs an Auto plan in a closed sandbox**: `sandbox` on
 /// `sessions/approve_auto_plan`. Additive: a 1.139 client still pairs and its
 /// approvals run on this computer; a 1.139 daemon refuses a 1.140 client.
+///
+/// **1.141 proposes that sandbox's setup**: `sessions/get_auto_sandbox`.
+/// Additive: a 1.140 client still pairs; a 1.140 daemon refuses a 1.141 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: AUTO_SANDBOX_MINOR,
+    minor: AUTO_SANDBOX_SETUP_MINOR,
 };
+
+/// The minor that proposes the sandbox of an Auto plan.
+pub const AUTO_SANDBOX_SETUP_MINOR: u32 = 141;
 
 /// The minor that let an Auto plan run in a closed sandbox.
 pub const AUTO_SANDBOX_MINOR: u32 = 140;
@@ -2463,5 +2469,15 @@ mod tests {
         assert_eq!(AUTO_SANDBOX_MINOR, ATTACH_FILES_MINOR + 1);
         assert!(sandboxes.accepts(before), "a 1.139 client approves plans for this computer");
         assert!(!before.accepts(sandboxes), "a 1.139 daemon cannot run a plan in a sandbox");
+    }
+
+    #[test]
+    fn auto_sandbox_setups_are_additive_over_1_140() {
+        let before = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_MINOR };
+        let setups = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_SETUP_MINOR };
+        assert_eq!(AUTO_SANDBOX_SETUP_MINOR, AUTO_SANDBOX_MINOR + 1);
+        assert!(setups.accepts(before), "a 1.140 client writes its own setup");
+        assert!(!before.accepts(setups), "a 1.140 daemon has nothing to propose");
+        assert!(MethodName::parse("sessions/get_auto_sandbox").is_some());
     }
 }

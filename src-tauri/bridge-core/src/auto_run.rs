@@ -13,6 +13,7 @@ use std::sync::Arc;
 use bridge_protocol::messages::WorkspaceSessionKind;
 pub use bridge_protocol::messages::{
     AutoDeliverable, AutoEvidenceRequest, AutoGoalKind, AutoGoalSpec, AutoPlanProposal,
+    AutoSandboxSetup,
     AutoResourceRequest, AutoRunState, DeliverableKind, EvidenceKind, GpuKind, GpuRequest,
 };
 use chrono::Utc;
@@ -189,7 +190,7 @@ fn schema_installed(connection: &Connection) -> Result<bool, BridgeError> {
         return Ok(false);
     }
     let has_run_tables: bool = connection.query_row(
-        "SELECT COUNT(*)=2 FROM sqlite_master WHERE type='table' AND name IN ('auto_runs','auto_sandbox_chats')",
+        "SELECT COUNT(*)=3 FROM sqlite_master WHERE type='table' AND name IN ('auto_runs','auto_sandbox_chats','auto_repo_setups')",
         [],
         |row| row.get(0),
     )?;
@@ -256,6 +257,10 @@ pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeErr
         CREATE TABLE IF NOT EXISTS auto_sandbox_chats (
             session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
             chat_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS auto_repo_setups (
+            repo TEXT PRIMARY KEY,
+            setup_json TEXT NOT NULL
         );",
     )?;
     store::add_column_if_missing(
@@ -2097,6 +2102,15 @@ pub fn handle_submit_input(
 struct SandboxApproval<'a> {
     chat: &'a SandboxChat,
     left_out: usize,
+    remember: &'a RepoSetup,
+}
+
+/// What the next proposal for a repository starts from.
+pub(crate) struct RepoSetup {
+    /// The same for every worktree of a repository.
+    pub repo: String,
+    /// The person approved something else than Bridge proposed.
+    pub changed: bool,
 }
 
 fn finalize_approved_plan(
@@ -2129,6 +2143,7 @@ fn finalize_approved_plan(
              ON CONFLICT(session_id) DO UPDATE SET chat_json=excluded.chat_json",
             params![session_id, json!(approval.chat).to_string()],
         )?;
+        remember_repo_setup(&tx, approval.remember, &approval.chat.setup)?;
     }
     let event = store::session_event_in_transaction(
         &tx,
@@ -2383,9 +2398,30 @@ pub(crate) fn approve_for_sandbox(
     plan_id: &str,
     chat: &SandboxChat,
     left_out: usize,
+    remember: &RepoSetup,
 ) -> Result<AutoActionOutcome, BridgeError> {
     approvable_plan(db, session_id, plan_id)?;
-    finalize_approved_plan(db, session_id, plan_id, Some(&SandboxApproval { chat, left_out }))
+    finalize_approved_plan(db, session_id, plan_id, Some(&SandboxApproval { chat, left_out, remember }))
+}
+
+/// An unchanged proposal is forgotten, so that it follows the lockfiles.
+fn remember_repo_setup(db: &Connection, of: &RepoSetup, setup: &AutoSandboxSetup) -> Result<(), BridgeError> {
+    if of.changed {
+        db.execute(
+            "INSERT INTO auto_repo_setups(repo, setup_json) VALUES(?1, ?2) ON CONFLICT(repo) DO UPDATE SET setup_json=excluded.setup_json",
+            params![of.repo, json!(setup).to_string()],
+        )?;
+    } else {
+        db.execute("DELETE FROM auto_repo_setups WHERE repo=?1", params![of.repo])?;
+    }
+    Ok(())
+}
+
+/// What the person changed the proposal for `repo` to.
+pub(crate) fn remembered_repo_setup(db: &Connection, repo: &str) -> Result<Option<AutoSandboxSetup>, BridgeError> {
+    let stored: Option<String> =
+        db.query_row("SELECT setup_json FROM auto_repo_setups WHERE repo=?1", params![repo], |row| row.get(0)).optional()?;
+    Ok(stored.and_then(|stored| serde_json::from_str(&stored).ok()))
 }
 
 /// Records a reply and sets the ended run going again.

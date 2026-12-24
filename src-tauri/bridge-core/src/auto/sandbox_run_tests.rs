@@ -7,7 +7,7 @@ use std::time::Instant;
 use bridge_protocol::messages::{AutoPlanProposal, AutoRunState, AutoSandboxSetup};
 
 use super::*;
-use crate::auto::sandbox_run::{approve, take_message, GithubDestination, RunHost};
+use crate::auto::sandbox_run::{approve, offer, repo_key, take_message, GithubDestination, RunHost};
 use crate::delegation::WriteMode;
 use crate::factory::agent_gateway::{ModelCredential, ModelRoute};
 use crate::factory::egress_proxy::{EgressProxy, ProxyConfig, SystemDialer, SystemResolver};
@@ -455,4 +455,67 @@ fn work_without_a_pull_request_is_kept_and_a_reply_delivers_it() {
     let (_, _, end) = rig.last("auto.run_completed");
     assert_eq!(end["deliveryError"], Value::Null);
     assert!(end["prNumber"].is_u64(), "{end}");
+}
+
+fn offered(rig: &Rig) -> bridge_protocol::messages::AutoSandboxOffer {
+    offer(&rig.core, CHAT, PLAN).unwrap()
+}
+
+#[test]
+fn the_offer_follows_the_lockfiles_and_changes_nothing() {
+    let rig = rig();
+    assert_eq!(offered(&rig).setup, AutoSandboxSetup::default());
+    commit_file(&rig.repo, "package-lock.json", "{}", "chore: lock");
+    std::fs::write(rig.repo.join("draft.txt"), "not committed\n").unwrap();
+    let offer = offered(&rig);
+    assert_eq!((offer.setup, offer.remembered, offer.uncommitted_files, offer.unavailable), (setup(), false, 1, None));
+    assert_eq!(rig.state(), AutoRunState::AwaitingPlanApproval);
+    assert_eq!(rig.host.provider.prepare_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_offer_that_cannot_run_says_why_as_an_approval_would() {
+    let rig = rig();
+    let same = |says: &str| {
+        let refused = approve(&rig.core, CHAT, PLAN, setup()).unwrap_err().to_string();
+        assert!(refused.contains(says), "{refused}");
+        assert_eq!(offered(&rig).unavailable, Some(refused));
+    };
+    rig.host.signed_in.store(false, Ordering::SeqCst);
+    same("Sign in to Claude Code");
+    rig.host.signed_in.store(true, Ordering::SeqCst);
+    let set = |sql: &str| rig.core.try_db().unwrap().execute(sql, []).unwrap();
+    set("UPDATE sessions SET harness='codex'");
+    same("Only Claude Code");
+    set("UPDATE sessions SET harness='claude', cwd=NULL");
+    same("no folder");
+    assert!(offer(&rig.core, CHAT, "another-plan").is_err());
+}
+
+#[test]
+fn a_changed_setup_is_offered_again_in_every_worktree_until_it_is_undone() {
+    let rig = rig();
+    commit_file(&rig.repo, "package-lock.json", "{}", "chore: lock");
+    let repo = repo_key(&rig.repo);
+    let worktree = rig.dir.path().join("second");
+    run_local_git(&rig.repo, &["worktree", "add", "-q", "--detach", worktree.to_str().unwrap()]).unwrap();
+    assert_eq!(repo_key(&worktree), repo);
+
+    let changed = AutoSandboxSetup { install: vec!["npm ci --ignore-scripts".into()], ..setup() };
+    approve(&rig.core, CHAT, PLAN, changed.clone()).unwrap();
+    rig.ended();
+    let remembered = || auto_run::remembered_repo_setup(&rig.core.try_db().unwrap(), &repo).unwrap();
+    assert_eq!(remembered(), Some(changed.clone()));
+
+    let pending_again = || {
+        let db = rig.core.try_db().unwrap();
+        db.execute("UPDATE auto_plan_proposals SET status='pending'", []).unwrap();
+        db.execute("UPDATE sessions SET auto_run_state='awaiting_plan_approval'", []).unwrap();
+    };
+    pending_again();
+    let offer = offered(&rig);
+    assert_eq!((offer.setup, offer.remembered), (changed, true));
+    approve(&rig.core, CHAT, PLAN, setup()).unwrap();
+    rig.ended();
+    assert_eq!(remembered(), None);
 }

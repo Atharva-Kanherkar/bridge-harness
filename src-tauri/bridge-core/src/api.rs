@@ -3617,6 +3617,10 @@ pub fn approve_auto_plan(
     })
 }
 
+pub fn get_auto_sandbox(core: &Arc<BridgeCore>, session_id: &str, plan_id: &str) -> Result<wire::AutoSandboxOffer, BridgeError> {
+    crate::auto::sandbox_run::offer(core, session_id, plan_id)
+}
+
 pub fn revise_auto_plan(
     core: &Arc<BridgeCore>,
     session_id: &str,

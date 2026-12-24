@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bridge_protocol::messages::{AutoPlanProposal, AutoSandboxSetup};
+use bridge_protocol::messages::{AutoPlanProposal, AutoResourceRequest, AutoSandboxOffer, AutoSandboxSetup};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -19,11 +19,12 @@ use zeroize::Zeroizing;
 use super::closed::ClosedRun;
 use super::delivery::{GithubPulls, GithubRest, PushTarget};
 use super::host_delivery::{default_base_branch, git_stdout};
+use super::repo_install::{self, Commit};
 use super::runner::{
     execute_acquired_run, preflight_provider_resources, AutoExecutor, AutoRunGuard, AutoRunOutcome, AutoRunStatus, DirectExecutor,
     ExecuteAutoRunParams, RemoteDeliveryConfig, RunStage,
 };
-use crate::auto_run::{self, AutoRunRecord, SandboxRunEnd, TurnOutcome};
+use crate::auto_run::{self, AutoRunRecord, RepoSetup, SandboxFacts, SandboxRunEnd, TurnOutcome};
 use crate::factory::agent_gateway::ModelRoute;
 use crate::factory::egress::EgressPolicy;
 use crate::factory::egress_proxy::EgressProxy;
@@ -153,10 +154,22 @@ fn uncommitted_files(repo: &Path) -> usize {
     git_stdout(repo, &["status", "--porcelain", "--untracked-files=all"]).map_or(0, |text| text.lines().count())
 }
 
-/// Checks everything that can be known before a sandbox exists. Slow: asks
+/// The repository around the chat's folder, and its current commit.
+fn chat_repository(core: &Arc<BridgeCore>, session_id: &str) -> Result<(PathBuf, String), BridgeError> {
+    let folder = core
+        .session_workspace_root(session_id)
+        .ok_or_else(|| invalid("A closed sandbox needs a repository, and this chat has no folder. Choose This Mac."))?;
+    repository(&folder)
+}
+
+/// Names a repository the same from each of its worktrees.
+pub(super) fn repo_key(repo: &Path) -> String {
+    git_stdout(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).unwrap_or_else(|| repo.to_string_lossy().into_owned())
+}
+
+/// Whether this computer can run this chat in a closed sandbox. Slow: asks
 /// `msb` and maybe Claude Code. Holds no lock.
-fn ready(core: &Arc<BridgeCore>, session_id: &str, proposal: &AutoPlanProposal, chat: SandboxChat) -> Result<Ready, BridgeError> {
-    let install_network = check_setup(&chat.setup)?;
+fn can_run(core: &Arc<BridgeCore>, session_id: &str, resources: &AutoResourceRequest) -> Result<(Arc<dyn RunHost>, ModelRoute, SandboxFacts), BridgeError> {
     let facts = {
         let db = core.try_db()?;
         auto_run::sandbox_facts(&db, session_id)?
@@ -168,13 +181,44 @@ fn ready(core: &Arc<BridgeCore>, session_id: &str, proposal: &AutoPlanProposal, 
         return Err(invalid("A closed sandbox uses this computer's main Claude login, and this chat uses another account. Choose This Mac."));
     }
     let host = host(core);
-    preflight_provider_resources(host.provider().as_ref(), &proposal.goal_spec.resources).map_err(refused)?;
+    preflight_provider_resources(host.provider().as_ref(), resources).map_err(refused)?;
     let model = host.model(core)?;
+    Ok((host, model, facts))
+}
+
+/// Checks everything that can be known before a sandbox exists.
+fn ready(core: &Arc<BridgeCore>, session_id: &str, proposal: &AutoPlanProposal, chat: SandboxChat) -> Result<Ready, BridgeError> {
+    let install_network = check_setup(&chat.setup)?;
+    let (host, model, facts) = can_run(core, session_id, &proposal.goal_spec.resources)?;
     Ok(Ready { host, chat, install_network, model, model_name: facts.model, workspace_id: facts.workspace_id })
 }
 
 fn new_run_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+}
+
+/// What the plan card shows about running this plan in a closed sandbox.
+pub fn offer(core: &Arc<BridgeCore>, session_id: &str, plan_id: &str) -> Result<AutoSandboxOffer, BridgeError> {
+    let (_, proposal) = {
+        let db = core.try_db()?;
+        auto_run::plan_to_approve(&db, session_id, plan_id)?
+    };
+    let (repo, base) = match chat_repository(core, session_id) {
+        Ok(found) => found,
+        Err(reason) => return Ok(AutoSandboxOffer { unavailable: Some(reason.to_string()), ..Default::default() }),
+    };
+    let unavailable = can_run(core, session_id, &proposal.goal_spec.resources).err().map(|reason| reason.to_string());
+    let key = repo_key(&repo);
+    let remembered = {
+        let db = core.try_db()?;
+        auto_run::remembered_repo_setup(&db, &key)?
+    };
+    Ok(AutoSandboxOffer {
+        unavailable,
+        remembered: remembered.is_some(),
+        setup: remembered.unwrap_or_else(|| repo_install::propose(&Commit { repo: &repo, commit: &base })),
+        uncommitted_files: u32::try_from(uncommitted_files(&repo)).unwrap_or(u32::MAX),
+    })
 }
 
 /// Approves the pending plan and starts its sandbox. Anything that stands in
@@ -189,11 +233,10 @@ pub fn approve(
         let db = core.try_db()?;
         auto_run::plan_to_approve(&db, session_id, plan_id)?
     };
-    let folder = core
-        .session_workspace_root(session_id)
-        .ok_or_else(|| invalid("A closed sandbox needs a repository, and this chat has no folder. Choose This Mac."))?;
-    let (repo, base) = repository(&folder)?;
+    let (repo, base) = chat_repository(core, session_id)?;
     let left_out = uncommitted_files(&repo);
+    let changed = setup != repo_install::propose(&Commit { repo: &repo, commit: &base });
+    let remember = RepoSetup { repo: repo_key(&repo), changed };
     let chat = SandboxChat { setup, repo, base };
     let ready = ready(core, session_id, &proposal, chat)?;
     let run_id = new_run_id();
@@ -201,7 +244,7 @@ pub fn approve(
     let guard = core.auto_runs.acquire(session_id, run_id.as_str()).map_err(refused)?;
     let outcome = {
         let db = core.try_db()?;
-        auto_run::approve_for_sandbox(&db, session_id, plan_id, &ready.chat, left_out)?
+        auto_run::approve_for_sandbox(&db, session_id, plan_id, &ready.chat, left_out, &remember)?
     };
     auto_run::publish_events(core, outcome.events);
     start(core, Job { session_id: session_id.into(), run_id, guard, ready, goal, proposal, reply: None, resume_from: None });

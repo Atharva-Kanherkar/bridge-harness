@@ -3696,6 +3696,12 @@ async fn approve_auto_plan(
 }
 
 #[tauri::command]
+async fn get_auto_sandbox(session_id: String, plan_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::AutoSandboxOffer, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Auto sandbox proposal", move || api::get_auto_sandbox(&core, &session_id, &plan_id)).await
+}
+
+#[tauri::command]
 async fn revise_auto_plan(
     session_id: String,
     plan_id: String,
@@ -6255,6 +6261,7 @@ pub fn run() -> i32 {
             send_turn,
             submit_input,
             approve_auto_plan,
+            get_auto_sandbox,
             revise_auto_plan,
             cancel_auto_run,
             prewarm_chat,
