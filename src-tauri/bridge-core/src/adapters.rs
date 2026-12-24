@@ -1552,6 +1552,19 @@ impl AdapterRegistry {
         self.lookup(id).map(|adapter| adapter.launch_descriptor())
     }
 
+    /// [`Self::launch_descriptor`] of every adapter, for choosing one to
+    /// launch on. No sign-in is read.
+    pub fn launch_descriptors(&self) -> Vec<AdapterDescriptor> {
+        let mut descriptors: Vec<_> = self
+            .adapters
+            .values()
+            .map(|adapter| adapter.launch_descriptor())
+            .chain(self.registry_snapshot().iter().map(|adapter| adapter.launch_descriptor()))
+            .collect();
+        descriptors.sort_by(|a, b| a.id.cmp(&b.id));
+        descriptors
+    }
+
     /// Every adapter's descriptor, by id. The adapters are asked side by side:
     /// one that waits for its harness's `--version` does not hold up the rest.
     pub fn descriptors(&self) -> Vec<AdapterDescriptor> {
@@ -1802,7 +1815,7 @@ impl AdapterRegistry {
             .ok_or_else(|| {
                 BridgeError::Invalid(format!("No structured adapter is registered for {id}"))
             })?
-            .descriptor();
+            .launch_descriptor();
         let selectable = descriptor
             .models
             .iter()
