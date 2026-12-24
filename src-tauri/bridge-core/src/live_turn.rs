@@ -2579,9 +2579,9 @@ fn launch_settings(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartWhen {
     Always,
-    /// Only one whose planned backend can resume the chat's own thread. Any
-    /// other start projects history into a new thread, which is the send's to
-    /// ask for.
+    /// Only one that resumes the chat's own thread, before a message that may
+    /// never come. A start that would project history into a new thread, and a
+    /// thread that does not load, are left to the send.
     ResumesNatively,
 }
 
@@ -2992,6 +2992,8 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
                 adapter_tools,
             ) {
                 Ok(started) => (started, RestorationMode::Native, ResumeEligibility::Native),
+                // The send tries the thread again, and gives it up if it must.
+                Err(error) if when == StartWhen::ResumesNatively => return Err(error),
                 Err(error) => {
                     // Read before the failure is written, so it is not in it.
                     let handoff = compile_handoff();

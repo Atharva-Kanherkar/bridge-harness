@@ -559,6 +559,27 @@ fn typing_starts_nothing_that_a_send_must_decide() {
 }
 
 #[test]
+fn a_thread_that_does_not_load_waits_for_the_send() {
+    let (_dir, core, script) = live();
+    for harness in ["claude", "codex", "opencode"] {
+        let chat = released(&core, &script, harness);
+        let before = row_of(&core, &chat);
+        let thread = before.1.clone().unwrap();
+        script.lock().unwrap().resume_error = Some("the provider did not answer".into());
+        let error = resume_before_send(&core, &chat).unwrap_err().to_string();
+        assert!(error.contains("did not answer"), "{harness}: {error}");
+        assert_eq!(verbs(&asked(&script)), [("resume", Some(thread.as_str()))], "{harness}: no other thread");
+        assert_eq!(row_of(&core, &chat), before, "{harness}");
+        assert_eq!(entry_count(&core, &chat, "session.resume_failed"), 0, "{harness}");
+        assert!(core.unused_starts.snapshot().is_empty(), "{harness}");
+
+        submit_input(&core, chat.clone(), "hello".into()).unwrap();
+        assert_eq!(asked(&script).iter().map(|launch| launch.verb).collect::<Vec<_>>(), ["resume", "start"], "{harness}: the send gives the thread up");
+        assert_eq!(entry_count(&core, &chat, "session.resume_failed"), 1, "{harness}");
+    }
+}
+
+#[test]
 fn a_send_during_a_start_by_typing_waits_for_it() {
     let (_dir, core, script) = live();
     let chat = released(&core, &script, "claude");
