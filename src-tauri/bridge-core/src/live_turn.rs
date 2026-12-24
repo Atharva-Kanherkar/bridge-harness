@@ -1907,7 +1907,8 @@ pub fn launch_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Bridg
 /// (`crate::chat_warmup`). Only the ordinary case is worth doing before the
 /// send: an idle top-level chat whose agent resumes its own saved thread in a
 /// folder that is still there. A fork, an incognito chat, a missing worktree
-/// and a first launch wait for the send, which is consent to more than this.
+/// and a first launch wait for the send, which is consent to more than this. A
+/// chat that works in a sandbox has no message for an agent on this computer.
 /// Returns whether it started one.
 pub(crate) fn resume_before_send(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
     let running = || core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(session_id);
@@ -1922,6 +1923,7 @@ pub(crate) fn resume_before_send(core: &Arc<BridgeCore>, session_id: &str) -> Re
     }
     let row = core.with_read(|db| {
         if ensure_not_archived_in(db, session_id).is_err()
+            || crate::auto_run::works_in_sandbox(db, session_id)
             || !crate::runtime_budget::idle_for_change(db, session_id, &["ready", "idle", "stopped"])
         {
             return Ok(None);

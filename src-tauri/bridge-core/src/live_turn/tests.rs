@@ -548,10 +548,12 @@ fn typing_starts_nothing_that_a_send_must_decide() {
     set("UPDATE sessions SET archived_at='now' WHERE id=?1", &archived);
     let fork = released(&core, &script, "claude");
     set("UPDATE session_heads SET restoration_mode='native_fork' WHERE session_id=?1", &fork);
+    let sandboxed = released(&core, &script, "claude");
+    set("INSERT INTO auto_sandbox_chats(session_id,chat_json) VALUES(?1,'{}')", &sandboxed);
     let gone = released(&core, &script, "claude");
     let missing = dir.path().join("gone").to_string_lossy().into_owned();
     core.db.lock().unwrap().execute("UPDATE sessions SET cwd=?2 WHERE id=?1", params![gone, missing]).unwrap();
-    for (what, chat) in [("first launch", &first), ("working", &working), ("archived", &archived), ("fork", &fork), ("no folder", &gone)] {
+    for (what, chat) in [("first launch", &first), ("working", &working), ("archived", &archived), ("fork", &fork), ("sandbox", &sandboxed), ("no folder", &gone)] {
         assert!(!resume_before_send(&core, chat).unwrap(), "{what}");
     }
     assert!(asked(&script).is_empty());
