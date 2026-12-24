@@ -11,6 +11,7 @@ import { DataCell } from "@/components/ui/data-cell";
 import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { FilterMenu } from "@/components/ui/filter-menu";
+import { ImagePreview } from "@/components/ui/image-preview";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { ListRow } from "@/components/ui/list-row";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
@@ -44,6 +45,8 @@ export function Menus() {
   </div>;
 }
 
+const SAMPLE_PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><rect width="640" height="400" fill="silver"/><circle cx="470" cy="120" r="48" fill="white"/><path d="M0 400 220 170 380 320 470 240 640 400Z" fill="gray"/></svg>')}`;
+
 export function Overlays() {
   const [notice, setNotice] = useState(false);
   return <div className="flex flex-wrap gap-3">
@@ -69,6 +72,7 @@ export function Overlays() {
       </PopoverPopup>
     </Popover>
     <Button variant="outline" onClick={() => setNotice(true)}>Show notification</Button>
+    <ImagePreview src={SAMPLE_PICTURE} alt="sample picture" className="h-8 w-14 shrink-0" />
     {notice && <TransientAlert title="Workflow paused" message="Scheduled runs are on hold." variant="success" onDismiss={() => setNotice(false)} />}
   </div>;
 }

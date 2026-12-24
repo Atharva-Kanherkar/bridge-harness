@@ -44,7 +44,7 @@ const gallery: Record<Layer, Example[]> = {
   ],
   Patterns: [
     { title: "Menus and shortcuts", description: "Try the filter, view options and pin action. Escape returns to the trigger.", terms: "FilterMenu MoreMenu MenuPanel Kbd SwitchTrack", draw: Menus },
-    { title: "Overlays", description: "Use a dialog for a decision and a popover for extra context.", terms: "Dialog Popover notification toast TransientAlert", draw: Overlays },
+    { title: "Overlays", description: "Use a dialog for a decision, a popover for extra context and a thumbnail that opens its picture.", terms: "Dialog Popover ImagePreview picture notification toast TransientAlert", draw: Overlays },
     { title: "Activity card", description: "Expand the run history to scroll within the card.", terms: "Card DataCell BlockAction ScrollArea calendar", draw: Blocks },
     { title: "Waiting for approval", description: "Keep the request and its action together.", terms: "ListRow review", draw: Waiting },
     { title: "Empty and failed panes", description: "Explain what happened and offer a way forward.", terms: "Empty PaneState error retry", draw: PaneExamples },

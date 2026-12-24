@@ -111,6 +111,11 @@ try {
             await page.locator(selectors[key]).waitFor({ state: "hidden" });
             await page.waitForFunction(text => document.activeElement?.textContent === text, trigger);
           }
+          await button("Open sample picture").click();
+          await page.locator('[data-slot="image-preview"]').waitFor();
+          await checkCoverage();
+          await button("Close").click();
+          await page.locator('[data-slot="image-preview"]').waitFor({ state: "hidden" });
           await button("Frame").click();
           await page.locator('[data-slot="card-frame"]').waitFor();
           await button("Expand").click();
