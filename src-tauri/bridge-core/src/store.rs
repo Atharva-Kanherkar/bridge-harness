@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 150;
+const LATEST_SCHEMA_VERSION: i64 = 151;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1165,6 +1165,10 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             149 => crate::taste::signals::install_corrections(&transaction)?,
             // Reading one chat for memory when a person asks.
             150 => crate::memory_extraction::install_asked_runs(&transaction)?,
+            // Index usage_ledger by timestamp for cross-workspace range reads
+            // and track usage/pricing mutations so overview caches survive
+            // unrelated database writes.
+            151 => migration_151_usage_summary_index_and_version(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -1178,6 +1182,82 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
         transaction.commit()?;
     }
     Ok(migration_backup)
+}
+
+fn migration_151_usage_summary_index_and_version(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_usage_ledger_created_at
+            ON usage_ledger(created_at);
+         CREATE TABLE IF NOT EXISTS usage_summary_version (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            version INTEGER NOT NULL DEFAULT 0
+         );
+         INSERT OR IGNORE INTO usage_summary_version(id, version) VALUES(1, 0);
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_ins
+            AFTER INSERT ON usage_ledger
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_upd
+            AFTER UPDATE ON usage_ledger
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_del
+            AFTER DELETE ON usage_ledger
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_obs_ins
+            AFTER INSERT ON agent_usage_observations
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_obs_upd
+            AFTER UPDATE ON agent_usage_observations
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_obs_del
+            AFTER DELETE ON agent_usage_observations
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_aus_ins
+            AFTER INSERT ON agent_usage_sessions
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_aus_upd
+            AFTER UPDATE ON agent_usage_sessions
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_aus_del
+            AFTER DELETE ON agent_usage_sessions
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_src_ins
+            AFTER INSERT ON agent_usage_sources
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_src_upd
+            AFTER UPDATE ON agent_usage_sources
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_src_del
+            AFTER DELETE ON agent_usage_sources
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ovr_ins
+            AFTER INSERT ON usage_price_overrides
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ovr_upd
+            AFTER UPDATE ON usage_price_overrides
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ovr_del
+            AFTER DELETE ON usage_price_overrides
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_rc_ins
+            AFTER INSERT ON usage_rate_cache
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_rc_upd
+            AFTER UPDATE ON usage_rate_cache
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_rc_del
+            AFTER DELETE ON usage_rate_cache
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_sess_ins
+            AFTER INSERT ON sessions WHEN NEW.provider_session_id IS NOT NULL
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_sess_upd
+            AFTER UPDATE OF provider_session_id ON sessions WHEN OLD.provider_session_id IS NOT NEW.provider_session_id
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_sess_del
+            AFTER DELETE ON sessions WHEN OLD.provider_session_id IS NOT NULL
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;",
+    )?;
+    Ok(())
 }
 
 fn migration_147_collect_claude_limits(transaction: &Transaction<'_>) -> Result<(), BridgeError> {

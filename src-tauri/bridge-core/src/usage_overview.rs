@@ -96,8 +96,7 @@ impl ProviderRefreshState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SummaryKey {
-    total_changes: u64,
-    data_version: i64,
+    usage_version: i64,
     today: NaiveDate,
     time_zone: String,
 }
@@ -135,9 +134,16 @@ fn summary_key(
     today: NaiveDate,
     time_zone: &str,
 ) -> Result<SummaryKey, BridgeError> {
+    let usage_version: i64 = db
+        .query_row(
+            "SELECT version FROM usage_summary_version WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
     Ok(SummaryKey {
-        total_changes: db.total_changes(),
-        data_version: db.query_row("PRAGMA data_version", [], |row| row.get(0))?,
+        usage_version,
         today,
         time_zone: time_zone.to_owned(),
     })
@@ -1037,6 +1043,54 @@ pub(crate) fn cached_windows_for_key(
     Ok(quota.windows)
 }
 
+/// Cached quota windows for a single provider (default login plus extra
+/// accounts), without computing the 30-day usage history summary.
+pub(crate) fn cached_provider_windows(
+    core: &BridgeCore,
+    harness: &str,
+) -> Result<Vec<UsageQuotaWindow>, BridgeError> {
+    use bridge_protocol::messages::MenuBarProvider;
+    if !MenuBarProvider::ALL.iter().any(|provider| provider.id() == harness) {
+        return Ok(Vec::new());
+    }
+    let now = Utc::now();
+    core.with_read(|db| cached_provider_windows_in(db, harness, now))
+}
+
+/// Cached quota windows for several providers in a single read-pool checkout,
+/// without computing the 30-day usage history summary.
+pub(crate) fn cached_providers_windows(
+    core: &BridgeCore,
+    harnesses: &[String],
+) -> Result<Vec<(String, Vec<UsageQuotaWindow>)>, BridgeError> {
+    use bridge_protocol::messages::MenuBarProvider;
+    let now = Utc::now();
+    core.with_read(|db| {
+        let mut out = Vec::with_capacity(harnesses.len());
+        for harness in harnesses {
+            let windows = if MenuBarProvider::ALL.iter().any(|provider| provider.id() == harness) {
+                cached_provider_windows_in(db, harness, now)?
+            } else {
+                Vec::new()
+            };
+            out.push((harness.clone(), windows));
+        }
+        Ok(out)
+    })
+}
+
+fn cached_provider_windows_in(
+    db: &Connection,
+    harness: &str,
+    now: chrono::DateTime<Utc>,
+) -> Result<Vec<UsageQuotaWindow>, BridgeError> {
+    let mut out = cached_windows_for_key(db, harness, now.timestamp())?;
+    for extra in crate::account_usage::snapshots(db, harness, now) {
+        out.extend(extra.windows);
+    }
+    Ok(out)
+}
+
 pub fn provider_snapshots(
     core: &BridgeCore,
 ) -> Result<bridge_protocol::messages::ProviderUsageOverviews, BridgeError> {
@@ -1447,6 +1501,8 @@ mod provider_tests {
         mark_cached(&mut service.history.lock().unwrap());
 
         let other = Connection::open(&path).unwrap();
+        // Unrelated table writes (configuration, events, session status) must
+        // keep the cached usage summary warm.
         other
             .execute(
                 "INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at)
@@ -1454,13 +1510,29 @@ mod provider_tests {
                 [],
             )
             .unwrap();
-        assert_ne!(
+        assert_eq!(
             menu_summary(&service, &db, test_day(), "UTC")
                 .unwrap()
                 .scan_duration_ms,
             -123,
-            "PRAGMA data_version must catch commits made by another connection"
+            "unrelated writes from another connection must not evict the usage summary cache"
         );
+
+        // A usage or pricing commit from another connection must invalidate the cache.
+        other
+            .execute(
+                "INSERT INTO usage_ledger(workspace_id,uncached_input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,harness,model,source,created_at)
+                 VALUES('w',500,0,0,50,'codex','cache-test-model','provider.codex','2026-09-12T13:00:00Z')",
+                [],
+            )
+            .unwrap();
+        let refreshed = menu_summary(&service, &db, test_day(), "UTC").unwrap();
+        assert_ne!(
+            refreshed.scan_duration_ms,
+            -123,
+            "usage commits from another connection must invalidate the summary cache"
+        );
+        assert_eq!(refreshed.buckets[0].records, 2);
 
         mark_cached(&mut service.history.lock().unwrap());
         let tomorrow = test_day().succ_opt().unwrap();
@@ -1833,6 +1905,197 @@ mod provider_tests {
     fn every_non_codex_provider_has_its_own_refresh_gate() {
         let service = UsageOverviewService::default();
         assert_eq!(service.providers.len(), bridge_protocol::messages::MenuBarProvider::ALL.len() - 1);
+    }
+
+    #[test]
+    fn cached_provider_windows_matches_provider_snapshots_without_scanning_usage_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::runtime::BridgeCore::for_tests(dir.path());
+        let observed_at = Utc::now().timestamp();
+        let cached = CachedProvider {
+            usage: Some(crate::provider_usage::AccountUsage {
+                observed_at,
+                windows: vec![UsageQuotaWindow {
+                    id: "weekly".into(),
+                    label: "Weekly".into(),
+                    used_percent: UsageMetric::known(82.0, Source::Reported),
+                    resets_at: Some(observed_at + 3600),
+                    window_minutes: Some(10080),
+                }],
+                ..Default::default()
+            }),
+            error: None,
+        };
+        {
+            let db = core.db.lock().unwrap();
+            seed_live_usage(&db);
+            db.execute(
+                "INSERT OR REPLACE INTO configuration_entries(kind,id,payload,created_at,updated_at)
+                 VALUES('usage_overview','claude',?1,'now','now')",
+                [serde_json::to_string(&cached).unwrap()],
+            )
+            .unwrap();
+        }
+        let fast_windows = cached_provider_windows(&core, "claude").unwrap();
+        assert!(
+            core.usage_overview.history.lock().unwrap().is_none(),
+            "cached_provider_windows must not compute or populate menu_summary"
+        );
+        let full = provider_snapshots(&core).unwrap();
+        let full_windows: Vec<_> = full
+            .providers
+            .iter()
+            .filter(|snapshot| snapshot.provider == "claude")
+            .flat_map(|snapshot| snapshot.windows.iter().cloned())
+            .collect();
+        assert_eq!(fast_windows, full_windows);
+        assert_eq!(
+            crate::workflow_run::quota_for_cached_provider(&core, "claude", 25),
+            crate::workflow_run::quota_for_provider(Some(&full), "claude", 25)
+        );
+        assert!(cached_provider_windows(&core, "unknown-harness").unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_usage_overview_and_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::runtime::BridgeCore::for_tests_on_disk(dir.path(), true);
+        let db_path = core.reads.path().expect("file-backed db").to_path_buf();
+        let today = Utc::now().date_naive();
+        let models = [
+            "claude-sonnet-4-5-20250929",
+            "claude-opus-4-6[1m]",
+            "gpt-5-codex",
+            "gpt-4.1",
+            "gemini-2.5-pro",
+        ];
+        {
+            let db = core.db.lock().unwrap();
+            let tx = db.unchecked_transaction().unwrap();
+            tx.execute(
+                "INSERT INTO usage_rate_cache(id,fetched_at,source_url,body)
+                 VALUES(1,'2026-09-01T00:00:00Z','https://example.invalid',?1)",
+                [crate::usage_pricing::BUNDLED_RATES_JSON],
+            ).unwrap();
+            tx.execute(
+                "INSERT INTO agent_usage_sources(id,agent,provider,location_fingerprint,coverage_state,records_imported,records_skipped,importer_version,created_at,updated_at)
+                 VALUES('src-claude','claude','anthropic','fp-claude','complete',50000,0,'1','2026-09-12T00:00:00Z','2026-09-12T00:00:00Z')",
+                [],
+            ).unwrap();
+            for s in 0..500usize {
+                let sid = format!("imp-sess-{s}");
+                let native = format!("native-{s}");
+                tx.execute(
+                    "INSERT INTO agent_usage_sessions(id,source_id,native_session_id,agent,provider,created_at,updated_at)
+                     VALUES(?1,'src-claude',?2,'claude','anthropic','2026-09-12T00:00:00Z','2026-09-12T00:00:00Z')",
+                    params![sid, native],
+                ).unwrap();
+            }
+            {
+                let mut ins_live = tx.prepare(
+                    "INSERT INTO usage_ledger(workspace_id,session_id,uncached_input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,reasoning_tokens,harness,model,source,created_at)
+                     VALUES('w',?1,1200,45000,3000,450,100,?2,?3,?4,?5)",
+                ).unwrap();
+                for i in 0..50_000usize {
+                    let day = today - Duration::days((i % 180) as i64);
+                    let ts = format!("{}T{:02}:{:02}:{:02}Z", day, (i / 3600) % 24, (i / 60) % 60, i % 60);
+                    let harness = if i % 2 == 0 { "codex" } else { "claude" };
+                    let source = format!("provider.{harness}");
+                    let model = models[i % models.len()];
+                    let sid = format!("live-sess-{}", i % 500);
+                    ins_live.execute(params![sid, harness, model, source, ts]).unwrap();
+                }
+            }
+            {
+                let mut ins_obs = tx.prepare(
+                    "INSERT INTO agent_usage_observations(id,source_id,session_id,native_record_id,occurred_at,model,input_semantics,output_semantics,uncached_input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,reasoning_tokens,exact_total_formula,importer_version,created_at)
+                     VALUES(?1,'src-claude',?2,'nr-' || ?1,?3,?4,'exclusive','standard',800,32000,2000,350,0,'exclusive','1',?3)",
+                ).unwrap();
+                for i in 0..50_000usize {
+                    let day = today - Duration::days((i % 180) as i64);
+                    let ts = format!("{}T{:02}:{:02}:{:02}Z", day, (i / 3600) % 24, (i / 60) % 60, i % 60);
+                    let model = models[i % models.len()];
+                    let sid = format!("imp-sess-{}", i % 500);
+                    let id = format!("obs-{i}");
+                    ins_obs.execute(params![id, sid, ts, model]).unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+
+        let external = Connection::open(&db_path).unwrap();
+        let req_30d = UsageSummaryRequest {
+            since_day: (today - Duration::days(29)).to_string(),
+            until_day: today.to_string(),
+            resolution: UsageResolution::Day,
+            time_zone: Some("UTC".into()),
+            workspace_id: None,
+            include_imported: true,
+            include_dashboard: false,
+            since_time: None,
+            until_time: None,
+        };
+        let req_1d = UsageSummaryRequest {
+            since_day: today.to_string(),
+            until_day: today.to_string(),
+            ..req_30d.clone()
+        };
+
+        // 1. Cold 30-day summarize
+        let mut t_30d = Vec::new();
+        for _ in 0..7 {
+            let start = Instant::now();
+            let summary = with_reader(&core, |db| usage_summary::summarize(db, &req_30d)).unwrap();
+            t_30d.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert!(!summary.buckets.is_empty());
+        }
+        t_30d.sort_by(|a, b| a.total_cmp(b));
+        println!("BENCH summarize_30d: median={:.2}ms samples={t_30d:.2?}", t_30d[t_30d.len() / 2]);
+
+        // 2. Cold 1-day summarize
+        let mut t_1d = Vec::new();
+        for _ in 0..7 {
+            let start = Instant::now();
+            let summary = with_reader(&core, |db| usage_summary::summarize(db, &req_1d)).unwrap();
+            t_1d.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert!(!summary.buckets.is_empty());
+        }
+        t_1d.sort_by(|a, b| a.total_cmp(b));
+        println!("BENCH summarize_1d: median={:.2}ms samples={t_1d:.2?}", t_1d[t_1d.len() / 2]);
+
+        // 3. provider_snapshots with unrelated DB writes between polls
+        let _ = with_reader(&core, |db| provider_snapshots_from(&core, db, Utc::now(), today, chrono_tz::UTC)).unwrap();
+        let mut t_poll = Vec::new();
+        for i in 0..7usize {
+            external.execute(
+                "INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at)
+                 VALUES('bench-unrelated',?1,'{}','2026-09-12T00:00:00Z','2026-09-12T00:00:00Z')",
+                [format!("k-{i}")],
+            ).unwrap();
+            let start = Instant::now();
+            let snaps = with_reader(&core, |db| provider_snapshots_from(&core, db, Utc::now(), today, chrono_tz::UTC)).unwrap();
+            t_poll.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert!(!snaps.providers.is_empty());
+        }
+        t_poll.sort_by(|a, b| a.total_cmp(b));
+        println!("BENCH provider_snapshots_after_unrelated_write: median={:.2}ms samples={t_poll:.2?}", t_poll[t_poll.len() / 2]);
+
+        // 4. Workflow quota check under unrelated writes (cached_provider_windows path)
+        let mut t_wf = Vec::new();
+        for i in 0..7usize {
+            external.execute(
+                "INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at)
+                 VALUES('bench-wf',?1,'{}','2026-09-12T00:00:00Z','2026-09-12T00:00:00Z')",
+                [format!("wf-{i}")],
+            ).unwrap();
+            let start = Instant::now();
+            let verdict = crate::workflow_run::quota_for_cached_provider(&core, "claude", 25);
+            t_wf.push(start.elapsed().as_secs_f64() * 1000.0);
+            let _ = verdict;
+        }
+        t_wf.sort_by(|a, b| a.total_cmp(b));
+        println!("BENCH workflow_quota_check: median={:.2}ms samples={t_wf:.2?}", t_wf[t_wf.len() / 2]);
     }
 }
 

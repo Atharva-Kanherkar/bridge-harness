@@ -210,6 +210,23 @@ pub(crate) fn step_harnesses(definition: &wire::WorkflowDefinition) -> Vec<Strin
     harnesses
 }
 
+pub(crate) fn quota_for_cached_providers(core: &BridgeCore, harnesses: &[String], reserve: i64) -> QuotaVerdict {
+    let entries = crate::usage_overview::cached_providers_windows(core, harnesses).unwrap_or_default();
+    combined_verdict(harnesses.iter().map(|harness| {
+        let windows = entries
+            .iter()
+            .find(|(name, _)| name == harness)
+            .map(|(_, windows)| windows.as_slice())
+            .unwrap_or(&[]);
+        quota_verdict(windows, reserve)
+    }))
+}
+
+pub(crate) fn quota_for_cached_provider(core: &BridgeCore, harness: &str, reserve: i64) -> QuotaVerdict {
+    let windows = crate::usage_overview::cached_provider_windows(core, harness).unwrap_or_default();
+    quota_verdict(&windows, reserve)
+}
+
 pub(crate) fn quota_for_provider(overviews: Option<&wire::ProviderUsageOverviews>, harness: &str, reserve: i64) -> QuotaVerdict {
     let windows = overviews.into_iter()
         .flat_map(|overviews| &overviews.providers)
@@ -797,8 +814,7 @@ fn run_with_actions(core: &Arc<BridgeCore>, claimed: ClaimedRun, actions: &dyn S
         Some(verdict) => verdict,
         None => {
             let reserve = workflow_trigger::read_settings(&core.db.lock().unwrap())?.settings.quota_reserve_percent;
-            let overviews = crate::usage_overview::provider_snapshots(core).ok();
-            quota_for_providers(overviews.as_ref(), &step_harnesses(&definition), reserve)
+            quota_for_cached_providers(core, &step_harnesses(&definition), reserve)
         }
     };
     let quota_unknown = match verdict {

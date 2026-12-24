@@ -16,13 +16,13 @@
 //! bucket's `cost_source` is the weakest provenance among its rows.
 
 use crate::analytics::{ExactTotalFormula, TokenUsage};
-use crate::usage_pricing::{CostSource, Pricing, PricingStatus};
+use crate::usage_pricing::{CostSource, Pricing, PricingStatus, ResolvedRate};
 use crate::BridgeError;
-use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -230,7 +230,7 @@ struct MutableBucket {
     records: i64,
     unpriced_records: i64,
     provider_reported_records: i64,
-    sessions: BTreeSet<String>,
+    sessions: HashSet<String>,
 }
 
 /// A bucket mixes rows of one model whose provenance can differ. The weakest
@@ -245,53 +245,109 @@ fn resolve_cost_source(bucket: &MutableBucket) -> CostSource {
     }
 }
 
-/// Folds records into sorted buckets. Pure: callers own the queries.
-pub fn aggregate(
-    request: &UsageSummaryRequest,
-    pricing: &Pricing,
-    inputs: impl IntoIterator<Item = UsageInput>,
-) -> Result<Vec<UsageBucket>, BridgeError> {
-    let window = Window::parse(request)?;
-    let mut buckets: BTreeMap<(String, String, String, String), MutableBucket> = BTreeMap::new();
-    for input in inputs {
-        let hour_start = match window.hours {
+#[derive(Default)]
+struct StringInterner {
+    values: Vec<String>,
+    ids: HashMap<String, usize>,
+}
+
+impl StringInterner {
+    fn intern(&mut self, value: &str) -> usize {
+        if let Some(&id) = self.ids.get(value) {
+            return id;
+        }
+        let id = self.values.len();
+        self.values.push(value.to_owned());
+        self.ids.insert(value.to_owned(), id);
+        id
+    }
+}
+
+struct Aggregator<'a> {
+    window: &'a Window,
+    pricing: &'a Pricing,
+    harnesses: StringInterner,
+    models: StringInterner,
+    raw_model_cache: HashMap<String, (usize, ResolvedRate)>,
+    none_model: (usize, ResolvedRate),
+    buckets: HashMap<(NaiveDate, Option<i64>, usize, usize), MutableBucket>,
+}
+
+impl<'a> Aggregator<'a> {
+    fn new(window: &'a Window, pricing: &'a Pricing) -> Self {
+        let mut models = StringInterner::default();
+        let unknown_id = models.intern("unknown");
+        Self {
+            window,
+            pricing,
+            harnesses: StringInterner::default(),
+            models,
+            raw_model_cache: HashMap::new(),
+            none_model: (unknown_id, pricing.resolve_model_rate(None)),
+            buckets: HashMap::new(),
+        }
+    }
+
+    fn resolve_model(&mut self, raw: Option<&str>) -> (usize, ResolvedRate) {
+        let Some(raw) = raw else {
+            return self.none_model;
+        };
+        if let Some(&cached) = self.raw_model_cache.get(raw) {
+            return cached;
+        }
+        let trimmed = raw.trim();
+        let model_id = if trimmed.is_empty() {
+            self.none_model.0
+        } else {
+            let stripped = crate::usage_pricing::strip_variant_suffix(trimmed);
+            self.models.intern(&stripped)
+        };
+        let entry = (model_id, self.pricing.resolve_model_rate(Some(raw)));
+        self.raw_model_cache.insert(raw.to_owned(), entry);
+        entry
+    }
+
+    fn push(&mut self, input: UsageInput) {
+        let hour_slot = match self.window.hours {
             Some((since, until)) => {
                 if input.occurred_at < since || input.occurred_at >= until {
-                    continue;
+                    return;
                 }
-                let elapsed = (input.occurred_at - since).num_seconds().max(0) / 3600;
-                Some((since + Duration::hours(elapsed)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                Some((input.occurred_at - since).num_seconds().max(0) / 3600)
             }
             None => None,
         };
-        let day = window.local_day(input.occurred_at);
-        if window.hours.is_none() && (day < window.since_day || day > window.until_day) {
-            continue;
+        let day = self.window.local_day(input.occurred_at);
+        if self.window.hours.is_none()
+            && (day < self.window.since_day || day > self.window.until_day)
+        {
+            return;
         }
-        let model = input
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|model| !model.is_empty())
-            .map(crate::usage_pricing::strip_variant_suffix)
-            .unwrap_or_else(|| "unknown".to_owned());
-        let key = (
-            day.format("%Y-%m-%d").to_string(),
-            hour_start.clone().unwrap_or_default(),
-            input.harness.clone(),
-            model.clone(),
-        );
-        let bucket = buckets.entry(key).or_default();
-        let mut priced = pricing.price(
-            input.model.as_deref(),
-            &input.tokens,
-            input.reported_cost_microusd,
-        );
-        let mut cache_savings = pricing.cache_savings(input.model.as_deref(), &input.tokens);
-        if input.cache_split_unknown && input.reported_cost_microusd.is_none() {
-            priced = crate::usage_pricing::PricedUsage { cost_microusd: None, cost_source: CostSource::Unpriced };
-            cache_savings = 0;
-        }
+        let harness_id = self.harnesses.intern(&input.harness);
+        let (model_id, resolved_rate) = self.resolve_model(input.model.as_deref());
+        let bucket = self
+            .buckets
+            .entry((day, hour_slot, harness_id, model_id))
+            .or_default();
+        let (priced, cache_savings) =
+            if input.cache_split_unknown && input.reported_cost_microusd.is_none() {
+                (
+                    crate::usage_pricing::PricedUsage {
+                        cost_microusd: None,
+                        cost_source: CostSource::Unpriced,
+                    },
+                    0,
+                )
+            } else {
+                (
+                    Pricing::price_resolved(
+                        resolved_rate,
+                        &input.tokens,
+                        input.reported_cost_microusd,
+                    ),
+                    Pricing::cache_savings_resolved(resolved_rate, &input.tokens),
+                )
+            };
         bucket.totals.add(&input.tokens);
         bucket.cost_microusd += priced.cost_microusd.unwrap_or(0);
         bucket.cache_savings_microusd += cache_savings;
@@ -302,31 +358,147 @@ pub fn aggregate(
             CostSource::ModelPriced => {}
         }
         if let Some(session) = input.session_id.filter(|session| !session.is_empty()) {
-            bucket.sessions.insert(session);
+            if !bucket.sessions.contains(session.as_str()) {
+                bucket.sessions.insert(session);
+            }
         }
     }
-    Ok(buckets
-        .into_iter()
-        .map(|((day, hour_start, harness, model), bucket)| UsageBucket {
-            day,
-            hour_start: (!hour_start.is_empty()).then_some(hour_start),
-            harness,
-            model,
-            totals: bucket.totals,
-            cost_microusd: bucket.cost_microusd,
-            cache_savings_microusd: bucket.cache_savings_microusd,
-            cost_source: resolve_cost_source(&bucket),
-            records: bucket.records,
-            unpriced_records: bucket.unpriced_records,
-            sessions: Some(bucket.sessions.len() as i64),
-        })
-        .collect())
+
+    fn finish(self) -> Vec<UsageBucket> {
+        let mut day_strings: HashMap<NaiveDate, String> = HashMap::new();
+        let mut hour_strings: HashMap<i64, String> = HashMap::new();
+        let mut out: Vec<UsageBucket> = self
+            .buckets
+            .into_iter()
+            .map(|((day, hour_slot, harness_id, model_id), bucket)| {
+                let day_str = day_strings
+                    .entry(day)
+                    .or_insert_with(|| day.format("%Y-%m-%d").to_string())
+                    .clone();
+                let hour_start = hour_slot.and_then(|elapsed| {
+                    let (since, _) = self.window.hours?;
+                    Some(
+                        hour_strings
+                            .entry(elapsed)
+                            .or_insert_with(|| {
+                                (since + Duration::hours(elapsed))
+                                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                            })
+                            .clone(),
+                    )
+                });
+                UsageBucket {
+                    day: day_str,
+                    hour_start,
+                    harness: self.harnesses.values[harness_id].clone(),
+                    model: self.models.values[model_id].clone(),
+                    totals: bucket.totals,
+                    cost_microusd: bucket.cost_microusd,
+                    cache_savings_microusd: bucket.cache_savings_microusd,
+                    cost_source: resolve_cost_source(&bucket),
+                    records: bucket.records,
+                    unpriced_records: bucket.unpriced_records,
+                    sessions: Some(bucket.sessions.len() as i64),
+                }
+            })
+            .collect();
+        out.sort_by(|left, right| {
+            (
+                left.day.as_str(),
+                left.hour_start.as_deref().unwrap_or(""),
+                left.harness.as_str(),
+                left.model.as_str(),
+            )
+                .cmp(&(
+                    right.day.as_str(),
+                    right.hour_start.as_deref().unwrap_or(""),
+                    right.harness.as_str(),
+                    right.model.as_str(),
+                ))
+        });
+        out
+    }
+}
+
+/// Folds records into sorted buckets. Pure: callers own the queries.
+pub fn aggregate(
+    request: &UsageSummaryRequest,
+    pricing: &Pricing,
+    inputs: impl IntoIterator<Item = UsageInput>,
+) -> Result<Vec<UsageBucket>, BridgeError> {
+    let window = Window::parse(request)?;
+    let mut aggregator = Aggregator::new(&window, pricing);
+    for input in inputs {
+        aggregator.push(input);
+    }
+    Ok(aggregator.finish())
+}
+
+fn parse_ascii_digits(bytes: &[u8]) -> Option<u32> {
+    let mut value = 0u32;
+    for &byte in bytes {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + u32::from(byte - b'0');
+    }
+    Some(value)
+}
+
+/// Fast path for UTC RFC 3339 timestamps (`YYYY-MM-DDTHH:MM:SS(.frac)?Z`),
+/// avoiding chrono's generic format parser on the overwhelmingly common shape.
+fn parse_utc_rfc3339_fast(value: &str) -> Option<DateTime<Utc>> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || !matches!(*bytes.last()?, b'Z' | b'z')
+    {
+        return None;
+    }
+    let year = parse_ascii_digits(&bytes[0..4])? as i32;
+    let month = parse_ascii_digits(&bytes[5..7])?;
+    let day = parse_ascii_digits(&bytes[8..10])?;
+    let hour = parse_ascii_digits(&bytes[11..13])?;
+    let minute = parse_ascii_digits(&bytes[14..16])?;
+    let second = parse_ascii_digits(&bytes[17..19])?;
+    let nanos = if bytes.len() == 20 {
+        0
+    } else if bytes[19] == b'.' {
+        let frac = &bytes[20..bytes.len() - 1];
+        if frac.is_empty() {
+            return None;
+        }
+        let mut nanos = 0u32;
+        let mut scale = 100_000_000u32;
+        for &byte in frac {
+            if !byte.is_ascii_digit() {
+                return None;
+            }
+            if scale > 0 {
+                nanos += u32::from(byte - b'0') * scale;
+                scale /= 10;
+            }
+        }
+        nanos
+    } else {
+        return None;
+    };
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let time = NaiveTime::from_hms_nano_opt(hour, minute, second, nanos)?;
+    Some(Utc.from_utc_datetime(&date.and_time(time)))
 }
 
 fn parse_instant(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|time| time.with_timezone(&Utc))
-        .ok()
+    parse_utc_rfc3339_fast(value)
+        .or_else(|| {
+            DateTime::parse_from_rfc3339(value)
+                .map(|time| time.with_timezone(&Utc))
+                .ok()
+        })
         .or_else(|| {
             chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
                 .ok()
@@ -334,59 +506,65 @@ fn parse_instant(value: &str) -> Option<DateTime<Utc>> {
         })
 }
 
-/// A live ledger row with the provider session its Bridge session bound to.
-struct LiveRow {
-    input: UsageInput,
-    bridge_session_id: Option<String>,
-    provider_session_id: Option<String>,
-}
-
-fn live_rows(
+fn fold_live_rows(
     db: &Connection,
     request: &UsageSummaryRequest,
     bounds: (DateTime<Utc>, DateTime<Utc>),
-) -> Result<Vec<LiveRow>, BridgeError> {
-    let mut statement = db.prepare(
-        "SELECT l.created_at,l.harness,l.model,l.serving_model,l.session_id,
-                l.uncached_input_tokens,l.cache_read_tokens,l.cache_write_tokens,l.output_tokens,l.reasoning_tokens,
-                l.cost_microusd,l.cost_source,s.provider_session_id,l.source
-         FROM usage_ledger l LEFT JOIN sessions s ON s.id=l.session_id
-         WHERE l.source LIKE 'provider.%'
-           AND (?1 IS NULL OR l.workspace_id=?1)
-           AND l.created_at >= ?2 AND l.created_at < ?3
-         ORDER BY l.id",
-    )?;
-    let rows = statement.query_map(
-        params![request.workspace_id, bounds.0.to_rfc3339(), bounds.1.to_rfc3339()],
-        |row| {
-            let created_at: String = row.get(0)?;
-            let harness: Option<String> = row.get(1)?;
-            let model: Option<String> = row.get(2)?;
-            let serving_model: Option<String> = row.get(3)?;
-            let session_id: Option<String> = row.get(4)?;
-            let tokens = TokenUsage {
-                uncached_input_tokens: row.get(5)?,
-                cache_read_tokens: row.get(6)?,
-                cache_write_tokens: row.get(7)?,
-                output_tokens: row.get(8)?,
-                reasoning_tokens: row.get(9)?,
-                ..TokenUsage::default()
-            };
-            let cost: Option<i64> = row.get(10)?;
-            let cost_source: Option<String> = row.get(11)?;
-            let provider_session_id: Option<String> = row.get(12)?;
-            let source: String = row.get(13)?;
-            // Rows written before the session's harness was copied onto the
-            // ledger still name their provider in `source`; that is the
-            // harness, not an unknown.
-            let harness = harness.or_else(|| source.strip_prefix("provider.").map(str::to_owned));
-            Ok((created_at, harness, model, serving_model, session_id, tokens, cost, cost_source, provider_session_id))
-        },
-    )?;
-    let mut live = Vec::new();
-    for row in rows {
-        let (created_at, harness, model, serving_model, session_id, tokens, cost, cost_source, provider_session_id) = row?;
-        let Some(occurred_at) = parse_instant(&created_at) else { continue };
+    excluded_harness: Option<&str>,
+    native_sessions: &HashSet<String>,
+    aggregator: &mut Aggregator<'_>,
+) -> Result<(i64, i64), BridgeError> {
+    let since = bounds.0.to_rfc3339();
+    let until = bounds.1.to_rfc3339();
+    let mut statement = if request.workspace_id.is_some() {
+        db.prepare(
+            "SELECT l.created_at,l.harness,l.model,l.serving_model,l.session_id,
+                    l.uncached_input_tokens,l.cache_read_tokens,l.cache_write_tokens,l.output_tokens,l.reasoning_tokens,
+                    l.cost_microusd,l.cost_source,s.provider_session_id,l.source
+             FROM usage_ledger l LEFT JOIN sessions s ON s.id=l.session_id
+             WHERE l.source LIKE 'provider.%'
+               AND l.workspace_id=?1
+               AND l.created_at >= ?2 AND l.created_at < ?3",
+        )?
+    } else {
+        db.prepare(
+            "SELECT l.created_at,l.harness,l.model,l.serving_model,l.session_id,
+                    l.uncached_input_tokens,l.cache_read_tokens,l.cache_write_tokens,l.output_tokens,l.reasoning_tokens,
+                    l.cost_microusd,l.cost_source,s.provider_session_id,l.source
+             FROM usage_ledger l LEFT JOIN sessions s ON s.id=l.session_id
+             WHERE l.source LIKE 'provider.%'
+               AND l.created_at >= ?1 AND l.created_at < ?2",
+        )?
+    };
+    let mut rows = if let Some(workspace_id) = request.workspace_id.as_deref() {
+        statement.query(params![workspace_id, since, until])?
+    } else {
+        statement.query(params![since, until])?
+    };
+    let mut live_records = 0_i64;
+    let mut duplicates_dropped = 0_i64;
+    while let Some(row) = rows.next()? {
+        let created_at: String = row.get(0)?;
+        let Some(occurred_at) = parse_instant(&created_at) else {
+            continue;
+        };
+        let harness: Option<String> = row.get(1)?;
+        let model: Option<String> = row.get(2)?;
+        let serving_model: Option<String> = row.get(3)?;
+        let session_id: Option<String> = row.get(4)?;
+        let tokens = TokenUsage {
+            uncached_input_tokens: row.get(5)?,
+            cache_read_tokens: row.get(6)?,
+            cache_write_tokens: row.get(7)?,
+            output_tokens: row.get(8)?,
+            reasoning_tokens: row.get(9)?,
+            ..TokenUsage::default()
+        };
+        let cost: Option<i64> = row.get(10)?;
+        let cost_source: Option<String> = row.get(11)?;
+        let provider_session_id: Option<String> = row.get(12)?;
+        let source: String = row.get(13)?;
+        let harness = harness.or_else(|| source.strip_prefix("provider.").map(str::to_owned));
         let has_tokens = tokens.uncached_input_tokens.is_some()
             || tokens.cache_read_tokens.is_some()
             || tokens.cache_write_tokens.is_some()
@@ -394,74 +572,85 @@ fn live_rows(
         let reported = (cost_source.as_deref() == Some(CostSource::ProviderReported.as_str()))
             .then_some(cost)
             .flatten();
-        // A context gauge with neither tokens nor a cost is not a request.
         if !has_tokens && reported.is_none() {
             continue;
         }
-        // Anthropic reports exclusive input, so a missing cache figure there is
-        // a zero; every other provider reports cache-inclusive input, and the
-        // adapter that wrote no cache figure at all did not know the split.
-        let cache_split_unknown = !matches!(harness.as_deref(), Some("claude"))
+        let harness_name = harness.unwrap_or_else(|| "unknown".into());
+        if Some(harness_name.as_str()) == excluded_harness {
+            continue;
+        }
+        if provider_session_id
+            .as_deref()
+            .is_some_and(|provider_session| native_sessions.contains(provider_session))
+        {
+            duplicates_dropped += 1;
+            continue;
+        }
+        let cache_split_unknown = harness_name != "claude"
             && tokens.uncached_input_tokens.is_some()
             && tokens.cache_read_tokens.is_none()
             && tokens.cache_write_tokens.is_none();
-        live.push(LiveRow {
-            input: UsageInput {
-                occurred_at,
-                harness: harness.unwrap_or_else(|| "unknown".into()),
-                model: serving_model.or(model),
-                session_id: session_id.clone(),
-                tokens,
-                reported_cost_microusd: reported,
-                cache_split_unknown,
-            },
-            bridge_session_id: session_id,
-            provider_session_id,
+        live_records += 1;
+        aggregator.push(UsageInput {
+            occurred_at,
+            harness: harness_name,
+            model: serving_model.or(model),
+            session_id,
+            tokens,
+            reported_cost_microusd: reported,
+            cache_split_unknown,
         });
     }
-    Ok(live)
+    Ok((live_records, duplicates_dropped))
 }
 
 /// Imported observations with the native session they belong to.
-fn imported_rows(
+fn fold_imported_rows(
     db: &Connection,
     bounds: (DateTime<Utc>, DateTime<Utc>),
-) -> Result<(Vec<UsageInput>, HashSet<String>), BridgeError> {
+    excluded_harness: Option<&str>,
+    aggregator: &mut Aggregator<'_>,
+) -> Result<(i64, HashSet<String>), BridgeError> {
     let mut statement = db.prepare(
         "SELECT o.occurred_at,COALESCE(ses.agent,src.agent),o.model,ses.native_session_id,o.session_id,
                 o.total_input_tokens,o.uncached_input_tokens,o.cache_read_tokens,o.cache_write_tokens,o.output_tokens,o.reasoning_tokens,
                 o.exact_total_formula,o.reported_cost_microusd
          FROM agent_usage_observations o
+         INNER JOIN agent_usage_sources src ON src.id=o.source_id
          LEFT JOIN agent_usage_sessions ses ON ses.id=o.session_id
-         LEFT JOIN agent_usage_sources src ON src.id=o.source_id
          WHERE src.coverage_state='complete'
-           AND o.occurred_at >= ?1 AND o.occurred_at < ?2
-         ORDER BY o.occurred_at, o.id",
+           AND o.occurred_at >= ?1 AND o.occurred_at < ?2",
     )?;
-    let rows = statement.query_map(params![bounds.0.to_rfc3339(), bounds.1.to_rfc3339()], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, Option<String>>(1)?,
-            row.get::<_, Option<String>>(2)?,
-            row.get::<_, Option<String>>(3)?,
-            row.get::<_, Option<String>>(4)?,
-            row.get::<_, Option<i64>>(5)?,
-            row.get::<_, Option<i64>>(6)?,
-            row.get::<_, Option<i64>>(7)?,
-            row.get::<_, Option<i64>>(8)?,
-            row.get::<_, Option<i64>>(9)?,
-            row.get::<_, Option<i64>>(10)?,
-            row.get::<_, String>(11)?,
-            row.get::<_, Option<i64>>(12)?,
-        ))
-    })?;
-    let mut inputs = Vec::new();
+    let mut rows = statement.query(params![bounds.0.to_rfc3339(), bounds.1.to_rfc3339()])?;
+    let mut imported_records = 0_i64;
     let mut native_sessions = HashSet::new();
-    for row in rows {
-        let (occurred_at, agent, model, native_session_id, session_row_id, total_input, uncached, cache_read, cache_write, output, reasoning, formula, reported) = row?;
-        let Some(occurred_at) = parse_instant(&occurred_at) else { continue };
-        // Only the cache-inclusive formula lets an exclusive figure be derived;
-        // anything else stays as the importer wrote it.
+    while let Some(row) = rows.next()? {
+        let occurred_at: String = row.get(0)?;
+        let Some(occurred_at) = parse_instant(&occurred_at) else {
+            continue;
+        };
+        let agent: Option<String> = row.get(1)?;
+        let model: Option<String> = row.get(2)?;
+        let native_session_id: Option<String> = row.get(3)?;
+        let session_row_id: Option<String> = row.get(4)?;
+        let total_input: Option<i64> = row.get(5)?;
+        let uncached: Option<i64> = row.get(6)?;
+        let cache_read: Option<i64> = row.get(7)?;
+        let cache_write: Option<i64> = row.get(8)?;
+        let output: Option<i64> = row.get(9)?;
+        let reasoning: Option<i64> = row.get(10)?;
+        let formula: String = row.get(11)?;
+        let reported: Option<i64> = row.get(12)?;
+
+        if let Some(native) = &native_session_id {
+            if !native_sessions.contains(native.as_str()) {
+                native_sessions.insert(native.clone());
+            }
+        }
+        let harness = agent.unwrap_or_else(|| "unknown".into());
+        if Some(harness.as_str()) == excluded_harness {
+            continue;
+        }
         let uncached = uncached.or_else(|| {
             (formula == ExactTotalFormula::InputIncludesCachePlusOutput.as_str())
                 .then(|| {
@@ -474,12 +663,10 @@ fn imported_rows(
                 })
                 .flatten()
         });
-        if let Some(native) = &native_session_id {
-            native_sessions.insert(native.clone());
-        }
-        inputs.push(UsageInput {
+        imported_records += 1;
+        aggregator.push(UsageInput {
             occurred_at,
-            harness: agent.unwrap_or_else(|| "unknown".into()),
+            harness,
             model,
             session_id: native_session_id.or(session_row_id),
             tokens: TokenUsage {
@@ -495,7 +682,7 @@ fn imported_rows(
             cache_split_unknown: false,
         });
     }
-    Ok((inputs, native_sessions))
+    Ok((imported_records, native_sessions))
 }
 
 fn sources(db: &Connection) -> Result<Vec<UsageSummarySource>, BridgeError> {
@@ -535,37 +722,17 @@ pub(crate) fn summarize_excluding(
     let window = Window::parse(request)?;
     let bounds = window.coarse_bounds();
     let pricing = Pricing::load(db)?;
+    let mut aggregator = Aggregator::new(&window, &pricing);
 
-    let live = live_rows(db, request, bounds)?;
-    let (mut imported, native_sessions) = if request.include_imported {
-        imported_rows(db, bounds)?
+    let (imported_records, native_sessions) = if request.include_imported {
+        fold_imported_rows(db, bounds, excluded_harness, &mut aggregator)?
     } else {
-        (Vec::new(), HashSet::new())
+        (0, HashSet::new())
     };
+    let (live_records, duplicates_dropped) =
+        fold_live_rows(db, request, bounds, excluded_harness, &native_sessions, &mut aggregator)?;
 
-    imported.retain(|row| Some(row.harness.as_str()) != excluded_harness);
-    let mut duplicates_dropped = 0_i64;
-    let mut inputs: Vec<UsageInput> = Vec::with_capacity(live.len() + imported.len());
-    for row in live {
-        if Some(row.input.harness.as_str()) == excluded_harness {
-            continue;
-        }
-        let covered = row
-            .provider_session_id
-            .as_deref()
-            .is_some_and(|provider_session| native_sessions.contains(provider_session));
-        if covered {
-            duplicates_dropped += 1;
-            continue;
-        }
-        let _ = row.bridge_session_id;
-        inputs.push(row.input);
-    }
-    let live_records = inputs.len() as i64;
-    let imported_records = imported.len() as i64;
-    inputs.extend(imported);
-
-    let buckets = aggregate(request, &pricing, inputs)?;
+    let buckets = aggregator.finish();
     Ok(UsageSummary {
         since_day: window.since_day.format("%Y-%m-%d").to_string(),
         until_day: window.until_day.format("%Y-%m-%d").to_string(),
@@ -833,5 +1000,47 @@ mod tests {
         let scoped = summarize(&db, &request).unwrap();
         assert_eq!(scoped.live_records, 0);
         assert_eq!(scoped.imported_records, 2, "imports are device-wide, not per workspace");
+    }
+
+    #[test]
+    fn live_usage_range_query_uses_created_at_index() {
+        let db = store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut statement = db
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT l.created_at FROM usage_ledger l LEFT JOIN sessions s ON s.id=l.session_id
+                 WHERE l.source LIKE 'provider.%'
+                   AND l.created_at >= '2026-01-01T00:00:00Z' AND l.created_at < '2026-02-01T00:00:00Z'",
+            )
+            .unwrap();
+        let plan: Vec<String> = statement
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|step| step.contains("idx_usage_ledger_created_at")),
+            "expected idx_usage_ledger_created_at in query plan: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn parse_instant_fast_path_matches_chrono_across_formats() {
+        for sample in [
+            "2026-09-12T00:00:00Z",
+            "2026-09-12T23:59:59.123Z",
+            "2026-09-12T12:34:56.123456789Z",
+            "2026-09-12T12:34:56.5z",
+            "2026-09-12T12:34:56+05:30",
+            "2026-09-12T12:34:56-07:00",
+        ] {
+            let expected = DateTime::parse_from_rfc3339(sample)
+                .unwrap()
+                .with_timezone(&Utc);
+            assert_eq!(parse_instant(sample), Some(expected), "sample {sample}");
+        }
+        assert!(parse_instant("2026-09-12T12:34:56.123").is_some());
+        assert!(parse_instant("not-a-timestamp").is_none());
+        assert!(parse_instant("2026-13-40T99:99:99Z").is_none());
     }
 }
