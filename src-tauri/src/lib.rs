@@ -23,6 +23,7 @@ pub mod quick_prompt;
 mod diagnostics;
 mod nightly_updater;
 mod export_file;
+mod machines;
 mod preview_isolation;
 mod recovery_prompt;
 
@@ -5410,6 +5411,7 @@ fn select_host(
     // The single-instance plugin focuses an existing window. This OS lease
     // also closes simultaneous-launch races before either copy starts a backend.
     app.manage(daemon_host::DesktopLease::acquire(&data)?);
+    app.manage(machines::Machines::new(&data));
     // Config windows normally build before our setup hook, where a failure
     // becomes a Tauri panic in did_finish_launching. Build explicitly so the
     // same startup-error handling covers the window and the runtime host.
@@ -5583,6 +5585,17 @@ fn start_daemon_host(
     }
     let clients = launcher.ensure()?;
     eprintln!("bridge: attached to bridged (desktop runs as a daemon client)");
+    run_daemon_client(app, launcher, clients, |app| !machines::elsewhere(app))
+}
+
+/// Hand a connection to a supervisor thread that keeps it alive and forwards
+/// its notifications to the webview while `shown` says the window shows it.
+fn run_daemon_client(
+    app: AppHandle,
+    connector: impl daemon_host::Connector + Send + 'static,
+    clients: Vec<Arc<bridge_client::DaemonClient>>,
+    shown: impl Fn(&AppHandle) -> bool + Send + Sync + 'static,
+) -> Result<Arc<DaemonHostRuntime>, daemon_host::LaunchError> {
     let proxy = Arc::new(daemon_host::DaemonProxy::default());
     let supervisor_proxy = proxy.clone();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -5593,7 +5606,9 @@ fn start_daemon_host(
         agent_batch::FLUSH_WINDOW,
         agent_batch::MAX_BATCH,
         move |kind, payload| {
-            let _ = app.emit(kind, payload);
+            if shown(&app) {
+                let _ = app.emit(kind, payload);
+            }
         },
     );
     let supervisor = std::thread::Builder::new()
@@ -5601,7 +5616,7 @@ fn start_daemon_host(
         .spawn(move || {
             daemon_host::supervise(
                 &supervisor_proxy,
-                launcher,
+                connector,
                 Some(clients),
                 &supervisor_stop,
                 |kind, payload| batcher.emit(kind, payload),
@@ -6488,8 +6503,13 @@ pub fn run() -> i32 {
                 return dev_capture::commands(invoke);
             }
             match host.get() {
+                Some(HostMode::Daemon(_)) if machines::COMMANDS.contains(&invoke.message.command()) => machines::commands(invoke),
                 Some(HostMode::Daemon(runtime)) => {
-                    daemon_host::proxy_invoke(runtime.proxy.clone(), invoke)
+                    // The menu bar meter is about this computer's accounts.
+                    let away = (invoke.message.webview_ref().label() != meter_tray::PANEL_LABEL)
+                        .then(|| invoke.message.webview_ref().try_state::<machines::Machines>()?.proxy())
+                        .flatten();
+                    daemon_host::proxy_invoke(away.unwrap_or_else(|| runtime.proxy.clone()), invoke)
                 }
                 Some(HostMode::Embedded) => embedded_commands(invoke),
                 Some(HostMode::Failed(message)) => {
@@ -6557,6 +6577,9 @@ pub fn run() -> i32 {
             menu_bar::shutdown();
             everywhere_native::shutdown();
             bridge_core::provider_usage::shutdown();
+            if let Some(machines) = app.try_state::<machines::Machines>() {
+                machines.shutdown();
+            }
             match exit_host.get() {
                 Some(HostMode::Daemon(runtime)) => runtime.shutdown(),
                 Some(HostMode::Embedded) => {

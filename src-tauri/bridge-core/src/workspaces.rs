@@ -105,7 +105,14 @@ impl BridgeCore {
         self.connect_workspace_folder(&workspace.id, cloned.to_str().ok_or_else(|| BridgeError::Invalid("Clone path is not valid UTF-8".into()))?)
     }
     pub fn add_project(&self, path: &str) -> Result<BridgeState, BridgeError> {
-        let clean = git::validate_repo(Path::new(path))?;
+        let path = match std::env::var_os("HOME") {
+            Some(home) => crate::provider_accounts::expand_home_path(path, Path::new(&home)),
+            None => path.into(),
+        };
+        if !path.is_dir() {
+            return Err(BridgeError::Invalid(format!("There is no folder at {}.", path.display())));
+        }
+        let clean = git::validate_repo(&path)?;
         let name = Path::new(&clean)
             .file_name()
             .and_then(|x| x.to_str())
@@ -532,6 +539,8 @@ mod tests {
         let plain = scratch.path().join("plain");
         std::fs::create_dir(&plain).unwrap();
         assert!(core.add_project(plain.to_str().unwrap()).is_err());
+        let missing = core.add_project("~/no-such-folder-for-this-test").unwrap_err().to_string();
+        assert!(missing.contains("There is no folder at /") && !missing.contains('~'), "{missing}");
         assert_eq!(count(&core, "projects"), 0);
 
         let snapshot = core.add_project(repo.to_str().unwrap()).unwrap();
