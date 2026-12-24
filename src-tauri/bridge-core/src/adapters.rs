@@ -1044,6 +1044,11 @@ impl BufRead for ChannelReader {
 
 pub trait HarnessAdapter: Send + Sync + Any {
     fn as_any(&self) -> &dyn Any;
+    /// The id in [`Self::descriptor`]. An adapter whose descriptor starts a
+    /// process overrides this, so naming the harness stays free.
+    fn id(&self) -> String {
+        self.descriptor().id
+    }
     fn descriptor(&self) -> AdapterDescriptor;
     /// [`Self::descriptor`] for a launch, which checks the models and the
     /// sandboxes and never the sign-in: a harness that has to start a process
@@ -1363,17 +1368,14 @@ impl AdapterRegistry {
     }
 
     pub fn register(&mut self, adapter: Box<dyn HarnessAdapter>) -> Result<(), BridgeError> {
-        let descriptor = adapter.descriptor();
-        if descriptor.id.trim().is_empty() {
+        let id = adapter.id();
+        if id.trim().is_empty() {
             return Err(BridgeError::Invalid("Adapter id cannot be empty".into()));
         }
-        if self.adapters.contains_key(&descriptor.id) {
-            return Err(BridgeError::Invalid(format!(
-                "Duplicate adapter id: {}",
-                descriptor.id
-            )));
+        if self.adapters.contains_key(&id) {
+            return Err(BridgeError::Invalid(format!("Duplicate adapter id: {id}")));
         }
-        self.adapters.insert(descriptor.id, adapter);
+        self.adapters.insert(id, adapter);
         Ok(())
     }
 
@@ -1393,7 +1395,7 @@ impl AdapterRegistry {
     /// Registry. A registry agent can never take a built-in's id: the
     /// built-in always wins, so an install cannot shadow Claude or Codex.
     pub fn register_registry_agent(&self, adapter: Arc<dyn HarnessAdapter>) -> Result<(), BridgeError> {
-        let id = adapter.descriptor().id;
+        let id = adapter.id();
         bridge_protocol::messages::HarnessId::parse(&id)
             .map_err(|error| BridgeError::Invalid(error.to_string()))?;
         if self.adapters.contains_key(&id) || crate::acp_registry::builtin_alias(&id).is_some() {
@@ -1495,13 +1497,26 @@ impl AdapterRegistry {
         self.lookup(id).map(|adapter| adapter.launch_descriptor())
     }
 
+    /// Every adapter's descriptor, by id. The adapters are asked side by side:
+    /// one that waits for its harness's `--version` does not hold up the rest.
     pub fn descriptors(&self) -> Vec<AdapterDescriptor> {
-        let mut descriptors: Vec<_> = self
+        let installed = self.registry_snapshot();
+        let adapters: Vec<&dyn HarnessAdapter> = self
             .adapters
             .values()
-            .map(|adapter| adapter.descriptor())
-            .chain(self.registry_snapshot().iter().map(|adapter| adapter.descriptor()))
+            .map(|adapter| &**adapter)
+            .chain(installed.iter().map(|adapter| &**adapter))
             .collect();
+        let mut descriptors: Vec<_> = thread::scope(|scope| {
+            let asked: Vec<_> = adapters
+                .iter()
+                .map(|adapter| scope.spawn(move || adapter.descriptor()))
+                .collect();
+            asked
+                .into_iter()
+                .map(|asked| asked.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+                .collect()
+        });
         descriptors.sort_by(|a, b| a.id.cmp(&b.id));
         descriptors
     }
@@ -2118,6 +2133,9 @@ impl HarnessAdapter for OpenCodeAdapter {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn id(&self) -> String {
+        "opencode".into()
+    }
     fn refresh_availability(&self) {
         if let Ok(executable) = opencode_adapter::resolve_executable(&self.settings()) {
             crate::binary::forget_version(&executable);
@@ -2431,6 +2449,9 @@ impl HarnessAdapter for CodexAdapter {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn id(&self) -> String {
+        "codex".into()
+    }
     fn descriptor(&self) -> AdapterDescriptor {
         let availability = codex_adapter::availability();
         // One owned snapshot releases the read lock before building the
@@ -2655,6 +2676,9 @@ impl ClaudeAdapter {
 impl HarnessAdapter for ClaudeAdapter {
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn id(&self) -> String {
+        "claude".into()
     }
     fn descriptor(&self) -> AdapterDescriptor {
         self.described(claude_adapter::auth_state())
@@ -3915,6 +3939,88 @@ mod tests {
         let error = registry.register(Box::new(Fake)).unwrap_err();
         assert!(error.to_string().contains("Duplicate adapter id"));
     }
+    #[test]
+    fn registering_an_adapter_never_builds_its_descriptor() {
+        struct Named;
+        impl HarnessAdapter for Named {
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+            fn id(&self) -> String {
+                "named".into()
+            }
+            fn descriptor(&self) -> AdapterDescriptor {
+                panic!("a descriptor can start a process; registration must not")
+            }
+            fn start(&self, _request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+                Err(BridgeError::Invalid("not launched in registry test".into()))
+            }
+            fn resume(&self, _request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+                Err(BridgeError::Invalid("not resumed in registry test".into()))
+            }
+            fn supports_native_resume(&self) -> bool {
+                false
+            }
+            fn normalize(&self, _message: &Value) -> Vec<agent::NormalizedEvent> {
+                Vec::new()
+            }
+        }
+        let mut registry = AdapterRegistry::empty();
+        registry.register(Box::new(Named)).unwrap();
+        assert!(registry.adapters.contains_key("named"));
+    }
+
+    #[test]
+    fn every_built_in_id_is_its_descriptor_id() {
+        let registry = AdapterRegistry::built_in().unwrap();
+        for (id, adapter) in &registry.adapters {
+            assert_eq!(id, &adapter.descriptor().id);
+        }
+    }
+
+    /// Each adapter waits for the other, so asking them in turn would time out.
+    #[test]
+    fn descriptors_ask_the_adapters_side_by_side() {
+        struct Meeting(&'static str, Arc<(Mutex<usize>, std::sync::Condvar)>);
+        impl HarnessAdapter for Meeting {
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+            fn id(&self) -> String {
+                self.0.into()
+            }
+            fn descriptor(&self) -> AdapterDescriptor {
+                let (arrived, bell) = &*self.1;
+                let mut arrived = arrived.lock().unwrap();
+                *arrived += 1;
+                bell.notify_all();
+                let (_arrived, waited) = bell
+                    .wait_timeout_while(arrived, Duration::from_secs(20), |arrived| *arrived < 2)
+                    .unwrap();
+                assert!(!waited.timed_out(), "{} was asked alone", self.0);
+                AdapterDescriptor { id: self.0.into(), ..Fake.descriptor() }
+            }
+            fn start(&self, _request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+                Err(BridgeError::Invalid("not launched in registry test".into()))
+            }
+            fn resume(&self, _request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+                Err(BridgeError::Invalid("not resumed in registry test".into()))
+            }
+            fn supports_native_resume(&self) -> bool {
+                false
+            }
+            fn normalize(&self, _message: &Value) -> Vec<agent::NormalizedEvent> {
+                Vec::new()
+            }
+        }
+        let meeting = Arc::new((Mutex::new(0), std::sync::Condvar::new()));
+        let mut registry = AdapterRegistry::empty();
+        registry.register(Box::new(Meeting("b", meeting.clone()))).unwrap();
+        registry.register(Box::new(Meeting("a", meeting))).unwrap();
+        let ids: Vec<_> = registry.descriptors().into_iter().map(|descriptor| descriptor.id).collect();
+        assert_eq!(ids, ["a", "b"]);
+    }
+
     #[test]
     fn capabilities_are_discovered_through_registry() {
         let mut registry = AdapterRegistry::empty();
