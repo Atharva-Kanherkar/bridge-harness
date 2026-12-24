@@ -113,7 +113,9 @@ export const BrowserPage = forwardRef<BrowserPageHandle, BrowserPageProps>(funct
       // The desktop uses independent native pages and is not subject to framing.
       const frame = document.createElement("iframe");
       frame.title = "Browser page";
-      frame.className = "h-full w-full border-0 bg-background";
+      // Only a page needs a ground of its own: an empty tab shows what is behind it.
+      const ground = () => frame.classList.add("bg-background");
+      frame.className = "h-full w-full border-0";
       frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox");
       let state: BrowserPageSnapshot = { url: initialUrl, title: "", canGoBack: false, canGoForward: false, loading: !!initialUrl, navigationId: 0 };
       const publish = () => { if (!disposed) current.current.onSnapshot({ ...state }); };
@@ -127,7 +129,7 @@ export const BrowserPage = forwardRef<BrowserPageHandle, BrowserPageProps>(funct
       };
       frame.onerror = () => { state.loading = false; state.error = "Page could not load in this preview. Retry or open it in your browser."; publish(); };
       engine.current = {
-        navigate: async url => { state = { ...state, url, loading: true, navigationId: state.navigationId + 1, error: undefined }; frame.src = url; publish(); },
+        navigate: async url => { state = { ...state, url, loading: true, navigationId: state.navigationId + 1, error: undefined }; ground(); frame.src = url; publish(); },
         action: async action => {
           if (action === "reload") { state.loading = true; state.error = undefined; state.navigationId++; frame.src = state.url; publish(); }
           else if (action === "stop") { try { frame.contentWindow?.stop(); } catch { /* cross-origin */ } state.loading = false; publish(); }
@@ -136,7 +138,7 @@ export const BrowserPage = forwardRef<BrowserPageHandle, BrowserPageProps>(funct
         },
         snapshot: async () => ({ ...state }),
       };
-      if (initialUrl) frame.src = initialUrl;
+      if (initialUrl) { ground(); frame.src = initialUrl; }
       host.appendChild(frame);
       stop = startSerialPoll(async () => {
         if (!current.current.visible) return;

@@ -130,7 +130,7 @@ export function ConnectorPane({ visible = true, focusItemKey, onClose, onUnreadC
     }
   };
 
-  return <div className="relative flex h-full min-w-0 flex-col overflow-hidden bg-background">
+  return <div className="relative flex h-full min-w-0 flex-col overflow-hidden bg-background picture:bg-transparent">
     <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border bg-muted/25 px-3 py-2">
       <Inbox size={15} aria-hidden="true" className="shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">

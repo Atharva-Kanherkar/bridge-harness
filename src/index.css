@@ -1315,8 +1315,11 @@ html[data-native-fullscreen] .u-traffic-inset {
   to { opacity: 1; transform: translateY(0); }
 }
 
+/* Both page entrances let go of their transform when they end. One that stays
+   makes `background-attachment: fixed` start at the page instead of the window,
+   and the shade under text no longer lies on the bright parts of a picture. */
 .animate-page-mount {
-  animation: page-mount 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: page-mount 0.32s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 @keyframes menu-in {
@@ -1335,7 +1338,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 
 .animate-page-enter {
-  animation: page-enter 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: page-enter 0.36s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 /* ── Skeletons ──────────────────────────────────────────────────────────────

@@ -185,7 +185,8 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
         className={cn(
           // An inset card beside the conversation; flush to the edge as a sheet.
           "flex min-w-0 max-w-full flex-col bg-background",
-          sheet ? "border-l border-border" : state.expanded ? "p-2" : "p-2 pl-0",
+          // Over the conversation it stays solid, so no chat text shows through.
+          sheet ? "border-l border-border" : cn("picture:bg-transparent", state.expanded ? "p-2" : "p-2 pl-0"),
           (concealed || !state.open) && "hidden",
           !concealed && state.open && state.expanded && "flex-1",
           !concealed && state.open && !state.expanded && sheet && "absolute inset-y-0 right-0 z-30 shadow-2xl",
@@ -193,9 +194,12 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
         )}
         style={!concealed && state.open && !state.expanded ? { width } : undefined}
       >
-        <div className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", !sheet && "rounded-lg border border-border")}>
+        <div className={cn("relative flex min-h-0 flex-1 flex-col overflow-hidden", !sheet && "rounded-lg border border-border")}>
+        {/* A layer of its own: a blur on the card itself would become the frame
+            that `fixed` parts inside a pane are placed in. */}
+        {!sheet && <div aria-hidden="true" data-dock-glass="" className="pointer-events-none absolute inset-0 hidden picture:block u-picture-glass" />}
         {state.open && !concealed && (
-          <div className="flex min-h-12 shrink-0 items-center gap-1 border-b border-border px-2 py-1.5">
+          <div className="relative flex min-h-12 shrink-0 items-center gap-1 border-b border-border px-2 py-1.5">
             {/* A segmented pill: the strip's track, the active pane filled. */}
             <div role="tablist" aria-label="Dock panes" className="flex min-h-8 min-w-0 items-center gap-0.5 overflow-x-auto rounded-control border border-border bg-muted p-0.5">
               {strip.map((pane, index) => {
@@ -277,7 +281,7 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
         {/* The pane container outlives every mode switch. Hidden while the dock
             is collapsed or concealed, but the visited panes inside keep their
             nodes — a UI toggle never tears one down. */}
-        <div className={cn("min-h-0 flex-1 overflow-hidden", (!state.open || concealed) && "hidden")}>
+        <div className={cn("relative min-h-0 flex-1 overflow-hidden", (!state.open || concealed) && "hidden")}>
           {panes.map(pane =>
             state.visited.includes(pane.id) ? (
               <div key={pane.id} id={`${dockId}-pane-${pane.id}`} role="tabpanel" aria-label={pane.label} className={cn("h-full", pane.id !== state.pane && "hidden")}>

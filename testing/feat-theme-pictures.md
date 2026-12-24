@@ -37,6 +37,8 @@ share. The numbers are the acceptance criteria.
 | P11 | The hint shows once, and never to somebody with a theme on | `ThemesHint.test.tsx` |
 | P12 | The theme evals pass again with the changed tools: E1 to E3 of `feat-themes-evals.md` | by hand |
 | P13 | A T3 Code theme opens together with the picture beside it, undimmed; a file that is no theme keeps no picture | `ThemeEditor.test.tsx` |
+| P14 | The dock beside the chat shows the picture through glass, like the overview card. Over the chat, in a narrow window, it stays solid. The terminal, code and an open web page stay solid too | `SessionDock.test.tsx` |
+| P15 | The shade lies on the spots of the picture it was made for, on every screen: a page entrance leaves no transform behind, and dialogs in the page keep their place | `designSystem.test.ts`; by hand in WebKit and Chromium: all six scenes, and black and white stripes 12, 60 and 200 px wide in light and dark, at least 4.5 to 1 on the dock and the overview card |
 
 ## Not in here
 

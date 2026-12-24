@@ -100,7 +100,7 @@ function LiveDevice({ device, visible, onBack, onAttachPicture }: {
 
   const press = (button: string) => () => { screen.current?.send({ type: "press", name: button }); };
   const off = !stream || stopping;
-  return <div className="flex h-full min-w-0 flex-col bg-background">
+  return <div className="flex h-full min-w-0 flex-col bg-background picture:bg-transparent">
     <div className="flex min-h-9 shrink-0 items-center gap-1 border-b border-border py-1 pl-1.5 pr-2">
       <Button variant="ghost" size="icon-compact" aria-label="All devices" tooltip="All devices" onClick={onBack}><ArrowLeft /></Button>
       <span className="min-w-0 flex-1 truncate text-ui font-medium">{name}</span>

@@ -261,6 +261,14 @@ describe("theme tokens", () => {
     return Object.fromEntries([...body.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)].map(match => [match[1], match[2].trim()]));
   };
 
+  it("lets go of a page entrance's transform, so the shade over a picture stays on its spots", () => {
+    for (const name of ["page-mount", "page-enter"]) {
+      expect(css.match(new RegExp(`\\.animate-${name} \\{\\s*animation: ([^;]+);`))?.[1], name).toMatch(/ backwards$/);
+    }
+    // Dialogs in the page were placed in it by that transform.
+    expect(files.find(file => file.name === "App.tsx")!.text).toMatch(/<main className="[^"]*\bcontain-layout\b[^"]*\banimate-page-mount\b/);
+  });
+
   it("defines the full ladder in both modes", () => {
     for (const token of ["sidebar", "background", "card", "popover", "border", "foreground", "muted-foreground", "primary", "ring"]) {
       expect(tokenValue(":root {", token), `light --${token}`).toBeTruthy();
