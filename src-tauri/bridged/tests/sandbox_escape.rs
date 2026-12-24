@@ -13,7 +13,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{atomic::Ordering, Arc},
+    sync::Arc,
     time::Duration,
 };
 
@@ -205,7 +205,7 @@ fn read_only_worker_cannot_escape_through_local_daemon() {
     assert_eq!(fs::read_to_string(&output_marker).unwrap(), "original\n");
 
     sandbox.cleanup();
-    daemon.state.shutting_down.store(true, Ordering::SeqCst);
+    daemon.state.shutting_down.request();
     accept_loop.join().unwrap();
     daemon.shutdown(Duration::from_secs(5));
 }
