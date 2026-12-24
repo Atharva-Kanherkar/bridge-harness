@@ -4132,9 +4132,11 @@ fn handle_agent_value_timed(
         if adapter_id == "claude" && session_kind == crate::workflow_run::WORKFLOW_SESSION_KIND {
             frame.to_mut()["_bridgeWorkflow"] = serde_json::json!(true);
         }
-        let normalized = state
-            .adapter_registry
-            .normalize(&adapter_id, &frame)
+        let mut normalized = state.adapter_registry.normalize(&adapter_id, &frame);
+        if let Some((_, provider_session_id)) = expected_launch {
+            state.adapter_registry.settle_prompted_compaction(&adapter_id, provider_session_id, &mut normalized);
+        }
+        let normalized = normalized
             .into_iter()
             .filter(|event| {
                 event.role.as_deref() != Some("user") || !event.kind.starts_with("message.")
@@ -4383,6 +4385,10 @@ fn handle_agent_value_timed(
                 "turn.completed" => {
                     turn_completed = true;
                     turn_failed |= matches!(event.status.as_deref(), Some("failed" | "error"));
+                    if let Some(reason) = crate::acp_events::cut_short_reason(event.status.as_deref()) {
+                        turn_failed = true;
+                        provider_error.get_or_insert_with(|| reason.to_owned());
+                    }
                     // A boundary that names a turn other than the running one
                     // is a late or repeated end of an earlier turn.
                     let named_turn = event
@@ -12436,6 +12442,13 @@ pub const CHAT_STALL_TIMEOUT_SECONDS: u64 = 600;
 /// deadline would fire on every long tool call.
 pub const CHAT_TOOL_STALL_TIMEOUT_SECONDS: u64 = 1800;
 
+/// The same deadline while a shell command is still running. An agent that
+/// waits on a command sends nothing at all until it ends, and a full test
+/// suite or a release build runs past half an hour, so the tool deadline
+/// interrupted healthy turns. The command is on screen with its elapsed time
+/// and Stop beside it.
+pub const CHAT_COMMAND_STALL_TIMEOUT_SECONDS: u64 = 4 * 60 * 60;
+
 const CHAT_STALLED_OBSERVED: &str = "chat.stalled_observed";
 
 /// Stall watchdog for non-worker sessions.
@@ -12503,10 +12516,11 @@ fn chat_stall_deadline(db: &Connection, session_id: &str) -> Option<u64> {
     // A started row with no item id can never be matched by a completion, so
     // it must not pin the session to the long deadline — it is ignored here
     // and the turn stalls on the normal ten-minute deadline instead.
-    let tool_open: bool = db
+    let (tool_open, command_open): (bool, bool) = db
         .query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM session_entries started
+            "SELECT COUNT(*) > 0,
+                    COALESCE(MAX(started.kind='command.started' OR json_extract(started.payload,'$.data.kind')='execute'), 0)
+                FROM session_entries started
                 WHERE started.session_id=?1
                   AND started.kind IN ('tool.started','command.started','file_change.started')
                   AND started.provider_event_id IS NOT NULL
@@ -12517,12 +12531,14 @@ fn chat_stall_deadline(db: &Connection, session_id: &str) -> Option<u64> {
                       AND done.provider_event_id IS NOT NULL
                       AND done.provider_event_id=started.provider_event_id
                       AND done.kind IN ('tool.completed','command.completed','file_change.completed')
-                      AND done.sequence > started.sequence))",
+                      AND done.sequence > started.sequence)",
             params![session_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .unwrap_or(false);
-    Some(if tool_open {
+        .unwrap_or((false, false));
+    Some(if command_open {
+        CHAT_COMMAND_STALL_TIMEOUT_SECONDS
+    } else if tool_open {
         CHAT_TOOL_STALL_TIMEOUT_SECONDS
     } else {
         CHAT_STALL_TIMEOUT_SECONDS
@@ -15371,6 +15387,11 @@ pub enum Forwarded {
     Unsupported,
 }
 
+fn agent_advertises_compaction(core: &BridgeCore, session_id: &str, harness: &str) -> bool {
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    slash::advertises_compaction(&db, session_id, harness)
+}
+
 /// Send the harness its own compaction command. This is the one dispatch
 /// path for each origin, so a manual `/compact` and an early compaction
 /// write the same bytes.
@@ -15404,6 +15425,17 @@ pub fn forward_native_compaction(
             // through to the Bridge checkpoint is the honest answer:
             // it reports the missing process rather than inventing a
             // compaction that never happened.
+            None => adapters::NativeCompaction::Unsupported,
+        }
+    } else if origin == CompactOrigin::Person && agent_advertises_compaction(core, session_id, harness) {
+        // An agent-protocol agent takes its own command as a prompt, focus
+        // included; the registry marks the boundary when that turn ends.
+        let adapters = core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match adapters.get(session_id) {
+            Some(runtime) => {
+                core.adapter_registry.prompt_compaction(runtime.as_ref(), focus)?;
+                adapters::NativeCompaction::WithFocus
+            }
             None => adapters::NativeCompaction::Unsupported,
         }
     } else {
@@ -15930,6 +15962,21 @@ fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) 
         transaction.execute("UPDATE sessions SET status='stopped',active_turn_id=NULL,ended_at=?2,stop_reason=NULL WHERE id=?1", params![session_id, Utc::now().to_rfc3339()])?;
         transaction.execute("UPDATE workspaces SET status=CASE WHEN EXISTS(SELECT 1 FROM sessions WHERE workspace_id=workspaces.id AND status IN ('working','waiting','checkpointing')) THEN 'working' ELSE 'stopped' END WHERE id=(SELECT workspace_id FROM sessions WHERE id=?1)", [session_id])?;
         session_supervisor::SessionSupervisor::clear_adapter_process_in_transaction(&transaction, session_id)?;
+        // What the person watched arrive stays in the chat. The reader is
+        // retired below, so nobody else will store it.
+        let unfinished = core
+            .adapters
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .map(|runtime| runtime.take_unfinished_reply())
+            .unwrap_or_default();
+        let mut stored = Vec::with_capacity(unfinished.len() + 1);
+        for event in &unfinished {
+            stored.push(store::session_event_in_transaction_with_repository_state(
+                &transaction, session_id, event, &serde_json::Value::Null, Some(prepared.value()),
+            )?);
+        }
         let mut event = agent::NormalizedEvent::new("turn.completed");
         event.status = Some("cancelled".into());
         let (title, reason) = match cause {
@@ -15938,9 +15985,9 @@ fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) 
         };
         event.title = Some(title.into());
         event.data = serde_json::json!({"reason":reason});
-        let stored = store::session_event_in_transaction_with_repository_state(
+        stored.push(store::session_event_in_transaction_with_repository_state(
             &transaction, session_id, &event, &serde_json::Value::Null, Some(prepared.value()),
-        )?;
+        )?);
         transaction.commit()?;
         let _ = crate::harness_subagents::interrupt_children(&db, session_id);
         core.deactivate_reader_launch(session_id);
@@ -15949,7 +15996,9 @@ fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) 
         core.user_stop_requested.lock().unwrap().remove(session_id);
         core.steer_requested.lock().unwrap().remove(session_id);
         let runtime = { core.adapters.lock().unwrap().remove(session_id) };
-        core.events.publish(CoreEvent::Agent(stored));
+        for event in stored {
+            core.events.publish(CoreEvent::Agent(event));
+        }
         runtime
     };
     core.events.publish(CoreEvent::StateChanged);
@@ -16475,6 +16524,33 @@ mod compact_routing_tests {
             local_replies(&core).is_empty(),
             "there is nothing to report when no focus was asked for"
         );
+    }
+
+    #[test]
+    fn an_acp_agent_that_advertises_compact_is_sent_its_own_command() {
+        for (commands, bridge) in [(r#"[{"name":"compact","description":""}]"#, 0), (r#"[{"name":"goal","description":""}]"#, 1)] {
+            let (_scratch, core, calls) = seeded_with_harness(NativeCompaction::Unsupported, false);
+            {
+                let db = core.db.lock().unwrap();
+                db.execute("UPDATE sessions SET harness='antigravity-acp' WHERE id='s'", []).unwrap();
+                db.execute(
+                    "INSERT INTO session_entries(id,session_id,parent_entry_id,sequence,kind,payload,created_at)
+                     VALUES('e2','s','e1',2,'commands.updated',?1,'now')",
+                    [format!(r#"{{"data":{{"availableCommands":{commands}}}}}"#)],
+                )
+                .unwrap();
+                db.execute("UPDATE session_heads SET active_entry_id='e2' WHERE session_id='s'", []).unwrap();
+            }
+            prepare_input(&core, "s", "/compact the auth refactor", true).unwrap();
+            assert!(calls.lock().unwrap().is_empty());
+            assert_eq!(bridge_requests(&core), bridge, "{commands}");
+
+            let mut ended = crate::agent::NormalizedEvent::new("turn.completed");
+            ended.status = Some("end_turn".into());
+            let mut events = vec![ended];
+            core.adapter_registry.settle_prompted_compaction("antigravity-acp", "provider-1", &mut events);
+            assert_eq!(events[0].kind == crate::agent::NATIVE_COMPACTION_KIND, bridge == 0, "{commands}");
+        }
     }
 
     #[test]
@@ -23142,6 +23218,27 @@ mod retry_settlement_tests {
         maintain_chat_liveness(&core);
         assert_eq!(*interrupts.lock().unwrap(), 1);
         assert_eq!(chat_status(&core).0, "ready");
+    }
+
+    #[test]
+    fn a_running_shell_command_outlives_the_tool_deadline() {
+        let (_fixture, core, interrupts, _guard) = core_with_working_chat();
+        {
+            let db = core.db.lock().unwrap();
+            let mut tool = agent::NormalizedEvent::new("tool.started");
+            tool.item_id = Some("call-1".into());
+            tool.title = Some("cargo test --workspace".into());
+            tool.data = serde_json::json!({"kind": "execute", "update": {}});
+            store::session_event(&db, "chat", &tool, &serde_json::json!({})).unwrap();
+        }
+        silent_for(&core, "chat", CHAT_TOOL_STALL_TIMEOUT_SECONDS + 1);
+        maintain_chat_liveness(&core);
+        assert_eq!(*interrupts.lock().unwrap(), 0, "a test suite may run silently for longer than half an hour");
+        assert_eq!(chat_status(&core).0, "working");
+
+        silent_for(&core, "chat", CHAT_COMMAND_STALL_TIMEOUT_SECONDS + 1);
+        maintain_chat_liveness(&core);
+        assert_eq!(*interrupts.lock().unwrap(), 1, "a command is not a reason to wait forever");
     }
 
     #[test]

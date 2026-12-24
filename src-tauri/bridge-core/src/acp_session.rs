@@ -48,9 +48,10 @@
 use crate::{
     acp_events::{
         approval_settled_event, permission_request_event, runtime_failed_event,
-        session_update_event, turn_completed_event, turn_usage_event, unknown_frame_event, AcpReplayLedger,
-        AcpThoughtRun, AcpTurnOutcome,
+        session_update_event, turn_completed_event, turn_cut_short_event, turn_usage_event,
+        unknown_frame_event, AcpReplayLedger, AcpThoughtRun, AcpTurnOutcome,
     },
+    acp_tools::AcpToolLedger,
     adapters::{supervised_acp_parts, terminate_process_group, ShutdownReason},
     agent::NormalizedEvent,
 };
@@ -58,7 +59,8 @@ use agent_client_protocol::{
     is_incoming_transport_closed,
     schema::{
         v1::{
-            CancelNotification, ContentBlock, ImageContent, InitializeRequest, InitializeResponse,
+            AuthCapabilities, CancelNotification, ClientCapabilities, ContentBlock, ImageContent,
+            Implementation, InitializeRequest, InitializeResponse,
             LoadSessionRequest, McpServer, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
             RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
             SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionValue, SessionId,
@@ -70,8 +72,8 @@ use agent_client_protocol::{
     UntypedMessage,
 };
 use futures::{
-    channel::mpsc as futures_mpsc,
-    future::{select, Either},
+    channel::{mpsc as futures_mpsc, oneshot},
+    future::{select, Either, FutureExt, Shared as SharedFuture},
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     StreamExt,
 };
@@ -81,7 +83,7 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Mutex, OnceLock,
     },
     task::Poll,
     thread,
@@ -111,13 +113,33 @@ const EXIT_OBSERVATION_GRACE: Duration = Duration::from_millis(250);
 /// crate's transport reads a whole line before parsing it, so without a bound
 /// here an agent that never emits a newline would grow the desktop process
 /// without limit.
-const MAX_INCOMING_LINE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_INCOMING_LINE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Bounded rolling tails. stderr gets the larger budget because it is the only
 /// thing a crashed agent leaves behind; the noise tail only has to show enough
 /// non-protocol output to recognize what the executable actually was.
 const STDERR_TAIL_BYTES: usize = 64 * 1024;
 const NOISE_TAIL_BYTES: usize = 4 * 1024;
+
+/// How much of the stderr tail a failure shown to a person carries.
+const STDERR_REPORTED_BYTES: usize = 4 * 1024;
+
+/// The most of an agent's error `data` that is appended to its message.
+const ERROR_DETAIL_CHARS: usize = 1_000;
+
+/// How long an agent gets to end its turn after a session is asked to shut
+/// down. The cancel is sent at once; this only bounds the wait for its answer
+/// before the process group is killed.
+const SHUTDOWN_CANCEL_GRACE: Duration = Duration::from_secs(1);
+
+/// How long an agent may ignore `session/cancel` before Bridge closes it. ACP
+/// allows one prompt at a time, so a turn that never ends holds back every
+/// message after it.
+const CANCEL_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How long a dead agent's exit status is waited for, so the failure it is
+/// reported with can name it.
+const EXIT_STATUS_WAIT: Duration = Duration::from_millis(250);
 
 /// Events buffered for a caller that has not drained yet. Overflow evicts
 /// streaming deltas first — their terminal event carries the full content — and
@@ -466,6 +488,9 @@ pub enum AcpError {
     Closed { reason: String },
     /// The agent answered a request with a JSON-RPC error.
     Agent { code: i32, message: String },
+    /// The agent kept its turn open after being asked to stop, so the
+    /// connection was closed: no later prompt could have been served.
+    CancelIgnored,
     /// The transport failed. Carries a bounded reason, never a transcript.
     Transport { reason: String },
 }
@@ -484,7 +509,42 @@ impl AcpError {
             Self::UnknownApprovalOption { .. } => "acp_unknown_approval_option",
             Self::Closed { .. } => "acp_connection_closed",
             Self::Agent { .. } => "acp_agent_error",
+            Self::CancelIgnored => "acp_cancel_ignored",
             Self::Transport { .. } => "acp_transport_failed",
+        }
+    }
+}
+
+/// An agent's JSON-RPC error with the detail its `data` carries. Agents often
+/// answer "Internal error" and put the cause, a rate limit or a refused model,
+/// only there.
+fn error_text(error: &agent_client_protocol::Error) -> String {
+    let detail = error.data.as_ref().and_then(|data| {
+        data.as_str().or_else(|| {
+            ["details", "detail", "message", "error"]
+                .iter()
+                .find_map(|key| data.get(key).and_then(serde_json::Value::as_str))
+        })
+    });
+    match detail.map(str::trim) {
+        Some(detail) if !detail.is_empty() && !error.message.contains(detail) => {
+            let detail: String = detail.chars().take(ERROR_DETAIL_CHARS).collect();
+            format!("{}: {detail}", error.message)
+        }
+        _ => error.message.clone(),
+    }
+}
+
+/// The error an agent answered a request with, told apart by the one code the
+/// protocol reserves for "sign in first".
+fn agent_error(error: &agent_client_protocol::Error) -> AcpError {
+    let message = error_text(error);
+    if i32::from(error.code) == i32::from(ErrorCode::AuthRequired) {
+        AcpError::AuthenticationRequired { reason: message }
+    } else {
+        AcpError::Agent {
+            code: error.code.into(),
+            message,
         }
     }
 }
@@ -542,6 +602,10 @@ impl std::fmt::Display for AcpError {
             Self::Agent { code, message } => {
                 write!(formatter, "the agent returned error {code}: {message}")
             }
+            Self::CancelIgnored => write!(
+                formatter,
+                "the agent did not stop when asked, so Bridge closed it. Send a message to start it again"
+            ),
             Self::Transport { reason } => write!(formatter, "the ACP transport failed: {reason}"),
         }
     }
@@ -590,6 +654,8 @@ impl ReloadMode {
 /// prompt would deliver them after the turn they were meant to interrupt.
 enum AcpCommand {
     Prompt {
+        /// Bridge's id for the turn, when the caller announced one.
+        turn_id: Option<String>,
         content: Vec<ContentBlock>,
         reply: mpsc::SyncSender<Result<AcpTurnOutcome, AcpError>>,
     },
@@ -632,6 +698,12 @@ impl EventQueue {
             self.evicted += 1;
         }
         self.events.push_back(event);
+    }
+
+    fn extend(&mut self, events: impl IntoIterator<Item = NormalizedEvent>) {
+        for event in events {
+            self.push(event);
+        }
     }
 
     fn drain(&mut self) -> Vec<NormalizedEvent> {
@@ -703,6 +775,14 @@ struct Shared {
     /// The thought being streamed, if one is. ACP never says a thought is
     /// finished, so the run is closed here — see [`AcpThoughtRun`].
     turn_thought: Mutex<AcpThoughtRun>,
+    /// The tool calls in flight, with every field their updates have shown.
+    tools: Mutex<AcpToolLedger>,
+    /// The session this connection opened. Updates naming another one are not
+    /// this chat's.
+    session_id: OnceLock<String>,
+    /// The latest turn a caller announced. A turn that ends after a newer one
+    /// was announced must not end the newer one.
+    announced_turn: Mutex<Option<String>>,
     closed: AtomicBool,
 }
 
@@ -817,6 +897,10 @@ impl Shared {
             return;
         }
         drop(replay);
+        self.tools
+            .lock()
+            .expect("acp tool ledger poisoned")
+            .absorb(&mut event);
         let ended_message = self.accumulate(&mut event);
         // Prose first, then the thought: a delta of either kind closes an open
         // thought run, so a thought still open when this event arrives started
@@ -845,10 +929,11 @@ impl Shared {
     /// together at the seam with the second id lost. And a tool call is the
     /// agent breaking off to act, so the prose before it is emitted before the
     /// call rather than after the whole turn, which is the order every surface
-    /// renders.
+    /// renders. A thought ends it for the same reason: prose on either side of
+    /// one is two messages, even from an agent that names neither.
     fn accumulate(&self, event: &mut NormalizedEvent) -> Option<NormalizedEvent> {
         let delta = event.kind == "message.delta" && event.role.as_deref() == Some("assistant");
-        if !delta && event.kind != "tool.started" {
+        if !delta && !matches!(event.kind.as_str(), "tool.started" | "reasoning.delta") {
             return None;
         }
         let mut message = self.turn_message.lock().expect("acp turn message poisoned");
@@ -895,6 +980,13 @@ impl Shared {
             .lock()
             .expect("acp turn thought poisoned")
             .reset();
+        self.tools.lock().expect("acp tool ledger poisoned").reset();
+    }
+
+    /// Whether a newer turn was announced while `turn_id` was still ending.
+    fn superseded(&self, turn_id: Option<&str>) -> bool {
+        let announced = self.announced_turn.lock().expect("acp announced turn poisoned");
+        matches!((turn_id, announced.as_deref()), (Some(own), Some(latest)) if own != latest)
     }
 
     /// The assembled assistant message of the turn that just ended, if any text
@@ -929,7 +1021,8 @@ impl Shared {
             .stderr
             .lock()
             .expect("acp stderr tail poisoned")
-            .snapshot();
+            .snapshot()
+            .map(|text| reported_tail(&text));
         let noise = self
             .noise
             .lock()
@@ -938,6 +1031,28 @@ impl Shared {
         let parts: Vec<String> = [exit, stderr, noise].into_iter().flatten().collect();
         (!parts.is_empty()).then(|| parts.join("; "))
     }
+}
+
+/// The end of a stderr tail, cut on a character boundary.
+fn reported_tail(text: &str) -> String {
+    if text.len() <= STDERR_REPORTED_BYTES {
+        return text.to_owned();
+    }
+    let mut start = text.len() - STDERR_REPORTED_BYTES;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("[truncated] {}", text[start..].trim_start())
+}
+
+/// Resolves once a caller asks for the session to end.
+type Halt = SharedFuture<oneshot::Receiver<()>>;
+
+/// The two ways a caller interrupts a turn in flight. Neither can travel the
+/// command queue, which is behind the turn it is meant to interrupt.
+struct Interrupts {
+    halt: Halt,
+    cancels: futures_mpsc::UnboundedReceiver<()>,
 }
 
 /// A running ACP agent.
@@ -953,6 +1068,8 @@ pub struct AcpSession {
     shared: Arc<Shared>,
     connection: ConnectionTo<Agent>,
     commands: futures_mpsc::UnboundedSender<AcpCommand>,
+    halt: Mutex<Option<oneshot::Sender<()>>>,
+    cancels: futures_mpsc::UnboundedSender<()>,
     finished: Mutex<Option<mpsc::Receiver<()>>>,
     thread: Mutex<Option<thread::JoinHandle<()>>>,
     shutdown: AtomicBool,
@@ -1152,6 +1269,12 @@ impl AcpSession {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<AcpReady, AcpError>>(1);
         let (finished_tx, finished_rx) = mpsc::sync_channel::<()>(1);
         let (commands_tx, commands_rx) = futures_mpsc::unbounded();
+        let (halt_tx, halt_rx) = oneshot::channel();
+        let (cancels_tx, cancels_rx) = futures_mpsc::unbounded();
+        let interrupts = Interrupts {
+            halt: halt_rx.shared(),
+            cancels: cancels_rx,
+        };
 
         let thread = thread::Builder::new()
             .name("acp-connection".into())
@@ -1167,7 +1290,9 @@ impl AcpSession {
                         shared.clone(),
                         ready_tx,
                         commands_rx,
+                        interrupts,
                         stderr,
+                        supervision.as_mut(),
                     ));
                     shared.closed.store(true, Ordering::Release);
                     if let Some(child) = supervision.as_mut() {
@@ -1196,6 +1321,8 @@ impl AcpSession {
                 shared,
                 connection: ready.connection,
                 commands: commands_tx,
+                halt: Mutex::new(Some(halt_tx)),
+                cancels: cancels_tx,
                 finished: Mutex::new(Some(finished_rx)),
                 thread: Mutex::new(Some(thread)),
                 shutdown: AtomicBool::new(false),
@@ -1309,6 +1436,21 @@ impl AcpSession {
     /// One prompt of several text blocks, in order, then any images. See
     /// [`crate::adapters::folded_prompt`] for why a turn has more than one.
     pub fn prompt_blocks(&self, texts: &[String], images: &[bridge_protocol::messages::TurnImage]) -> Result<AcpTurnOutcome, AcpError> {
+        self.prompt_turn(None, texts, images)
+    }
+
+    /// Record the turn about to be prompted, before the caller shows it as
+    /// started. See [`Shared::superseded`].
+    pub fn announce_turn(&self, turn_id: &str) {
+        *self
+            .shared
+            .announced_turn
+            .lock()
+            .expect("acp announced turn poisoned") = Some(turn_id.to_owned());
+    }
+
+    /// [`Self::prompt_blocks`] for a turn the caller announced.
+    pub fn prompt_turn(&self, turn_id: Option<&str>, texts: &[String], images: &[bridge_protocol::messages::TurnImage]) -> Result<AcpTurnOutcome, AcpError> {
         if !images.is_empty() && !self.capabilities().prompt_images {
             return Err(AcpError::Unsupported { capability: "promptCapabilities.image", method: "session/prompt" });
         }
@@ -1316,6 +1458,7 @@ impl AcpSession {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.commands
             .unbounded_send(AcpCommand::Prompt {
+                turn_id: turn_id.map(str::to_owned),
                 content,
                 reply: reply_tx,
             })
@@ -1327,8 +1470,9 @@ impl AcpSession {
     ///
     /// Sends the protocol's cancel notification and answers every outstanding
     /// permission with a cancelled outcome — an agent blocked on one would
-    /// never see the cancel otherwise. The process is left alone: cancelling a
-    /// turn is not ending a session.
+    /// never see the cancel otherwise. The process is left alone unless the
+    /// agent ignores the cancel past [`CANCEL_DEADLINE`]: cancelling a turn is
+    /// not ending a session.
     pub fn cancel(&self) -> Result<(), AcpError> {
         let outcome = self
             .connection
@@ -1338,8 +1482,38 @@ impl AcpSession {
             .map_err(|error| AcpError::Transport {
                 reason: error.message,
             });
+        drop(self.cancels.unbounded_send(()));
         self.cancel_outstanding_approvals();
         outcome
+    }
+
+    /// The reply and thought the agent had not finished, taken out of the
+    /// session. For a caller about to stop it: once the reader is gone,
+    /// nothing the session publishes is stored, and the deltas never are.
+    pub fn take_unfinished(&self) -> Vec<NormalizedEvent> {
+        let mut unfinished: Vec<NormalizedEvent> = self
+            .drain()
+            .into_iter()
+            .filter(|event| matches!(event.kind.as_str(), "message.completed" | "reasoning.completed"))
+            .collect();
+        let status = AcpTurnOutcome::Cancelled.as_str();
+        unfinished.extend(self.shared.take_turn_message(status));
+        unfinished.extend(self.shared.take_turn_thought());
+        unfinished
+    }
+
+    /// Report a turn that failed, in order with everything the agent sent
+    /// before it. A closed connection reports itself when it is torn down, and
+    /// a turn a newer one replaced has nobody left to tell.
+    pub fn publish_turn_failure(&self, turn_id: &str, error: &AcpError) {
+        if matches!(error, AcpError::Closed { .. } | AcpError::CancelIgnored) || self.shared.superseded(Some(turn_id)) {
+            return;
+        }
+        self.shared
+            .events
+            .lock()
+            .expect("acp event queue poisoned")
+            .push(runtime_failed_event(error.code(), &error.to_string()));
     }
 
     /// Answer a permission with one of the option ids the agent offered.
@@ -1436,8 +1610,8 @@ impl AcpSession {
         self.reload(ReloadMode::Resume, provider_session_id, ledger)
     }
 
-    /// Close the input stream, allow a grace period, and terminate the whole
-    /// process group.
+    /// Cancel the turn in flight, close the input stream, allow a grace period,
+    /// and terminate the whole process group.
     ///
     /// Idempotent, and the only path that reaps the child — [`Drop`] calls it
     /// too, so a handle that goes out of scope cannot leave an agent running.
@@ -1453,6 +1627,9 @@ impl AcpSession {
         self.cancel_outstanding_approvals();
         drop(self.commands.unbounded_send(AcpCommand::Shutdown));
         self.commands.close_channel();
+        if let Some(halt) = self.halt.lock().expect("acp halt slot poisoned").take() {
+            drop(halt.send(()));
+        }
         let finished = self
             .finished
             .lock()
@@ -1579,11 +1756,30 @@ impl SupervisedChild {
     /// with it.
     fn reap(&mut self, shared: Option<&Arc<Shared>>) {
         terminate_process_group(self.process_id);
-        if let (Some(shared), Ok(Some(status))) = (shared, self.child.try_status()) {
-            let mut exit = shared.exit.lock().expect("acp exit slot poisoned");
-            if exit.is_none() {
-                *exit = Some(format!("the agent exited with {status}"));
-            }
+        if let Some(shared) = shared {
+            self.record_exit(shared);
+        }
+    }
+
+    /// Whether the child has exited, keeping its status for the failure text.
+    fn record_exit(&mut self, shared: &Shared) -> bool {
+        let Ok(Some(status)) = self.child.try_status() else {
+            return false;
+        };
+        let mut exit = shared.exit.lock().expect("acp exit slot poisoned");
+        if exit.is_none() {
+            *exit = Some(format!("the agent exited with {status}"));
+        }
+        true
+    }
+
+    /// Give a child whose connection just ended a moment to become a status.
+    async fn observe_exit(&mut self, shared: &Shared) {
+        const STEP: Duration = Duration::from_millis(10);
+        let mut waited = Duration::ZERO;
+        while !self.record_exit(shared) && waited < EXIT_STATUS_WAIT {
+            async_io::Timer::after(STEP).await;
+            waited += STEP;
         }
     }
 }
@@ -1611,7 +1807,9 @@ async fn drive_connection<T>(
     shared: Arc<Shared>,
     ready: mpsc::SyncSender<Result<AcpReady, AcpError>>,
     commands: futures_mpsc::UnboundedReceiver<AcpCommand>,
+    interrupts: Interrupts,
     stderr: Option<Pin<Box<dyn AsyncRead + Send>>>,
+    supervision: Option<&mut SupervisedChild>,
 ) where
     T: agent_client_protocol::ConnectTo<Client> + Send + 'static,
 {
@@ -1638,7 +1836,7 @@ async fn drive_connection<T>(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, async |cx: ConnectionTo<Agent>| {
-            serve(&launch, &shared, &ready, commands, cx).await
+            serve(&launch, &shared, &ready, commands, interrupts, cx).await
         });
 
     let drain = async {
@@ -1657,6 +1855,9 @@ async fn drive_connection<T>(
         }
     }
     let stopping = *shared.stopping.lock().expect("acp stopping slot poisoned");
+    if let (None, Some(child)) = (stopping, supervision) {
+        child.observe_exit(&shared).await;
+    }
     let terminal = match stopping {
         Some(reason) => stopped_event(reason),
         None => runtime_failed_event(
@@ -1747,6 +1948,7 @@ async fn serve(
     shared: &Arc<Shared>,
     ready: &mpsc::SyncSender<Result<AcpReady, AcpError>>,
     mut commands: futures_mpsc::UnboundedReceiver<AcpCommand>,
+    mut interrupts: Interrupts,
     cx: ConnectionTo<Agent>,
 ) -> Result<(), agent_client_protocol::Error> {
     let opened = match open_session(launch, shared, &cx).await {
@@ -1756,6 +1958,7 @@ async fn serve(
             return Ok(());
         }
     };
+    drop(shared.session_id.set(opened.session_id.0.to_string()));
     drop(ready.send(Ok(AcpReady {
         capabilities: opened.capabilities,
         session_state: opened.session_state,
@@ -1777,17 +1980,31 @@ async fn serve(
                 Either::Left((None, _)) | Either::Right(((), _)) => break,
             }
         };
+        // A stop overtakes whatever was still queued: nothing starts after it.
+        if shared.stopping.lock().expect("acp stopping slot poisoned").is_some() {
+            break;
+        }
         match command {
-            AcpCommand::Prompt { content, reply } => {
-                let outcome = run_turn(shared, &cx, &opened.session_id, content).await;
+            AcpCommand::Prompt { turn_id, content, reply } => {
+                let outcome =
+                    run_turn(shared, &cx, &opened.session_id, turn_id.as_deref(), content, &mut interrupts).await;
+                let unresponsive = matches!(outcome, Err(AcpError::CancelIgnored));
                 drop(reply.send(outcome));
+                if unresponsive {
+                    break;
+                }
             }
             AcpCommand::Reload {
                 mode,
                 provider_session_id,
                 reply,
             } => {
-                let replayed = run_reload(launch, shared, &cx, mode, &provider_session_id).await;
+                let reload = run_reload(launch, shared, &cx, mode, &provider_session_id);
+                let halt = interrupts.halt.clone();
+                let replayed = match select(std::pin::pin!(reload), halt).await {
+                    Either::Left((replayed, _)) => replayed,
+                    Either::Right(_) => break,
+                };
                 drop(reply.send(replayed));
             }
             AcpCommand::SetConfigOption {
@@ -1795,8 +2012,18 @@ async fn serve(
                 value,
                 reply,
             } => {
-                let outcome =
-                    run_set_config_option(&cx, &opened.session_id, &option_id, value).await;
+                let change = run_set_config_option(
+                    &cx,
+                    &opened.session_id,
+                    &option_id,
+                    value,
+                    launch.handshake_timeout,
+                );
+                let halt = interrupts.halt.clone();
+                let outcome = match select(std::pin::pin!(change), halt).await {
+                    Either::Left((outcome, _)) => outcome,
+                    Either::Right(_) => break,
+                };
                 drop(reply.send(outcome));
             }
             AcpCommand::Shutdown => break,
@@ -1810,19 +2037,36 @@ async fn run_set_config_option(
     session_id: &SessionId,
     option_id: &str,
     value: SessionConfigOptionValue,
+    timeout: Duration,
 ) -> Result<Vec<SessionConfigOption>, AcpError> {
-    cx.send_request(SetSessionConfigOptionRequest::new(
-        session_id.clone(),
-        option_id.to_owned(),
-        value,
-    ))
-    .block_task()
-    .await
-    .map(|response| response.config_options)
-    .map_err(|error| AcpError::Agent {
-        code: error.code.into(),
-        message: error.message,
-    })
+    let change = cx
+        .send_request(SetSessionConfigOptionRequest::new(
+            session_id.clone(),
+            option_id.to_owned(),
+            value,
+        ))
+        .block_task();
+    match select(std::pin::pin!(change), async_io::Timer::after(timeout)).await {
+        Either::Left((Ok(response), _)) => Ok(response.config_options),
+        Either::Left((Err(error), _)) => Err(agent_error(&error)),
+        Either::Right(_) => Err(AcpError::Transport {
+            reason: format!(
+                "the agent did not answer session/set_config_option for {option_id} within {}s",
+                timeout.as_secs()
+            ),
+        }),
+    }
+}
+
+/// What Bridge tells an agent about itself. `auth.terminal` is what lets an
+/// agent offer a sign-in that runs in a terminal, which Bridge can open.
+fn initialize_request(launch: &AcpLaunch) -> InitializeRequest {
+    InitializeRequest::new(ProtocolVersion::V1)
+        .client_capabilities(ClientCapabilities::new().auth(AuthCapabilities::new().terminal(true)))
+        .client_info(Implementation::new(
+            launch.client_name.clone(),
+            env!("CARGO_PKG_VERSION"),
+        ))
 }
 
 struct OpenedSession {
@@ -1837,7 +2081,7 @@ async fn open_session(
     cx: &ConnectionTo<Agent>,
 ) -> Result<OpenedSession, AcpError> {
     let initialize = cx
-        .send_request(InitializeRequest::new(ProtocolVersion::V1))
+        .send_request(initialize_request(launch))
         .block_task();
     let deadline = async_io::Timer::after(launch.handshake_timeout);
     let (response, deadline) = match select(std::pin::pin!(initialize), deadline).await {
@@ -1885,15 +2129,12 @@ async fn open_session(
         // message beside it is the agent's own prose. Keyed on the code so
         // a caller can act on the condition rather than pattern-match
         // sentences.
-        if i32::from(error.code) == i32::from(ErrorCode::AuthRequired) {
-            AcpError::AuthenticationRequired {
-                reason: error.message,
-            }
-        } else {
-            AcpError::HandshakeFailed {
-                reason: error.message,
+        match agent_error(&error) {
+            AcpError::Agent { message, .. } => AcpError::HandshakeFailed {
+                reason: message,
                 output: shared.failure_context(),
-            }
+            },
+            signed_out => signed_out,
         }
     })?;
     Ok(OpenedSession {
@@ -1914,7 +2155,7 @@ async fn initialize_only(
     cx: &ConnectionTo<Agent>,
 ) -> Result<AcpCapabilities, AcpError> {
     let initialize = cx
-        .send_request(InitializeRequest::new(ProtocolVersion::V1))
+        .send_request(initialize_request(launch))
         .block_task();
     let deadline = async_io::Timer::after(launch.handshake_timeout);
     let response = match select(std::pin::pin!(initialize), deadline).await {
@@ -1964,10 +2205,7 @@ async fn authenticate_with(
     let deadline = async_io::Timer::after(timeout);
     match select(std::pin::pin!(request), deadline).await {
         Either::Left((Ok(_), _)) => Ok(()),
-        Either::Left((Err(error), _)) => Err(AcpError::Agent {
-            code: error.code.into(),
-            message: error.message,
-        }),
+        Either::Left((Err(error), _)) => Err(agent_error(&error)),
         Either::Right((_, _)) => Err(AcpError::HandshakeTimeout {
             millis: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
             output: shared.failure_context(),
@@ -1988,16 +2226,55 @@ async fn run_turn(
     shared: &Arc<Shared>,
     cx: &ConnectionTo<Agent>,
     session_id: &SessionId,
+    turn_id: Option<&str>,
     content: Vec<ContentBlock>,
+    interrupts: &mut Interrupts,
 ) -> Result<AcpTurnOutcome, AcpError> {
     shared.begin_turn();
-    let response = cx
+    // A cancel asked for before this turn was meant for an earlier one.
+    while interrupts.cancels.try_recv().is_ok() {}
+    let mut prompt = std::pin::pin!(cx
         .send_request(PromptRequest::new(
             session_id.clone(),
             content,
         ))
-        .block_task()
-        .await;
+        .block_task());
+    let response = 'turn: {
+        let interrupt = select(interrupts.halt.clone(), interrupts.cancels.next());
+        let cancelled = match select(prompt.as_mut(), interrupt).await {
+            Either::Left((response, _)) => break 'turn response,
+            Either::Right((interrupt, _)) => matches!(interrupt, Either::Right(_)),
+        };
+        if cancelled {
+            // A stop can still arrive while the cancel is being waited out.
+            let settled = select(interrupts.halt.clone(), async_io::Timer::after(CANCEL_DEADLINE));
+            match select(prompt.as_mut(), settled).await {
+                Either::Left((response, _)) => break 'turn response,
+                Either::Right((Either::Right(_), _)) => {
+                    publish_turn_message(shared, INTERRUPTED_STATUS);
+                    let error = AcpError::CancelIgnored;
+                    shared
+                        .exit
+                        .lock()
+                        .expect("acp exit slot poisoned")
+                        .get_or_insert_with(|| error.to_string());
+                    return Err(error);
+                }
+                Either::Right((Either::Left(_), _)) => {}
+            }
+        }
+        drop(cx.send_notification(CancelNotification::new(session_id.clone())));
+        let grace = async_io::Timer::after(SHUTDOWN_CANCEL_GRACE);
+        match select(prompt.as_mut(), grace).await {
+            Either::Left((response, _)) => response,
+            Either::Right(_) => {
+                publish_turn_message(shared, INTERRUPTED_STATUS);
+                return Err(AcpError::Closed {
+                    reason: "the session was stopped".into(),
+                });
+            }
+        }
+    };
     match response {
         Ok(response) => {
             let outcome = AcpTurnOutcome::from_stop_reason(response.stop_reason);
@@ -2013,7 +2290,10 @@ async fn run_turn(
             if let Some(usage) = response.usage.as_ref() {
                 events.push(turn_usage_event(usage));
             }
-            events.push(turn_completed_event(outcome));
+            if !shared.superseded(turn_id) {
+                events.extend(turn_cut_short_event(outcome));
+                events.push(turn_completed_event(outcome));
+            }
             Ok(outcome)
         }
         Err(error) if is_incoming_transport_closed(&error) => {
@@ -2026,10 +2306,7 @@ async fn run_turn(
         }
         Err(error) => {
             publish_turn_message(shared, INTERRUPTED_STATUS);
-            Err(AcpError::Agent {
-                code: error.code.into(),
-                message: error.message,
-            })
+            Err(agent_error(&error))
         }
     }
 }
@@ -2176,11 +2453,24 @@ fn handle_notification(
         };
     }
     let event = match serde_json::from_value::<SessionNotification>(notification.params.clone()) {
+        Ok(parsed) if names_another_session(shared, &parsed.session_id) => return Handled::Yes,
         Ok(parsed) => session_update_event(&parsed.update),
         Err(_) => unknown_frame_event(notification.params.clone()),
     };
     shared.publish_event(event);
     Handled::Yes
+}
+
+/// Whether an update belongs to a session other than the one this chat opened,
+/// such as an agent's own child session. A reload reads another session on
+/// purpose, so nothing is filtered while one is in flight.
+fn names_another_session(shared: &Shared, session_id: &SessionId) -> bool {
+    let reloading = shared.replay.lock().expect("acp replay buffer poisoned").is_some();
+    !reloading
+        && shared
+            .session_id
+            .get()
+            .is_some_and(|own| own.as_str() != &*session_id.0)
 }
 
 fn park_approval(
@@ -2203,11 +2493,27 @@ fn park_approval(
     // is live state the agent is blocked on, and an approval diverted into a
     // reload's replay would be returned as history — or deduplicated away —
     // while the agent waits forever for an answer no surface ever showed.
-    shared
-        .events
-        .lock()
-        .expect("acp event queue poisoned")
-        .push(permission_request_event(request_id, request));
+    let id = request.tool_call.tool_call_id.0.to_string();
+    let tool_call = serde_json::to_value(&request.tool_call).unwrap_or(serde_json::Value::Null);
+    let (announced, completed) = {
+        let mut tools = shared.tools.lock().expect("acp tool ledger poisoned");
+        (tools.announce(&id, &tool_call), tools.complete(&id, &tool_call))
+    };
+    let ended = announced.as_ref().map(|_| {
+        (shared.take_turn_message("completed"), shared.take_turn_thought())
+    });
+    let completed = serde_json::from_value(completed).map(|tool_call| {
+        let mut request = request.clone();
+        request.tool_call = tool_call;
+        request
+    });
+    let event = permission_request_event(request_id, completed.as_ref().unwrap_or(request));
+    let mut events = shared.events.lock().expect("acp event queue poisoned");
+    if let Some((message, thought)) = ended {
+        events.extend(message.into_iter().chain(thought));
+    }
+    events.extend(announced);
+    events.push(event);
 }
 
 /// Write one JSON-RPC message per line. Newline-delimited JSON, not
@@ -3856,6 +4162,208 @@ mod tests {
             .methods()
             .iter()
             .any(|method| method == "session/resume"));
+    }
+
+    /// An agent that starts streaming and then never ends its turn.
+    fn endless_turn(message: &Value, wire: &AgentWire) {
+        if answer_handshake(message, wire, &json!({})) {
+            return;
+        }
+        if message.get("method").and_then(Value::as_str) == Some("session/prompt") {
+            wire.update(json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "half an ans"},
+            }));
+        }
+    }
+
+    #[test]
+    fn a_stop_mid_turn_cancels_the_agent_without_waiting_out_the_turn() {
+        let (session, agent) = connect_scripted(endless_turn);
+        thread::scope(|scope| {
+            let turn = scope.spawn(|| session.prompt("go"));
+            drain_until(&session, "message.delta", 1);
+            let asked = std::time::Instant::now();
+            session.shutdown(ShutdownReason::UserStopped);
+            assert!(
+                asked.elapsed() < SHUTDOWN_TIMEOUT,
+                "an agent that ignores the cancel cannot hold the stop open"
+            );
+            assert!(turn.join().expect("turn thread").is_err());
+        });
+        assert!(
+            agent.methods().iter().any(|method| method == "session/cancel"),
+            "the agent is told to stop, saw {:?}",
+            agent.methods()
+        );
+        assert!(session.is_closed());
+    }
+
+    #[test]
+    fn a_stop_can_take_the_reply_the_agent_had_not_finished() {
+        let (session, _agent) = connect_scripted(endless_turn);
+        thread::scope(|scope| {
+            let turn = scope.spawn(|| session.prompt("go"));
+            let streamed = drain_until(&session, "message.delta", 1);
+            let unfinished = session.take_unfinished();
+            assert_eq!(unfinished.len(), 1, "{unfinished:?}");
+            assert_eq!(unfinished[0].kind, "message.completed");
+            assert_eq!(unfinished[0].text.as_deref(), Some("half an ans"));
+            assert_eq!(unfinished[0].status.as_deref(), Some("cancelled"));
+            let delta = streamed.iter().find(|event| event.kind == "message.delta").expect("a delta");
+            assert_eq!(unfinished[0].item_id, delta.item_id, "it settles the row already on screen");
+            assert!(session.take_unfinished().is_empty(), "it is stored once");
+            session.shutdown(ShutdownReason::UserStopped);
+            drop(turn.join().expect("turn thread"));
+        });
+    }
+
+    #[test]
+    fn an_agents_error_keeps_the_cause_it_put_in_data() {
+        let (session, _agent) = connect_scripted(|message, wire| {
+            if answer_handshake(message, wire, &json!({})) {
+                return;
+            }
+            if message.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                wire.send(json!({
+                    "jsonrpc": "2.0",
+                    "id": message["id"].clone(),
+                    "error": {"code": -32603, "message": "Internal error", "data": {"details": "rate limit exceeded"}},
+                }));
+            }
+        });
+        let error = session.prompt("go").expect_err("the turn failed");
+        assert_eq!(error.code(), "acp_agent_error");
+        assert!(error.to_string().contains("Internal error: rate limit exceeded"), "{error}");
+    }
+
+    #[test]
+    fn a_sign_in_that_expires_mid_chat_is_reported_as_one() {
+        let (session, _agent) = connect_scripted(|message, wire| {
+            if answer_handshake(message, wire, &json!({})) {
+                return;
+            }
+            if message.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                wire.error(message, -32000, "Authentication required");
+            }
+        });
+        let error = session.prompt("go").expect_err("the turn failed");
+        assert_eq!(error.code(), "acp_authentication_required");
+    }
+
+    #[test]
+    fn a_refused_turn_says_so_before_it_ends() {
+        let (session, _agent) = connect_scripted(|message, wire| {
+            if answer_handshake(message, wire, &json!({})) {
+                return;
+            }
+            if message.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                wire.result(message, json!({"stopReason": "refusal"}));
+            }
+        });
+        assert_eq!(session.prompt("go").expect("an answer"), AcpTurnOutcome::Refusal);
+        let kinds: Vec<String> = session.drain().into_iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, ["error", "turn.completed"]);
+    }
+
+    #[test]
+    fn a_late_ending_does_not_end_the_turn_that_replaced_it() {
+        let (session, _agent) = connect_scripted(|message, wire| {
+            if answer_handshake(message, wire, &json!({})) {
+                return;
+            }
+            if message.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                wire.result(message, json!({"stopReason": "end_turn"}));
+            }
+        });
+        session.announce_turn("turn-2");
+        session.prompt_turn(Some("turn-1"), &["old".into()], &[]).expect("the old turn ends");
+        assert!(session.drain().iter().all(|event| event.kind != "turn.completed"));
+        session.prompt_turn(Some("turn-2"), &["new".into()], &[]).expect("the new turn ends");
+        assert!(session.drain().iter().any(|event| event.kind == "turn.completed"));
+    }
+
+    #[test]
+    fn an_update_for_another_session_stays_out_of_this_chat() {
+        let (session, _agent) = connect_scripted(|message, wire| {
+            if answer_handshake(message, wire, &json!({})) {
+                return;
+            }
+            if message.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                let chunk = |text: &str| json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": text},
+                });
+                wire.notify("session/update", json!({"sessionId": "a-child-session", "update": chunk("child")}));
+                wire.update(chunk("mine"));
+                wire.result(message, json!({"stopReason": "end_turn"}));
+            }
+        });
+        session.prompt("go").expect("the turn completes");
+        let texts: Vec<String> = session.drain().into_iter().filter_map(|event| event.text).collect();
+        assert!(texts.iter().all(|text| text == "mine"), "{texts:?}");
+        assert!(!texts.is_empty());
+    }
+
+    #[test]
+    fn a_config_change_the_agent_never_answers_fails_instead_of_hanging() {
+        let (session, _agent) = try_connect_scripted(
+            test_launch().handshake_timeout(Duration::from_millis(500)),
+            |message, wire| {
+                answer_handshake(message, wire, &json!({}));
+            },
+        );
+        let session = session.expect("the handshake completes");
+        let error = session
+            .set_config_option("model", SessionConfigOptionValue::value_id("a-model"))
+            .expect_err("no answer is an error");
+        assert_eq!(error.code(), "acp_transport_failed");
+        assert!(!session.is_closed(), "the session itself is still usable");
+    }
+
+    #[test]
+    fn a_thought_between_two_unnamed_chunks_makes_two_messages() {
+        let (session, _agent) = connect_scripted(|message, wire| {
+            if answer_handshake(message, wire, &json!({})) {
+                return;
+            }
+            if message.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                for (kind, text) in [
+                    ("agent_message_chunk", "First."),
+                    ("agent_thought_chunk", "Hmm."),
+                    ("agent_message_chunk", "Second."),
+                ] {
+                    wire.update(json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}));
+                }
+                wire.result(message, json!({"stopReason": "end_turn"}));
+            }
+        });
+        session.prompt("go").expect("the turn completes");
+        let ended: Vec<String> = session
+            .drain()
+            .into_iter()
+            .filter(|event| event.kind.ends_with(".completed") && event.text.is_some())
+            .filter_map(|event| event.text)
+            .collect();
+        assert_eq!(ended, ["First.", "Hmm.", "Second."]);
+    }
+
+    #[test]
+    fn the_client_offers_terminal_sign_in_and_names_itself() {
+        let (_session, agent) = connect_with_capabilities(json!({}));
+        let params = agent.params_of("initialize").expect("initialize reached the agent");
+        assert_eq!(params.pointer("/clientCapabilities/auth/terminal"), Some(&json!(true)));
+        assert_eq!(params.pointer("/clientInfo/name"), Some(&json!("bridge")));
+    }
+
+    #[test]
+    fn a_reported_stderr_tail_keeps_the_end() {
+        let long = format!("{}the cause", "é".repeat(STDERR_REPORTED_BYTES));
+        let tail = reported_tail(&long);
+        assert!(tail.starts_with("[truncated] "));
+        assert!(tail.ends_with("the cause"));
+        assert!(tail.len() <= STDERR_REPORTED_BYTES + "[truncated] ".len());
+        assert_eq!(reported_tail("short"), "short");
     }
 
     #[test]

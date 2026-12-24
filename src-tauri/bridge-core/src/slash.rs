@@ -106,6 +106,13 @@ pub fn advertised_commands(
     payload.map(|payload| parse_advertised_commands(&payload)).unwrap_or_default()
 }
 
+/// Whether this chat's agent advertised a `compact` command of its own.
+pub fn advertises_compaction(db: &rusqlite::Connection, session_id: &str, harness: &str) -> bool {
+    advertised_commands(db, Some(session_id), harness)
+        .iter()
+        .any(|command| command.name.eq_ignore_ascii_case("compact"))
+}
+
 /// Where an agent with no native profile finds skills: the open Agent Skills
 /// layout (`.agents/skills`) and Claude's, in the project and at home. Claude
 /// and Codex expand the same skills, so an ACP chat can too.
@@ -1247,6 +1254,10 @@ mod tests {
             "a chat whose agent has not spoken yet borrows the newest list on that agent"
         );
         assert!(advertised_commands(&db, Some("old"), "claude").is_empty());
+        assert!(!advertises_compaction(&db, "old", "antigravity-acp"));
+        db.execute("INSERT INTO session_entries VALUES ('old', 12, 'commands.updated', ?1)", [payload(&["goal", "compact"])]).unwrap();
+        assert!(advertises_compaction(&db, "old", "antigravity-acp"));
+        assert!(!advertises_compaction(&db, "old", "claude"));
         assert_eq!(
             names(parse_advertised_commands(&payload(&["/goal", "goal", "has space", ""]))),
             ["goal"],

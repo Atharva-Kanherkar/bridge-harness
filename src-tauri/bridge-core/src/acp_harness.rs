@@ -524,6 +524,7 @@ impl AdapterRuntime for AcpHarnessRuntime {
         let turn_id = format!("turn-{}", uuid::Uuid::new_v4());
         let mut started = NormalizedEvent::new("turn.started");
         started.data = json!({"turnId": turn_id});
+        self.session.announce_turn(&turn_id);
         events
             .send(encode_event(&started))
             .map_err(|_| self.closed())?;
@@ -533,14 +534,11 @@ impl AdapterRuntime for AcpHarnessRuntime {
             text,
         );
         let session = self.session.clone();
-        let redact = self.identity.redact.clone();
         thread::Builder::new()
             .name(self.identity.thread_name("turn"))
             .spawn(move || {
-                if let Err(error) = session.prompt_blocks(&blocks, &images) {
-                    let reason = redact(&error.to_string());
-                    let event = crate::acp_events::runtime_failed_event(error.code(), &reason);
-                    drop(events.send(encode_event(&event)));
+                if let Err(error) = session.prompt_turn(Some(&turn_id), &blocks, &images) {
+                    session.publish_turn_failure(&turn_id, &error);
                 }
             })
             .map_err(|error| BridgeError::Invalid(error.to_string()))?;
@@ -614,6 +612,10 @@ impl AdapterRuntime for AcpHarnessRuntime {
         self.session
             .answer_approval(request_id, option_id)
             .map_err(|error| BridgeError::Invalid(error.to_string()))
+    }
+
+    fn take_unfinished_reply(&self) -> Vec<NormalizedEvent> {
+        self.session.take_unfinished()
     }
 
     fn failure_context(&mut self) -> Option<String> {
@@ -716,21 +718,27 @@ fn pump_events(
     runtime_sender: Arc<Mutex<Option<mpsc::Sender<String>>>>,
     approvals: Approvals,
     pumping: Arc<AtomicBool>,
+    redact: Redactor,
 ) {
+    let deliver = |mut event: NormalizedEvent| {
+        record_approval(&approvals, &event);
+        if event.kind == "error" {
+            event.text = event.text.map(|text| redact(&text));
+        }
+        events.send(encode_event(&event)).is_ok()
+    };
     'pump: loop {
         let drained = session.drain();
         let idle = drained.is_empty();
-        for event in &drained {
-            record_approval(&approvals, event);
-            if events.send(encode_event(event)).is_err() {
+        for event in drained {
+            if !deliver(event) {
                 break 'pump;
             }
         }
         if idle {
             if session.is_closed() || !pumping.load(Ordering::Acquire) {
                 for event in session.drain() {
-                    record_approval(&approvals, &event);
-                    if events.send(encode_event(&event)).is_err() {
+                    if !deliver(event) {
                         break 'pump;
                     }
                 }
@@ -856,7 +864,8 @@ pub fn run_session(
         let runtime_sender = runtime_sender.clone();
         let approvals = approvals.clone();
         let pumping = pumping.clone();
-        move || pump_events(session, sender, runtime_sender, approvals, pumping)
+        let redact = identity.redact.clone();
+        move || pump_events(session, sender, runtime_sender, approvals, pumping, redact)
     });
     if let Err(error) = spawned {
         session.shutdown(ShutdownReason::Failed);
