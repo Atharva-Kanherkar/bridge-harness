@@ -15,7 +15,7 @@ When an orchestrator starts an agent, the dock opens on the Agents pane with tha
 - [x] A row opens that agent's chat in the pane (the list gives way to it), and Back returns to the list.
 - [x] A `focus` request opens the named agent's chat, and a repeat request with a new nonce opens it again after Back.
 - [x] An open agent stays open after it finishes, even when unpinned and no longer listed.
-- [x] Pin, Stop, Open session, and the shells row still route through the host. A finished agent offers no Stop.
+- [x] Pin, Stop, and Open session still route through the host. A finished agent offers no Stop.
 
 ## Agent chat — `src/components/AgentChat.test.tsx`
 
