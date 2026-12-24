@@ -35,10 +35,12 @@ pub const MAX_BATCH: usize = 10;
 pub const MAX_ATTEMPTS: i64 = 3;
 /// Claude writes its own title while the first turn runs; a Claude chat still
 /// unnamed at turn end gets this long before Bridge spends a turn naming it.
-const CLAUDE_GRACE_SECONDS: i64 = 45;
+/// An agent-protocol agent can send its title just after the turn as well.
+const PROVIDER_TITLE_GRACE_SECONDS: i64 = 45;
 /// Harnesses Bridge generates titles on: each can run a hidden turn with no
 /// tools (Claude under an empty briefing policy, Codex and OpenCode through
-/// their text-completion start). A chat on any other harness keeps its heading.
+/// their text-completion start). A chat on any other harness keeps the title
+/// its agent sent, or its heading.
 pub const GENERATION_HARNESSES: [&str; 3] = ["claude", "codex", "opencode"];
 
 /// Rungs a ladder keeps, the title included. Fewer than [`MIN_RUNGS`] is no
@@ -161,7 +163,7 @@ pub fn enqueue_after_turn(db: &Connection, session_id: &str, now: DateTime<Utc>)
     let Some((harness, needs_ladder)) = found else {
         return Ok(false);
     };
-    let grace = if session_titles::harness_names_its_chats(&harness) { CLAUDE_GRACE_SECONDS } else { 0 };
+    let grace = if session_titles::harness_names_its_chats(&harness) { PROVIDER_TITLE_GRACE_SECONDS } else { 0 };
     let changed = db.execute(
         "INSERT INTO session_title_jobs(session_id,status,reason,available_at,created_at,updated_at)
          VALUES(?1,'pending','turn',?2,?3,?3)
@@ -228,7 +230,7 @@ pub fn claim_batch(db: &Connection, owner: &str, now: DateTime<Utc>) -> Result<V
 /// How a job ended when it did not fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Claude's own title was found.
+    /// The harness's own title was found.
     Provider,
     /// A title was generated and written.
     Generated,
@@ -346,6 +348,8 @@ pub struct Candidate {
     /// What the person said, to check a harness title against; empty for a
     /// harness that keeps no title.
     pub grounding: String,
+    /// The title an agent-protocol agent sent; see [`session_titles::agent_title`].
+    pub agent_title: Option<String>,
 }
 
 pub fn candidate(db: &Connection, session_id: &str) -> Result<Option<Candidate>, BridgeError> {
@@ -379,7 +383,8 @@ pub fn candidate(db: &Connection, session_id: &str) -> Result<Option<Candidate>,
     } else {
         String::new()
     };
-    Ok(Some(Candidate { session_id: session_id.to_owned(), harness, model, provider_session_id, cwd, rank, needs_ladder, excerpt, grounding }))
+    let agent_title = session_titles::agent_title(db, session_id, &harness, &grounding);
+    Ok(Some(Candidate { session_id: session_id.to_owned(), harness, model, provider_session_id, cwd, rank, needs_ladder, excerpt, grounding, agent_title }))
 }
 
 fn entry_text(payload: &str) -> Option<String> {
@@ -776,7 +781,7 @@ pub fn drain_once(
             remaining.push(Pending { candidate, anchor, outcome: Outcome::Ladder });
             continue;
         }
-        let Some(title) = backend.provider_title(&candidate) else {
+        let Some(title) = candidate.agent_title.clone().or_else(|| backend.provider_title(&candidate)) else {
             remaining.push(Pending { candidate, anchor: None, outcome: Outcome::Generated });
             continue;
         };
@@ -812,6 +817,8 @@ pub fn drain_once(
                 settle_done(&db, &session_id, Outcome::Unchanged, None, now())?;
             } else if pending.candidate.excerpt.is_none() {
                 settle_done(&db, &session_id, Outcome::NoTopic, None, now())?;
+            } else if !supported && pending.outcome == Outcome::Provider {
+                settle_done(&db, &session_id, Outcome::Provider, None, now())?;
             } else if !supported {
                 settle_done(&db, &session_id, Outcome::HarnessUnavailable, Some(&pending.candidate.harness), now())?;
             } else if !available {
@@ -1332,6 +1339,25 @@ mod tests {
         assert_eq!(job(&conn, "a").unwrap().2.as_deref(), Some("harness_unavailable"));
         // the local heading is still there for it.
         assert!(title(&conn, "a").0.is_none() || title(&conn, "a").1.as_deref() == Some("derived"));
+    }
+
+    #[test]
+    fn an_acp_chat_is_named_by_the_title_its_agent_sent() {
+        let db = drained(store(), |db| {
+            chat(db, "a", "antigravity-acp", "direct", None, None, "2026-10-02");
+            said(db, "a", "user.message", "port the grid to swift");
+            db.execute(
+                "INSERT INTO session_entries(session_id,kind,payload) VALUES('a','session.status',?1)",
+                params![serde_json::json!({"data": {"sessionUpdate": "session_info_update", "title": "Swift Grid Port"}}).to_string()],
+            )
+            .unwrap();
+        });
+        let fake = Fake { db: &db, provider: HashMap::new(), reply: Ok(String::new()), prompts: RefCell::new(Vec::new()) };
+        assert_eq!(drain_once(&db, &fake, "host", || at(0)).unwrap().renamed, 1);
+        assert!(fake.prompts.borrow().is_empty());
+        let conn = db.lock().unwrap();
+        assert_eq!(title(&conn, "a"), (Some("Swift Grid Port".into()), Some("provider".into())));
+        assert_eq!(job(&conn, "a").unwrap().2.as_deref(), Some("provider"));
     }
 
     #[test]

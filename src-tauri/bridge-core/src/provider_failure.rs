@@ -44,10 +44,19 @@ pub fn stamp(adapter: &str, events: &mut [NormalizedEvent]) {
     }
 }
 
+/// The code an agent-protocol runtime puts on a turn its agent refused for
+/// want of a sign-in (`AcpError::AuthenticationRequired`).
+pub(crate) const ACP_SIGN_IN_CODE: &str = "acp_authentication_required";
+
 /// Classify one error event from its adapter, text and provider data.
 pub fn classify(adapter: &str, text: Option<&str>, data: &Value) -> ProviderFailure {
     let text = text.unwrap_or_default();
     let typed = match adapter {
+        _ if data.get("code").and_then(Value::as_str) == Some(ACP_SIGN_IN_CODE) => {
+            let mut failure = failure(Category::Auth, Source::Typed);
+            failure.code = Some(ACP_SIGN_IN_CODE.to_owned());
+            Some(failure)
+        }
         "codex" => crate::codex_adapter::failure::read(text, data),
         "claude" => crate::claude_adapter::failure::read(text, data),
         "opencode" => opencode(text, data),
@@ -234,6 +243,8 @@ const AUTH_PHRASES: &[&str] = &[
     "logged out",
     "failed to authenticate",
     "authentication failed",
+    "authentication required",
+    "requires authentication",
     "re-authenticate",
     "reauthenticate",
     "oauth session expired",
@@ -397,6 +408,16 @@ mod tests {
 
     fn codex_case(info: Value, message: &str) -> ProviderFailure {
         classify("codex", Some(message), &codex_error(info, message))
+    }
+
+    #[test]
+    fn an_acp_turn_refused_for_sign_in_is_an_auth_failure() {
+        let error = crate::acp_session::AcpError::AuthenticationRequired { reason: "session ended".into() };
+        assert_eq!(error.code(), ACP_SIGN_IN_CODE);
+        let typed = classify("antigravity-acp", Some("something opaque"), &json!({"code": error.code()}));
+        assert_eq!((typed.category, typed.source, typed.retryable), (Category::Auth, Source::Typed, false));
+        assert_eq!(typed.code.as_deref(), Some(ACP_SIGN_IN_CODE));
+        assert_eq!(classify("antigravity-acp", Some(&error.to_string()), &Value::Null).category, Category::Auth);
     }
 
     const OPENAI_CYBER: &str = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. To get authorized for security work, join the Trusted Access for Cyber program: https://chatgpt.com/cyber";

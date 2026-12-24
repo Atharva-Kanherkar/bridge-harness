@@ -22,10 +22,12 @@ const PRINT_USAGE: [&str; 4] = ["-p", "/usage", "--output-format", "json"];
 /// The first release that answers `-p "/usage"` itself. An older one would send
 /// `/usage` to the model as a prompt, so it is never asked.
 const PRINT_USAGE_VERSION: [u64; 3] = [1, 1, 11];
+/// The registry agent whose install is this same CLI.
+const REGISTRY_AGENT: &str = "antigravity-acp";
 const NOT_INSTALLED: &str = "Install the Antigravity CLI (agy) and sign in to see Antigravity limits.";
 
 pub(super) fn read() -> Result<AccountUsage, String> {
-    read_from(candidates())
+    read_from(candidates(crate::registry_acp_adapter::installed_executable(REGISTRY_AGENT)))
 }
 
 /// `agy usage` from the first copy that has it. Only when none does is an older
@@ -62,8 +64,10 @@ fn read_from(candidates: Vec<PathBuf>) -> Result<AccountUsage, String> {
 
 /// Every distinct `agy` on this Mac, the one on `PATH` first. An older copy
 /// (such as the helper inside an app bundle that cannot update itself) is
-/// skipped for a newer one rather than reported as the answer.
-fn candidates() -> Vec<PathBuf> {
+/// skipped for a newer one rather than reported as the answer. The copy Bridge
+/// installed for its Antigravity agent comes last: the person's own CLI is the
+/// one they signed in to.
+fn candidates(managed: Option<PathBuf>) -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut found: Vec<PathBuf> = Vec::new();
     let mut push = |path: PathBuf| {
@@ -85,6 +89,9 @@ fn candidates() -> Vec<PathBuf> {
         for app in ["Antigravity.app", "Gemini.app"] {
             push(root.join(app).join("Contents/Helpers/agy"));
         }
+    }
+    if let Some(managed) = managed {
+        push(managed);
     }
     found
 }
@@ -351,6 +358,15 @@ mod tests {
 
         std::fs::write(&script, "#!/bin/sh\necho 'not logged in' >&2\nexit 1\n").unwrap();
         assert_eq!(run(&script, &USAGE_COMMAND).err().unwrap(), "Sign in to Antigravity (run agy) to see its limits.");
+    }
+
+    #[test]
+    fn the_copy_bridge_installed_is_asked_last() {
+        let directory = tempfile::tempdir().unwrap();
+        let managed = directory.path().join("antigravity");
+        assert!(!candidates(Some(managed.clone())).contains(&managed), "a removed install is skipped");
+        crate::test_exec::write_executable(&managed, "#!/bin/sh\n").unwrap();
+        assert_eq!(candidates(Some(managed.clone())).last(), Some(&managed));
     }
 
     #[test]

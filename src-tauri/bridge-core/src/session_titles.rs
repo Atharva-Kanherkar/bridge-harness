@@ -523,9 +523,30 @@ pub fn current_rank(title: Option<&str>, label: &str, source: Option<&str>) -> u
     TitleSource::parse(source).map_or(USER_RANK, TitleSource::rank)
 }
 
-/// Harnesses that keep a title Bridge can read back.
+/// Harnesses that keep a title Bridge can read back: Claude in its transcript,
+/// and an agent-protocol agent in the `session_info_update` frames it sends.
 pub fn harness_names_its_chats(harness: &str) -> bool {
-    harness == "claude"
+    harness == "claude" || crate::slash::is_agent_protocol_harness(harness)
+}
+
+/// The title an agent-protocol agent last gave this chat, when it is
+/// [`grounded`] in what the person said. A later update without a title, or
+/// with a null one, does not name the chat, so the last named one stands.
+pub fn agent_title(db: &Connection, session_id: &str, harness: &str, grounding: &str) -> Option<String> {
+    if !crate::slash::is_agent_protocol_harness(harness) {
+        return None;
+    }
+    db.query_row(
+        "SELECT json_extract(payload,'$.data.title') FROM session_entries
+         WHERE session_id=?1 AND kind='session.status'
+           AND json_extract(payload,'$.data.sessionUpdate')='session_info_update'
+           AND json_type(payload,'$.data.title')='text'
+         ORDER BY rowid DESC LIMIT 1",
+        params![session_id],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+    .filter(|title| !needs_title(Some(title)) && grounded(title, grounding))
 }
 
 /// Everything a title decision needs, read in one cheap pass so the caller can let
@@ -542,6 +563,8 @@ pub struct TitlePlan {
     pub rank: u8,
     /// What the person said, for harnesses whose title is read back; see [`grounded`].
     pub grounding: String,
+    /// The agent's own title for the chat; see [`agent_title`].
+    pub agent_title: Option<String>,
 }
 
 /// Reads what is needed to decide a title. Returns None when there is nothing to
@@ -584,7 +607,8 @@ pub fn plan(db: &Connection, session_id: &str) -> Result<Option<TitlePlan>, Brid
         None
     };
     let grounding = if follows_provider { grounding_text(db, session_id)? } else { String::new() };
-    Ok(Some(TitlePlan { harness, provider_session_id, cwd, naming_message, rank, grounding }))
+    let agent_title = agent_title(db, session_id, &harness, &grounding);
+    Ok(Some(TitlePlan { harness, provider_session_id, cwd, naming_message, rank, grounding, agent_title }))
 }
 
 /// The harness's own title, where it keeps one and it can be trusted: a name the
@@ -607,6 +631,9 @@ pub fn provider_title(harness: &str, provider_session_id: Option<&str>, cwd: Opt
 /// walks Claude's project directories and reads a transcript, and it must not run
 /// while the caller holds the database.
 pub fn resolve(plan: &TitlePlan) -> Option<(String, TitleSource)> {
+    if let Some(title) = &plan.agent_title {
+        return Some((title.clone(), TitleSource::Provider));
+    }
     if let Some(provider) = provider_title(&plan.harness, plan.provider_session_id.as_deref(), plan.cwd.as_deref(), &plan.grounding) {
         return Some((provider, TitleSource::Provider));
     }
@@ -829,7 +856,7 @@ mod tests {
         assert_eq!(pending.provider_session_id.as_deref(), Some("prov-1"));
 
         // With a provider title available, it wins.
-        let named = resolve(&TitlePlan { harness: "claude".into(), provider_session_id: None, cwd: None, naming_message: None, rank: 1, grounding: String::new() });
+        let named = resolve(&TitlePlan { harness: "claude".into(), provider_session_id: None, cwd: None, naming_message: None, rank: 1, grounding: String::new(), agent_title: None });
         assert_eq!(named, None, "no provider title and nothing new to derive");
         assert!(commit(&db, "s1", "Sidebar redesign", TitleSource::Provider).expect("commit"));
 
@@ -837,6 +864,55 @@ mod tests {
         let after = plan(&db, "s1").expect("plan").expect("claude is followed");
         assert_eq!(after.rank, TitleSource::Provider.rank());
         assert_eq!(after.naming_message, None);
+    }
+
+    fn agent_named(db: &Connection, id: &str, title: serde_json::Value) {
+        db.execute(
+            "INSERT INTO session_entries(session_id,kind,payload) VALUES(?1,'session.status',?2)",
+            params![id, serde_json::json!({"status": "updated", "data": {"sessionUpdate": "session_info_update", "title": title}}).to_string()],
+        )
+        .expect("entry");
+    }
+
+    fn agent_chat(db: &Connection, harness: &str) {
+        db.execute(
+            "INSERT INTO sessions(id,title,label,harness,provider_session_id) VALUES('s1',NULL,'Chat',?1,'prov-1')",
+            [harness],
+        )
+        .expect("session");
+        said(db, "s1", "explain why rivers meander across a flood plain");
+    }
+
+    #[test]
+    fn an_acp_chat_takes_the_title_its_agent_sent() {
+        let db = seeded();
+        agent_chat(&db, "antigravity-acp");
+        agent_named(&db, "s1", serde_json::json!("Rivers"));
+        agent_named(&db, "s1", serde_json::json!("Why Rivers Meander"));
+        agent_named(&db, "s1", serde_json::Value::Null);
+        assert_eq!(refresh(&db, "s1").expect("refresh"), Some("Why Rivers Meander".into()));
+        assert_eq!(stored(&db, "s1").1.as_deref(), Some("provider"));
+
+        agent_named(&db, "s1", serde_json::json!("Flood Plain Rivers"));
+        assert_eq!(refresh(&db, "s1").expect("refresh"), Some("Flood Plain Rivers".into()), "the agent's rename is followed");
+        db.execute("UPDATE sessions SET title='Mine', title_source=NULL", []).unwrap();
+        agent_named(&db, "s1", serde_json::json!("Why Rivers Meander"));
+        assert_eq!(refresh(&db, "s1").expect("refresh"), None, "a person's name is never replaced");
+    }
+
+    #[test]
+    fn an_agent_title_about_something_else_leaves_the_heading() {
+        let db = seeded();
+        agent_chat(&db, "antigravity-acp");
+        agent_named(&db, "s1", serde_json::json!("Bridge Session Capabilities"));
+        refresh(&db, "s1").expect("refresh");
+        assert_eq!(stored(&db, "s1").1.as_deref(), Some("derived"));
+
+        let db = seeded();
+        agent_chat(&db, "codex");
+        agent_named(&db, "s1", serde_json::json!("Why Rivers Meander"));
+        refresh(&db, "s1").expect("refresh");
+        assert_eq!(stored(&db, "s1").1.as_deref(), Some("derived"), "only an agent-protocol chat sends one");
     }
 
     #[test]
@@ -859,6 +935,7 @@ mod tests {
             naming_message: Some("fix the rail grouping".into()),
             rank: 1,
             grounding: String::new(),
+            agent_title: None,
         };
         assert_eq!(resolve(&pending), Some(("Rail grouping".into(), TitleSource::Derived)));
     }
