@@ -31,8 +31,9 @@ describe("the api boundary consumes the generated contract", () => {
     // Shell-owned usage presentation carries a generated snapshot; navigation
     // belongs to the native host, like the main menu channel, and so does a
     // shared page link the browser pane hands back
-    // (`src-tauri/src/embedded_browser.rs`).
-    expect(targets).toEqual(["notification", "name", '"bridge-menu-bar-connection"', '"bridge-menu-bar-settings"', '"bridge-meter-tray"', '"bridge-open-artifact"', "MENU_COMMAND_EVENT", "LAUNCH_EVENT", "AGENT_EVENT_BATCH"]);
+    // (`src-tauri/src/embedded_browser.rs`), and a window the shell captured
+    // (`src-tauri/src/everywhere_native.rs`).
+    expect(targets).toEqual(["notification", "name", '"bridge-menu-bar-connection"', '"bridge-menu-bar-settings"', '"bridge-meter-tray"', "APPSHOT_EVENT", '"bridge-open-artifact"', "MENU_COMMAND_EVENT", "LAUNCH_EVENT", "AGENT_EVENT_BATCH"]);
   });
 
   it("relays only the shell's presentation hints through shellListen()", () => {

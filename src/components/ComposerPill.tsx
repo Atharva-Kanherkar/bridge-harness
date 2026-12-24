@@ -7,9 +7,10 @@ import { useLatest } from "../useLatest";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ComposerField, ComposerFrame, type ComposerLayout } from "@/components/ui/composer";
+import { ImagePreview } from "@/components/ui/image-preview";
 import { Tip } from "@/components/ui/tooltip";
 import type { ComposerAttachment } from "@/pasteAttachments";
-import { hasPicture, windowLabel } from "@/appshots";
+import { hasPicture, distinctTitle, windowLabel } from "@/appshots";
 import type { BrowserSelectionContext } from "../browserSelection";
 import { chipDetail, chipSummary, type ReferenceChipModel } from "../referenceChip";
 import { VoiceControls, VoiceStatus, voiceIsBusy } from "./VoiceControls";
@@ -442,10 +443,10 @@ export function ComposerPill(props: ComposerPillProps) {
               data-appshot=""
               className={cn("flex h-14 min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-lg border border-border bg-muted pr-1 text-caption", !hasPicture(attachment) && "pl-2.5")}
             >
-              {hasPicture(attachment) && <img src={attachment.dataUri} alt={`Window of ${windowLabel(attachment.window)}`} className="h-full w-14 shrink-0 object-cover" />}
+              {hasPicture(attachment) && <ImagePreview src={attachment.dataUri} alt={`Window of ${windowLabel(attachment.window)}`} className="h-full w-14 shrink-0" />}
               <span className="min-w-0">
                 <span className="block truncate font-medium">{attachment.window.appName}</span>
-                <span className="block truncate text-muted-foreground">{attachment.window.windowTitle || (attachment.window.text ? "Window text" : "Window")}</span>
+                <span className="block truncate text-muted-foreground">{distinctTitle(attachment.window) || (attachment.window.text ? "Window text" : "Window")}</span>
               </span>
               {onRemoveAttachment && (
                 <Button
@@ -464,11 +465,7 @@ export function ComposerPill(props: ComposerPillProps) {
               key={attachment.id}
               className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-border bg-accent"
             >
-              <img
-                src={attachment.dataUri}
-                alt={`Attached image, ${attachment.mediaType}`}
-                className="h-full w-full object-cover"
-              />
+              <ImagePreview src={attachment.dataUri} alt={`Attached image, ${attachment.mediaType}`} className="size-full" />
               {onRemoveAttachment && (
                 <Button
                   variant="secondary"

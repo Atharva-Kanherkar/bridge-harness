@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from "vitest";
 import {
-  RECENT_CHAT_MS, appshotAttachment, appshotTargetKey, hasPicture, parseAppshotTarget, resolveAppshotDestination, turnWindows, windowLabel,
+  RECENT_CHAT_MS, appshotAttachment, appshotCaret, appshotTargetKey, hasPicture, parseAppshotTarget, pendingAttachments, resolveAppshotDestination, turnWindows, windowLabel,
   type AppshotEvent, type AppshotRouting, type AppshotTarget,
 } from "./appshots";
 
@@ -123,7 +124,43 @@ describe("target keys", () => {
   });
 
   it("labels a window by app and title", () => {
-    expect(windowLabel({ appName: "Terminal", bundleId: "t", windowTitle: "", text: null })).toBe("Terminal");
-    expect(windowLabel({ appName: "Safari", bundleId: "s", windowTitle: "Docs", text: null })).toBe("Safari · Docs");
+    expect(windowLabel({ appName: "Terminal", windowTitle: "" })).toBe("Terminal");
+    expect(windowLabel({ appName: "Safari", windowTitle: "Docs" })).toBe("Safari · Docs");
+    expect(windowLabel({ appName: "Bridge", windowTitle: "Bridge" })).toBe("Bridge");
+  });
+});
+
+describe("appshotCaret", () => {
+  afterEach(() => { document.body.innerHTML = ""; });
+  const composer = (target: AppshotTarget) => {
+    const form = document.createElement("form");
+    const field = document.createElement("textarea");
+    field.dataset.appshotTarget = appshotTargetKey(target);
+    form.append(field);
+    document.body.append(form);
+    return field;
+  };
+
+  it("reads the focused composer, not the one remembered before it changed chats", () => {
+    const field = composer(chat("a"));
+    field.focus();
+    field.dataset.appshotTarget = appshotTargetKey(chat("b"));
+    expect(appshotCaret(chat("a"))).toEqual(chat("b"));
+  });
+
+  it("keeps the remembered composer only while it is on screen", () => {
+    const field = composer(chat("a"));
+    expect(appshotCaret(chat("a"))).toEqual(chat("a"));
+    field.form!.remove();
+    expect(appshotCaret(chat("a"))).toBeNull();
+    expect(appshotCaret(null)).toBeNull();
+  });
+});
+
+describe("pendingAttachments", () => {
+  it("names a window sent without a picture", () => {
+    const window = { appName: "Safari", bundleId: "s", windowTitle: "Docs", text: "body" };
+    const attachment = { id: "1", name: "Safari", dataUri: "", window } as unknown as Parameters<typeof pendingAttachments>[0][number];
+    expect(pendingAttachments([attachment])).toEqual({ attachments: [], windows: ["Safari · Docs"] });
   });
 });

@@ -13030,7 +13030,7 @@ pub fn persist_submitted_user_turn(
     adapter_id: &str,
     display_text: &str,
 ) -> Result<Option<AgentEvent>, BridgeError> {
-    persist_submitted_user_turn_with_delivery(db, session_id, adapter_id, display_text, "submitted", &[], None)
+    persist_submitted_user_turn_with_delivery(db, session_id, adapter_id, display_text, "submitted", &[], &[], None)
 }
 
 /// The same durable user message, stamped with how it reached the provider.
@@ -13042,7 +13042,8 @@ pub fn persist_submitted_user_turn(
 ///
 /// Image attachments ride along as data URIs in the event payload so the
 /// conversation can render them from durable history — a reload must not
-/// erase what the user sent.
+/// erase what the user sent. Attached windows (Appshots) keep only their names,
+/// so a turn that was nothing but a window still shows as sent.
 fn persist_submitted_user_turn_with_delivery(
     db: &Connection,
     session_id: &str,
@@ -13050,9 +13051,10 @@ fn persist_submitted_user_turn_with_delivery(
     display_text: &str,
     delivery: &str,
     images: &[wire::TurnImage],
+    windows: &[serde_json::Value],
     repository_state: Option<&serde_json::Value>,
 ) -> Result<Option<AgentEvent>, BridgeError> {
-    let data = if images.is_empty() {
+    let mut data = if images.is_empty() {
         serde_json::json!({"delivery": delivery})
     } else {
         serde_json::json!({
@@ -13063,6 +13065,9 @@ fn persist_submitted_user_turn_with_delivery(
             })).collect::<Vec<_>>(),
         })
     };
+    if !windows.is_empty() {
+        data["windows"] = serde_json::json!(windows);
+    }
     let user_event = agent::NormalizedEvent {
         kind: "message.completed".into(),
         item_id: Some(format!("user-{}", Uuid::new_v4())),
@@ -13106,6 +13111,9 @@ struct PreparedInput {
     /// Base64 image attachments that travel beside the text. Filled only for
     /// turns that will reach a provider; everything else refuses them.
     images: Vec<wire::TurnImage>,
+    /// The names of the attached windows, for the transcript. Their text is
+    /// already in `provider_text`.
+    windows: Vec<serde_json::Value>,
     interceptions: Vec<secret_interception::SecretInterception>,
 }
 
@@ -13420,6 +13428,7 @@ fn prepare_input(
         // Filled by the caller (`submit_input_internal`) from the request, so
         // preparation stays a pure function of the submitted text.
         images: Vec::new(),
+        windows: Vec::new(),
         interceptions,
     }))
 }
@@ -13735,6 +13744,7 @@ fn persist_delivered_turn(
             &prepared.display_text,
             delivery.stamp(),
             &prepared.images,
+            &prepared.windows,
             repository_state.as_ref().map(crate::repo_stamp::Prepared::value),
         )? {
             state.events.publish(CoreEvent::Agent(event));
@@ -13882,6 +13892,13 @@ pub fn submit_input_with_preference(
     submit_input_with_windows(core, session_id, text, attachments, Vec::new(), preference)
 }
 
+/// A message's windows, once refused or wrapped: what the agent reads, and
+/// the names the transcript keeps.
+struct AttachedWindows {
+    context: String,
+    shown: Vec<serde_json::Value>,
+}
+
 /// The same with other apps' windows attached (Appshots): their pictures are
 /// among the attachments, their text reaches the provider only, wrapped as
 /// untrusted data. A window Bridge never sends refuses the whole message.
@@ -13889,7 +13906,8 @@ pub fn submit_input_with_windows(
     core: &Arc<BridgeCore>, session_id: String, text: String,
     attachments: Vec<wire::TurnImage>, windows: Vec<wire::TurnWindow>, preference: Option<wire::ActiveTurnInput>,
 ) -> Result<wire::SubmitInputResult, BridgeError> {
-    let windows = crate::everywhere::appshot::window_context(&windows)?;
+    let windows = crate::everywhere::appshot::window_context(&windows)?
+        .map(|context| AttachedWindows { context, shown: crate::everywhere::appshot::shown(&windows) });
     refuse_user_turn_to_workflow(core, &session_id)?;
     cancel_limit_recovery_for_user(core, &session_id);
     submit_input_internal(core, session_id, text, false, attachments, windows, preference)
@@ -14434,6 +14452,7 @@ fn answer_pending_question(
         &sanitized,
         "answered_question",
         &[],
+        &[],
         Some(repository_state.value()),
     )? {
         core.events.publish(CoreEvent::Agent(user_event));
@@ -14476,7 +14495,7 @@ fn submit_input_internal(
     text: String,
     force_new_turn: bool,
     attachments: Vec<wire::TurnImage>,
-    windows: Option<String>,
+    windows: Option<AttachedWindows>,
     preference: Option<wire::ActiveTurnInput>,
 ) -> Result<wire::SubmitInputResult, BridgeError> {
     let mut timing = crate::latency::Marks::start();
@@ -14609,11 +14628,12 @@ fn submit_input_internal(
             })
         }
         InputPreparation::Ready(prepared) => PreparedInput {
-            provider_text: match windows.as_deref() {
-                Some(windows) => crate::workspace_files::append_to_user_text(&prepared.provider_text, Some(windows)),
+            provider_text: match &windows {
+                Some(windows) => crate::workspace_files::append_to_user_text(&prepared.provider_text, Some(&windows.context)),
                 None => prepared.provider_text,
             },
             images: attachments,
+            windows: windows.map(|windows| windows.shown).unwrap_or_default(),
             ..prepared
         },
     };
@@ -14789,6 +14809,7 @@ fn hold_input(
             &prepared.display_text,
             if steered { "steered" } else { "queued" },
             &prepared.images,
+            &prepared.windows,
             Some(repository_state.value()),
         )? {
             core.events.publish(CoreEvent::Agent(event));
@@ -15097,6 +15118,7 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
         // The queue refuses image-carrying inputs at submission, so a drained
         // row is always plain text by construction.
         images: Vec::new(),
+        windows: Vec::new(),
         interceptions: Vec::new(),
     };
     // A follow-up queued behind the turn that completed an Auto run resumes
@@ -19598,6 +19620,25 @@ mod submit_input_tests {
             )
             .unwrap();
         assert_eq!(shown, "fix this");
+    }
+
+    #[test]
+    fn an_appshot_sent_alone_keeps_its_window_name_in_the_transcript() {
+        let (_fixture, core, _managed_root) = core_with_chat("ready");
+        let _sent = attach(&core, false);
+        let window = wire::TurnWindow {
+            bundle_id: "com.apple.Safari".into(),
+            app_name: "Safari".into(),
+            window_title: "PAY-19 · Linear".into(),
+            text: Some("Invoice totals are off by one cent".into()),
+        };
+
+        submit_input_with_windows(&core, "chat".into(), String::new(), Vec::new(), vec![window], None).unwrap();
+
+        let payload = latest_user_message_payload(&core).expect("user turn persisted");
+        assert_eq!(payload["text"], "");
+        assert_eq!(payload["data"]["windows"], serde_json::json!([{"appName": "Safari", "windowTitle": "PAY-19 · Linear"}]));
+        assert!(!payload.to_string().contains("Invoice totals"), "the window's text stays out of the transcript: {payload}");
     }
 
     #[test]

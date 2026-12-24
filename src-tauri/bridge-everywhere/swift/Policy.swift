@@ -86,10 +86,16 @@ struct EverywhereConfig: Codable, Equatable {
     func appshotRefusal(bundleId: String, windowTitle: String) -> String? {
         let bundle = bundleId.trimmingCharacters(in: .whitespaces)
         if bundle.isEmpty { return "That window has no app Bridge can name." }
-        if bundle.lowercased() == Self.bridgeBundle { return "That is Bridge's own window." }
         if policy.hardSkippedBundles.contains(where: { $0.caseInsensitiveCompare(bundle) == .orderedSame }) { return "Bridge never captures a password manager." }
         if isPrivateWindow(windowTitle) { return "Bridge never captures a private window." }
         return nil
+    }
+
+    /// May an app that hides its text until asked (Electron) be asked for it?
+    /// Appshots reads any window it may capture, with Everywhere off or on.
+    func mayAskForText(bundleId: String, everywhereActive: Bool) -> Bool {
+        if everywhereActive, access(bundleId: bundleId, windowTitle: "", role: "", subrole: nil).readable { return true }
+        return appshotsOn && appshotRefusal(bundleId: bundleId, windowTitle: "") == nil
     }
 
     var appshotsOn: Bool { settings.appshots == true }

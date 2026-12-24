@@ -2,9 +2,9 @@ import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
 import { Component, createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
+import { AlertTriangle, AppWindow, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
-import { alignTurns, answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
+import { alignTurns, answeredPending, attachedWindowLabels, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
 import { isToolLive } from "../transcript/toolCall";
 import { LAUNCH_STEPS, humanizeApprovalReason, humanizeCheckKind, humanizeCheckStatus, humanizeLaunchFailure, humanizeResolution, launchFailureStep } from "../humanize";
 import { projectGreetingLines, welcomeHeadline, type GreetingPart } from "../greetings";
@@ -1377,10 +1377,10 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   if (!visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_mid_turn" && !cutOff) return empty ?? <GreetingEmpty projectName={projectName} />;
   // A send is answered only by a user turn newer than the newest identical one
   // the chat already had when it was sent, so repeating "yes" or "continue"
-  // still shows its bubble at once. A send with neither words nor images has
+  // still shows its bubble at once. A send with no words, images or windows has
   // nothing to draw.
   const answered = answeredPending(pendingMessages, visibleItems);
-  const optimistic = pendingMessages.filter((message, index) => !answered.has(index) && (message.text.trim().length > 0 || (message.attachments?.length ?? 0) > 0));
+  const optimistic = pendingMessages.filter((message, index) => !answered.has(index) && (message.text.trim().length > 0 || (message.attachments?.length ?? 0) > 0 || (message.windows?.length ?? 0) > 0));
   // Content-addressed, occurrence-counted keys for the optimistic bubbles: when
   // an earlier pending message lands as a real message, the bubbles after it
   // keep their identity — one ghost fades, and no survivor flips its text.
@@ -1395,6 +1395,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       key: text ? `pending-${text}:${occurrence}` : `pending-attachment-${occurrence}`,
       text,
       attachments: message.attachments ?? [],
+      windows: message.windows ?? [],
       delivery: message.delivery,
     };
   });
@@ -1539,6 +1540,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
         {bubble.delivery && <DeliveryLabel note={bubble.delivery}/>}
         <div className={BUBBLE}>
           {bubble.text ? <UserText text={bubble.text} onRevealEntry={onRevealEntry}/> : null}
+          <AttachedWindows labels={bubble.windows}/>
           {bubble.attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
             {bubble.attachments.map((dataUri, index) => <AttachedImage key={index} src={dataUri} alt={`Image you attached, still sending ${index + 1}`}/>)}
           </div>}
@@ -2401,13 +2403,15 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
   </> : null;
   if (item.role === "user") {
     const attachments = attachmentUris(item.data);
+    const windows = attachedWindowLabels(item.data);
     // The actions sit beside the bubble, out of flow: a hidden bar must not
     // leave an empty line of padding under every message the user sent.
     return <>
       {delivery && <DeliveryLabel note={delivery}/>}
       <div data-message-role="user" className={cn(BUBBLE, "group relative")}>
-        <UserText text={item.text} onRevealEntry={onRevealEntry}/>
+        {item.text.trim() ? <UserText text={item.text} onRevealEntry={onRevealEntry}/> : null}
         {actions && <div data-reply-actions className="absolute bottom-0 right-full mr-1 flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">{actions}</div>}
+        <AttachedWindows labels={windows}/>
         {attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
           {attachments.map((dataUri, index) => <AttachedImage key={index} src={dataUri} alt={`Attached image ${index + 1}`}/>)}
         </div>}
@@ -2457,6 +2461,15 @@ function AttachedImage({ src, alt }: { src: string; alt: string }) {
   return box
     ? <img src={src} alt={alt} width={box.width} height={box.height} className="h-auto max-w-full self-start rounded-panel"/>
     : <img src={src} alt={alt} className="max-h-40 self-start rounded-panel"/>;
+}
+
+/// The windows sent with a message (Appshots), by name: their text went to the
+/// agent only.
+function AttachedWindows({ labels }: { labels: readonly string[] }) {
+  return <>{labels.map((label, index) => <p key={index} data-attached-window="" className="flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">
+    <AppWindow size={12} className="shrink-0" aria-hidden="true"/>
+    <span className="min-w-0 truncate">{label}</span>
+  </p>)}</>;
 }
 
 /// What the user wrote. A reply draws the message it answers as a card on

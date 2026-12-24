@@ -54,7 +54,7 @@ fn picture_blocked(shot: &bridge_everywhere::Appshot, screen_recording: bool) ->
         return None;
     }
     if shot.window_id.is_none() {
-        return Some("Bridge could not find the window on screen, so only its text came.".into());
+        return Some("Bridge could not find the window on screen.".into());
     }
     if !screen_recording {
         return Some("Allow Screen Recording in Settings → Everywhere to attach a picture of the window.".into());
@@ -62,7 +62,8 @@ fn picture_blocked(shot: &bridge_everywhere::Appshot, screen_recording: bool) ->
     None
 }
 
-/// Puts the native layer's read and the capture's result together.
+/// Puts the native layer's read and the capture's result together. Only here
+/// is it known whether text came without its picture, so only here is that said.
 fn appshot_event(shot: bridge_everywhere::Appshot, picture: Result<Option<Vec<u8>>, String>) -> AppshotEvent {
     use base64::Engine as _;
     let (image, no_picture) = match picture {
@@ -74,6 +75,7 @@ fn appshot_event(shot: bridge_everywhere::Appshot, picture: Result<Option<Vec<u8
         Err(reason) => (None, Some(reason)),
     };
     let refused = shot.refused.or_else(|| (image.is_none() && shot.text.is_none()).then(|| no_picture.clone().unwrap_or_else(|| "Nothing in that window could be captured.".into())));
+    let no_picture = no_picture.map(|reason| if shot.text.is_some() { format!("{reason} Only its text was attached.") } else { reason });
     AppshotEvent { app_name: shot.app_name, bundle_id: shot.bundle_id, window_title: shot.window_title, text: shot.text, image, refused, no_picture }
 }
 
@@ -99,13 +101,13 @@ fn capture_window(window_id: u32, limit: Duration) -> Result<Vec<u8>, String> {
         if started.elapsed() >= limit {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Capturing the window took too long, so only its text came.".into());
+            return Err("Capturing the window took too long.".into());
         }
         std::thread::sleep(Duration::from_millis(20));
     };
     let bytes = std::fs::read(file.path()).unwrap_or_default();
     if !status.success() || bytes.is_empty() {
-        return Err("The window could not be captured, so only its text came.".into());
+        return Err("The window could not be captured.".into());
     }
     Ok(bytes)
 }
@@ -356,7 +358,7 @@ mod tests {
     fn an_appshot_needs_a_window_and_screen_recording_for_its_picture() {
         assert_eq!(picture_blocked(&shot(Some(9), None, None), true), None);
         assert!(picture_blocked(&shot(Some(9), None, None), false).unwrap().contains("Screen Recording"));
-        assert!(picture_blocked(&shot(None, Some("text"), None), true).unwrap().contains("only its text"));
+        assert!(picture_blocked(&shot(None, Some("text"), None), true).unwrap().contains("could not find the window"));
         assert_eq!(picture_blocked(&shot(Some(9), None, Some("private")), false), None, "a refused appshot asks for nothing");
     }
 
@@ -366,8 +368,8 @@ mod tests {
         assert_eq!(full.image, Some(AppshotImage { media_type: "image/png".into(), base64_data: "AQID".into() }));
         assert_eq!((full.refused, full.no_picture, full.text.as_deref()), (None, None, Some("Invoice")));
 
-        let text_only = appshot_event(shot(Some(9), Some("Invoice"), None), Err("took too long".into()));
-        assert_eq!((text_only.image, text_only.refused, text_only.no_picture.as_deref()), (None, None, Some("took too long")));
+        let text_only = appshot_event(shot(Some(9), Some("Invoice"), None), Err("It took too long.".into()));
+        assert_eq!((text_only.image, text_only.refused, text_only.no_picture.as_deref()), (None, None, Some("It took too long. Only its text was attached.")));
 
         let nothing = appshot_event(shot(Some(9), None, None), Err("took too long".into()));
         assert_eq!(nothing.refused.as_deref(), Some("took too long"), "no picture and no text is a refusal");

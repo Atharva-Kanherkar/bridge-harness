@@ -56,6 +56,14 @@ pub fn window_context(windows: &[TurnWindow]) -> Result<Option<String>, BridgeEr
     )))
 }
 
+/// What the transcript keeps of a message's windows: which ones, never their text.
+pub fn shown(windows: &[TurnWindow]) -> Vec<serde_json::Value> {
+    windows
+        .iter()
+        .map(|window| serde_json::json!({ "appName": label(&window.app_name), "windowTitle": label(&window.window_title) }))
+        .collect()
+}
+
 /// The same refusals the native layer makes, for a client that skipped them.
 fn refuse(window: &TurnWindow) -> Result<(), BridgeError> {
     if policy::is_hard_skipped(window.bundle_id.trim()) {
@@ -67,10 +75,10 @@ fn refuse(window: &TurnWindow) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// One line, without control characters, bounded.
+/// One line, without control characters or secrets, bounded.
 fn label(text: &str) -> String {
     let flat: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    cut(flat.trim(), MAX_LABEL_CHARS)
+    cut(crate::secret_interception::sanitize(flat.trim()).text.trim(), MAX_LABEL_CHARS)
 }
 
 fn cut(text: &str, limit: usize) -> String {
@@ -143,6 +151,11 @@ mod tests {
         let key = "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOpQrStUvWx-AbCdEfGhAA";
         let context = window_context(&[window("com.apple.Terminal", "zsh", Some(&format!("export KEY={key}")))]).unwrap().unwrap();
         assert!(!context.contains(key), "{context}");
+        let titled = [window("com.apple.Terminal", &format!("KEY={key}"), Some("private text"))];
+        assert!(!window_context(&titled).unwrap().unwrap().contains(key));
+        let kept = serde_json::to_string(&shown(&titled)).unwrap();
+        assert!(!kept.contains(key) && !kept.contains("private text"), "{kept}");
+        assert!(kept.contains("Safari"), "{kept}");
     }
 
     #[test]

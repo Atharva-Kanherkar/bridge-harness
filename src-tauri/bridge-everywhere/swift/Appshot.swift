@@ -18,6 +18,8 @@ struct AppshotWindowInfo: Equatable {
     var pid: pid_t
     var layer: Int
     var bounds: CGRect
+    /// The window server's name for it. macOS gives it only with Screen Recording.
+    var title = ""
 }
 
 enum Appshot {
@@ -27,12 +29,12 @@ enum Appshot {
     /// Accessibility and the window server can round a frame differently.
     static let frameTolerance: CGFloat = 2
 
-    /// The window server's number for the app's focused window: the one at the
+    /// The window server's entry for the app's focused window: the one at the
     /// same frame, else its frontmost ordinary window, else any of its windows.
-    static func pick(_ windows: [AppshotWindowInfo], pid: pid_t, frame: CGRect?) -> UInt32? {
+    static func pick(_ windows: [AppshotWindowInfo], pid: pid_t, frame: CGRect?) -> AppshotWindowInfo? {
         let own = windows.filter { $0.pid == pid && $0.bounds.width > 0 && $0.bounds.height > 0 }
-        if let frame, let match = own.first(where: { close($0.bounds, frame) }) { return match.number }
-        return (own.first { $0.layer == 0 } ?? own.first)?.number
+        if let frame, let match = own.first(where: { close($0.bounds, frame) }) { return match }
+        return own.first { $0.layer == 0 } ?? own.first
     }
 
     private static func close(_ a: CGRect, _ b: CGRect) -> Bool {
@@ -48,11 +50,35 @@ enum Appshot {
                   let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
             let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
-            return AppshotWindowInfo(number: number, pid: pid, layer: layer, bounds: rect)
+            return AppshotWindowInfo(number: number, pid: pid, layer: layer, bounds: rect, title: entry[kCGWindowName as String] as? String ?? "")
         }
     }
 
-    /// Reads the app's focused window. Slow apps take up to `textSeconds`: call off the main thread.
+    /// Names the picked window, or refuses it. Accessibility and the window
+    /// server can disagree on the title, and either one alone can mark a
+    /// private window, so both are checked before anything is read.
+    static func settle(_ params: inout AppshotParams, picked: AppshotWindowInfo?, config: EverywhereConfig) {
+        let bundleId = params.bundleId
+        let titles = [params.windowTitle, picked?.title ?? ""]
+        params.windowTitle = titles.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+        params.refused = titles.lazy.compactMap { config.appshotRefusal(bundleId: bundleId, windowTitle: $0) }.first
+        params.windowId = params.refused == nil ? picked?.number : nil
+    }
+
+    /// Bridge's own window, on the main thread: AppKit names it. Accessibility
+    /// answers a request to its own process on the calling thread, so the
+    /// background read other apps get is not safe here; the picture stands alone.
+    static func readOwn(_ window: NSWindow?, config: EverywhereConfig) -> AppshotParams {
+        var params = AppshotParams(bundleId: EverywhereConfig.bridgeBundle, appName: "Bridge", windowTitle: window?.title ?? "", windowId: nil, text: nil, refused: nil)
+        guard let window, window.isVisible, window.windowNumber > 0 else {
+            params.refused = "Bridge has no window on screen."
+            return params
+        }
+        settle(&params, picked: AppshotWindowInfo(number: UInt32(window.windowNumber), pid: getpid(), layer: 0, bounds: window.frame), config: config)
+        return params
+    }
+
+    /// Reads another app's focused window. Slow apps take up to `textSeconds`: call off the main thread.
     static func read(pid: pid_t, bundleId: String, appName: String, config: EverywhereConfig, trusted: Bool) -> AppshotParams {
         var params = AppshotParams(bundleId: bundleId, appName: appName, windowTitle: "", windowId: nil, text: nil, refused: nil)
         var frame: CGRect?
@@ -68,11 +94,8 @@ enum Appshot {
                 }
             }
         }
-        if let refusal = config.appshotRefusal(bundleId: bundleId, windowTitle: params.windowTitle) {
-            params.refused = refusal
-            return params
-        }
-        params.windowId = pick(onScreenWindows(), pid: pid, frame: frame)
+        settle(&params, picked: pick(onScreenWindows(), pid: pid, frame: frame), config: config)
+        if params.refused != nil { return params }
         if let window {
             let text = AX.visibleText(in: window, skipping: AXUIElementCreateSystemWide(), limit: textLimit, nodes: textNodes, seconds: textSeconds)
             params.text = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text

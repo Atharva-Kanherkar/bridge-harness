@@ -41,7 +41,10 @@ export type AppshotRouting = {
 
 export type AppshotDestinationChoice = { target: AppshotTarget; notice: string | null };
 
-const NO_CURRENT_CHAT = "No chat is open, so the appshot went to a new chat.";
+const NO_CURRENT_CHAT = "No open chat can take an appshot, so it went to a new chat.";
+
+/** Bridge's own window is captured as a picture only. */
+const BRIDGE_BUNDLE_ID = "dev.bridge.deck";
 
 function live(target: AppshotTarget | null, sessions: ReadonlySet<string>): target is AppshotTarget {
   if (!target) return false;
@@ -86,7 +89,7 @@ export function appshotAttachment(event: AppshotEvent, id: string): { attachment
     : { id, mediaType: "text/plain", dataUri: "", window };
   const notice = !event.image
     ? event.noPicture ?? "Only the window's text was attached."
-    : !text
+    : !text && event.bundleId !== BRIDGE_BUNDLE_ID
       ? `${event.appName || "That app"} shares no text, so only the picture was attached.`
       : null;
   return { attachment, notice };
@@ -104,15 +107,51 @@ export function turnWindows(attachments: readonly ComposerAttachment[]): TurnWin
     : []);
 }
 
-/** "Safari · PAY-19 · Linear", or the app alone when the window has no title. */
-export function windowLabel(window: AttachedWindow): string {
+/** The window's title, or "" when it only repeats the app's name, as Bridge's own does. */
+export function distinctTitle(window: Pick<AttachedWindow, "appName" | "windowTitle">): string {
   const title = window.windowTitle.trim();
+  return title === window.appName.trim() ? "" : title;
+}
+
+/** "Safari · PAY-19 · Linear", or the app alone when the title adds nothing. */
+export function windowLabel(window: Pick<AttachedWindow, "appName" | "windowTitle">): string {
+  const title = distinctTitle(window);
   return title ? `${window.appName} · ${title}` : window.appName;
+}
+
+/** What an optimistic bubble shows of a send's attachments: its pictures, and its windows by name. */
+export function pendingAttachments(attachments: readonly ComposerAttachment[]): { attachments: string[]; windows: string[] } {
+  return {
+    attachments: attachments.filter(hasPicture).map(item => item.dataUri),
+    windows: attachments.flatMap(item => item.window ? [windowLabel(item.window)] : []),
+  };
 }
 
 /** The `data-appshot-target` value of a composer. */
 export function appshotTargetKey(target: AppshotTarget): string {
   return target.kind === "newChat" ? "new" : `${target.kind}:${target.sessionId}`;
+}
+
+/** The composer `node` is in, if it takes appshots. */
+export function appshotTargetOf(node: EventTarget | null): AppshotTarget | null {
+  return node instanceof Element
+    ? parseAppshotTarget(node.closest("form")?.querySelector("[data-appshot-target]")?.getAttribute("data-appshot-target"))
+    : null;
+}
+
+/** The field of the composer `target`, when it is on screen. */
+export function appshotField(target: AppshotTarget): HTMLTextAreaElement | null {
+  const key = appshotTargetKey(target);
+  return [...document.querySelectorAll<HTMLTextAreaElement>("[data-appshot-target]")].find(field => field.dataset.appshotTarget === key) ?? null;
+}
+
+/**
+ * The composer with the caret now. Focus alone decides when it is in one: a
+ * composer changes chats without a focus event. Otherwise the remembered one
+ * counts only while it is on screen, since an unmounted field never blurs.
+ */
+export function appshotCaret(remembered: AppshotTarget | null): AppshotTarget | null {
+  return appshotTargetOf(document.activeElement) ?? (remembered && appshotField(remembered) ? remembered : null);
 }
 
 export function parseAppshotTarget(key: string | null | undefined): AppshotTarget | null {

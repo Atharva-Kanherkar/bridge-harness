@@ -59,9 +59,8 @@ final class EverywhereController {
     private var terminationObserver: NSObjectProtocol?
     private var electron = ElectronAccess()
     private var appshotKeys = AppshotKeys()
-    /// The last app in front that was not Bridge: an appshot taken from Bridge's own window is of it.
-    private weak var lastOtherApp: NSRunningApplication?
-    private var appshotReading = false
+    /// An appshot is being read, captured or handed to a chat: another press waits for it.
+    private var appshotBusy = false
 
     private(set) var current: Suggestion?
     private(set) var pending: Pending?
@@ -88,7 +87,6 @@ final class EverywhereController {
         let workspace = NSWorkspace.shared.notificationCenter
         activationObserver = workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            if let app, app.processIdentifier != getpid() { self?.lastOtherApp = app }
             self?.clicked()
             self?.prepare(app)
         }
@@ -99,10 +97,10 @@ final class EverywhereController {
     }
 
     /// An app in front that hides its text until asked (Electron) is asked,
-    /// once, when Everywhere may read it.
+    /// once, when Everywhere or Appshots may read it.
     private func prepare(_ app: NSRunningApplication?) {
-        guard let app, watching, active, let config, let bundle = app.bundleIdentifier else { return }
-        let readable = config.access(bundleId: bundle, windowTitle: "", role: "", subrole: nil).readable
+        guard let app, watching, let config, let bundle = app.bundleIdentifier else { return }
+        let readable = config.mayAskForText(bundleId: bundle, everywhereActive: active)
         _ = electron.ask(pid: app.processIdentifier, readable: readable, electron: ElectronAccess.isElectron(bundleURL: app.bundleURL))
     }
 
@@ -148,10 +146,10 @@ final class EverywhereController {
         }
         if active && trusted {
             activity.start()
-            prepare(NSWorkspace.shared.frontmostApplication)
         } else {
             activity.stop()
         }
+        if wanted && trusted { prepare(NSWorkspace.shared.frontmostApplication) }
         if !appshotsOn { appshotKeys.reset() }
         setLocalMonitor(active)
         EverywhereStatus.running = tap.running && active
@@ -651,30 +649,35 @@ final class EverywhereController {
 
     // MARK: Appshots
 
-    /// Both Option keys: the front app's window goes to the host, which
-    /// captures it and hands it to a chat. Read off the main thread so a slow
-    /// app never holds the key tap.
+    /// Both Option keys: the front app's window, Bridge's own included, goes to
+    /// the host, which captures it and hands it to a chat. Another app is read
+    /// off the main thread so a slow one never holds the key tap.
     func takeAppshot() {
-        guard let config, config.appshotsOn, !appshotReading else { return }
-        let front = NSWorkspace.shared.frontmostApplication
-        guard let app = front?.processIdentifier == getpid() ? lastOtherApp : front, !app.isTerminated else {
-            log.append("appshot none")
-            host.post("everywhere/appshot", AppshotParams(bundleId: "", appName: "", windowTitle: "", windowId: nil, text: nil, refused: "There is no other app in front to capture."))
+        guard let config, config.appshotsOn, !appshotBusy else { return }
+        appshotBusy = true
+        guard let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated else {
+            sendAppshot(AppshotParams(bundleId: "", appName: "", windowTitle: "", windowId: nil, text: nil, refused: "There is no app in front to capture."))
+            return
+        }
+        if app.processIdentifier == getpid() {
+            sendAppshot(Appshot.readOwn(NSApp.mainWindow ?? NSApp.keyWindow, config: config))
             return
         }
         let pid = app.processIdentifier
         let bundle = app.bundleIdentifier ?? ""
         let name = app.localizedName ?? bundle
         let trusted = AXIsProcessTrusted()
-        appshotReading = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let params = Appshot.read(pid: pid, bundleId: bundle, appName: name, config: config, trusted: trusted)
-            EverywhereMain.schedule {
-                guard let self else { return }
-                self.appshotReading = false
-                self.log.append(params.refused == nil ? "appshot" : "appshot refused")
-                self.host.post("everywhere/appshot", params)
-            }
+            EverywhereMain.schedule { self?.sendAppshot(params) }
+        }
+    }
+
+    /// The next appshot waits until the host has captured this one and handed it over.
+    private func sendAppshot(_ params: AppshotParams) {
+        log.append(params.refused == nil ? "appshot" : "appshot refused")
+        host.call("everywhere/appshot", params) { [weak self] (_: Result<Nothing, HostError>) in
+            self?.appshotBusy = false
         }
     }
 

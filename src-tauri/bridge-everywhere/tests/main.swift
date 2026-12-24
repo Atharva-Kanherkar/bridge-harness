@@ -204,10 +204,10 @@ do {
         AppshotWindowInfo(number: 4, pid: 42, layer: 0, bounds: CGRect(x: 101, y: 79.5, width: 899, height: 701)),
         AppshotWindowInfo(number: 5, pid: 42, layer: 0, bounds: CGRect(x: 0, y: 0, width: 0, height: 0)),
     ]
-    check(Appshot.pick(windows, pid: 42, frame: frame) == 4, "the window at the focused window's frame, within rounding")
-    check(Appshot.pick(windows, pid: 42, frame: CGRect(x: 500, y: 500, width: 10, height: 10)) == 3, "no frame match: the app's frontmost ordinary window")
-    check(Appshot.pick(windows, pid: 42, frame: nil) == 3, "no frame: the frontmost ordinary window")
-    check(Appshot.pick([windows[1]], pid: 42, frame: nil) == 2, "only a panel: that panel")
+    check(Appshot.pick(windows, pid: 42, frame: frame)?.number == 4, "the window at the focused window's frame, within rounding")
+    check(Appshot.pick(windows, pid: 42, frame: CGRect(x: 500, y: 500, width: 10, height: 10))?.number == 3, "no frame match: the app's frontmost ordinary window")
+    check(Appshot.pick(windows, pid: 42, frame: nil)?.number == 3, "no frame: the frontmost ordinary window")
+    check(Appshot.pick([windows[1]], pid: 42, frame: nil)?.number == 2, "only a panel: that panel")
     check(Appshot.pick(windows, pid: 7, frame: frame) == nil, "never another app's window")
     check(Appshot.pick([windows[4]], pid: 42, frame: nil) == nil, "an empty window is not captured")
 }
@@ -392,7 +392,27 @@ do {
     check(shots.appshotsOn && !shots.active(noon), "Appshots works with Everywhere off")
     check(shots.appshotRefusal(bundleId: "com.1password.1password", windowTitle: "Vault") != nil, "a password manager is never captured")
     check(shots.appshotRefusal(bundleId: "com.google.Chrome", windowTitle: "New Incognito Tab") != nil, "a private window is never captured")
-    check(shots.appshotRefusal(bundleId: "dev.bridge.deck", windowTitle: "Bridge") != nil, "Bridge does not capture itself")
+    check(shots.appshotRefusal(bundleId: "dev.bridge.deck", windowTitle: "Bridge") == nil, "Bridge's own window can be captured")
+    check(Appshot.readOwn(nil, config: shots).refused != nil, "with no Bridge window there is nothing to capture")
+
+    func settled(_ axTitle: String, server: String, bundle: String = "com.google.Chrome") -> AppshotParams {
+        var params = AppshotParams(bundleId: bundle, appName: "Chrome", windowTitle: axTitle, windowId: nil, text: nil, refused: nil)
+        Appshot.settle(&params, picked: AppshotWindowInfo(number: 7, pid: 42, layer: 0, bounds: .zero, title: server), config: shots)
+        return params
+    }
+    check(settled("", server: "New Incognito Tab").refused != nil && settled("", server: "New Incognito Tab").windowId == nil, "a private window with no Accessibility title is refused by its window-server name")
+    check(settled("Docs", server: "Docs (Incognito)").refused != nil, "either title marks a private window")
+    check(settled("Docs (Incognito)", server: "").refused != nil, "the Accessibility title alone does too")
+    check(settled(" ", server: "Docs").windowTitle == "Docs" && settled(" ", server: "Docs").windowId == 7, "the window server names a window Accessibility cannot")
+    check(settled("Docs", server: "Docs - Chrome").windowTitle == "Docs", "the Accessibility title comes first")
+
+    check(shots.mayAskForText(bundleId: "com.tinyspeck.slackmacgap", everywhereActive: false), "Appshots alone may ask an Electron app for its text")
+    check(shots.mayAskForText(bundleId: "com.microsoft.VSCode", everywhereActive: true), "also one that is off by default for suggestions")
+    check(!shots.mayAskForText(bundleId: "com.1password.1password", everywhereActive: true), "never a password manager")
+    var noShots = shots
+    noShots.settings.appshots = false
+    check(!noShots.mayAskForText(bundleId: "com.tinyspeck.slackmacgap", everywhereActive: false), "with both off, no app is asked")
+    check(!noShots.mayAskForText(bundleId: "com.microsoft.VSCode", everywhereActive: true), "without Appshots an off app is not asked")
     check(shots.appshotRefusal(bundleId: "", windowTitle: "") != nil, "a window with no app is refused")
     check(shots.appshotRefusal(bundleId: "com.apple.Terminal", windowTitle: "zsh") == nil, "off-by-default apps can be captured: the press is deliberate")
     shots.settings.apps = [EverywhereAppRule(bundleId: "com.apple.mail", name: "Mail", access: "off")]

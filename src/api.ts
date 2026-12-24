@@ -3944,7 +3944,7 @@ export const bridgeApi = {
   },
   /** A window the Mac app captured with both Option keys. Only the desktop app has one. */
   onAppshot: (handler: (event: AppshotEvent) => void): Promise<UnlistenFn> =>
-    isTauri() ? shellListen<AppshotEvent>(APPSHOT_EVENT, handler) : Promise.resolve(() => undefined),
+    isTauri() ? listen<AppshotEvent>(APPSHOT_EVENT, event => handler(event.payload)) : Promise.resolve(() => undefined),
   /** A Bridge window with a text field to try Everywhere in. */
   openEverywherePractice: async (): Promise<void> => {
     if (isTauri()) await invoke<null>("open_everywhere_practice");

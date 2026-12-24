@@ -295,7 +295,7 @@ export function EverywherePage({ adapters, onError }: {
           anchor="everywhere-appshots-switch"
           label={<span className="flex items-center gap-2">Appshots <KbdGroup><Kbd>Left {MAC_GLYPHS.alt}</Kbd><Kbd>Right {MAC_GLYPHS.alt}</Kbd></KbdGroup></span>}
           description={native.supported
-            ? "Press both Option keys in any app to attach its window, as a picture and its text, to a chat. Nothing is sent until you send it."
+            ? "Press both Option keys in any app to attach its window, as a picture and its text, to a chat. Bridge's own window comes as a picture only. Nothing is sent until you send it."
             : "Appshots run in the Mac app."}
           saved={isFlashed("appshots")}
           control={<Switch label="Appshots" checked={settings.appshots ?? false} disabled={busy} onChange={next => void persist({ ...settings, appshots: next }, "appshots")} />}
@@ -322,7 +322,7 @@ export function EverywherePage({ adapters, onError }: {
         />}
         {settings.appshots && native.supported && <SettingsRow
           label="Screen Recording"
-          description="Needed for the picture. Without it, an appshot carries only the window's text."
+          description={`Needed for the picture. Without it, an appshot carries only the window's text.${native.screenRecording ? "" : " Restart Bridge after you allow it."}`}
           control={native.screenRecording
             ? <StatusPill tone="success">Allowed</StatusPill>
             : <PrimaryButton onClick={() => void requestScreenRecording()}>Allow</PrimaryButton>}

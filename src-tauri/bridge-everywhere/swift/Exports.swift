@@ -54,11 +54,16 @@ public func bridgeEverywhereScreenRecording() -> Bool {
     CGPreflightScreenCaptureAccess()
 }
 
-/// Asks macOS for Screen Recording (once; later it only lists Bridge in
-/// System Settings); returns whether it is granted now.
+/// Asks macOS for Screen Recording and, while it is not granted, opens its
+/// page in System Settings: macOS shows its own prompt only once. Returns
+/// whether it is granted now.
 @_cdecl("bridge_everywhere_request_screen_recording")
 public func bridgeEverywhereRequestScreenRecording() -> Bool {
-    CGRequestScreenCaptureAccess()
+    if CGRequestScreenCaptureAccess() { return true }
+    if let page = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+        NSWorkspace.shared.open(page)
+    }
+    return false
 }
 
 @_cdecl("bridge_everywhere_running")
