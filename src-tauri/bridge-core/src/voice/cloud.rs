@@ -5,7 +5,7 @@
 
 use super::{
     capability, catalog, config::VoiceConfigStore, decode_audio, start_result, CHANNELS,
-    MAX_SESSION_BYTES, SAMPLE_RATE,
+    IDLE_LIMIT, MAX_SESSION_BYTES, SAMPLE_RATE, TAKE_LIMIT,
 };
 use crate::{
     events::{CoreEvent, EventBus},
@@ -32,8 +32,11 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
-const WS_FINALIZE_TIMEOUT: Duration = Duration::from_secs(4);
+/// Two uploads plus the pause between them stay under the window's 70 s wait.
 const REST_HTTP_TIMEOUT: Duration = Duration::from_secs(25);
+const REST_RETRY_PAUSE: Duration = Duration::from_millis(500);
+const DEEPGRAM: &str = "Deepgram";
+const SONIOX: &str = "Soniox";
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -57,9 +60,28 @@ struct ActiveCloud {
     commands: mpsc::SyncSender<CloudCommand>,
 }
 
+#[derive(Clone, Copy)]
+struct Limits {
+    lifetime: Duration,
+    idle: Duration,
+    /// How long a streaming provider may take to send the last words.
+    finalize: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            lifetime: TAKE_LIMIT,
+            idle: IDLE_LIMIT,
+            finalize: Duration::from_secs(15),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct CloudVoiceService {
     active: Arc<Mutex<Option<ActiveCloud>>>,
+    limits: Limits,
 }
 
 impl CloudVoiceService {
@@ -156,7 +178,8 @@ impl CloudVoiceService {
             cancelled,
             events,
             active: self.active.clone(),
-            deadline: Instant::now() + Duration::from_secs(180),
+            deadline: Instant::now() + self.limits.lifetime,
+            limits: self.limits,
         };
         if std::thread::Builder::new()
             .name("bridge-cloud-dictation".into())
@@ -208,6 +231,15 @@ impl CloudVoiceService {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn occupy_for_tests(&self) {
+        *lock_unpoisoned(&self.active) = Some(ActiveCloud {
+            id: "occupied".into(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            commands: mpsc::sync_channel(1).0,
+        });
+    }
+
     fn request(
         &self,
         id: &str,
@@ -254,6 +286,7 @@ struct CloudWorker {
     events: EventBus,
     active: Arc<Mutex<Option<ActiveCloud>>>,
     deadline: Instant,
+    limits: Limits,
 }
 
 impl Drop for CloudWorker {
@@ -290,6 +323,33 @@ impl CloudWorker {
         self.emit(wire::VoiceTranscriptKind::Error, None, Some(msg));
     }
 
+    /// Report why a take has to end on its own, if it does. Ending without an
+    /// event would leave the window recording into nothing.
+    fn expired(&self, last_audio: Instant) -> bool {
+        let reason = if Instant::now() >= self.deadline {
+            "Cloud dictation reached its time limit"
+        } else if last_audio.elapsed() >= self.limits.idle {
+            "Cloud dictation stopped because no more audio arrived"
+        } else {
+            return false;
+        };
+        self.emit_error(reason.into());
+        true
+    }
+
+    /// Present the transcript as final only when the provider said it was done.
+    fn deliver(&self, provider: &str, text: String, outcome: Result<(), String>) {
+        match outcome {
+            Ok(()) => {
+                self.emit(wire::VoiceTranscriptKind::Final, Some(text), None);
+                self.emit(wire::VoiceTranscriptKind::Closed, None, None);
+            }
+            Err(reason) => self.emit_error(format!(
+                "{provider} did not finish the transcript, so the last words may be missing ({reason})"
+            )),
+        }
+    }
+
     fn run(self, commands: mpsc::Receiver<CloudCommand>) {
         match self.cloud_provider {
             wire::VoiceCloudProviderId::Deepgram => self.run_deepgram_ws(commands),
@@ -312,15 +372,21 @@ impl CloudWorker {
         let mut latest_interim = String::new();
         let mut sequence = 0u32;
         let mut total_bytes = 0usize;
+        let mut last_audio = Instant::now();
 
         loop {
-            if self.cancelled.load(Ordering::Acquire) || Instant::now() >= self.deadline {
+            if self.cancelled.load(Ordering::Acquire) || self.expired(last_audio) {
                 drop(ws.close(None));
                 return;
             }
-            drain_deepgram_messages(&mut ws, &mut committed, &mut latest_interim, |text| {
-                self.emit(wire::VoiceTranscriptKind::Partial, Some(text), None);
-            });
+            if let Err(err) =
+                drain_deepgram_messages(&mut ws, &mut committed, &mut latest_interim, |text| {
+                    self.emit(wire::VoiceTranscriptKind::Partial, Some(text), None);
+                })
+            {
+                self.emit_error(err);
+                return;
+            }
 
             match commands.recv_timeout(Duration::from_millis(20)) {
                 Ok(CloudCommand::Cancel) | Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -333,6 +399,7 @@ impl CloudWorker {
                     pcm_bytes,
                     reply,
                 }) => {
+                    last_audio = Instant::now();
                     if !self.handle_deepgram_append(
                         &mut ws,
                         &mut sequence,
@@ -410,9 +477,13 @@ impl CloudWorker {
             drop(reply.send(Err(msg)));
             return false;
         }
-        drain_deepgram_messages(ws, committed, latest_interim, |text| {
+        if let Err(err) = drain_deepgram_messages(ws, committed, latest_interim, |text| {
             self.emit(wire::VoiceTranscriptKind::Partial, Some(text), None);
-        });
+        }) {
+            self.emit_error(err.clone());
+            drop(reply.send(Err(err)));
+            return false;
+        }
         drop(reply.send(Ok(())));
         true
     }
@@ -426,38 +497,41 @@ impl CloudWorker {
     ) {
         // Acknowledge stop promptly so slow flushes never trip the RPC timeout.
         drop(reply.send(Ok(())));
-        drop(ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into())));
-        set_ws_read_timeout(ws, Some(Duration::from_millis(120)));
-        let finalize_deadline = Instant::now() + WS_FINALIZE_TIMEOUT;
-        while Instant::now() < finalize_deadline && !self.cancelled.load(Ordering::Acquire) {
-            match ws.read() {
-                Ok(Message::Text(text)) => {
-                    if is_deepgram_metadata(&text) {
+        let mut outcome = Err("it took too long".to_owned());
+        if let Err(err) = ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into())) {
+            outcome = Err(connection_lost(DEEPGRAM, &err));
+        } else {
+            set_ws_read_timeout(ws, Some(Duration::from_millis(120)));
+            let finalize_deadline = Instant::now() + self.limits.finalize;
+            while Instant::now() < finalize_deadline && !self.cancelled.load(Ordering::Acquire) {
+                match next_ws_event(ws, DEEPGRAM) {
+                    // Keep waiting until Deepgram sends Metadata, closes the
+                    // socket, or the deadline passes so trailing words are kept.
+                    WsEvent::Quiet => {}
+                    WsEvent::Text(text) => {
+                        if is_deepgram_metadata(&text) {
+                            outcome = Ok(());
+                            break;
+                        }
+                        if let Some(combined) =
+                            apply_deepgram_json(&text, committed, latest_interim)
+                        {
+                            self.emit(wire::VoiceTranscriptKind::Partial, Some(combined), None);
+                        }
+                    }
+                    WsEvent::Closed => {
+                        outcome = Ok(());
                         break;
                     }
-                    if let Some(combined) =
-                        apply_deepgram_json(&text, committed, latest_interim)
-                    {
-                        self.emit(wire::VoiceTranscriptKind::Partial, Some(combined), None);
+                    WsEvent::Lost(reason) => {
+                        outcome = Err(reason);
+                        break;
                     }
                 }
-                Ok(Message::Ping(payload)) => {
-                    drop(ws.send(Message::Pong(payload)));
-                }
-                Ok(Message::Close(_)) => break,
-                Err(tungstenite::Error::Io(ref io))
-                    if matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
-                {
-                    // Keep waiting until Deepgram sends Metadata, closes the socket,
-                    // or the finalize deadline passes so trailing words are not dropped.
-                }
-                Err(_) => break,
-                _ => {}
             }
         }
         let final_text = join_transcript(committed, latest_interim);
-        self.emit(wire::VoiceTranscriptKind::Final, Some(final_text), None);
-        self.emit(wire::VoiceTranscriptKind::Closed, None, None);
+        self.deliver(DEEPGRAM, final_text, outcome);
         drop(ws.close(None));
     }
 
@@ -472,9 +546,10 @@ impl CloudWorker {
         let mut provisional = String::new();
         let mut sequence = 0u32;
         let mut total_bytes = 0usize;
+        let mut last_audio = Instant::now();
 
         loop {
-            if self.cancelled.load(Ordering::Acquire) || Instant::now() >= self.deadline {
+            if self.cancelled.load(Ordering::Acquire) || self.expired(last_audio) {
                 drop(ws.close(None));
                 return;
             }
@@ -497,6 +572,7 @@ impl CloudWorker {
                     pcm_bytes,
                     reply,
                 }) => {
+                    last_audio = Instant::now();
                     if !self.handle_soniox_append(
                         &mut ws,
                         &mut sequence,
@@ -606,44 +682,46 @@ impl CloudWorker {
     ) {
         drop(reply.send(Ok(())));
         // Soniox signals end-of-audio with an empty text or binary frame.
-        drop(ws.send(Message::Text(String::new().into())));
-        set_ws_read_timeout(ws, Some(Duration::from_millis(120)));
-        let finalize_deadline = Instant::now() + WS_FINALIZE_TIMEOUT;
-        while Instant::now() < finalize_deadline && !self.cancelled.load(Ordering::Acquire) {
-            match ws.read() {
-                Ok(Message::Text(text)) => match apply_soniox_json(&text, committed, provisional) {
-                    SonioxUpdate::Partial(partial) => {
-                        self.emit(wire::VoiceTranscriptKind::Partial, Some(partial), None);
-                    }
-                    SonioxUpdate::Finished(partial) => {
-                        if let Some(p) = partial {
-                            self.emit(wire::VoiceTranscriptKind::Partial, Some(p), None);
+        let mut outcome = Err("it took too long".to_owned());
+        if let Err(err) = ws.send(Message::Text(String::new().into())) {
+            outcome = Err(connection_lost(SONIOX, &err));
+        } else {
+            set_ws_read_timeout(ws, Some(Duration::from_millis(120)));
+            let finalize_deadline = Instant::now() + self.limits.finalize;
+            while Instant::now() < finalize_deadline && !self.cancelled.load(Ordering::Acquire) {
+                match next_ws_event(ws, SONIOX) {
+                    WsEvent::Quiet => {}
+                    WsEvent::Text(text) => match apply_soniox_json(&text, committed, provisional) {
+                        SonioxUpdate::Partial(partial) => {
+                            self.emit(wire::VoiceTranscriptKind::Partial, Some(partial), None);
                         }
+                        SonioxUpdate::Finished(partial) => {
+                            if let Some(p) = partial {
+                                self.emit(wire::VoiceTranscriptKind::Partial, Some(p), None);
+                            }
+                            outcome = Ok(());
+                            break;
+                        }
+                        SonioxUpdate::Error(err) => {
+                            self.emit_error(err);
+                            drop(ws.close(None));
+                            return;
+                        }
+                        SonioxUpdate::None => {}
+                    },
+                    WsEvent::Closed => {
+                        outcome = Ok(());
                         break;
                     }
-                    SonioxUpdate::Error(err) => {
-                        self.emit_error(err);
-                        drop(ws.close(None));
-                        return;
+                    WsEvent::Lost(reason) => {
+                        outcome = Err(reason);
+                        break;
                     }
-                    SonioxUpdate::None => {}
-                },
-                Ok(Message::Ping(payload)) => {
-                    drop(ws.send(Message::Pong(payload)));
                 }
-                Ok(Message::Close(_)) => break,
-                Err(tungstenite::Error::Io(ref io))
-                    if matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
-                {
-                    continue;
-                }
-                Err(_) => break,
-                _ => {}
             }
         }
         let final_text = format!("{committed}{provisional}").trim().to_owned();
-        self.emit(wire::VoiceTranscriptKind::Final, Some(final_text), None);
-        self.emit(wire::VoiceTranscriptKind::Closed, None, None);
+        self.deliver(SONIOX, final_text, outcome);
         drop(ws.close(None));
     }
 
@@ -651,17 +729,15 @@ impl CloudWorker {
         self.emit(wire::VoiceTranscriptKind::Started, None, None);
         let mut pcm_bytes = Vec::<u8>::with_capacity(64 * 1024);
         let mut sequence = 0u32;
+        let mut last_audio = Instant::now();
 
         loop {
-            if self.cancelled.load(Ordering::Acquire) || Instant::now() >= self.deadline {
+            if self.cancelled.load(Ordering::Acquire) || self.expired(last_audio) {
                 return;
             }
-            let Some(remaining) = self.deadline.checked_duration_since(Instant::now()) else {
-                self.emit_error("Cloud dictation reached its time limit".into());
-                return;
-            };
-            match commands.recv_timeout(remaining) {
-                Ok(CloudCommand::Cancel) | Err(_) => return,
+            match commands.recv_timeout(Duration::from_millis(250)) {
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(CloudCommand::Cancel) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 Ok(CloudCommand::Append {
                     sequence: received,
                     pcm_bytes: chunk,
@@ -677,6 +753,7 @@ impl CloudWorker {
                         drop(reply.send(Err(msg)));
                         return;
                     }
+                    last_audio = Instant::now();
                     pcm_bytes.extend_from_slice(&chunk);
                     sequence += 1;
                     drop(reply.send(Ok(())));
@@ -697,6 +774,7 @@ impl CloudWorker {
                         self.api_key.as_str(),
                         &pcm_bytes,
                         self.endpoint_override.as_deref(),
+                        &self.cancelled,
                     ) {
                         Ok(text) => {
                             if !self.cancelled.load(Ordering::Acquire) {
@@ -805,6 +883,53 @@ fn set_ws_read_timeout(ws: &WebSocket<MaybeTlsStream<TcpStream>>, timeout: Optio
     }
 }
 
+/// One read from a provider socket, reduced to what dictation acts on.
+enum WsEvent {
+    /// Nothing to act on: no data yet, or a control frame.
+    Quiet,
+    Text(String),
+    /// The provider closed the connection normally.
+    Closed,
+    /// The provider or the network ended it early, with a reason to show.
+    Lost(String),
+}
+
+fn next_ws_event(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, provider: &str) -> WsEvent {
+    match ws.read() {
+        Ok(Message::Text(text)) => WsEvent::Text(text.to_string()),
+        Ok(Message::Ping(payload)) => {
+            drop(ws.send(Message::Pong(payload)));
+            WsEvent::Quiet
+        }
+        Ok(Message::Close(Some(frame))) if u16::from(frame.code) != 1000 => {
+            let reason: String = frame.reason.chars().take(180).collect();
+            WsEvent::Lost(format!(
+                "{provider} closed the connection ({}): {reason}",
+                u16::from(frame.code)
+            ))
+        }
+        Ok(Message::Close(_))
+        | Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+            WsEvent::Closed
+        }
+        Ok(_) => WsEvent::Quiet,
+        Err(tungstenite::Error::Io(ref io))
+            if matches!(
+                io.kind(),
+                ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+            ) =>
+        {
+            WsEvent::Quiet
+        }
+        Err(err) => WsEvent::Lost(connection_lost(provider, &err)),
+    }
+}
+
+fn connection_lost(provider: &str, err: &tungstenite::Error) -> String {
+    let detail: String = err.to_string().chars().take(180).collect();
+    format!("The {provider} connection was lost: {detail}")
+}
+
 fn join_transcript(committed: &str, interim: &str) -> String {
     let c = committed.trim();
     let i = interim.trim();
@@ -858,25 +983,24 @@ fn drain_deepgram_messages<F: FnMut(String)>(
     committed: &mut String,
     latest_interim: &mut String,
     mut on_partial: F,
-) {
+) -> Result<(), String> {
     loop {
-        match ws.read() {
-            Ok(Message::Text(text)) => {
+        match next_ws_event(ws, DEEPGRAM) {
+            WsEvent::Text(text) => {
                 if let Some(combined) = apply_deepgram_json(&text, committed, latest_interim) {
                     on_partial(combined);
                 }
             }
-            Ok(Message::Ping(payload)) => {
-                drop(ws.send(Message::Pong(payload)));
-            }
-            Err(tungstenite::Error::Io(ref io))
-                if matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
-            {
-                break;
-            }
-            _ => break,
+            WsEvent::Quiet => return Ok(()),
+            WsEvent::Closed => return Err(closed_early(DEEPGRAM)),
+            WsEvent::Lost(reason) => return Err(reason),
         }
     }
+}
+
+/// A normal close is still a failure while the person is speaking.
+fn closed_early(provider: &str) -> String {
+    format!("{provider} closed the connection before the dictation ended")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -954,27 +1078,29 @@ fn drain_soniox_messages<F: FnMut(String)>(
     mut on_partial: F,
 ) -> Result<(), String> {
     loop {
-        match ws.read() {
-            Ok(Message::Text(text)) => match apply_soniox_json(&text, committed, provisional) {
+        match next_ws_event(ws, SONIOX) {
+            WsEvent::Text(text) => match apply_soniox_json(&text, committed, provisional) {
                 SonioxUpdate::Partial(text) | SonioxUpdate::Finished(Some(text)) => {
                     on_partial(text);
                 }
                 SonioxUpdate::Error(err) => return Err(err),
                 SonioxUpdate::None | SonioxUpdate::Finished(None) => {}
             },
-            Ok(Message::Ping(payload)) => {
-                drop(ws.send(Message::Pong(payload)));
-            }
-            Err(tungstenite::Error::Io(ref io))
-                if matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
-            {
-                return Ok(());
-            }
-            _ => return Ok(()),
+            WsEvent::Quiet => return Ok(()),
+            WsEvent::Closed => return Err(closed_early(SONIOX)),
+            WsEvent::Lost(reason) => return Err(reason),
         }
     }
 }
 
+/// An upload that failed, and whether sending the same audio again can help.
+struct UploadFailure {
+    message: String,
+    retry: bool,
+}
+
+/// Upload the take, trying once more when the network, a rate limit or the
+/// provider failed: the audio exists nowhere else.
 fn transcribe_rest(
     provider: wire::VoiceCloudProviderId,
     model_id: &str,
@@ -982,13 +1108,54 @@ fn transcribe_rest(
     api_key: &str,
     pcm_bytes: &[u8],
     endpoint_override: Option<&str>,
+    cancelled: &AtomicBool,
 ) -> Result<String, String> {
+    let upload = || {
+        upload_rest(
+            provider,
+            model_id,
+            language,
+            api_key,
+            pcm_bytes,
+            endpoint_override,
+        )
+    };
+    let first = match upload() {
+        Ok(text) => return Ok(text),
+        Err(failure) => failure,
+    };
+    if !first.retry || cancelled.load(Ordering::Acquire) {
+        return Err(first.message);
+    }
+    std::thread::sleep(REST_RETRY_PAUSE);
+    if cancelled.load(Ordering::Acquire) {
+        return Err(first.message);
+    }
+    upload().map_err(|failure| failure.message)
+}
+
+fn upload_rest(
+    provider: wire::VoiceCloudProviderId,
+    model_id: &str,
+    language: &str,
+    api_key: &str,
+    pcm_bytes: &[u8],
+    endpoint_override: Option<&str>,
+) -> Result<String, UploadFailure> {
+    let permanent = |message: String| UploadFailure {
+        message,
+        retry: false,
+    };
+    let transient = |message: String| UploadFailure {
+        message,
+        retry: true,
+    };
     let wav = encode_wav_pcm16(pcm_bytes, SAMPLE_RATE, CHANNELS);
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(WS_CONNECT_TIMEOUT)
         .timeout(REST_HTTP_TIMEOUT)
         .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+        .map_err(|e| permanent(format!("HTTP client error: {e}")))?;
 
     let (default_endpoint, auth_header, file_field, model_field) = match provider {
         wire::VoiceCloudProviderId::Groq => (
@@ -1015,14 +1182,14 @@ fn transcribe_rest(
             "file",
             "model_id",
         ),
-        _ => return Err("Provider uses WebSocket streaming".into()),
+        _ => return Err(permanent("Provider uses WebSocket streaming".into())),
     };
     let endpoint = endpoint_override.unwrap_or(default_endpoint);
 
     let part = Part::bytes(wav)
         .file_name("audio.wav")
         .mime_str("audio/wav")
-        .map_err(|e| format!("WAV multipart error: {e}"))?;
+        .map_err(|e| permanent(format!("WAV multipart error: {e}")))?;
     let mut form = Form::new()
         .part(file_field, part)
         .text(model_field, model_id.to_owned());
@@ -1040,24 +1207,24 @@ fn transcribe_rest(
         .header(auth_header.0, auth_header.1)
         .multipart(form)
         .send()
-        .map_err(|e| format!("Cloud transcription request failed: {e}"))?;
+        .map_err(|e| transient(format!("Cloud transcription request failed: {e}")))?;
     let status = resp.status();
     let body = resp
         .text()
-        .map_err(|e| format!("Cloud transcription response error: {e}"))?;
+        .map_err(|e| transient(format!("Cloud transcription response error: {e}")))?;
     if !status.is_success() {
         let detail: String = body.chars().take(180).collect();
-        return Err(format!("Cloud transcription failed ({status}): {detail}"));
+        return Err(UploadFailure {
+            message: format!("Cloud transcription failed ({status}): {detail}"),
+            retry: status.is_server_error() || status.as_u16() == 429,
+        });
     }
-    let json: serde_json::Value =
-        serde_json::from_str(&body).map_err(|e| format!("Invalid cloud response JSON: {e}"))?;
-    let text = json
-        .get("text")
+    let json: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|e| permanent(format!("Invalid cloud response JSON: {e}")))?;
+    json.get("text")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    Ok(text)
+        .map(|text| text.trim().to_owned())
+        .ok_or_else(|| permanent("The cloud response had no transcript".into()))
 }
 
 #[cfg(test)]
@@ -1319,6 +1486,235 @@ mod tests {
         assert!(service.is_busy());
         service.cancel(&start2.voice_session_id);
         assert!(!service.is_busy());
+        Ok(())
+    }
+
+    fn start_cloud(
+        service: &CloudVoiceService,
+        provider: wire::VoiceCloudProviderId,
+        endpoint: String,
+    ) -> Result<(String, crate::events::EventReceiver), Box<dyn std::error::Error>> {
+        let bus = EventBus::default();
+        let mut rx = bus.subscribe();
+        let start = service.start_with_endpoint(
+            wire::VoiceStartParams {
+                owner_key: "draft".into(),
+                session_id: None,
+                provider: wire::VoiceProviderId::Cloud,
+                language: Some("en".into()),
+            },
+            provider,
+            "model".into(),
+            "en".into(),
+            Zeroizing::new("test-key".into()),
+            bus,
+            Some(endpoint),
+        )?;
+        let started =
+            next_voice_event(&mut rx, Duration::from_secs(2)).ok_or("missing started event")?;
+        assert_eq!(started.kind, wire::VoiceTranscriptKind::Started);
+        Ok((start.voice_session_id, rx))
+    }
+
+    fn audio(id: &str) -> wire::VoiceAppendParams {
+        wire::VoiceAppendParams {
+            voice_session_id: id.into(),
+            sequence: 0,
+            data: STANDARD.encode([0u8; 320]),
+            samples_per_channel: 160,
+        }
+    }
+
+    /// Everything after Started, up to the event that ends the take.
+    fn rest_of_take(rx: &mut crate::events::EventReceiver) -> Vec<wire::VoiceTranscriptEvent> {
+        let mut seen = Vec::new();
+        while let Some(event) = next_voice_event(rx, Duration::from_secs(5)) {
+            let last = matches!(
+                event.kind,
+                wire::VoiceTranscriptKind::Error | wire::VoiceTranscriptKind::Closed
+            );
+            seen.push(event);
+            if last {
+                break;
+            }
+        }
+        seen
+    }
+
+    /// A streaming provider that answers audio with words, then does `then`.
+    fn serve_ws(
+        words: &'static str,
+        then: impl FnOnce(&mut WebSocket<TcpStream>) + Send + 'static,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let Ok(mut ws) = tungstenite::accept(stream) else {
+                return;
+            };
+            while let Ok(message) = ws.read() {
+                if message.is_binary() {
+                    drop(ws.send(Message::Text(words.into())));
+                    then(&mut ws);
+                    return;
+                }
+            }
+        });
+        Ok(format!("ws://{addr}/listen"))
+    }
+
+    const DEEPGRAM_WORDS: &str =
+        r#"{"is_final":true,"channel":{"alternatives":[{"transcript":"kept words"}]}}"#;
+    const SONIOX_WORDS: &str = r#"{"tokens":[{"text":"kept words","is_final":true}]}"#;
+
+    #[test]
+    fn a_connection_closed_mid_take_reports_the_provider_and_reason(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for (provider, words, name) in [
+            (
+                wire::VoiceCloudProviderId::Deepgram,
+                DEEPGRAM_WORDS,
+                DEEPGRAM,
+            ),
+            (wire::VoiceCloudProviderId::Soniox, SONIOX_WORDS, SONIOX),
+        ] {
+            let endpoint = serve_ws(words, |ws| {
+                drop(ws.close(Some(tungstenite::protocol::CloseFrame {
+                    code: tungstenite::protocol::frame::coding::CloseCode::Error,
+                    reason: "engine restarting".into(),
+                })));
+                while ws.read().is_ok() {}
+            })?;
+            let service = CloudVoiceService::default();
+            let (id, mut rx) = start_cloud(&service, provider, endpoint)?;
+            // The close may already be seen while this append is acknowledged.
+            drop(service.append(audio(&id)));
+            let seen = rest_of_take(&mut rx);
+            assert_eq!(seen[0].text.as_deref(), Some("kept words"));
+            let error = seen
+                .last()
+                .and_then(|event| event.error.clone())
+                .ok_or("missing error")?;
+            assert!(error.contains(name), "{error}");
+            assert!(error.contains("(1011): engine restarting"), "{error}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_unfinished_transcript_is_not_presented_as_complete(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for (provider, words) in [
+            (wire::VoiceCloudProviderId::Deepgram, DEEPGRAM_WORDS),
+            (wire::VoiceCloudProviderId::Soniox, SONIOX_WORDS),
+        ] {
+            // Stays connected but never confirms the end of the transcript.
+            let endpoint = serve_ws(words, |_| std::thread::sleep(Duration::from_secs(4)))?;
+            let mut service = CloudVoiceService::default();
+            service.limits.finalize = Duration::from_millis(300);
+            let (id, mut rx) = start_cloud(&service, provider, endpoint)?;
+            service.append(audio(&id))?;
+            service.stop(&id)?;
+            let seen = rest_of_take(&mut rx);
+            assert!(seen
+                .iter()
+                .all(|event| event.kind != wire::VoiceTranscriptKind::Final));
+            assert!(seen
+                .iter()
+                .any(|event| event.text.as_deref() == Some("kept words")));
+            let error = seen
+                .last()
+                .and_then(|event| event.error.clone())
+                .ok_or("missing error")?;
+            assert!(error.contains("last words may be missing"), "{error}");
+        }
+        Ok(())
+    }
+
+    /// Answer each request with the next status, and count them.
+    fn serve_statuses(
+        statuses: &'static [&'static str],
+    ) -> Result<(String, Arc<std::sync::atomic::AtomicUsize>), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let served = count.clone();
+        std::thread::spawn(move || {
+            for status in statuses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                served.fetch_add(1, Ordering::SeqCst);
+                // Read the whole upload first, or closing would reset it.
+                drop(stream.set_read_timeout(Some(Duration::from_millis(200))));
+                let mut buffer = [0u8; 4096];
+                while matches!(stream.read(&mut buffer), Ok(read) if read > 0) {}
+                let body = r#"{"text":"uploaded words"}"#;
+                drop(write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ));
+            }
+        });
+        Ok((format!("http://{addr}/transcribe"), count))
+    }
+
+    #[test]
+    fn an_upload_is_retried_once_only_when_that_can_help() -> Result<(), Box<dyn std::error::Error>>
+    {
+        const DOWN: &str = "503 Service Unavailable";
+        let cases: [(&'static [&'static str], usize, bool); 4] = [
+            (&[DOWN, "200 OK"], 2, true),
+            (&["429 Too Many Requests", "200 OK"], 2, true),
+            (&[DOWN, DOWN, "200 OK"], 2, false),
+            (&["401 Unauthorized", "200 OK"], 1, false),
+        ];
+        for (statuses, requests, succeeds) in cases {
+            let (endpoint, count) = serve_statuses(statuses)?;
+            let service = CloudVoiceService::default();
+            let (id, mut rx) = start_cloud(&service, wire::VoiceCloudProviderId::Groq, endpoint)?;
+            service.append(audio(&id))?;
+            service.stop(&id)?;
+            let seen = rest_of_take(&mut rx);
+            assert_eq!(
+                seen.iter()
+                    .any(|event| event.text.as_deref() == Some("uploaded words")),
+                succeeds,
+                "{statuses:?}"
+            );
+            assert_eq!(count.load(Ordering::SeqCst), requests, "{statuses:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_take_that_ends_on_its_own_always_says_why() -> Result<(), Box<dyn std::error::Error>> {
+        let short = Duration::from_millis(100);
+        let long = Duration::from_secs(60);
+        for (lifetime, idle, reason) in
+            [(long, short, "no more audio"), (short, long, "time limit")]
+        {
+            for provider in [
+                wire::VoiceCloudProviderId::Groq,
+                wire::VoiceCloudProviderId::Deepgram,
+            ] {
+                let endpoint = serve_ws(DEEPGRAM_WORDS, |_| {})?;
+                let mut service = CloudVoiceService::default();
+                service.limits.lifetime = lifetime;
+                service.limits.idle = idle;
+                let (_, mut rx) = start_cloud(&service, provider, endpoint)?;
+                let seen = rest_of_take(&mut rx);
+                let error = seen
+                    .last()
+                    .and_then(|event| event.error.clone())
+                    .ok_or("missing error")?;
+                assert!(error.contains(reason), "{error}");
+            }
+        }
         Ok(())
     }
 }
