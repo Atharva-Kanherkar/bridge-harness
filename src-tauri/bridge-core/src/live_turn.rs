@@ -13605,17 +13605,8 @@ fn send_prepared_input(
     // Only now, and only for the exact frame this turn carried: a frame Bridge
     // failed to hand over is still owed, and a newer one armed while this send
     // was in flight is not this send's to acknowledge.
-    let caught_up = session_frame.and_then(|frame| {
-        state
-            .session_context
-            .lock()
-            .unwrap()
-            .record_delivered(session_id, frame.digest())
-    });
-    if let Some(thread) = caught_up {
-        if let Err(error) = state.try_db().and_then(|db| crate::provider_threads::settle(&db, session_id, &thread)) {
-            eprintln!("[bridge] return of {session_id} to {thread} not settled: {error}");
-        }
+    if let Some(frame) = &session_frame {
+        acknowledge_session_frame(state, session_id, frame);
     }
     if let Some(context) = &shell_context {
         state.shell_runs.record_delivered(session_id, context);
@@ -13681,6 +13672,16 @@ fn unsend_rule_reminder(state: &BridgeCore, db: &rusqlite::Connection, session_i
     let Some(ids) = state.unaccepted_rule_reminders.lock().unwrap().remove(session_id) else { return };
     if let Err(error) = crate::taste::rule_reminders::unrecord(db, session_id, &ids) {
         eprintln!("[bridge] team rule reminder for {session_id} not owed again: {error}");
+    }
+}
+
+/// The provider took this frame. One that told a returned thread what it had
+/// missed settles that return (`provider_threads`).
+fn acknowledge_session_frame(state: &BridgeCore, session_id: &str, frame: &session_context::SessionContext) {
+    let caught_up = state.session_context.lock().unwrap().record_delivered(session_id, frame.digest());
+    let Some(thread) = caught_up else { return };
+    if let Err(error) = state.try_db().and_then(|db| crate::provider_threads::settle(&db, session_id, &thread)) {
+        eprintln!("[bridge] return of {session_id} to {thread} not settled: {error}");
     }
 }
 
