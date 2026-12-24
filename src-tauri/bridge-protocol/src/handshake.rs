@@ -647,10 +647,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// that is there only when asked. **A 1.137 daemon refuses older clients**:
 /// they would save a theme without the CSS it has. A 1.136 daemon refuses a
 /// 1.137 client, as it would refuse a theme with CSS.
+///
+/// **1.138 adds a theme by its link**: `config/take_linked_theme`, behind **Add
+/// to Bridge** on a shared page. Additive: a 1.137 client still pairs and never
+/// calls it; a 1.137 daemon refuses a 1.138 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: THEME_CSS_MINOR,
+    minor: LINKED_THEMES_MINOR,
 };
+
+/// The minor that added a theme by its link.
+pub const LINKED_THEMES_MINOR: u32 = 138;
 
 /// The minor that added CSS to color themes, and pictures to lists of them.
 pub const THEME_CSS_MINOR: u32 = 137;
@@ -2413,5 +2420,15 @@ mod tests {
         assert!(!css.accepts(before) && !PROTOCOL_VERSION.accepts(before), "a 1.136 client would save a theme without its CSS");
         assert!(!before.accepts(css), "a 1.136 daemon refuses a theme with CSS");
         assert!(MethodName::parse("config/read_listed_picture").is_some());
+    }
+
+    #[test]
+    fn a_theme_by_its_link_is_additive_over_1_137() {
+        let before = ProtocolVersion { major: 1, minor: THEME_CSS_MINOR };
+        let linked = ProtocolVersion { major: 1, minor: LINKED_THEMES_MINOR };
+        assert_eq!(LINKED_THEMES_MINOR, THEME_CSS_MINOR + 1);
+        assert!(linked.accepts(before), "a 1.137 client never opens a theme by its link");
+        assert!(!before.accepts(linked), "a 1.138 client calls config/take_linked_theme");
+        assert!(MethodName::parse("config/take_linked_theme").is_some());
     }
 }

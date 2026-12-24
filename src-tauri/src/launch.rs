@@ -6,6 +6,11 @@
 //! A first launch with arguments keeps the request until the webview asks for
 //! it, since the window boots after the shell. `--omarchy setup|remove` never
 //! reach the window: they edit files and exit (see `omarchy_setup`).
+//!
+//! A `bridge://` link opened outside Bridge takes the same way: macOS sends it
+//! to the running app, Linux passes it as an argument.
+
+use std::sync::Mutex;
 
 use serde::Serialize;
 
@@ -37,11 +42,55 @@ pub enum Launch {
     Quick,
     Approvals,
     MissionControl,
+    /// **Add to Bridge** on the web page of a shared theme.
+    Theme { link: String },
     Omarchy {
         action: OmarchyAction,
         /// `setup --hyprland`: also write the Hyprland rules and binding.
         hyprland: bool,
     },
+}
+
+/// What a `bridge://` link opened outside Bridge asks for. Any website can send
+/// one, so nothing but a theme link is taken; the core checks its exact shape.
+pub fn from_link(link: &str) -> Option<Launch> {
+    let rest = link.strip_prefix("bridge://theme/").filter(|_| link.len() <= 96)?;
+    let plain = !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-/".contains(&byte));
+    plain.then(|| Launch::Theme { link: link.to_owned() })
+}
+
+/// Launch requests on their way to the webview. One that comes before the
+/// webview listens waits here, or it would be lost.
+#[derive(Default)]
+pub struct Inbox(Mutex<Waiting>);
+
+#[derive(Default)]
+struct Waiting {
+    listening: bool,
+    launches: Vec<Launch>,
+}
+
+impl Inbox {
+    pub fn new(first: Option<Launch>) -> Self {
+        Self(Mutex::new(Waiting { listening: false, launches: first.into_iter().collect() }))
+    }
+
+    /// Hands `launch` back to be delivered now, or keeps it for [`Inbox::collect`].
+    pub fn arrive(&self, launch: Launch) -> Option<Launch> {
+        let mut waiting = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if waiting.listening {
+            return Some(launch);
+        }
+        waiting.launches.push(launch);
+        None
+    }
+
+    /// The webview listens from now on: everything that waited, in order.
+    pub fn collect(&self) -> Vec<Launch> {
+        let mut waiting = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        waiting.listening = true;
+        std::mem::take(&mut waiting.launches)
+    }
 }
 
 /// The first launch request in `args` (program name excluded). Unknown flags
@@ -74,6 +123,11 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Option<Launch> {
                     _ => continue,
                 };
                 return Some(Launch::Omarchy { action, hyprland: args.contains(&"--hyprland") });
+            }
+            link if link.starts_with("bridge://") => {
+                if let Some(launch) = from_link(link) {
+                    return Some(launch);
+                }
             }
             _ => {}
         }
@@ -134,6 +188,28 @@ mod tests {
         let chat = serde_json::to_value(Launch::NewChat { project: Some("/p".into()), prompt: Some("hi".into()) }).unwrap();
         assert_eq!(chat, serde_json::json!({ "kind": "new-chat", "project": "/p", "prompt": "hi" }));
         assert_eq!(serde_json::to_value(Launch::MissionControl).unwrap(), serde_json::json!({ "kind": "mission-control" }));
+    }
+
+    #[test]
+    fn only_a_theme_link_is_taken_from_outside() {
+        let link = "bridge://theme/a/art_0123456789abcdefABCDEFgh/2";
+        let theme = Launch::Theme { link: link.into() };
+        assert_eq!(parse(&[link]), Some(theme.clone()));
+        assert_eq!(serde_json::to_value(theme).unwrap(), serde_json::json!({ "kind": "theme", "link": link }));
+        let long = format!("bridge://theme/p/{}", "a".repeat(100));
+        for other in ["bridge://a/art_0123456789abcdefABCDEFgh", "bridge://theme/", "bridge://theme/a/x?y=1", "bridge://theme/a/x#y", "bridge://new-chat?prompt=hi", "https://theme/a/x", long.as_str()] {
+            assert_eq!(from_link(other), None, "{other}");
+            assert_eq!(parse(&[other]), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_launch_waits_until_the_webview_listens() {
+        let inbox = Inbox::new(Some(Launch::Approvals));
+        assert_eq!(inbox.arrive(Launch::MissionControl), None);
+        assert_eq!(inbox.collect(), [Launch::Approvals, Launch::MissionControl]);
+        assert_eq!(inbox.arrive(Launch::Approvals), Some(Launch::Approvals), "it listens: delivered at once");
+        assert!(inbox.collect().is_empty(), "nothing is delivered twice");
     }
 
     #[test]

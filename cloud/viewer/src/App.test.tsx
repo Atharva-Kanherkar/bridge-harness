@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { checkThemeText } from "@/themes/check";
+import { isThemeLink } from "@/themes/link";
 import { App, REVALIDATE_MS } from "./App";
 import type { Boot } from "./boot";
 import { NOT_CHECKED } from "./Page";
@@ -204,11 +204,10 @@ describe("reading a page", () => {
     for (let tries = 0; tries < 50 && !host.querySelector("[data-theme-half]"); tries += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(host.querySelector("[data-theme-half] img")?.getAttribute("src")).toBe(`/p/pub_token/assets/${sha256}`);
     expect(host.querySelector("[data-theme-css-text] pre")?.textContent).toBe(css);
-    expect(host.textContent).toContain("The file works too, without its picture: Settings, Themes, Open a theme file.");
     expect(host.querySelector("style")).toBeNull();
   });
 
-  it("shows a color theme from its checked colors only, with its credit and the file to download", async () => {
+  it("shows a color theme from its checked colors only, with its credit", async () => {
     window.history.replaceState(null, "", "/p/pub_token");
     const theme = { version: 1, name: "Night sky", appearance: "dark", colors: { canvas: "#101418", text: "#f0f0f0" }, source: { publisher: "Ana", license: "MIT", url: "https://a.b/night" } };
     const fence = (value: unknown) => `\`\`\`bridge-theme\n${JSON.stringify(value)}\n\`\`\``;
@@ -221,20 +220,34 @@ describe("reading a page", () => {
     expect(host.querySelector("[data-theme-credit] a")?.getAttribute("rel")).toContain("noopener");
     expect(host.querySelector("pre")?.textContent).toContain("evil.example");
     expect([...host.querySelectorAll("[style]")].filter((node) => node.getAttribute("style")!.includes("evil"))).toEqual([]);
+  });
 
-    const files: { name: string; blob: Blob }[] = [];
-    let blob = new Blob();
-    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: (made: Blob) => ((blob = made), "blob:theme"), revokeObjectURL: () => {} }));
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { files.push({ name: this.download, blob }); });
-    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Download theme file")!.click());
-    vi.unstubAllGlobals();
-    expect(files.map((file) => file.name)).toEqual(["night-sky.json"]);
-    const text = await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.readAsText(files[0]!.blob);
-    });
-    expect(checkThemeText(text)).toEqual({ ...theme, id: "night-sky" });
+  it("has one button per theme, which opens Bridge with that theme", async () => {
+    const token = `pub_${"Ab9_".repeat(10)}xyz`;
+    const fence = (name: string) => `\`\`\`bridge-theme\n${JSON.stringify({ version: 1, name, appearance: "dark", colors: { canvas: "#101418" } })}\n\`\`\``;
+    const page = bundle(`${fence("Night")}\n\n<details>\n<summary>More</summary>\n\n${fence("Dusk")}\n\n</details>`);
+    const links = () => [...host.querySelectorAll("a")].filter((link) => link.textContent === "Add to Bridge").map((link) => link.getAttribute("href"));
+    const drawn = async (boot: Boot) => {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => (String(input).includes("/bundle/") ? Response.json(page) : new Response(null, { status: 503 })));
+      await render(boot);
+      for (let tries = 0; tries < 50 && host.querySelectorAll("[data-theme-half]").length < 2; tries += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    };
+    window.history.replaceState(null, "", `/p/${token}`);
+    await drawn({ mode: "public", title: "Night", currentVersion: HASH, sandboxOrigin: null });
+    expect(links()).toEqual([`bridge://theme/p/${token}`, `bridge://theme/p/${token}/2`]);
+    expect(links().every((link) => isThemeLink(link!))).toBe(true);
+    expect([...host.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Download theme file");
+
+    // An earlier version is only looked at: Bridge would add the latest one.
+    const old: Boot = { mode: "private", artifactId: ART, role: "viewer", title: "Night", currentVersion: IMAGE, version: HASH, history: true };
+    act(() => root.unmount());
+    root = createRoot(host);
+    await drawn(old);
+    expect(links()).toEqual([]);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await drawn({ ...old, currentVersion: HASH });
+    expect(links()).toEqual([`bridge://theme/a/${ART}`, `bridge://theme/a/${ART}/2`]);
   });
 
   it("moves to a newer version once when an image misses after a republish", async () => {

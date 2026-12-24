@@ -225,6 +225,16 @@ export function stayInMode(mode: ResolvedTheme): () => void {
   return () => chooseThemePreference(before);
 }
 
+/** Be in one of `modes`, also when the system says otherwise. Answers how to go back. */
+export function beInMode(modes: readonly ResolvedTheme[]): () => void {
+  const before = readThemePreference();
+  const [mode] = modes;
+  if (!mode || modes.includes(resolveTheme(before))) return () => {};
+  chooseThemePreference(mode);
+  // Chosen anew since then, it stays.
+  return () => { if (readThemePreference() === mode) chooseThemePreference(before); };
+}
+
 /**
  * Reads the stored preference, keeps the document in sync with it, and follows
  * macOS appearance while the preference is "system".

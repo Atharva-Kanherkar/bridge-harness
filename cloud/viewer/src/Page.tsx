@@ -7,6 +7,7 @@ import { ChevronRight, Code2, FileText, Table2 } from "lucide-react";
 import { useDarkTheme } from "@/appearance";
 import { onlyHtmlBlock, pieceKeys } from "@/artifactBundle";
 import { Markdown, loadMath } from "@/components/Markdown";
+import { themeLink } from "@/themes/link";
 import { fetchedImages, type BlockImages } from "@/components/interactive/blockImages";
 import { InteractiveBlock } from "@/components/interactive/InteractiveBlock";
 import { PageMode } from "@/components/interactive/PageMode";
@@ -167,7 +168,10 @@ function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle
   );
 }
 
-function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null; embedded: boolean; /** The pieces are one HTML block, which fills the reading area. */ page?: boolean }) {
+/** The themes of a page, in the order the core counts them. */
+const themesOf = (pieces: readonly Piece[]): string[] => pieces.flatMap((piece) => (piece.kind === "toggle" ? themesOf(piece.pieces) : piece.kind === "theme" ? [piece.body] : []));
+
+function Pieces({ pieces, bundle, asset, blocks, embedded, addTheme, page = false }: { /** The link that adds a theme of this page to Bridge. */ addTheme: (body: string) => string | null; pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null; embedded: boolean; /** The pieces are one HTML block, which fills the reading area. */ page?: boolean }) {
   const keys = pieceKeys(pieces);
   return (
     <>
@@ -181,7 +185,7 @@ function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pie
           case "theme":
             return (
               <Suspense key={key} fallback={<div className="skeleton-shimmer h-56 rounded-lg" aria-busy="true" />}>
-                <ThemeBlock body={piece.body} image={(shortHash) => { const found = bundle.images.find((candidate) => candidate.shortHash === shortHash); return found ? asset(found.sha256) : null; }} />
+                <ThemeBlock body={piece.body} link={addTheme(piece.body)} image={(shortHash) => { const found = bundle.images.find((candidate) => candidate.shortHash === shortHash); return found ? asset(found.sha256) : null; }} />
               </Suspense>
             );
           case "image": {
@@ -199,7 +203,7 @@ function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pie
                   {piece.summary || "Toggle"}
                 </summary>
                 <div className="mt-2 flex flex-col gap-3 pl-5">
-                  <Pieces pieces={piece.pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} />
+                  <Pieces pieces={piece.pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} addTheme={addTheme} />
                 </div>
               </details>
             );
@@ -246,12 +250,15 @@ interface PageProps {
   embedded?: boolean;
   /** Opened by its public link, by anyone who has it. */
   publicLink?: boolean;
+  /** What a link into Bridge calls this page (`@/themes/link`). Left out for an earlier version: Bridge would add the latest. */
+  linkName?: string;
 }
 
-export function Page({ bundle, asset, blocks = null, embedded = false, publicLink = false }: PageProps) {
+export function Page({ bundle, asset, blocks = null, embedded = false, publicLink = false, linkName }: PageProps) {
   const interactive = blocks !== null;
   const fills = !embedded && fillsWindow(bundle, blocks);
   const pieces = useMemo(() => splitPieces(bundle.markdown, interactive), [bundle.markdown, interactive]);
+  const themes = useMemo(() => themesOf(pieces), [pieces]);
   useEffect(() => {
     // Math's stylesheet and KaTeX itself load only for a page that has math.
     if (!bundle.features.includes("math")) return;
@@ -273,7 +280,7 @@ export function Page({ bundle, asset, blocks = null, embedded = false, publicLin
             {bundle.title}
           </h1>
         )}
-        <Pieces pieces={pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} page={onlyHtmlBlock(pieces) !== null} />
+        <Pieces pieces={pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} addTheme={(body) => (linkName ? themeLink(linkName, themes.indexOf(body) + 1) : null)} page={onlyHtmlBlock(pieces) !== null} />
       </article>
     </>
   );
