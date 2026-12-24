@@ -245,7 +245,7 @@ fn collect_entries(
 
 fn read_session_header(db: &Connection, session_id: &str) -> Result<SessionHeader, BridgeError> {
     db.query_row(
-        "SELECT workspace_id,harness,label,status,model,effort,started_at,ended_at
+        "SELECT workspace_id,harness,label,status,model,effort,COALESCE(listed_at,started_at),ended_at
          FROM sessions WHERE id=?1",
         params![session_id],
         |row| {
@@ -403,6 +403,16 @@ mod tests {
         assert_eq!(footer["counts"]["assistant.message"], 1);
         assert!(footer["digest"].as_str().unwrap().starts_with("sha256:"));
         assert_eq!(footer["digest"], export.digest.as_str());
+    }
+
+    #[test]
+    fn an_export_keeps_the_start_of_a_chat_that_was_only_opened() {
+        let (dir, db) = session_db();
+        let start_of = || read_lines(&export_forest(&dir, &db))[0]["session"]["startedAt"].clone();
+        db.execute("UPDATE sessions SET started_at='2026-12-23T09:00:00+00:00'", []).unwrap();
+        assert_eq!(start_of(), "2026-12-23T09:00:00+00:00");
+        db.execute("UPDATE sessions SET listed_at=started_at,started_at='2026-12-24T09:00:00+00:00'", []).unwrap();
+        assert_eq!(start_of(), "2026-12-23T09:00:00+00:00");
     }
 
     #[test]
