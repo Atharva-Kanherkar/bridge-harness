@@ -1340,7 +1340,7 @@ function AppContent() {
     { id: "work", label: "Work", icon: ListChecks, available: true, badge: (chatPrs.prs.length + backgroundTaskCount) || undefined, alert: chatPrs.prs.some(pr => ["failing", "conflicts"].includes(chatPrStatus(pr).phase)) || undefined },
     { id: "changes", label: "Changes", icon: FileCode2, available: hasRepo && !!workspace, unavailableReason: "Changes needs a repository. This chat has no worktree to diff.", badge: review?.files || undefined },
     { id: "code", label: "Files", icon: FolderTree, available: hasRepo && !!workspace, unavailableReason: "Files needs a repository. This chat has no worktree to read files from." },
-    { id: "terminal", label: "Terminal", icon: APP_GLYPHS.terminals, available: hasRepo && !!workspace, unavailableReason: "The terminal needs a repository. This chat has no worktree to run a shell in.", badge: terminalActivity && terminalActivity.running > 1 ? terminalActivity.running : undefined, alert: terminalActivity?.attention || undefined },
+    { id: "terminal", label: "Terminal", icon: APP_GLYPHS.terminals, available: hasRepo && !!workspace, unavailableReason: "The terminal needs a repository. This chat has no worktree to run a shell in.", badge: terminalActivity?.running || undefined, alert: terminalActivity?.attention || undefined },
     // One browser: your own pages.
     { id: "browser", label: "Browser", icon: Monitor, available: true },
     { id: "device", label: "Device", icon: Smartphone, available: true },

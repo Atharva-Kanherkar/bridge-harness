@@ -86,8 +86,8 @@ export function activeAgentRows(chatId: string, sessions: readonly Session[], ru
   return rows.sort((left, right) => Number(right.pinned) - Number(left.pinned) || (left.session.startedAt ?? "").localeCompare(right.session.startedAt ?? ""));
 }
 
-/// The Agents tab's count: the working agents the pane lists. Terminal shells
-/// and background commands are not agents; the Terminal and Work tabs count them.
+/// The Agents tab's count: the working agents the pane lists. A terminal shell
+/// is not an agent: the Terminal tab counts those once its pane has opened.
 export function agentsBadge(chatId: string, sessions: readonly Session[], runtimes: readonly WorkerRuntimeRecord[]): { running: number; attention: boolean } {
   const tones = activeAgentRows(chatId, sessions, runtimes, new Set()).map(row => workerStatus(row.session, row.runtime).tone);
   return { running: tones.filter(tone => tone === "working").length, attention: tones.includes("waiting") };
