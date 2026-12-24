@@ -383,6 +383,28 @@ fn a_take_without_audio_ends_with_a_reason() {
 }
 
 #[test]
+fn model_load_does_not_use_up_the_take() {
+    let gate = Arc::new(Gate::default());
+    let mut service = LocalVoiceService::new(Some(Arc::new(FakeProvider {
+        block_start: Some(gate.clone()),
+        ..FakeProvider::default()
+    })));
+    service.limits.lifetime = Duration::from_secs(1);
+    let bus = EventBus::new();
+    let mut events = bus.subscribe();
+    let id = service
+        .start(params("draft"), bus)
+        .unwrap()
+        .voice_session_id;
+    std::thread::sleep(Duration::from_millis(1_200));
+    gate.open();
+    assert_eq!(event(&mut events).kind, wire::VoiceTranscriptKind::Started);
+    service.append(audio(&id, 0)).unwrap();
+    service.cancel(&id);
+    wait_idle(&service);
+}
+
+#[test]
 fn a_final_transcript_is_delivered_after_the_take_deadline() {
     let mut service = LocalVoiceService::new(Some(Arc::new(FakeProvider {
         finish_delay: Some(Duration::from_millis(400)),

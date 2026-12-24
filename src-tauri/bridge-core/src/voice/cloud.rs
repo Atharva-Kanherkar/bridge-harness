@@ -1634,9 +1634,10 @@ mod tests {
         Ok(())
     }
 
-    /// Answer each request with the next status, and count them.
+    /// Answer each request with the next status and this body, and count them.
     fn serve_statuses(
         statuses: &'static [&'static str],
+        body: &'static str,
     ) -> Result<(String, Arc<std::sync::atomic::AtomicUsize>), Box<dyn std::error::Error>> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
@@ -1652,7 +1653,6 @@ mod tests {
                 drop(stream.set_read_timeout(Some(Duration::from_millis(200))));
                 let mut buffer = [0u8; 4096];
                 while matches!(stream.read(&mut buffer), Ok(read) if read > 0) {}
-                let body = r#"{"text":"uploaded words"}"#;
                 drop(write!(
                     stream,
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1674,7 +1674,7 @@ mod tests {
             (&["401 Unauthorized", "200 OK"], 1, false),
         ];
         for (statuses, requests, succeeds) in cases {
-            let (endpoint, count) = serve_statuses(statuses)?;
+            let (endpoint, count) = serve_statuses(statuses, r#"{"text":"uploaded words"}"#)?;
             let service = CloudVoiceService::default();
             let (id, mut rx) = start_cloud(&service, wire::VoiceCloudProviderId::Groq, endpoint)?;
             service.append(audio(&id))?;
@@ -1687,6 +1687,22 @@ mod tests {
                 "{statuses:?}"
             );
             assert_eq!(count.load(Ordering::SeqCst), requests, "{statuses:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_response_without_a_transcript_is_an_error_not_silence(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for (body, succeeds) in [(r#"{"text":""}"#, true), (r#"{"status":"ok"}"#, false)] {
+            let (endpoint, _) = serve_statuses(&["200 OK"], body)?;
+            let service = CloudVoiceService::default();
+            let (id, mut rx) = start_cloud(&service, wire::VoiceCloudProviderId::Openai, endpoint)?;
+            service.append(audio(&id))?;
+            service.stop(&id)?;
+            let seen = rest_of_take(&mut rx);
+            let ended = seen.last().ok_or("missing end of take")?;
+            assert_eq!(ended.kind == wire::VoiceTranscriptKind::Closed, succeeds);
         }
         Ok(())
     }
