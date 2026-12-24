@@ -52,7 +52,7 @@ import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoSandboxSetup, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
-import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
+import { appendContinuation, continuesInComposer, isInterrupted } from "./components/InterruptedMarker";
 import { BridgeSidebar } from "./components/BridgeSidebar";
 import { deriveSidebarSelection } from "./components/sidebarSelection";
 import { HealthWarnings } from "./components/HealthWarnings";
@@ -2040,7 +2040,9 @@ function AppContent() {
   const currentChatConfiguration = chatConfiguration?.sessionId === session?.id ? chatConfiguration?.value : undefined;
   // Re-read when the chat, its model or effort, or its first event changes.
   const configuredSessionId = session && !session.parentSessionId ? session.id : undefined;
-  useWarmOpenChat(chatWarmup, windowFocused && view === "workspace" && paradigm === "single" ? configuredSessionId : undefined, forest?.entries.at(-1)?.createdAt);
+  // A start clears the notice of a cut-off turn, so such a chat waits for a keystroke.
+  const warmsOnOpen = windowFocused && view === "workspace" && paradigm === "single" && !isInterrupted(session);
+  useWarmOpenChat(chatWarmup, warmsOnOpen ? configuredSessionId : undefined, forest?.entries.at(-1)?.createdAt);
   const sessionModel = session?.model;
   const sessionEffort = session?.effort;
   const firstEventId = state.events[0]?.id;
