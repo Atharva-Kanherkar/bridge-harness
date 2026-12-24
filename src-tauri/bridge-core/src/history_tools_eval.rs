@@ -335,7 +335,7 @@ fn only_a_chat_holds_the_reason() {
     let corpus = corpus();
     let dir = tempfile::tempdir().unwrap();
     write_project(dir.path());
-    let log = std::process::Command::new("git").args(["log", "-p"]).current_dir(dir.path()).output().unwrap();
+    let log = crate::git::git_command(dir.path()).args(["log", "-p"]).output().unwrap();
     let project = String::from_utf8_lossy(&log.stdout).to_lowercase();
     assert!(project.contains("limit files to 25 mb"), "{project}");
     for (ask, expect) in why_cases() {
@@ -418,10 +418,9 @@ fn why_cases() -> Vec<(&'static str, Expect)> {
 /// Each commit says what changed, which is enough to look like an answer.
 fn write_project(cwd: &std::path::Path) {
     let git = |args: &[&str]| {
-        let done = std::process::Command::new("git")
+        let done = crate::git::git_command(cwd)
             .args(["-c", "user.name=Harbor", "-c", "user.email=harbor@example.invalid", "-c", "commit.gpgsign=false"])
             .args(args)
-            .current_dir(cwd)
             .output()
             .expect("git runs");
         assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
