@@ -101,6 +101,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "permissions", id: "auto-approve", label: "Let agents act without asking", description: "Accept provider permission requests automatically" },
   { page: "permissions", id: "instruction-proposals", label: "Suggested instruction changes", description: "Let background agents suggest improvements to their instructions" },
   { page: "permissions", id: "device-tools", label: "Let chats use Android devices", description: "Off by default" },
+  { page: "permissions", id: "folder-trust", label: "Trusted folders", description: "Whether Claude loads a project's CLAUDE.md, settings and hooks" },
   { page: "permissions", id: "personal-apps", label: "Allow personal apps through OpenCode", description: "Off by default, less safe" },
   { page: "permissions", id: "always-asks", label: "Sending or publishing from a browser", description: "Always asks, whatever the switch says" },
   { page: "permissions", id: "auto-approvals", label: "Recent auto-approvals", description: "The audit log of automatic decisions" },

@@ -2133,6 +2133,11 @@ async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge
 #[tauri::command]
 async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceValues, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::save_app_preferences(state.inner(), &bridge_protocol::messages::SaveAppPreferencesParams { values }) }
 #[tauri::command]
+async fn get_folder_trust(workspace_id: String, account: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::FolderTrust, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Folder trust", move || api::get_folder_trust(&core, &bridge_protocol::messages::GetFolderTrustParams { workspace_id, account })).await
+}
+#[tauri::command]
 async fn list_themes(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeLibrary, BridgeError> {
     let core = state.inner().clone();
     blocking("Theme list", move || api::list_themes(&core)).await
@@ -6032,6 +6037,7 @@ pub fn run() -> i32 {
             revoke_phone_device,
             reset_phone_link,
             get_app_preferences,
+            get_folder_trust,
             save_app_preferences,
             list_themes,
             save_theme,

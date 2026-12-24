@@ -180,6 +180,7 @@ methods![
     (SaveChatDefaults, "config", "save_chat_defaults"),
     (GetAppPreferences, "config", "get_app_preferences"),
     (SaveAppPreferences, "config", "save_app_preferences"),
+    (GetFolderTrust, "config", "get_folder_trust"),
     (ListThemes, "config", "list_themes"),
     (SaveTheme, "config", "save_theme"),
     (RemoveTheme, "config", "remove_theme"),

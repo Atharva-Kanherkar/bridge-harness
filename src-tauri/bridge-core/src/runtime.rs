@@ -1046,6 +1046,7 @@ impl BridgeCore {
         // `DatabaseDamaged` so the host can offer recovery; every other
         // failure is unchanged.
         let connection = store::open(&db_path).map_err(crate::database_recovery::mark_damage)?;
+        crate::folder_trust::remember(crate::app_preferences::read(&connection)?.values.folder_trust.as_ref());
         let telemetry_connection = store::open_telemetry(&telemetry_db_path)?;
         session_supervisor::SessionSupervisor::recover_tracked_adapter_processes(&connection)?;
         // Children beyond the per-session claims — discovery and control
