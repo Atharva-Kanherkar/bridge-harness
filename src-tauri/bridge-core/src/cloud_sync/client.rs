@@ -8,6 +8,7 @@ use base64::Engine;
 use bridge_protocol::messages::AccountUser;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Read as _;
 use std::time::Duration;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -694,10 +695,16 @@ impl Client {
         }
     }
 
-    /// A raw GET whose body is returned as bytes (a version bundle).
-    pub fn get_bytes(&self, path: &str, token: &str, device_id: &str) -> Result<Vec<u8>, CallError> {
+    /// A raw GET whose body is returned as bytes (a version bundle, a picture).
+    /// A body over `most` bytes is no answer: it is not read further.
+    pub fn get_bytes(&self, path: &str, token: &str, device_id: &str, most: usize) -> Result<Vec<u8>, CallError> {
         let response = self.send(self.http.get(format!("{}{path}", self.base)), token, device_id)?;
-        response.bytes().map(|bytes| bytes.to_vec()).map_err(|_| CallError::Unreachable)
+        let mut bytes = Vec::new();
+        response.take(most as u64 + 1).read_to_end(&mut bytes).map_err(|_| CallError::Unreachable)?;
+        if bytes.len() > most {
+            return Err(CallError::Malformed);
+        }
+        Ok(bytes)
     }
 }
 

@@ -203,6 +203,7 @@ import {
   waitingThemesHandler,
   withdrawThemeHandler,
 } from "./theme-lists";
+import { getThemePictureHandler, putThemePictureHandler } from "./theme-pictures";
 import { mintPageTokenHandler, revokePageTokenHandler, type PageToken } from "./page-tokens";
 import { badRequest, HttpError, json, notFound } from "./http";
 import {
@@ -621,6 +622,20 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/owners/:owner_id/themes/waiting",
     device: "registered",
     handle: waitingThemesHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/owners\/([^/]+)\/themes\/pictures\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/themes/pictures/:sha256",
+    device: "registered",
+    handle: putThemePictureHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/themes\/pictures\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/themes/pictures/:name",
+    device: "registered",
+    handle: getThemePictureHandler,
   },
   {
     method: "GET",

@@ -20,7 +20,7 @@ function syntaxText(syntax: ThemeSyntax): ThemeSyntax {
 /** The file for a checked theme. Opening it again gives the same theme, and exporting that gives the same bytes. */
 export function themeText(theme: ThemeFile | null): string {
   if (!theme) return "";
-  const { version, id, name, appearance, canvas, accent, colors, variants, collection, syntax, source, picture } = theme;
+  const { version, id, name, appearance, canvas, accent, colors, variants, collection, syntax, source, picture, css } = theme;
   const file = {
     version, id, name, appearance, canvas, accent,
     colors: inRoleOrder(colors),
@@ -29,6 +29,14 @@ export function themeText(theme: ThemeFile | null): string {
     syntax: syntax && syntaxText(syntax),
     source: source && byName(source),
     picture: picture && { id: picture.id, dim: picture.dim, blur: picture.blur, solid: picture.solid, x: picture.x, y: picture.y },
+    css,
   };
   return `${JSON.stringify(file, (_, value: unknown) => value ?? undefined, 2)}\n`;
+}
+
+/** `theme` as it goes out: without CSS that Bridge said stays on this Mac, until the person lets it go. */
+export function goingOut(theme: ThemeFile, keepsCss: boolean): ThemeFile {
+  if (!keepsCss) return theme;
+  const { css: _stays, ...rest } = theme;
+  return rest;
 }

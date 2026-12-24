@@ -6,6 +6,7 @@
 // A check never repairs. It answers with the theme it was given, less the
 // top-level fields it does not know, or throws a ThemeFault naming the field.
 import type { ThemeAppearance, ThemeCollection, ThemeFile, ThemePicture, ThemeSource, ThemeSyntax, ThemeTokenStyle, ThemeVariants } from "../protocol/generated/protocol";
+import { cssFault } from "./css";
 import { RESERVED_THEME_IDS, THEME_COLOR_ROLES } from "./roles";
 
 type Fields = Record<string, unknown>;
@@ -98,7 +99,6 @@ export function checkThemeText(text: string): ThemeFile {
 export function checkTheme(value: unknown): ThemeFile {
   if (!isFields(value)) throw new ThemeFault("file", "a theme file holds one JSON object");
   if (get(value, "version") !== THEME_VERSION) throw new ThemeFault("version", "only version 1 theme files are supported");
-  if (Object.hasOwn(value, "css")) throw new ThemeFault("css", "custom CSS is not supported");
   const id = get(value, "id");
   if (typeof id !== "string" || id.length > THEME_LIMITS.maxIdLength || !ID.test(id)) {
     throw new ThemeFault("id", "use 1 to 48 lowercase letters, numbers and hyphens, starting with a letter or number");
@@ -117,6 +117,7 @@ export function checkTheme(value: unknown): ThemeFile {
   if (Object.hasOwn(value, "syntax")) theme.syntax = checkSyntax(value.syntax);
   if (Object.hasOwn(value, "source")) theme.source = source(value.source);
   if (Object.hasOwn(value, "picture")) theme.picture = picture(value.picture);
+  if (Object.hasOwn(value, "css")) theme.css = css(value.css);
   return theme;
 }
 
@@ -165,6 +166,12 @@ function collection(value: unknown): ThemeCollection {
     throw new ThemeFault("collection.id", "use 1 to 128 letters, numbers, dots, colons and hyphens");
   }
   return { id, label: label(get(value, "label"), "collection.label") };
+}
+
+function css(value: unknown): string {
+  const fault = cssFault(value);
+  if (fault) throw new ThemeFault("css", fault);
+  return value as string;
 }
 
 /** Fields a later version adds are left out, as at the top of a file. */

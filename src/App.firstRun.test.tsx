@@ -48,7 +48,7 @@ async function mount(query: string | null, initial: Record<string, string> = {},
     picks = [];
     history.replaceState(null, "", query === null ? "/" : `/?${query}`);
     vi.resetModules();
-    vi.doMock("./pathPicker", () => ({ pickPath: async (_options: unknown, demoPath: string) => picks.shift() ?? demoPath }));
+    vi.doMock("./pathPicker", async importOriginal => ({ ...await importOriginal<typeof import("./pathPicker")>(), pickPath: async (_options: unknown, demoPath: string) => picks.shift() ?? demoPath }));
     api = await import("./api");
   }
   const { App } = await import("./App");

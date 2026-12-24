@@ -3,17 +3,18 @@
 // (MIT, see THIRD_PARTY_NOTICES.md).
 //
 // It accepts what T3 accepts, apart from names with hidden characters, and hands back what `checkTheme` accepts: any CSS
-// color becomes hex, a missing id is made from the name, and custom CSS is left
-// out. Unlike T3 it keeps only the colors the file names. The rest are filled in
+// color becomes hex, a missing id is made from the name, and CSS Bridge cannot
+// take is left out. Unlike T3 it keeps only the colors the file names. The rest are filled in
 // where the theme is drawn, so a saved theme stays what its author wrote.
 import type { ThemeFile, ThemeTokenStyle } from "../protocol/generated/protocol";
 import { checkSyntax, checkTheme, isFields, isSyntaxToken, parseThemeText, ThemeFault, THEME_LIMITS } from "./check";
 import { themeColorToHex } from "./color";
+import { cssFault } from "./css";
 
 export interface OpenedTheme {
   theme: ThemeFile;
-  /** The file had custom CSS, which Bridge does not use. Say so on screen. */
-  leftOutCss: boolean;
+  /** Why the CSS of the file was left out. Say so on screen. */
+  leftOutCss: string | null;
 }
 
 export function openThemeFile(text: string): OpenedTheme {
@@ -23,6 +24,7 @@ export function openThemeFile(text: string): OpenedTheme {
   const name = typeof file.name === "string" ? file.name.trim() : file.name;
   const variants = isFields(file.variants) ? Object.fromEntries(Object.entries(file.variants).map(([half, colors]) => [half, hexColors(colors, `variants.${half}`)])) : file.variants;
   const collection = isFields(file.collection) && typeof file.collection.label === "string" ? { ...file.collection, label: file.collection.label.trim() } : file.collection;
+  const wrong = css === undefined || css === "" ? null : cssFault(css);
   const theme = checkTheme(
     present({
       ...rest,
@@ -34,9 +36,10 @@ export function openThemeFile(text: string): OpenedTheme {
       variants,
       collection,
       syntax: readableSyntax(file.syntax),
+      css: wrong || !css ? undefined : css,
     }),
   );
-  return { theme, leftOutCss: css !== undefined && css !== "" };
+  return { theme, leftOutCss: wrong };
 }
 
 function present(fields: Record<string, unknown>): Record<string, unknown> {

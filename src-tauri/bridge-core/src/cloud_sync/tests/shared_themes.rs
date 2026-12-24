@@ -4,11 +4,13 @@
 
 use bridge_protocol::messages as wire;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::fake::FakeCloud;
 use super::{cloud_with, Install};
 use crate::cloud_sync::shared::{self, Reach};
 use crate::notes::service::{CreatePage, PERSON};
+use crate::themes::link::take_with;
 use crate::themes::share::{share_with, FENCE};
 use crate::themes::tests::Random;
 use crate::themes::{self, check};
@@ -21,9 +23,15 @@ fn library(mac: &Install) -> wire::ThemeLibrary {
     mac.core.with_read(themes::library).unwrap().unwrap()
 }
 
+/// Saves `theme`. A picture of its own is put on this Mac first, as the editor does.
 fn save(mac: &Install, theme: &Value) {
+    let mut theme = theme.clone();
+    if let Some(name) = theme["picture"]["id"].as_str().filter(|id| id.starts_with("assets/")) {
+        let bytes = [b"\xff\xd8\xff\xe0 ", name.as_bytes()].concat();
+        theme["picture"]["id"] = mac.core.notes.store_asset("image/jpeg", &bytes).unwrap().into();
+    }
     let revision = library(mac).state.revision;
-    let saved = themes::save(&mac.core.db.lock().unwrap(), revision, theme, true).unwrap();
+    let saved = themes::save(&mac.core.db.lock().unwrap(), revision, &theme, true).unwrap();
     assert_eq!(saved.outcome, wire::ThemeWriteOutcome::Applied);
 }
 
@@ -32,8 +40,21 @@ fn remove(mac: &Install, id: &str) {
     themes::remove(&mac.core.db.lock().unwrap(), revision, id).unwrap();
 }
 
+/// CSS of a theme from before 1.137, when Bridge said it stays on this Mac.
+pub(super) fn keep_css(mac: &Install, id: &str, css: &str) {
+    let payload = json!(css).to_string();
+    mac.core.db.lock().unwrap().execute("INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES('theme_local_css_v1',?1,?2,'x','x')", [id, &payload]).unwrap();
+}
+
+fn open(mac: &Install, cloud: &FakeCloud, id: &str, update: bool, include_css: bool) -> crate::artifacts::Result<wire::SharedThemePage> {
+    share_with(&mac.core, &cloud.config, &mac.auth, &wire::ShareThemeParams { theme_id: id.into(), update, include_css })
+}
+
+/// Shares a theme as it is now, also when it has a page already.
 fn share(mac: &Install, cloud: &FakeCloud, id: &str) -> crate::artifacts::Result<wire::Artifact> {
-    share_with(&mac.core, &cloud.config, &mac.auth, &wire::ShareThemeParams { theme_id: id.into() })
+    let shared = open(mac, cloud, id, true, false)?;
+    assert!(shared.current);
+    Ok(shared.artifact)
 }
 
 fn pages(mac: &Install) -> i64 {
@@ -71,7 +92,7 @@ fn someone_else_gets_exactly_the_theme_that_was_shared() {
         let artifact = share(&ana, &cloud, &id).unwrap();
         assert!(read(&ben, &cloud, &artifact.id).is_none(), "published is not shared: nobody else reads it yet");
         grant(&cloud, "ben", &artifact.id);
-        let mut theirs = read(&ben, &cloud, &artifact.id).unwrap();
+        let mut theirs = read(&ben, &cloud, &artifact.id).unwrap_or_else(|| panic!("{index}: {mine:?}"));
         theirs.id = id.clone();
         assert_eq!(theirs, mine, "{index}");
         remove(&ana, &id);
@@ -79,7 +100,7 @@ fn someone_else_gets_exactly_the_theme_that_was_shared() {
 }
 
 #[test]
-fn sharing_again_brings_the_same_page_up_to_date() {
+fn a_page_people_read_changes_only_when_that_is_asked_for() {
     let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
     let (ana, ben) = (Install::new(Some("ana"), "tok_ana"), Install::new(Some("ben"), "tok_ben"));
     let theme = |name: &str, canvas: &str| json!({ "version": 1, "id": "night", "name": name, "appearance": "dark", "colors": { "canvas": canvas } });
@@ -89,14 +110,27 @@ fn sharing_again_brings_the_same_page_up_to_date() {
     grant(&cloud, "ben", &first.id);
     assert_eq!(pages(&ana), before + 1);
 
-    // Edited here: the page keeps the theme as it was shared until Share is pressed again.
+    // Edited here: the page keeps the theme as it was shared, also when Share is opened again.
+    let look = || open(&ana, &cloud, "night", false, false).unwrap();
+    assert_eq!(look(), wire::SharedThemePage { artifact: first.clone(), current: true });
     save(&ana, &theme("Late night", "#202020"));
+    let sent = cloud.with(|state| (state.bundles.len(), state.rooms.clone()));
+    assert_eq!(look(), wire::SharedThemePage { artifact: first.clone(), current: false });
+    assert_eq!(cloud.with(|state| (state.bundles.len(), state.rooms.clone())), sent, "looking sends nothing");
     assert_eq!(read(&ben, &cloud, &first.id).unwrap().name, "Night");
     let again = share(&ana, &cloud, "night").unwrap();
     assert_eq!((again.id.as_str(), again.page_id.as_str(), pages(&ana)), (first.id.as_str(), first.page_id.as_str(), before + 1));
     assert_eq!(ana.core.notes.read(&again.page_id).unwrap().note.title.as_deref(), Some("Late night"));
     let now = read(&ben, &cloud, &first.id).unwrap();
     assert_eq!((now.name.as_str(), now.colors["canvas"].as_str()), ("Late night", "#202020"));
+
+    assert!(look().current);
+
+    // Shared by an earlier version, which kept only the page's id.
+    ana.core.db.lock().unwrap().execute("UPDATE configuration_entries SET payload=?1 WHERE kind='theme_page_v1'", [json!(first.page_id).to_string()]).unwrap();
+    assert!(look().current);
+    save(&ana, &theme("Later", "#202020"));
+    assert!(!look().current);
 
     // Another theme under the id of a deleted one is not put on its page.
     remove(&ana, "night");
@@ -108,6 +142,36 @@ fn sharing_again_brings_the_same_page_up_to_date() {
     // Its page in the trash: it is shared on a new one.
     ana.core.notes.with_db(|db| Ok(db.execute("UPDATE pages SET deleted_at='now' WHERE id=?1", [&other.page_id])?)).unwrap();
     assert_ne!(share(&ana, &cloud, "night").unwrap().page_id, other.page_id);
+}
+
+#[test]
+fn css_kept_on_this_mac_is_shared_only_when_the_person_says_so() {
+    let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
+    let (ana, ben) = (Install::new(Some("ana"), "tok_ana"), Install::new(Some("ben"), "tok_ben"));
+    save(&ana, &json!({ "version": 1, "id": "night", "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" } }));
+    let css = ".chat-markdown { color: red; }";
+    keep_css(&ana, "night", css);
+    let artifact = open(&ana, &cloud, "night", false, false).unwrap().artifact;
+    grant(&cloud, "ben", &artifact.id);
+    assert_eq!(read(&ben, &cloud, &artifact.id).unwrap().css, None);
+    // Nothing on the page says what is missing, so it is up to date.
+    assert!(open(&ana, &cloud, "night", false, false).unwrap().current);
+    assert!(!open(&ana, &cloud, "night", false, true).unwrap().current, "looking lets nothing out");
+    assert_eq!(library(&ana).css_kept_here, ["night"]);
+    assert!(open(&ana, &cloud, "night", true, true).unwrap().current);
+    assert_eq!(read(&ben, &cloud, &artifact.id).unwrap().css.as_deref(), Some(css));
+    assert!(library(&ana).css_kept_here.is_empty());
+}
+
+#[test]
+fn a_theme_whose_picture_is_not_here_is_not_shared() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    let before = pages(&mac);
+    save(&mac, &json!({ "version": 1, "id": "night", "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" }, "picture": { "id": "assets/0123456789abcdef.jpg", "dim": 0, "blur": 0, "solid": 86, "x": 50, "y": 50 } }));
+    mac.core.notes.with_db(|db| Ok(db.execute("DELETE FROM assets", [])?)).unwrap();
+    assert!(open(&mac, &cloud, "night", false, false).unwrap_err().to_string().contains("not on this Mac any more"));
+    assert_eq!((pages(&mac), cloud.requests_matching("/v1/pages/")), (before, 0));
 }
 
 #[test]
@@ -225,4 +289,76 @@ fn nobody_else_can_change_the_themes_on_this_mac() {
         });
         assert_eq!(library(&ben), start, "step {step}");
     }
+}
+
+/// Presses Add to Bridge on a page with this link.
+fn take(mac: &Install, cloud: &FakeCloud, link: &str) -> crate::artifacts::Result<wire::ThemeFile> {
+    let at = Reach { core: &mac.core, config: &cloud.config, auth: &mac.auth, pages: Some(cloud.config.base_url.clone()) };
+    take_with(&at, &wire::TakeLinkedThemeParams { link: link.into() })
+}
+
+/// Puts a page with `markdown` and a picture behind a public link, and answers the link's token.
+fn publish_page(cloud: &FakeCloud, markdown: &str, picture: &[u8]) -> String {
+    let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let image = sha(picture);
+    let bundle = json!({ "schema": 1, "title": "Night", "markdown": markdown, "images": [{ "shortHash": "0123456789abcdef", "sha256": image, "mime": "image/jpeg" }] });
+    let bytes = serde_json::to_vec(&bundle).unwrap();
+    let (id, version, token) = ("art_0123456789abcdefABCDEFgh", sha(&bytes), format!("pub_{}", "Ab9_".repeat(10) + "xyz"));
+    cloud.with(|state| {
+        state.artifacts.insert(id.into(), super::fake::artifact_json(id, "01938a3c-0000-7000-8000-0000000000aa", "viewer", Some(&version)));
+        state.bundles.insert(version, bytes);
+        state.images.insert(image, ("image/jpeg".into(), picture.to_vec()));
+        state.public_tokens.insert(token.clone(), id.into());
+    });
+    token
+}
+
+#[test]
+fn one_press_on_a_public_page_needs_no_account_and_brings_the_picture() {
+    let cloud = cloud_with(&[]);
+    let mac = Install::new(None, "none");
+    let theme = |name: &str| json!({ "version": 1, "name": name, "appearance": "dark", "colors": { "canvas": "#101010" }, "picture": { "id": "assets/0123456789abcdef.jpg", "dim": 0, "blur": 0, "solid": 86, "x": 50, "y": 50 } });
+    let page = format!("Two themes.\n\n```{FENCE}\n{}\n```\n\n```{FENCE}\n{}\n```\n", theme("Night"), theme("Dusk"));
+    let picture = b"\xff\xd8\xff\xe0 a picture";
+    let link = format!("bridge://theme/p/{}", publish_page(&cloud, &page, picture));
+
+    let night = take(&mac, &cloud, &link).unwrap();
+    assert_eq!((night.name.as_str(), night.source), ("Night", None), "the link of a public page is not kept");
+    let stored = mac.core.notes.own_asset(&night.picture.unwrap().id).unwrap();
+    assert_eq!(stored.as_deref(), Some(&picture[..]));
+    assert_eq!(take(&mac, &cloud, &format!("{link}/2")).unwrap().name, "Dusk");
+    assert!(take(&mac, &cloud, &format!("{link}/3")).unwrap_err().to_string().contains("no theme on this page"));
+    assert_eq!(cloud.requests_matching("/v1/"), 0, "the account and its API are left out of it");
+    assert!(library(&mac).themes.is_empty(), "saving is the app's part");
+
+    cloud.with(|state| state.images.values_mut().for_each(|(_, bytes)| *bytes = b"another".to_vec()));
+    assert!(take(&mac, &cloud, &link).unwrap_err().to_string().contains("did not arrive intact"));
+    cloud.with(|state| state.public_tokens.clear());
+    assert!(take(&mac, &cloud, &link).is_err(), "the public link was turned off");
+}
+
+#[test]
+fn a_page_with_something_else_in_its_block_adds_nothing() {
+    let cloud = cloud_with(&[]);
+    let mac = Install::new(None, "none");
+    for body in ["{}", "not json", r##"{"version":1,"name":"Bad","appearance":"dark","colors":{"canvas":"url(https://evil.example)"}}"##] {
+        let token = publish_page(&cloud, &format!("```{FENCE}\n{body}\n```\n"), b"\xff\xd8\xff\xe0");
+        let error = take(&mac, &cloud, &format!("bridge://theme/p/{token}")).unwrap_err();
+        assert!(error.to_string().contains("not a theme Bridge accepts"), "{body}: {error}");
+    }
+}
+
+#[test]
+fn one_press_on_a_private_page_asks_for_the_account_it_was_shared_with() {
+    let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
+    let (ana, ben) = (Install::new(Some("ana"), "tok_ana"), Install::new(Some("ben"), "tok_ben"));
+    save(&ana, &json!({ "version": 1, "id": "night", "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" } }));
+    let artifact = share(&ana, &cloud, "night").unwrap();
+    let link = format!("bridge://theme/a/{}", artifact.id);
+    assert!(take(&ben, &cloud, &link).is_err(), "it is not shared with Ben yet");
+    grant(&cloud, "ben", &artifact.id);
+    let added = take(&ben, &cloud, &link).unwrap();
+    assert_eq!((added.name.as_str(), added.source.and_then(|source| source.url)), ("Night", Some(artifact.links.web_url)));
+    ben.sign_out();
+    assert!(take(&ben, &cloud, &link).unwrap_err().to_string().contains("Sign in to Bridge"));
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendFileMention, applyFileMention, fileMentionQuery, formatFileMention } from "./fileMentions";
+import { appendFileMention, appendFileMentions, applyFileMention, fileMentionQuery, formatFileMention } from "./fileMentions";
 
 describe("file mentions", () => {
   it("keeps simple paths readable", () => {
@@ -22,7 +22,7 @@ describe("file mentions", () => {
     expect(appendFileMention("look at this ", "/tmp/a.txt")).toBe("look at this @/tmp/a.txt ");
     expect(appendFileMention("", "/tmp/a.txt")).toBe("@/tmp/a.txt ");
     // Several files in one pick, each a separate reference.
-    const two = ["/tmp/a.txt", "/Users/me/My Notes/b.md"].reduce(appendFileMention, "compare");
+    const two = appendFileMentions("compare", ["/tmp/a.txt", "/Users/me/My Notes/b.md"]);
     expect(two).toBe(`compare @/tmp/a.txt @${JSON.stringify("/Users/me/My Notes/b.md")} `);
   });
 

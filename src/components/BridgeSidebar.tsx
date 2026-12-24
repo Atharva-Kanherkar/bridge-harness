@@ -1327,6 +1327,7 @@ export function BridgeSidebar({
         key={chat.id}
         className="relative flex flex-col gap-0.5"
         data-chat-row={chat.id}
+        data-thread-item=""
         onDragOver={dragging ? overRow(section, index) : undefined}
         onDrop={dragging ? dropHere : undefined}
       >
@@ -1421,6 +1422,7 @@ export function BridgeSidebar({
         // spread in as the plain attribute it is.
         {...(hidden ? { inert: "" } : {})}
         aria-hidden={hidden || undefined}
+        data-slot="sidebar"
         className={cn(
           "z-40 flex shrink-0 flex-col font-sans antialiased",
           "fixed inset-y-0 left-0 w-[min(84vw,20rem)] transition-transform duration-300 ease-out-bridge",
@@ -1440,12 +1442,12 @@ export function BridgeSidebar({
           rail wipes off the edge instead of reflowing every row on the way out. */}
       {/* The contents fade as the width goes, so the outgoing header does not
           sit beside the chrome row's incoming panel button for the whole wipe. */}
-      <div className={cn(
+      <div data-slot="sidebar-inner" className={cn(
         "flex w-full min-h-0 flex-1 flex-col sm:w-(--sidebar-panel-w) sm:transition-opacity sm:duration-200",
         hidden && "sm:opacity-0",
       )}>
       {showWindowNav && (
-        <div className="flex h-11 shrink-0 items-center gap-0.5 u-traffic-inset pl-24 pr-1.5" data-tauri-drag-region="deep">
+        <div className="flex h-11 shrink-0 items-center gap-0.5 u-traffic-inset pl-22 pr-3 traffic:h-13" data-tauri-drag-region="deep">
           <WindowNavButtons
             spread
             // In the drawer this is the one visible way to put the rail
@@ -1507,11 +1509,11 @@ export function BridgeSidebar({
           <Tip label="New Chat" shortcut={chordLabel("new-chat")}>
             <Button
               variant="outline"
-              size={searchOpen ? "icon-sm" : "sm"}
+              size={searchOpen ? "icon" : "default"}
               onClick={() => { closeSearch(); onOpenNewChat(); }}
               disabled={newChatBusy}
               aria-label="New Chat"
-              className={cn(searchOpen ? "size-8 sm:size-8" : "min-w-0 flex-1 justify-start")}
+              className={cn(!searchOpen && "min-w-0 flex-1 justify-start")}
             >
               <SquarePen strokeWidth={1.6} aria-hidden="true" />
               {!searchOpen && <><span className="min-w-0 flex-1 truncate text-left">New Chat</span><span aria-hidden="true" className="text-caption font-normal text-muted-foreground">{chordLabel("new-chat")}</span></>}
@@ -1520,19 +1522,18 @@ export function BridgeSidebar({
           {!searchOpen && onOpenIncognitoChat && (
             <Button
               variant={incognitoDraftOpen ? "secondary" : "outline"}
-              size="icon-sm"
+              size="icon"
               onClick={onOpenIncognitoChat}
               disabled={newChatBusy}
               aria-label="New incognito chat"
               aria-pressed={incognitoDraftOpen}
               tooltip={incognitoDraftOpen ? "Leave incognito" : "New incognito chat"}
-              className="size-8 sm:size-8"
             >
               <EyeOff strokeWidth={1.6} aria-hidden="true" />
             </Button>
           )}
           {!searchOpen && (
-            <Button variant="outline" size="icon-sm" onClick={openSearch} aria-label="Search" tooltip="Search" className="size-8 sm:size-8">
+            <Button variant="outline" size="icon" onClick={openSearch} aria-label="Search" tooltip="Search">
               <Search strokeWidth={1.6} aria-hidden="true" />
             </Button>
           )}

@@ -77,23 +77,31 @@ describe("Explore", () => {
   it("starts with the scenes, and shows who published each theme", async () => {
     await show();
     await until(() => listed().length);
-    expect(titles("Themes by Bridge").slice(0, 5)).toEqual(["Graphite", "Ridge", "First light", "Dune", "Silk"]);
+    expect(titles("Themes by Bridge")).toEqual(["Monochrome", "Blue", "Purple", "Pink", "Red", "Orange"]);
+    expect(named("On now: Monochrome")).toBeTruthy();
     expect(page()).toContain("by Bridge samples, 1.3K people added it");
     await click("Light");
     await until(() => listed().includes("Harbor Fog"));
-    expect(titles("Themes by Bridge")).not.toContain("Ridge");
+    expect(titles("Themes by Bridge")).toEqual(["Paper", "Grove", "Ocean", "Ember", "Iris"]);
     expect(page()).toContain("by Mina, 214 people added it");
     expect(page()).toContain("Bridge is in dark mode now. These are for light mode.");
   });
 
   it("wears a theme on one click, one at a time, and puts it back on the next", async () => {
     await show();
-    await click("Try on: Silk");
-    expect([trials.state()?.theme.name, themes.state().choice]).toEqual(["Silk", {}]);
-    await click("Try on: Ridge");
-    expect([trials.state()?.theme.name, document.querySelectorAll('[data-theme-tile="trying"]').length]).toEqual(["Ridge", 1]);
-    await click("Put back: Ridge");
+    await click("Try on: Orange");
+    expect([trials.state()?.theme.name, themes.state().choice]).toEqual(["Orange", {}]);
+    await click("Try on: Blue");
+    expect([trials.state()?.theme.name, document.querySelectorAll('[data-theme-tile="trying"]').length]).toEqual(["Blue", 1]);
+    await click("Put back: Blue");
     expect(trials.state()).toBeNull();
+  });
+
+  it("still shows a theme that dark mode no longer offers to whoever wears it", async () => {
+    await themes.pick("dark", "ocean");
+    await show();
+    expect(titles("Themes by Bridge").at(-1)).toBe("Ocean");
+    expect(named("On now: Ocean")).toBeTruthy();
   });
 
   it("keeps a light theme in light mode, and leaves the system's mode alone", async () => {
@@ -107,7 +115,7 @@ describe("Explore", () => {
   it("says why a theme was not kept, and changes nothing", async () => {
     await show();
     vi.spyOn(bridgeApi, "selectThemes").mockRejectedValue(new Error("disk full"));
-    await click("Try on: Ocean");
+    await click("Try on: Red");
     await click("Keep it");
     expect(document.querySelector('[data-trial-bar] [role="alert"]')?.textContent).toBeTruthy();
     expect(themes.state().choice).toEqual({});
@@ -198,6 +206,42 @@ describe("Your team", () => {
     await show();
     await click("Your team");
     await until(() => page().includes("Sign in to see them."));
+  });
+
+  it("shows an admin the picture and the CSS of what waits, and lets them try both on", async () => {
+    const css = ".chat-markdown { color: red }";
+    const picture = { id: "assets/0123456789abcdef.png", dim: 10, blur: 0, solid: 86, x: 50, y: 50 };
+    vi.spyOn(bridgeApi, "listWaitingThemes").mockImplementation(async list => ({ themes: list !== "own_team_eng" ? [] : [{ listingId: "thl_w", hash: "w", isUpdate: false, authorName: "Sam", theme: { ...own, colors: { ...own.colors }, name: "Film", css, picture } }] }));
+    vi.spyOn(bridgeApi, "readNoteAsset").mockRejectedValue(new Error("not here"));
+    const read = vi.spyOn(bridgeApi, "readListedPicture").mockResolvedValue({ sha256: "", mime: "image/png", data: "AA==" });
+    await open();
+    await until(() => document.querySelector('section[aria-label="Waiting for you"] img[src="data:image/png;base64,AA=="]'));
+    expect(read.mock.calls[0]).toEqual([{ listId: "own_team_eng", picture: picture.id }]);
+    expect(document.querySelector("[data-theme-css-text] pre")!.textContent).toBe(css);
+    await click("Try on Film");
+    expect([trials.state()?.theme.css, trials.state()?.keep, saved()]).toEqual([css, undefined, []]);
+    await click("Put back Film");
+    expect(trials.state()).toBeNull();
+  });
+
+  it("stops wearing what was just decided about, and never takes another version for it", async () => {
+    let hash = "one";
+    const waiting = vi.spyOn(bridgeApi, "listWaitingThemes").mockImplementation(async list => ({ themes: list !== "own_team_eng" || !hash ? [] : [{ listingId: "thl_w", hash, isUpdate: false, authorName: "Sam", theme: { ...own, colors: { ...own.colors }, name: "Film" } }] }));
+    vi.spyOn(bridgeApi, "actOnListedTheme").mockImplementation(async () => { hash = hash === "one" ? "two" : ""; });
+    await open();
+    await until(() => named("Try on Film"));
+    await click("Try on Film");
+    await click("Approve Film");
+    expect(trials.state(), "decided").toBeNull();
+    // The next version waits already. It is not on because the one before it was.
+    await until(() => named("Try on Film"));
+    await click("Try on Film");
+    expect(trials.state()?.card).toContain("two");
+    await click("Refuse Film");
+    await type("Why", "Too dark");
+    await click("Refuse");
+    await until(() => !named("Try on Film"));
+    expect([trials.state(), waiting.mock.calls.length > 2]).toEqual([null, true]);
   });
 
   it("an admin approves the version they see, refuses with a reason, and removes", async () => {

@@ -16,7 +16,7 @@ import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
 import { type ClipboardEvent, type ComponentProps, lazy, startTransition, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { appendFileMention, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
+import { appendFileMention, appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
 import { useChatChangedFiles } from "./chatChangedFiles";
 import { COMPOSER_MENTION_TRIGGERS, FileMentionMenu } from "./components/FileMentionMenu";
 import { findReferences, insertMention, referenceAlias, removeReferenceToken, type ReferenceChipModel } from "./referenceChip";
@@ -31,7 +31,8 @@ import { WarmStartDialog } from "./components/WarmStartDialog";
 import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, isMissingMethod, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
-import { pickPath } from "./pathPicker";
+import { canPickFiles, pickPath } from "./pathPicker";
+import { pickAttachments } from "./pickAttachments";
 import { isTransportError } from "./webDaemon";
 import { useVoiceDictation } from "./useVoiceDictation";
 import { voiceProviderLabel } from "./voiceDictation";
@@ -145,7 +146,9 @@ import { AppTitleBar } from "./components/AppTitleBar";
 import { ThemeEditorHost } from "./components/themes/ThemeEditorHost";
 import { ThemeBackdrop } from "./components/ThemeBackdrop";
 import { ThemesHint } from "./components/themes/ThemesHint";
+import { LinkedThemeToast } from "./components/themes/LinkedThemeToast";
 import { TrialBar } from "./components/themes/TrialBar";
+import { addFromLink, type LinkedTheme } from "./themes/fromLink";
 import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
 // The connector Inbox pane is unmounted until it works end to end. The code
 // stays; flip this to bring the tab and its toasts back.
@@ -1522,6 +1525,7 @@ function AppContent() {
   // Trails view shows one trail when `trailId` is set.
   const [trailSummaries, setTrailSummaries] = useState<TrailSummary[]>([]);
   const [trailId, setTrailId] = useState<string | null>(null);
+  const [linkedTheme, setLinkedTheme] = useState<LinkedTheme | null>(null);
   const [trailToasts, setTrailToasts] = useState<TrailToast[]>([]);
   // A chat (its menu) or a note (its page's menu) on its way onto a trail.
   const [addToTrail, setAddToTrail] = useState<{ member: TrailMemberRef; title: string; workspaceId: string | null } | null>(null);
@@ -3783,6 +3787,15 @@ function AppContent() {
     composerRef.current?.focus();
   };
 
+  const pickComposerFiles = async () => {
+    try {
+      const { images, paths } = await pickAttachments();
+      setAttachments(current => [...current, ...images]);
+      setComposer(current => appendFileMentions(current, paths));
+    } catch (error) { setError(errorMessage(error)); }
+    composerRef.current?.focus();
+  };
+
   /// The newest user turn with `text` this chat already has, from what the app
   /// holds for it: the live stream always, and the forest when it is the open
   /// chat's. The pending bubble for a new send waits for a turn newer than
@@ -4570,6 +4583,9 @@ function AppContent() {
       if (waiting) openSession(waiting);
       else { setView("mission-control"); setParadigm("single"); }
     } else if (launch.kind === "mission-control") { setView("mission-control"); setParadigm("single"); }
+    else if (launch.kind === "theme") {
+      addFromLink(launch.link).then(setLinkedTheme, error => setError(friendlyError(error, "Couldn't add this theme.")));
+    }
     else if (launch.kind === "new-chat" && launch.prompt) void startChatOrShortcut(launch.prompt);
     else commandRef.current("new-chat");
   };
@@ -5045,7 +5061,7 @@ function AppContent() {
     {/* Over a chat, notices float on glass instead of pushing it down: in the
         title row's empty middle, or under the session's toolbar. An app screen
         and Settings give them a row of their own (NoticeTray). */}
-    {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
+    {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 traffic:top-2.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 traffic:top-15 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
     <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
       {view === "work" ? <Suspense fallback={<WorkScreenLoading />}><WorkView
         board={workBoard}
@@ -5265,7 +5281,7 @@ function AppContent() {
             onPromote={() => { setAsideLifecycle(undefined); openSession(asideSession.id); }}
             onClose={() => setAsideLifecycle(undefined)}
           />}
-          <div className={cn("u-picture-column flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
+          <div data-workspace-area="conversation" className={cn("u-picture-column flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
             <>
               {session.incognito && <div className="shrink-0 px-4 pt-3"><IncognitoNotice harness={session.harness} onEnd={() => void archiveChat(session)} busy={busy} /></div>}
               {recallOpen && (
@@ -5360,31 +5376,31 @@ function AppContent() {
                 {/* A follow-up the provider cannot take mid-turn is held, not
                     dropped. Saying so is the difference between a considered
                     queue and an agent that ignored you. */}
-                {queuedFollowUpCount > 0 && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {queuedFollowUpCount > 0 && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex items-center gap-2 h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <Clock3 size={12} aria-hidden="true" />
                     <span>{`${queuedFollowUpCount} follow-up${queuedFollowUpCount === 1 ? "" : "s"} queued — sent when this step finishes`}</span>
                   </div>
                 </div>}
                 {!isWorkerView && <LimitRecoveryBanner sessionId={session.id} sessionStatus={session.status} adapters={adapters} onError={message => setError(message)} />}
-                {continuation && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {continuation && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div data-import-continuation={importContinuation?.plan.mode} className="u-glass-soft flex max-w-full items-start gap-2 rounded-card px-3.5 py-2 text-xs text-muted-foreground" role="status">
                     <History size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
                     <span><span className="font-medium text-foreground">{continuation.headline}</span><span className="block">{continuation.detail}</span></span>
                   </div>
                 </div>}
-                {fallbackNotice && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {fallbackNotice && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex items-center gap-2 h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <span>{fallbackNotice}</span>
                   </div>
                 </div>}
-                {agentDispatchNotice && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {agentDispatchNotice && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex items-center gap-2 min-h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <Bot size={12} aria-hidden="true" />
                     <span>{agentDispatchNotice}</span>
                   </div>
                 </div>}
-                {autoRevisionTarget?.sessionId === session.id && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {autoRevisionTarget?.sessionId === session.id && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex min-h-[30px] items-center gap-2 rounded-full pl-3.5 pr-1.5 text-xs text-muted-foreground" role="status">
                     <ListChecks size={12} aria-hidden="true" />
                     <span>{`Revising plan v${autoRevisionTarget.revision} : send changes in the composer`}</span>
@@ -5401,7 +5417,7 @@ function AppContent() {
                 {/* A worker gets a steering composer, not the chat composer: what
                     you type amends the objective its orchestrator gave it, and
                     the orchestrator is told so it does not fight the change. */}
-                {session.kind === "harness_subagent" ? <div className="mx-auto flex max-w-conversation items-center gap-3 px-4 py-3 text-meta text-muted-foreground sm:px-6">
+                {session.kind === "harness_subagent" ? <div data-own-look="" className="mx-auto flex max-w-conversation items-center gap-3 px-4 py-3 text-meta text-muted-foreground sm:px-6">
                   <span className="flex-1">Started by {harnessLabel(session.harness)} in its parent chat. Runs with that chat’s permissions. Not a Bridge worker.</span>
                   {/* A child waiting on an approval has no turn of its own to interrupt. */}
                   {(turnActive || session.status === "waiting") && <Button variant="outline" size="xs" onClick={() => void stopWorker(session.id).catch(value => setError(errorMessage(value)))}>Stop subagent</Button>}
@@ -5463,6 +5479,7 @@ function AppContent() {
                     onKeyDown={onComposerKeyDown}
                     onPaste={handleComposerPaste}
                     onAttachFiles={attachComposerFiles}
+                    onPickFiles={canPickFiles() ? () => void pickComposerFiles() : undefined}
                     attachments={attachments}
                     browserSelections={browserSelections.filter(context => context.sessionId === session.id)}
                     onRemoveBrowserSelection={id => setBrowserSelections(current => current.filter(context => context.id !== id))}
@@ -5790,6 +5807,16 @@ function AppContent() {
       }}
       onDismiss={key => setTrailToasts(current => current.filter(item => item.key !== key))}
     />
+    {linkedTheme && <LinkedThemeToast
+      key={linkedTheme.theme.id}
+      added={linkedTheme}
+      onOpen={() => { setLinkedTheme(null); openThemes(); }}
+      onUndo={() => {
+        setLinkedTheme(null);
+        linkedTheme.undo().catch(error => setError(friendlyError(error, "Couldn't put your theme back.")));
+      }}
+      onDismiss={() => setLinkedTheme(null)}
+    />}
     {importToast && <ImportToast
       job={importToast}
       onOpen={() => { setImportToast(null); setSettingsSection("import"); setView("settings"); }}
@@ -6152,9 +6179,21 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       .then(pasted => setAttachments(current => [...current, ...pasted]))
       .catch(error => setComposerError(friendlyError(error, "Couldn't attach the image.")));
   };
+  const pickDraftFiles = async () => {
+    setComposerError(undefined);
+    try {
+      const { images, paths } = await pickAttachments();
+      setAttachments(current => [...current, ...images]);
+      if (paths.length > 0) {
+        setDraft(current => appendFileMentions(current, paths));
+        onDraftChange();
+      }
+    } catch (error) { setComposerError(friendlyError(error, "Couldn't attach the file.")); }
+    inputRef.current?.focus();
+  };
   const failure = composerError ?? harnessShortcutFailure;
   const modeToggle = !!workspace && !agent;
-  return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
+  return <div data-workspace-area="conversation" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
     {/* An incognito chat is a plain direct chat, so Auto mode is not offered. */}
     <div className="flex min-h-8 shrink-0 justify-center">
       {!incognito && <AutoModeToggle
@@ -6215,6 +6254,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       }}
       onPaste={handlePaste}
       onAttachFiles={attachFiles}
+      onPickFiles={canPickFiles() ? () => void pickDraftFiles() : undefined}
       attachments={attachments}
       onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
       voiceAvailable={voice.available}

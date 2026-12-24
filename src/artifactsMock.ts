@@ -1,7 +1,7 @@
 // Published pages outside the desktop app (the dev server, component tests):
 // one artifact per page, versions that hash their words, and a link that
 // moves the way Bridge Cloud moves it. Nothing leaves the browser.
-import type { AgentArtifactChange, OrgChange, Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, CopySharedPageResult, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage, ThemeFile } from "./protocol/generated/protocol";
+import type { AgentArtifactChange, OrgChange, Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, CopySharedPageResult, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage, SharedThemePage, ThemeFile } from "./protocol/generated/protocol";
 import { mockCreatePage, mockDeleteNote, mockEditPage, mockMarkShared, mockReadPage, mockStoreAsset } from "./notesMock";
 import { parseArtifactLink } from "./artifactLinks";
 
@@ -53,13 +53,15 @@ export function mockPublishArtifact(params: PublishArtifactParams, words: string
 
 const themePages = new Map<string, string>();
 /** A theme on its page, as src-tauri/bridge-core/src/themes/share.rs writes it. */
-export function mockShareTheme({ id, ...theme }: ThemeFile): Artifact {
-  const content = `A color theme for Bridge. Open this page in Bridge to add it.\n\n\`\`\`bridge-theme\n${JSON.stringify(theme)}\n\`\`\`\n`;
+export function mockShareTheme({ id, ...theme }: ThemeFile, update = false): SharedThemePage {
+  const content = `A color theme for Bridge.\n\n\`\`\`bridge-theme\n${JSON.stringify(theme)}\n\`\`\`\n`;
   const known = themePages.get(id);
+  const shared = known && byPage.get(known);
+  if (shared && !update) return { artifact: shared.artifact, current: shared.words.get(shared.artifact.currentVersion ?? "") === content };
   const pageId = known ?? mockCreatePage({ title: theme.name, content }).id;
   if (known) mockEditPage({ id: known, text: content });
   themePages.set(id, pageId);
-  return mockPublishArtifact({ pageId }, content, theme.name).artifact;
+  return { artifact: mockPublishArtifact({ pageId }, content, theme.name).artifact, current: true };
 }
 
 export function mockListPageArtifacts(pageId: string): ArtifactList {

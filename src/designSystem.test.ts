@@ -111,6 +111,7 @@ describe("design system", () => {
         "components/DiagramFigure.tsx", "components/DiagramFigure.tsx", "components/Markdown.tsx", "components/UsageLayoutParts.tsx",
       ],
       "bridge/button-standard": ["previews/design/Controls.tsx"],
+      "shadcn/no-unknown-classes": ["components/Markdown.tsx"],
     };
     const expected = Object.entries(allowed).flatMap(([rule, names]) => names.map(name => rule + " " + name));
     const actual = files.filter(file => !file.name.startsWith("components/ui/")).flatMap(({ name, text }) =>

@@ -6,6 +6,7 @@ import { acceptApplicationChatDefaults } from "../activeTurnSettings";
 import { AsideChat } from "./AsideChat";
 import { asWireKind } from "../transcript/wire";
 import { bridgeApi } from "../api";
+import * as pathPicker from "../pathPicker";
 import type { ComposerAttachment } from "../pasteAttachments";
 import type { AdapterDescriptor, AgentEvent, Session } from "../types";
 
@@ -63,6 +64,19 @@ const makeEvent = (sequence: number): AgentEvent => ({
 });
 
 describe("AsideChat", () => {
+  // Contract: testing/feat-composer-attach-files.md.
+  it("adds picked files to the draft, and leaves it alone on cancel", async () => {
+    const pick = vi.spyOn(pathPicker, "pickFiles").mockResolvedValueOnce([]).mockResolvedValueOnce(["/tmp/data.json", "/tmp/my notes.md"]);
+    await mount({ working: false, initialDraft: "compare" });
+    const box = dialog().querySelector<HTMLTextAreaElement>("textarea")!;
+    const attachFiles = () => act(async () => dialog().querySelector<HTMLButtonElement>('button[aria-label="Attach files"]')!.click());
+    await attachFiles();
+    expect(box.value).toBe("compare");
+    await attachFiles();
+    expect(pick).toHaveBeenCalledTimes(2);
+    expect(box.value).toBe('compare @/tmp/data.json @"/tmp/my notes.md" ');
+  });
+
   it("inserts an embedded skill at the cursor without sending or losing the suffix", async () => {
     const onSend = vi.fn();
     await mount({ onSend, initialDraft: "Please use /rev on this change", slashCommands: [

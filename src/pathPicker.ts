@@ -18,3 +18,12 @@ export async function pickPath(options: OpenDialogOptions & { title: string }, d
   }
   return demoPath;
 }
+
+/** Whether a file dialog here shows the disk the agents work on. A browser tab's does not. */
+export const canPickFiles = () => backendMode() !== "web";
+
+/** Pick files of any type, several at once. */
+export async function pickFiles(title: string, demoPath: string): Promise<string[]> {
+  if (backendMode() === "tauri") return (await open({ title, multiple: true })) ?? [];
+  return [demoPath];
+}
