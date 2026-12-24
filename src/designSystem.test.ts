@@ -361,7 +361,7 @@ describe("theme tokens", () => {
     "--composer": "var(--card)",
     "--composer-border": "var(--border-card)",
     "--bubble": "color-mix(in oklab, var(--accent) 70%, transparent)",
-    "--pr-merged": "var(--info)",
+    "--pr-merged": "var(--merged)",
     "--pr-closed": "var(--muted-foreground)",
     "--sidebar-foreground": "#8e8e94",
     "--sidebar-border": "#17171a",

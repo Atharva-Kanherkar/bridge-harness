@@ -93,6 +93,7 @@ import { useRemoteBranch } from "./useRemoteBranch";
 import { GitHubPane } from "./components/GitHubPane";
 import { useChatPullRequests, useSidebarPullRequests } from "./components/ChatPullRequests";
 import { ChatWorkShelf } from "./components/WorkShelf";
+import { MergeRain, useMergeRain } from "./components/MergeRain";
 import { ChatWorkPane, type WorkFocus } from "./components/WorkPane";
 import { ChatOverview } from "./components/ChatOverview";
 import { useBackgroundTaskCount } from "./components/useBackgroundTasks";
@@ -1312,6 +1313,9 @@ function AppContent() {
     () => (session?.id && chatPrs.loaded ? { ...listPrs, [session.id]: chatPrs.prs } : listPrs),
     [listPrs, session?.id, chatPrs.loaded, chatPrs.prs],
   );
+  const { owed: mergeRainOwed, settle: settleMergeRain } = useMergeRain(sidebarPrs);
+  const openChatId = session?.id;
+  const endMergeRain = useCallback(() => { if (openChatId) settleMergeRain(openChatId); }, [openChatId, settleMergeRain]);
   const backgroundTaskCount = useBackgroundTaskCount(session?.id);
   // What this chat's own turns changed, for the Review badge and the dock's
   // Changes count. The folder's whole uncommitted state is the fallback.
@@ -5279,6 +5283,7 @@ function AppContent() {
           />}
           <div data-workspace-area="conversation" className={cn("u-picture-column flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
             <>
+              {mergeRainOwed.has(session.id) && <MergeRain key={session.id} onDone={endMergeRain} />}
               {session.incognito && <div className="shrink-0 px-4 pt-3"><IncognitoNotice harness={session.harness} onEnd={() => void archiveChat(session)} busy={busy} /></div>}
               {recallOpen && (
                 <SessionRecallSearch

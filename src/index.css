@@ -404,7 +404,7 @@
     --composer: var(--card);
     --composer-border: var(--border-card);
     --bubble: color-mix(in oklab, var(--accent) 70%, transparent);
-    --pr-merged: var(--info);
+    --pr-merged: var(--merged);
     --pr-closed: var(--muted-foreground);
 
     /* The base the classic scope and the Omarchy skin multiply. */
@@ -659,7 +659,7 @@ html[data-skin="omarchy"] [data-look="chat"],
     --composer: var(--card);
     --composer-border: var(--border-card);
     --bubble: color-mix(in oklab, var(--accent) 70%, transparent);
-    --pr-merged: var(--info);
+    --pr-merged: var(--merged);
     --pr-closed: var(--muted-foreground);
 }
 
@@ -689,7 +689,7 @@ html[data-skin="omarchy"] [data-look="chat"],
     --composer: var(--card);
     --composer-border: var(--border-card);
     --bubble: color-mix(in oklab, var(--accent) 70%, transparent);
-    --pr-merged: var(--info);
+    --pr-merged: var(--merged);
     --pr-closed: var(--muted-foreground);
     --sidebar-foreground: #8e8e94;
     --sidebar-border: #17171a;
@@ -1682,6 +1682,21 @@ html[data-native-fullscreen] .u-traffic-inset {
   padding-block: 0;
 }
 
+
+/* ── Merge rain (MergeRain.tsx) ─────────────────────────────────────────────
+   Merge marks falling once over the chat whose pull request just merged.
+   `cqh` is the chat's own height. Transform and opacity only; under reduced
+   motion the marks are never drawn. */
+@keyframes merge-rain-fall {
+  from { opacity: 0; transform: translate3d(0, 0, 0) rotate(var(--rain-tilt)); }
+  12% { opacity: var(--rain-ink); }
+  75% { opacity: var(--rain-ink); }
+  to { opacity: 0; transform: translate3d(var(--rain-drift), calc(100cqh + 2rem), 0) rotate(var(--rain-turn)); }
+}
+
+.merge-rain-drop {
+  animation: merge-rain-fall 3s cubic-bezier(0.4, 0.2, 0.8, 0.85) both;
+}
 
 /* ── The merged receipt graph (issue #1028) ────────────────────────────────────
    Two states: `.merge-graph-play` runs the full choreography once (gather,
