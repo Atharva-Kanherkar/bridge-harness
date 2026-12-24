@@ -7,7 +7,6 @@ use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -100,7 +99,7 @@ fn a_pinned_deployment_is_reported_and_enforced_at_harness_start() {
     );
     assert!(error.to_string().contains("api-key-only"), "{error}");
 
-    daemon.state.shutting_down.store(true, Ordering::SeqCst);
+    daemon.state.shutting_down.request();
     serving.join().unwrap();
     daemon.shutdown(Duration::from_secs(5));
 }

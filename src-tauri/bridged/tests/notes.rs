@@ -6,7 +6,6 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 fn seed(data_dir: &Path) {
@@ -180,7 +179,7 @@ fn notes_methods_round_trip_through_the_daemon() {
     assert!(changes.iter().all(|frame| frame["params"]["pageId"] == json!(id)));
     assert!(fixture.path().join("notes.db").exists());
 
-    daemon.state.shutting_down.store(true, Ordering::SeqCst);
+    daemon.state.shutting_down.request();
     accept_loop.join().unwrap();
     daemon.shutdown(Duration::from_secs(5));
 }
@@ -218,7 +217,7 @@ fn links_search_rename_and_parent_moves_round_trip_through_the_daemon() {
     assert!(cleared["result"]["parentId"].is_null());
     let search = client.call(10, "notes/list_notes", json!({"query": "runs"}));
     assert_eq!(search["result"]["notes"][0]["id"], target);
-    daemon.state.shutting_down.store(true, Ordering::SeqCst);
+    daemon.state.shutting_down.request();
     accept_loop.join().unwrap();
     daemon.shutdown(Duration::from_secs(5));
 }
@@ -299,7 +298,7 @@ fn databases_round_trip_over_the_socket() {
     let listed = client.call(48, "notes/list_notes", json!({}));
     assert!(listed["result"]["systemDatabaseId"].is_string(), "{listed}");
 
-    daemon.state.shutting_down.store(true, Ordering::SeqCst);
+    daemon.state.shutting_down.request();
     accept_loop.join().unwrap();
     daemon.shutdown(Duration::from_secs(5));
 }
