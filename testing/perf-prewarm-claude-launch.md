@@ -416,6 +416,7 @@ A `useChatPrewarm` hook owned by `App.tsx`:
 | An older client against the new daemon works; result shapes unchanged. | PR1 to PR3 |
 | Process ledger recovery semantics. | `process_ledger::tests::recover_kills_only_dead_supervisor_identity_matches`, `..::recover_skips_live_supervisor`, `..::record_launch_writes_and_guard_removes` unchanged |
 | Every launch still writes one `latency.launch` row (one new optional field). | C1 asserts the row and its existing keys |
+| A chat that is only opened keeps its place in the lists, its history, its notices and its model's thread. | V1 to V4, F13 |
 | Send latency benchmark. | `live_turn::tests::send_latency::measure` (release, ignored): the new-chat p95 must not regress (no warm process in that workload, so no fingerprint is computed) |
 
 ## Characterization tests (land first, green before and after)
@@ -650,6 +651,35 @@ adopts it opens the thread or session.
   password.
 - **U8** a draft gets the team rules file its chat gets
   (`taste::commit_hook::tests`).
+- **U9** saving or removing a provider key of OpenCode stops its warm process,
+  even when the save reports an error: 2.x keeps keys in its database, which no
+  fingerprint reads.
+
+### An agent started before its message (`live_turn::tests`, `provider_threads::launch_tests`)
+
+Opening a chat used in the last day, and typing in any chat, start its stopped
+agent (`sessions/warm_chat`). The message may never come, so such a start must
+leave the chat as it found it.
+
+- **V1** `a_thread_that_does_not_load_waits_for_the_send`: a failed resume
+  writes no history, starts no other thread and changes no status. The send
+  tries the thread again and does the recorded fallback.
+- **V2** `a_chat_keeps_its_place_until_its_first_message`: the time the lists
+  show and sort by does not move at such a start, however often it happens. The
+  first message moves it, the next does not, and a start by a send moves it as
+  before. The process itself is still matched by its own start time.
+- **V3** other readers of that time use the same place: the chat a review goes to
+  (`a_chat_that_was_only_opened_does_not_get_the_review`), the trail candidates
+  (`chats_are_the_persons_own_newest_first_and_skip_this_trail`) and a chat
+  search with a time window (`a_chat_only_opened_today_is_found_in_the_day_it_ran`).
+- **V4** `a_returned_thread_is_owed_until_a_message_carries_what_it_missed`: a
+  chat switched back to an earlier model, warmed and released, still hands that
+  model what was said in between with the next message, once.
+- **V5** `typing_starts_nothing_that_a_send_must_decide` covers an Auto chat
+  that works in a sandbox: its messages never go to an agent on this computer.
+- **V6** `the_first_message_by_any_path_ends_the_short_life`: a queued message
+  counts as use, and an agent started by a send never inherits the mark of one
+  that died unused.
 
 ### Workers and other launchers
 
@@ -690,6 +720,8 @@ adopts it opens the thread or session.
 - **F11** mock mode: no `reservedId` reaches the create.
 - **F12** a rejected prewarm shows no error and the Send still works; after
   "method not found" no further calls.
+- **F13** opening a chat whose last turn was cut off starts nothing, since a
+  start clears that notice; typing in it starts the agent.
 
 ## Mutation-test scope
 
