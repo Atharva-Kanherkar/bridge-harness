@@ -259,6 +259,8 @@ export type {
   SandboxCapabilities,
   AutoRunActionResult,
   ApproveAutoPlanParams,
+  AutoSandboxOffer,
+  AutoSandboxSetup,
   ReviseAutoPlanParams,
   CancelAutoRunParams,
   RiskTier,
