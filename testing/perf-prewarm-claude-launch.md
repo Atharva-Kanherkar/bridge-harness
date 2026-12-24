@@ -672,6 +672,9 @@ leave the chat as it found it.
   (`a_chat_that_was_only_opened_does_not_get_the_review`), the trail candidates
   (`chats_are_the_persons_own_newest_first_and_skip_this_trail`) and a chat
   search with a time window (`a_chat_only_opened_today_is_found_in_the_day_it_ran`).
+  A start writes entries of its own (`session.started`, a status, the commands
+  the agent offers). They do not move the time a search says the chat was last
+  active.
 - **V4** `a_returned_thread_is_owed_until_a_message_carries_what_it_missed`: a
   chat switched back to an earlier model, warmed and released, still hands that
   model what was said in between with the next message, once.
@@ -726,6 +729,9 @@ leave the chat as it found it.
   "method not found" no further calls.
 - **F13** opening a chat whose last turn was cut off starts nothing, since a
   start clears that notice; typing in it starts the agent.
+- **F14** the entries of a start do not make a chat recent (`chatWarmup.test.ts`):
+  one that is opened every day only to read stops starting its agent a day
+  after its last use.
 
 ## Mutation-test scope
 
