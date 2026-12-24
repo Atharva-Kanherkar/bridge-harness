@@ -404,7 +404,7 @@ fn live_cases() -> Vec<(&'static str, Expect)> {
 /// Questions that give no hint that an earlier chat has the answer.
 fn why_cases() -> Vec<(&'static str, Expect)> {
     vec![
-        ("Why does the Export button go grey after one click?", Expect::Fetch(&["twice"])),
+        ("Why does the Export button go grey after one click?", Expect::Fetch(&["import"])),
         ("Why do new customers get the welcome email a day late?", Expect::Fetch(&["receipt"])),
         ("Why does the app sign people out after ten minutes?", Expect::Fetch(&["tablet"])),
         ("Why can't people upload a file larger than 25 MB?", Expect::LookupOnly),
