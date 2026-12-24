@@ -8,10 +8,11 @@
 //!   `usage/record_presence`, each minute the window was focused, visible and
 //!   in use. Nothing can recover it after the fact, so it starts at zero.
 //! - **Agent time** comes from the session forest: a trigger notes the minute
-//!   of every entry a chat writes, except the person's own messages. Within a
-//!   chat, a gap of up to `GAP_FILL_MINUTES` silent minutes still counts, so a
-//!   long quiet tool run is not lost. Chats add up: two chats working through
-//!   the same minute are two minutes of agent work.
+//!   of every entry a chat writes, except the person's own messages and what an
+//!   agent writes while it waits for its first message. Within a chat, a gap of
+//!   up to `GAP_FILL_MINUTES` silent minutes still counts, so a long quiet tool
+//!   run is not lost. Chats add up: two chats working through the same minute
+//!   are two minutes of agent work.
 //!
 //! The range is also split by project, pull request, local hour and harness.
 //! Contract: `testing/feat-screen-time-breakdown.md`. Your time per project
@@ -78,15 +79,43 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
             end_rowid INTEGER NOT NULL
         );
         INSERT OR IGNORE INTO screen_time_backfill(id, cursor, end_rowid)
-            SELECT 1, 0, COALESCE(MAX(rowid), 0) FROM session_entries;
-        CREATE TRIGGER IF NOT EXISTS session_entries_agent_minutes
+            SELECT 1, 0, COALESCE(MAX(rowid), 0) FROM session_entries;",
+    )?;
+    transaction.execute_batch(&agent_minutes_trigger(""))?;
+    Ok(())
+}
+
+/// The trigger that fills `agent_activity_minutes`. `extra` is one more
+/// condition on the entry, starting with `AND`, or empty.
+fn agent_minutes_trigger(extra: &str) -> String {
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS session_entries_agent_minutes
         AFTER INSERT ON session_entries
-        WHEN NEW.kind <> 'user.message' AND strftime('%s', NEW.created_at) IS NOT NULL
+        WHEN NEW.kind <> 'user.message' AND strftime('%s', NEW.created_at) IS NOT NULL {extra}
         BEGIN
             INSERT OR IGNORE INTO agent_activity_minutes(session_id, minute)
             VALUES (NEW.session_id, CAST(strftime('%s', NEW.created_at) AS INTEGER) / 60);
-        END;",
-    )?;
+        END;"
+    )
+}
+
+/// Opening a chat starts its agent (`crate::chat_warmup`), which then waits for
+/// a message that may never come. What it writes meanwhile is no agent time.
+/// Version-less, like the column it reads: it replaces the trigger of migration
+/// 88 once, after that column exists.
+pub(crate) fn skip_waiting_agents(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    let current: Option<String> = transaction
+        .query_row("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='session_entries_agent_minutes'", [], |row| row.get(0))
+        .optional()?;
+    if current.is_some_and(|sql| !sql.contains("listed_at")) {
+        transaction.execute_batch(&format!(
+            "DROP TRIGGER session_entries_agent_minutes; {}",
+            agent_minutes_trigger(
+                "AND NOT EXISTS (SELECT 1 FROM sessions s
+                    WHERE s.id = NEW.session_id AND s.listed_at < s.started_at AND s.active_turn_id IS NULL)"
+            )
+        ))?;
+    }
     Ok(())
 }
 
@@ -776,6 +805,41 @@ mod tests {
             .map(Result::unwrap)
             .collect();
         assert_eq!(rows, vec![base_minute() + 10, base_minute() + 11]);
+    }
+
+    #[test]
+    fn an_agent_that_waits_for_its_first_message_is_no_agent_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let mut before = crate::store::open(&path).unwrap();
+        let transaction = before.transaction().unwrap();
+        transaction.execute_batch("DROP TRIGGER session_entries_agent_minutes").unwrap();
+        install_store(&transaction).unwrap();
+        transaction.commit().unwrap();
+        drop(before);
+
+        let db = crate::store::open(&path).unwrap();
+        db.execute(
+            "INSERT INTO sessions(id, harness, label, status, metric_source, listed_at, started_at)
+             VALUES ('chat', 'claude', 'Chat', 'ready', 'reported', ?1, ?2)",
+            params![at(0, 0), at(10, 0)],
+        )
+        .unwrap();
+        let minutes = |kind: &str, offset: i64| -> i64 {
+            db.execute(
+                "INSERT INTO session_entries(id, session_id, sequence, kind, payload, created_at)
+                 VALUES (?1, 'chat', ?1, ?2, '{}', ?3)",
+                params![offset, kind, at(offset, 1)],
+            )
+            .unwrap();
+            db.query_row("SELECT COUNT(*) FROM agent_activity_minutes", [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(minutes("session.started", 10), 0);
+        assert_eq!(minutes("session.status", 15), 0);
+        db.execute("UPDATE sessions SET active_turn_id = 'compact'", []).unwrap();
+        assert_eq!(minutes("compaction", 20), 1);
+        db.execute("UPDATE sessions SET active_turn_id = NULL, listed_at = ?1", [at(30, 0)]).unwrap();
+        assert_eq!(minutes("assistant.message", 30), 2);
     }
 
     #[test]

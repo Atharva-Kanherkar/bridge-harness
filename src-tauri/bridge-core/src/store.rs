@@ -110,6 +110,7 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
         let transaction = connection.transaction()?;
         add_column_if_missing(&transaction, "sessions", "speed", "TEXT")?;
         add_column_if_missing(&transaction, "sessions", "listed_at", "TEXT")?;
+        crate::screen_time::skip_waiting_agents(&transaction)?;
         transaction.commit()?;
     }
     // Why a chat stopped when nobody stopped it. See `session_interruption`.
