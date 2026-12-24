@@ -141,7 +141,7 @@ fn author_chat(db: &Connection, job: &JobRow, branch: &str) -> Result<Option<(St
             "SELECT s.id, s.label FROM sessions s JOIN workspaces w ON w.id=s.workspace_id
              WHERE w.project_id=(SELECT project_id FROM workspaces WHERE id=?1) AND w.branch=?2
                AND s.parent_session_id IS NULL AND s.archived_at IS NULL
-             ORDER BY COALESCE(s.started_at, '') DESC, s.rowid DESC
+             ORDER BY COALESCE(s.listed_at, s.started_at, '') DESC, s.rowid DESC
              LIMIT 1",
             params![job.workspace_id, branch],
             |row| Ok((row.get(0)?, row.get(1)?)),

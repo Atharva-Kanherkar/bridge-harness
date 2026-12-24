@@ -84,8 +84,8 @@ fn ordered_pairs(words: &[String]) -> BTreeSet<String> {
     words.windows(2).map(|pair| format!("{} {}", pair[0], pair[1])).collect()
 }
 
-fn negations(words: &[String]) -> Vec<&str> {
-    let mut found: Vec<&str> = words.iter().map(String::as_str).filter(|word| NEGATIONS.contains(word)).collect();
+fn negations(words: &[String]) -> Vec<String> {
+    let mut found: Vec<String> = words.iter().filter(|word| NEGATIONS.contains(&word.as_str())).cloned().collect();
     found.sort_unstable();
     found
 }
@@ -93,11 +93,11 @@ fn negations(words: &[String]) -> Vec<&str> {
 /// Jaccard similarity of two term sets in basis points, `0..=10_000`. Two
 /// empty sets share nothing to compare, so they score 0 rather than 10_000.
 pub fn jaccard_bps(left: &BTreeSet<String>, right: &BTreeSet<String>) -> u32 {
-    let union = left.union(right).count();
+    let shared = left.intersection(right).count();
+    let union = left.len() + right.len() - shared;
     if union == 0 {
         return 0;
     }
-    let shared = left.intersection(right).count();
     ((shared * 10_000) / union) as u32
 }
 
@@ -116,19 +116,42 @@ fn same_order(left: &[String], right: &[String]) -> bool {
 /// or above [`NEAR_DUPLICATE_BPS`], an ordered-pair overlap at or above
 /// [`ORDER_BPS`] and their shared terms in the same order.
 pub fn near_duplicate(left: &str, right: &str) -> bool {
-    let (left_normal, right_normal) = (normalize(left), normalize(right));
-    if !left_normal.is_empty() && left_normal == right_normal {
-        return true;
+    Claim::new(left).near_duplicate(&Claim::new(right))
+}
+
+/// A body read once for [`near_duplicate`], for a caller that compares many
+/// bodies with each other: the packet compares every pair on every launch.
+pub struct Claim {
+    normal: String,
+    words: Vec<String>,
+    terms: BTreeSet<String>,
+    pairs: BTreeSet<String>,
+    negations: Vec<String>,
+}
+
+impl Claim {
+    pub fn new(body: &str) -> Self {
+        let words = content_words(body);
+        Self {
+            normal: normalize(body),
+            terms: words.iter().cloned().collect(),
+            pairs: ordered_pairs(&words),
+            negations: negations(&words),
+            words,
+        }
     }
-    let (left_words, right_words) = (content_words(left), content_words(right));
-    let (left_terms, right_terms): (BTreeSet<String>, BTreeSet<String>) =
-        (left_words.iter().cloned().collect(), right_words.iter().cloned().collect());
-    left_terms.len() >= MIN_TERMS
-        && right_terms.len() >= MIN_TERMS
-        && negations(&left_words) == negations(&right_words)
-        && jaccard_bps(&left_terms, &right_terms) >= NEAR_DUPLICATE_BPS
-        && jaccard_bps(&ordered_pairs(&left_words), &ordered_pairs(&right_words)) >= ORDER_BPS
-        && same_order(&left_words, &right_words)
+
+    pub fn near_duplicate(&self, other: &Self) -> bool {
+        if !self.normal.is_empty() && self.normal == other.normal {
+            return true;
+        }
+        self.terms.len() >= MIN_TERMS
+            && other.terms.len() >= MIN_TERMS
+            && self.negations == other.negations
+            && jaccard_bps(&self.terms, &other.terms) >= NEAR_DUPLICATE_BPS
+            && jaccard_bps(&self.pairs, &other.pairs) >= ORDER_BPS
+            && same_order(&self.words, &other.words)
+    }
 }
 
 #[cfg(test)]

@@ -8753,11 +8753,9 @@ pub fn save_harness_config(
         }
     };
     forget_account_keys(&harness, dropped_keys.unwrap_or_default());
-    // A warm Claude process was launched with the settings this replaces
-    // (enabled, accounts, defaults): it stops, and the draft warms again.
-    if harness == "claude" {
-        core.chat_prewarm.stop_all(core);
-    }
+    // A warm process was launched with the settings this replaces (enabled,
+    // accounts, defaults): it stops, and the draft warms again.
+    core.chat_prewarm.stop_harness(core, &harness);
     if let Some(settings) = opencode_settings {
         let directory = opencode_directory(None)?;
         let _ = core.adapter_registry.refresh_opencode(settings, &directory);
@@ -8779,9 +8777,7 @@ pub fn reset_harness_config(
     let dropped_keys = keyed_accounts(core, id).unwrap_or_default();
     let next = agent_config::reset_harness_allowing(&core.db.lock().unwrap(), id, has_env_var_driver)?;
     forget_account_keys(id, dropped_keys);
-    if id == "claude" {
-        core.chat_prewarm.stop_all(core);
-    }
+    core.chat_prewarm.stop_harness(core, id);
     if crate::provider_accounts::supports_accounts(id) || has_env_var_driver {
         core.events.publish(crate::events::CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
     }
@@ -8864,9 +8860,7 @@ pub fn set_account_api_key(
     let state = agent_config::state(&db);
     drop(db);
     // A warm process may sign in with the key this replaces.
-    if harness == "claude" {
-        core.chat_prewarm.stop_all(core);
-    }
+    core.chat_prewarm.stop_harness(core, harness);
     state
 }
 
@@ -9011,6 +9005,14 @@ fn adopt_shared_capability_with(
     shared_capabilities_with(core, harness, host)
 }
 
+/// A warm OpenCode process may sign in with what this change replaced: 2.x
+/// keeps its keys in a database, which no launch fingerprint reads. A change
+/// that reports an error may still have stored one, so it stops either way.
+fn opencode_auth_changed<T>(core: &Arc<BridgeCore>, change: Result<T, BridgeError>) -> Result<T, BridgeError> {
+    core.chat_prewarm.stop_harness(core, "opencode");
+    change
+}
+
 pub fn set_opencode_provider_api_key(
     core: &Arc<BridgeCore>,
     provider_id: &str,
@@ -9030,16 +9032,18 @@ pub fn set_opencode_provider_api_key(
             &crate::provider_accounts::HostHomes::from_env(),
         )?;
         let settings = core.adapter_registry.opencode_settings()?;
-        return opencode_adapter::set_provider_api_key_for(&settings, &directory, provider_id, api_key, Some(&launch));
+        let saved = opencode_adapter::set_provider_api_key_for(&settings, &directory, provider_id, api_key, Some(&launch));
+        return opencode_auth_changed(core, saved);
     }
     let save = || core.adapter_registry
         .set_opencode_provider_api_key(&directory, provider_id, api_key);
-    if provider_id == "opencode-go" {
+    let saved = if provider_id == "opencode-go" {
         ensure_opencode_auth_is_mutable()?;
         crate::usage_overview::with_opencode_auth_change(core, save)
     } else {
         save()
-    }
+    };
+    opencode_auth_changed(core, saved)
 }
 
 pub fn remove_opencode_provider_auth(
@@ -9050,12 +9054,13 @@ pub fn remove_opencode_provider_auth(
     let directory = opencode_directory(directory)?;
     let remove = || core.adapter_registry
         .remove_opencode_provider_auth(&directory, provider_id);
-    if provider_id == "opencode-go" {
+    let removed = if provider_id == "opencode-go" {
         ensure_opencode_auth_is_mutable()?;
         crate::usage_overview::with_opencode_auth_change(core, remove)
     } else {
         remove()
-    }
+    };
+    opencode_auth_changed(core, removed)
 }
 
 fn ensure_opencode_auth_is_mutable() -> Result<(), BridgeError> {
@@ -12851,8 +12856,8 @@ pub fn cancel_chat_prewarm(
 ) -> Result<wire::CancelChatPrewarmResult, BridgeError> {
     Ok(wire::CancelChatPrewarmResult { cancelled: core.chat_prewarm.cancel(core, &params.reserved_id) })
 }
-/// The person is typing in this chat: get its agent and what a send reads
-/// ready. Answers at once; the work runs behind it.
+/// The person opened this chat or is typing in it: get its agent and what a
+/// send reads ready. Answers at once; the work runs behind it.
 pub fn warm_chat(core: &Arc<BridgeCore>, params: &wire::WarmChatParams) -> Result<(), BridgeError> {
     crate::chat_warmup::warm(core, &params.session_id)
 }

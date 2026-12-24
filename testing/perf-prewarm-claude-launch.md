@@ -412,10 +412,11 @@ A `useChatPrewarm` hook owned by `App.tsx`:
 | Forest append-only, persist-then-publish ordering. | `session_forest::tests::*`, `live_turn::tests::*` unchanged; P1 asserts nothing is persisted before adoption |
 | A second send on a live chat takes the hot return and starts nothing. | `live_turn::tests::hot_prompt_reuse_rejects_a_changed_effective_prefix` (`live_turn.rs:776`) and the hot-path tests unchanged; N8 |
 | Workers, briefings, connector runs, workflows and the suggestion engine launch exactly as today. | W1, W2, `suggestion_engine::tests::an_engine_starts_its_warm_session_with_its_own_profile` unchanged |
-| Codex and OpenCode launches unchanged. | `prewarm_chat` refusal test (R3), existing adapter tests unchanged |
+| Codex and OpenCode cold launches unchanged. | Existing adapter tests unchanged; U1 |
 | An older client against the new daemon works; result shapes unchanged. | PR1 to PR3 |
 | Process ledger recovery semantics. | `process_ledger::tests::recover_kills_only_dead_supervisor_identity_matches`, `..::recover_skips_live_supervisor`, `..::record_launch_writes_and_guard_removes` unchanged |
 | Every launch still writes one `latency.launch` row (one new optional field). | C1 asserts the row and its existing keys |
+| A chat that is only opened keeps its place in the lists, its history, its notices and its model's thread, its model is sent nothing, and it counts nowhere as used. | V1 to V4, V7 to V13, F13 |
 | Send latency benchmark. | `live_turn::tests::send_latency::measure` (release, ignored): the new-chat p95 must not regress (no warm process in that workload, so no fingerprint is computed) |
 
 ## Characterization tests (land first, green before and after)
@@ -538,7 +539,8 @@ pids, fixed clock.
 - **T3** `cancel_chat_prewarm` with the reserved id stops it; with another id
   is a no-op; on a consumed reservation is a no-op.
 - **T4** Claude harness config save, harness disable, `set_account_api_key`
-  for Claude, and Bridge sign-out each stop it; a Codex config save does not.
+  for Claude, and Bridge sign-out each stop it; a Codex config save does not
+  (U4 is the same for the other harnesses).
 - **T5** the owning connection closing stops it; another connection closing
   does not (bridged test).
 - **T6** daemon shutdown and `BridgeCore::retire` stop it; the embedded exit
@@ -622,8 +624,91 @@ pids, fixed clock.
   regeneration.
 - **PR5** `src/api.test.ts`: `prewarmChat` against a daemon that answers
   "method not found" resolves `skipped` and does not throw.
-- **R3** `prewarm_chat` refuses Codex, OpenCode, an agent target, a worktree
+- **R3** `prewarm_chat` refuses a harness with no warm verb, an agent target, a worktree
   draft and a disabled harness with the named reason and spawns nothing.
+
+### Codex and OpenCode (`live_turn::tests::prewarm_unopened`, adapter tests)
+
+Codex marks the folder trusted in the person's `config.toml` when a thread
+starts there, and OpenCode writes a session to its history as it is created.
+So a draft warms only the process, past its handshake, and the start that
+adopts it opens the thread or session.
+
+- **U1** nothing is opened or recorded before Send; the start opens the
+  conversation in the warm process with the request a cold start makes, for
+  each access, an account and a project.
+- **U2** a cancelled draft and a changed setting stop the process with nothing
+  opened in it.
+- **U3** a process that cannot open the conversation is stopped and the chat
+  launches cold (`dead`).
+- **U4** the kill switch covers them, and a settings save of the harness stops
+  its own warm process only.
+- **U5** a process that exited before Send costs the start nothing.
+- **U6** `codex_adapter::tests::a_warm_process_opens_its_thread_when_the_chat_starts`:
+  the process hears `initialize` and `initialized` only, until the chat starts.
+- **U7** each adapter's fingerprint names what differs: model, access,
+  instructions, account, tools, config files and login; not OpenCode's port and
+  password.
+- **U8** a draft gets the team rules file its chat gets
+  (`taste::commit_hook::tests`).
+- **U9** saving or removing a provider key of OpenCode stops its warm process,
+  even when the save reports an error: 2.x keeps keys in its database, which no
+  fingerprint reads.
+
+### An agent started before its message (`live_turn::tests`, `provider_threads::launch_tests`)
+
+Opening a chat that was used in the last day and has not ended, and typing in any
+chat, start its stopped agent (`sessions/warm_chat`). The message may never come, so such a start must
+leave the chat as it found it.
+
+- **V1** `a_thread_that_does_not_load_waits_for_the_send`: a failed resume
+  writes no history, starts no other thread and changes no status. The send
+  tries the thread again and does the recorded fallback.
+- **V2** `a_chat_keeps_its_place_until_its_first_message`: the time the lists
+  show and sort by does not move at such a start, however often it happens. The
+  first message moves it, the next does not, and a start by a send moves it as
+  before. The process itself is still matched by its own start time.
+- **V3** other readers of that time use the same place: the chat a review goes to
+  (`a_chat_that_was_only_opened_does_not_get_the_review`), the trail candidates
+  (`chats_are_the_persons_own_newest_first_and_skip_this_trail`) and a chat
+  search with a time window (`a_chat_only_opened_today_is_found_in_the_day_it_ran`).
+  A start writes entries of its own (`session.started`, a status, the commands
+  the agent offers). They do not move the time a search says the chat was last
+  active.
+- **V4** `a_returned_thread_is_owed_until_a_message_carries_what_it_missed`: a
+  chat switched back to an earlier model, warmed and released, still hands that
+  model what was said in between with the next message, once.
+- **V5** `typing_starts_nothing_that_a_send_must_decide` covers an Auto chat
+  that works in a sandbox: its messages never go to an agent on this computer.
+- **V6** `the_first_message_by_any_path_ends_the_short_life`: a queued message
+  counts as use, and an agent started by a send never inherits the mark of one
+  that died unused.
+- **V7** `a_start_ahead_leaves_the_notice_of_a_stale_base_to_the_message`: an
+  orchestrator far behind its base is told so in a turn of its own. A start
+  ahead of a message sends the model nothing; the first message brings the
+  notice.
+- **V8** `a_failure_before_any_message_waits_for_the_send`: Claude says that a
+  conversation does not load only after its start returned. With no message sent
+  yet, that writes no history, does not mark the chat failed and stops the agent.
+  The send starts it again and records what comes of it. A failure of what the
+  agent was asked for without a message, `/compact` in a chat just opened, is
+  reported as in any chat.
+- **V9** `session_supervisor::tests::restart_leaves_a_chat_whose_agent_had_no_message`:
+  Bridge was killed while such an agent ran. The next start of Bridge stops the
+  agent and leaves the chat as it was, not failed.
+- **V10** `team_telemetry::tests::a_chat_that_was_only_opened_starts_no_session`:
+  an organization that records usage is told of a session when a message starts
+  its agent. A chat last used before the recording began and only opened since is
+  not a session; its first message makes it one, on the day of that message.
+- **V11** `transcript_export::tests::an_export_keeps_the_start_of_a_chat_that_was_only_opened`:
+  the start in an exported transcript is the one the lists show.
+- **V12** `screen_time::tests::an_agent_that_waits_for_its_first_message_is_no_agent_time`:
+  what such an agent writes when it starts and stops adds no minute to Screen
+  Time. Work it does without a message (`/compact`) counts, and so does all of it
+  from the first message on. A store from before gets the rule when it is opened.
+- **V13** `bench::mining::tests::a_chat_that_was_only_opened_keeps_its_age`: of
+  two chats that hold one change, the older one keeps it in Bench, also after it
+  was opened to read.
 
 ### Workers and other launchers
 
@@ -658,12 +743,19 @@ pids, fixed clock.
 - **F7** selecting another chat, leaving the workspace view, and unmount each
   cancel once with the `reservedId`.
 - **F8** Auto mode on cancels and stops calls; off resumes them.
-- **F9** Codex/OpenCode model, agent target, worktree on, carry or trail
-  drafts: no call; switching back to Claude calls.
+- **F9** a Codex draft calls, and switching it to Claude calls again; a harness
+  with no warm verb, an agent target, worktree on, carry or trail drafts: no call.
 - **F10** touches: typing for 2.5 minutes touches twice; no typing, no touch.
 - **F11** mock mode: no `reservedId` reaches the create.
 - **F12** a rejected prewarm shows no error and the Send still works; after
   "method not found" no further calls.
+- **F13** opening a chat that has ended (stopped, cut off, or running when Bridge
+  quit) starts nothing, since a start reopens it: that clears the notice of a
+  cut-off turn, and an open chat keeps its project from switching branches.
+  Typing in it starts the agent.
+- **F14** the entries of a start do not make a chat recent (`chatWarmup.test.ts`):
+  one that is opened every day only to read stops starting its agent a day
+  after its last use.
 
 ## Mutation-test scope
 

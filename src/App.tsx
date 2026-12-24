@@ -1,6 +1,6 @@
 import { defaultsFromSettings, harnessLaunchOverrides, WORKER_EFFORTS } from "./chatDefaults";
 import { useResolvedChatDraft } from "./useChatDefaults";
-import { createChatWarmup } from "./chatWarmup";
+import { createChatWarmup, lastUsedAt, useWarmOpenChat } from "./chatWarmup";
 import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
@@ -2044,6 +2044,9 @@ function AppContent() {
   const currentChatConfiguration = chatConfiguration?.sessionId === session?.id ? chatConfiguration?.value : undefined;
   // Re-read when the chat, its model or effort, or its first event changes.
   const configuredSessionId = session && !session.parentSessionId ? session.id : undefined;
+  // A start reopens a chat that has ended and clears its notice of a cut-off turn, so such a chat waits for a keystroke.
+  const warmsOnOpen = windowFocused && view === "workspace" && paradigm === "single" && !session?.endedAt;
+  useWarmOpenChat(chatWarmup, warmsOnOpen ? configuredSessionId : undefined, lastUsedAt(forest?.entries));
   const sessionModel = session?.model;
   const sessionEffort = session?.effort;
   const firstEventId = state.events[0]?.id;

@@ -1428,6 +1428,7 @@ pub fn start_session(
     // so a changed one is refused rather than silently substituted. `adapter_id`
     // stays the agent — it is what `sessions.harness` records — and `dispatch_id`
     // is the registry key the chosen backend runs under.
+    let backing = managed_agents::backend_backing(adapter_id);
     let launch_plan = {
         let db = state.db.lock().unwrap();
         backend_binding::plan_launch(
@@ -1435,7 +1436,7 @@ pub fn start_session(
             &state.backend_resolver,
             &session_id,
             adapter_id,
-            &managed_agents::backend_backing(adapter_id),
+            &backing,
         )?
     };
     let dispatch_id = launch_plan.adapter_id.as_str();
@@ -1713,7 +1714,7 @@ pub fn start_session(
     let db = state.db.lock().unwrap();
     if existing.is_some() {
         db.execute(
-            "UPDATE sessions SET context_usage_after_id=CASE WHEN provider_session_id IS NOT ?4 OR model IS NOT ?5 OR harness IS NOT ?2 THEN COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0) ELSE context_usage_after_id END,context_percent=CASE WHEN provider_session_id IS NOT ?4 OR model IS NOT ?5 OR harness IS NOT ?2 THEN NULL ELSE context_percent END,harness=?2,status=?9,started_at=?3,ended_at=NULL,stop_reason=NULL,provider_session_id=?4,active_turn_id=NULL,metric_source='reported',model=?5,requested_tier=?6,effort=?7,label=?8,depth=0,parent_session_id=NULL,trace_id=COALESCE(trace_id,lower(hex(randomblob(16)))) WHERE id=?1",
+            "UPDATE sessions SET context_usage_after_id=CASE WHEN provider_session_id IS NOT ?4 OR model IS NOT ?5 OR harness IS NOT ?2 THEN COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0) ELSE context_usage_after_id END,context_percent=CASE WHEN provider_session_id IS NOT ?4 OR model IS NOT ?5 OR harness IS NOT ?2 THEN NULL ELSE context_percent END,harness=?2,status=?9,started_at=?3,listed_at=NULL,ended_at=NULL,stop_reason=NULL,provider_session_id=?4,active_turn_id=NULL,metric_source='reported',model=?5,requested_tier=?6,effort=?7,label=?8,depth=0,parent_session_id=NULL,trace_id=COALESCE(trace_id,lower(hex(randomblob(16)))) WHERE id=?1",
             params![
                 session_id,
                 adapter_id,
@@ -1902,13 +1903,14 @@ pub fn launch_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Bridg
     start_chat_claimed(core, session_id.to_owned())
 }
 
-/// Start an idle chat's stopped agent while the person types
+/// Start an idle chat's stopped agent when the person opens it or types
 /// (`crate::chat_warmup`). Only the ordinary case is worth doing before the
 /// send: an idle top-level chat whose agent resumes its own saved thread in a
 /// folder that is still there. A fork, an incognito chat, a missing worktree
-/// and a first launch wait for the send, which is consent to more than this.
+/// and a first launch wait for the send, which is consent to more than this. A
+/// chat that works in a sandbox has no message for an agent on this computer.
 /// Returns whether it started one.
-pub(crate) fn resume_while_typing(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
+pub(crate) fn resume_before_send(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
     let running = || core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(session_id);
     // Asked before the claim too: typing during a turn must never hold the
     // claim that its Stop or its queued follow-up needs.
@@ -1921,6 +1923,7 @@ pub(crate) fn resume_while_typing(core: &Arc<BridgeCore>, session_id: &str) -> R
     }
     let row = core.with_read(|db| {
         if ensure_not_archived_in(db, session_id).is_err()
+            || crate::auto_run::works_in_sandbox(db, session_id)
             || !crate::runtime_budget::idle_for_change(db, session_id, &["ready", "idle", "stopped"])
         {
             return Ok(None);
@@ -1936,7 +1939,13 @@ pub(crate) fn resume_while_typing(core: &Arc<BridgeCore>, session_id: &str) -> R
     if !resumes {
         return Ok(false);
     }
-    start_chat_claimed_when(core, session_id.to_owned(), StartWhen::ResumesNatively)
+    // Marked before the claim goes, so a send that waits for it unmarks it.
+    core.unused_starts.started(session_id);
+    let started = start_chat_claimed_when(core, session_id.to_owned(), StartWhen::ResumesNatively);
+    if !matches!(started, Ok(true)) {
+        core.unused_starts.forget(session_id);
+    }
+    started
 }
 
 /// Where one cold chat launch spent its time before the provider process
@@ -2093,7 +2102,6 @@ struct ChatLaunch {
     configured_prompt: String,
     prompt_stack: prompt_sections::ResolvedPromptStack,
     has_prior_history: bool,
-    checkpoint_context: Option<String>,
     /// The Auto mode section, compiled into every prompt this launch sends.
     auto_section: Option<String>,
     /// Compiled without restoration context: what a running process was
@@ -2119,15 +2127,13 @@ fn derive_chat_launch(
     }
     // Same rule as the orchestrator launch: decide the backend before spawning,
     // dispatch through it, and record it once the row is updated.
+    let backing = managed_agents::backend_backing(adapter_id);
+    // Built before the settings are checked under the lock, and for this
+    // harness alone: a descriptor reads the runtime on disk.
+    let descriptor: Vec<_> = state.adapter_registry.launch_descriptor(adapter_id).into_iter().collect();
     let launch_plan = {
         let db = state.db.lock().unwrap();
-        backend_binding::plan_launch(
-            &db,
-            &state.backend_resolver,
-            session_id,
-            adapter_id,
-            &managed_agents::backend_backing(adapter_id),
-        )?
+        backend_binding::plan_launch(&db, &state.backend_resolver, session_id, adapter_id, &backing)?
     };
     let dispatch_id = launch_plan.adapter_id.clone();
     // A workflow run carries its own authority, compiled from the revision it
@@ -2151,7 +2157,7 @@ fn derive_chat_launch(
                 Some(crate::chat_defaults::access_write_mode(draft.access)),
             ),
             !is_workflow,
-            crate::chat_defaults::validate_scoped_launch(&state.db.lock().unwrap(), &state.adapter_registry, adapter_id, row.model.as_deref(), row.effort.as_deref(), draft.access)?,
+            crate::chat_defaults::validate_scoped_launch(&state.db.lock().unwrap(), &descriptor, adapter_id, row.model.as_deref(), row.effort.as_deref(), draft.access)?,
         ),
         None => {
             let root_write_mode = if is_workflow {
@@ -2163,7 +2169,7 @@ fn derive_chat_launch(
             };
             // Read the current row again for the launch settings after the workspace lock.
             let interactive = !is_workflow && crate::chat_defaults::is_top_level_chat(&state.db.lock().unwrap(), session_id)?;
-            let scoped_settings = crate::chat_defaults::validate_launch(&state.db.lock().unwrap(), &state.adapter_registry, session_id, adapter_id, row.model.as_deref(), row.effort.as_deref())?;
+            let scoped_settings = crate::chat_defaults::validate_launch(&state.db.lock().unwrap(), &descriptor, session_id, adapter_id, row.model.as_deref(), row.effort.as_deref())?;
             (root_write_mode, interactive, scoped_settings)
         }
     };
@@ -2180,7 +2186,7 @@ fn derive_chat_launch(
     };
     timing.mark("resolve");
     let (configured_prompt, prompt_stack) = chat_prompt_stack(state, adapter_id, is_orchestrator)?;
-    let (has_prior_history, checkpoint_context) = prior_history(state, session_id)?;
+    let has_prior_history = has_stored_history(state, session_id)?;
     let auto_section = crate::auto_run::session_prompt_section(&state.db.lock().unwrap(), session_id);
     // Compiled without restoration context first, on purpose: the hot check and
     // its early-return audit must describe what the already-running process was
@@ -2216,7 +2222,6 @@ fn derive_chat_launch(
         configured_prompt,
         prompt_stack,
         has_prior_history,
-        checkpoint_context,
         auto_section,
         hot_check_prompt,
     })
@@ -2264,27 +2269,25 @@ fn compile_chat_prompt(
     }
 }
 
-/// Whether the chat has stored history, and its checkpoint context when it
-/// does. A chat with stored history but no resumable provider thread (the
-/// state a model or harness switch leaves behind) must not start empty: the
-/// active branch is projected now, exactly like start_session does, so the
-/// cold path can inject it as labelled restoration context instead of
-/// dropping it.
-fn prior_history(state: &Arc<BridgeCore>, session_id: &str) -> Result<(bool, Option<String>), BridgeError> {
-    let has_prior_history = {
-        let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1)",
-            params![session_id],
-            |row| row.get::<_, i64>(0),
-        )? == 1
-    };
-    let checkpoint_context = if has_prior_history {
-        restoration::checkpoint_context(&state.db.lock().unwrap(), session_id)?
-    } else {
-        None
-    };
-    Ok((has_prior_history, checkpoint_context))
+fn has_stored_history(state: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
+    Ok(state.db.lock().unwrap().query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1)",
+        params![session_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// The checkpoint context of a chat with stored history. A chat with stored
+/// history but no resumable provider thread (the state a model or harness
+/// switch leaves behind) must not start empty: the active branch is projected,
+/// exactly like start_session does, so the cold path can inject it as labelled
+/// restoration context instead of dropping it. Read beside the writer: the
+/// whole branch is parsed, and every other chat would wait for it.
+fn stored_handoff(state: &Arc<BridgeCore>, session_id: &str, has_prior_history: bool) -> Result<Option<String>, BridgeError> {
+    if !has_prior_history {
+        return Ok(None);
+    }
+    state.with_read(|db| restoration::checkpoint_context(db, session_id))
 }
 
 /// The model of a chat launch whose settings were not validated as a scoped
@@ -2427,6 +2430,8 @@ pub(crate) fn prewarm_chat_launch(
             account: account.as_ref(),
             on_progress: None,
         };
+        // As the start of the chat will do.
+        crate::taste::commit_hook::prepare_for_draft(&core.db, reserved_id, &row.harness, draft.workspace_id.as_deref());
         let Some(warm) = core.adapter_registry.prewarm_chat(&launch.dispatch_id, request, tools.as_ref())? else {
             return Ok(None);
         };
@@ -2439,10 +2444,9 @@ pub(crate) fn prewarm_chat_launch(
         );
         Ok(Some(crate::chat_prewarm::WarmLaunch {
             adapter_id: launch.dispatch_id,
-            started: warm.started,
+            process: warm.process,
             fingerprint,
             scratch: created_scratch.then(|| scratch_dir.clone()),
-            keep_early_frames: warm.keep_early_frames,
         }))
     })();
     if created_scratch && !matches!(launched, Ok(Some(_))) {
@@ -2488,7 +2492,7 @@ pub(crate) mod adoption_points {
 /// entry, or `None` for a cold launch. Records the outcome on `timing`.
 fn adopt_warm_launch(
     state: &Arc<BridgeCore>,
-    candidate: crate::chat_prewarm::Candidate,
+    mut candidate: crate::chat_prewarm::Candidate,
     timing: &mut LaunchTiming,
     dispatch_id: &str,
     request: adapters::StartRequest<'_>,
@@ -2512,7 +2516,15 @@ fn adopt_warm_launch(
     let mismatch = candidate.fingerprint().diff(&cold);
     if crate::chat_prewarm::adoptable(&mismatch) {
         timing.prewarm = Some(candidate.report("adopted", mismatch));
-        return Some(candidate.adopt());
+        let dead = candidate.report("dead", Vec::new());
+        return match candidate.adopt(request) {
+            Ok(adopted) => Some(adopted),
+            Err(error) => {
+                eprintln!("[bridge] the {dispatch_id} process warmed for {session_id} did not open the chat, starting it again: {error}");
+                timing.prewarm = Some(dead);
+                None
+            }
+        };
     }
     timing.prewarm = Some(candidate.report("mismatch", mismatch));
     candidate.stop(state);
@@ -2569,9 +2581,9 @@ fn launch_settings(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartWhen {
     Always,
-    /// Only one whose planned backend can resume the chat's own thread. Any
-    /// other start projects history into a new thread, which is the send's to
-    /// ask for.
+    /// Only one that resumes the chat's own thread, before a message that may
+    /// never come. A start that would project history into a new thread, and a
+    /// thread that does not load, are left to the send.
     ResumesNatively,
 }
 
@@ -2669,7 +2681,6 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         configured_prompt,
         prompt_stack,
         has_prior_history,
-        checkpoint_context,
         auto_section,
         hot_check_prompt,
     } = derive_chat_launch(state, &session_id, &row, &mut timing)?;
@@ -2740,6 +2751,10 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
             adapters::ShutdownReason::Replaced,
         )?;
     }
+    // An agent that died unused left its mark, which is not this one's.
+    if when == StartWhen::Always {
+        core.unused_starts.forget(&session_id);
+    }
     // Past the hot return: this call is really going to start a process. The
     // delivered prompt is compiled WITHOUT restoration context — the same bytes
     // the hot check audited — because only the CheckpointRestored arms below
@@ -2747,6 +2762,54 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
    // its own thread already holds, and a Fresh start that claims no projection
     // must not secretly carry one (the honesty rule `record_fidelity` reports
     // by). One compilation serves both, like start_session's base prompt.
+    //
+    // Same decision ladder as the orchestrator launch: native resume when the
+    // stored thread can be resumed, otherwise project the stored branch, and
+    // only a genuinely empty chat starts fresh. A `native_fork` head mode is
+    // the aside's explicit instruction to fork the stored thread instead of
+    // resuming it — resuming would continue the source conversation the aside
+    // must never write to, so the raw instruction is passed un-gated and the
+    // ladder vetoes plain resume for it in every branch.
+    let head_says_fork = head_mode.as_deref() == Some(RestorationMode::NativeFork.as_str());
+    // An incognito chat's harness kept no thread to resume (see
+    // `crate::incognito`), so it always restores from Bridge's own copy.
+    let native = !crate::incognito::is_incognito(&session_id);
+    let plan_with = |has_stored_context: bool| {
+        restoration::select_plan(
+            false,
+            provider_id.as_deref(),
+            native && state.adapter_registry.supports_native_resume(&dispatch_id),
+            native && state.adapter_registry.supports_native_fork(&dispatch_id),
+            has_stored_context,
+            head_says_fork,
+        )
+    };
+    // Kept whole, not just its text: a checkpoint-restored start records this
+    // prompt in the ledger, so the ledger shows the handoff it actually sent.
+    let compile_handoff = || {
+        stored_handoff(state, &session_id, has_prior_history)?
+            .map(|context| {
+                compile_chat_prompt(
+                    is_orchestrator,
+                    is_workflow,
+                    &prompt_stack,
+                    &configured_prompt,
+                    Some(&context),
+                    purpose.as_deref(),
+                    auto_section.as_deref(),
+                )
+            })
+            .transpose()
+    };
+    // The handoff reads the whole branch, which takes the longest of all these
+    // steps in a long chat. A thread that resumes holds its history already, so
+    // that launch reads it only if the resume fails.
+    let resumes = matches!(
+        plan_with(false),
+        restoration::RestorationPlan::Native | restoration::RestorationPlan::NativeFork
+    );
+    let mut checkpoint_prompt = if resumes { None } else { compile_handoff()? };
+    let plan = plan_with(checkpoint_prompt.is_some());
     timing.mark("prompt");
     let compiled_prompt = hot_check_prompt;
     let runtime_instructions = compiled_prompt.instructions().to_owned();
@@ -2765,25 +2828,6 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     let launch_adapter_id = dispatch_id.clone();
     let launch_cwd = cwd.clone();
     let launch_model = chosen_model.clone();
-    // Same decision ladder as the orchestrator launch: native resume when the
-    // stored thread can be resumed, otherwise project the stored branch, and
-    // only a genuinely empty chat starts fresh. A `native_fork` head mode is
-    // the aside's explicit instruction to fork the stored thread instead of
-    // resuming it — resuming would continue the source conversation the aside
-    // must never write to, so the raw instruction is passed un-gated and the
-    // ladder vetoes plain resume for it in every branch.
-    let head_says_fork = head_mode.as_deref() == Some(RestorationMode::NativeFork.as_str());
-    // An incognito chat's harness kept no thread to resume (see
-    // `crate::incognito`), so it always restores from Bridge's own copy.
-    let native = !crate::incognito::is_incognito(&session_id);
-    let plan = restoration::select_plan(
-        false,
-        provider_id.as_deref(),
-        native && state.adapter_registry.supports_native_resume(&dispatch_id),
-        native && state.adapter_registry.supports_native_fork(&dispatch_id),
-        checkpoint_context.is_some(),
-        head_says_fork,
-    );
     // Only a fresh top-level chat with no history can adopt a warm process.
     // Workers, briefings, connector runs and workflows never reach the slot.
     let may_adopt = interactive && !is_workflow && workflow_policy.is_none() && !has_prior_history;
@@ -2846,25 +2890,6 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         )
         .map_err(|error| crate::tool_selection::explain_launch_error(tool_launch.as_ref(), error))
     };
-    // Kept whole, not just its text: a checkpoint-restored start records this
-    // prompt in the ledger, so the ledger shows the handoff it actually sent.
-    let checkpoint_prompt = checkpoint_context
-        .as_deref()
-        .map(|context| {
-            compile_chat_prompt(
-                is_orchestrator,
-                is_workflow,
-                &prompt_stack,
-                &configured_prompt,
-                Some(context),
-                purpose.as_deref(),
-                auto_section.as_deref(),
-            )
-        })
-        .transpose()?;
-    let checkpoint_instructions = checkpoint_prompt
-        .as_ref()
-        .map(|prompt| prompt.instructions().to_owned());
     // An adopted warm process's ledger entry. Dropped only once the chat row
     // claims the process, so a crash at any point leaves it covered by one
     // boot recovery or the other.
@@ -2900,17 +2925,21 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
                 // source conversation is never resumed or appended to.
                 Ok(started) => (started, RestorationMode::Native, ResumeEligibility::Native),
                 Err(error) => {
+                    // Read before the failure is written, so it is not in it.
+                    let handoff = compile_handoff();
                     let db = state.db.lock().unwrap();
                     restoration::record_resume_failed(&db, &session_id, &error.to_string())?;
                     drop(db);
+                    checkpoint_prompt = handoff?;
                     match restoration::fallback_after_failure(
                         restoration::RestorationPlan::NativeFork,
-                        checkpoint_instructions.is_some(),
+                        checkpoint_prompt.is_some(),
                     ) {
                         Some(restoration::RestorationPlan::CheckpointRestored) => {
                             match start_fresh(
-                                checkpoint_instructions
-                                    .as_deref()
+                                checkpoint_prompt
+                                    .as_ref()
+                                    .map(prompt_compiler::CompiledPrompt::instructions)
                                     .expect("checkpoint fallback has stored context"),
                             ) {
                                 Ok(started) => (
@@ -2969,7 +2998,11 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
                 adapter_tools,
             ) {
                 Ok(started) => (started, RestorationMode::Native, ResumeEligibility::Native),
+                // The send tries the thread again, and gives it up if it must.
+                Err(error) if when == StartWhen::ResumesNatively => return Err(error),
                 Err(error) => {
+                    // Read before the failure is written, so it is not in it.
+                    let handoff = compile_handoff();
                     let db = state.db.lock().unwrap();
                     restoration::record_resume_failed(&db, &session_id, &error.to_string())?;
                     // A thread that will not resume is gone for good: no later
@@ -2983,14 +3016,16 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
                         fail_a_kept_thread(state, &session_id)?;
                         return Err(crate::tool_selection::kept_thread_error(tool_launch.as_ref(), tool_record.last_all_on(), error));
                     }
+                    checkpoint_prompt = handoff?;
                     match restoration::fallback_after_failure(
                         restoration::RestorationPlan::Native,
-                        checkpoint_instructions.is_some(),
+                        checkpoint_prompt.is_some(),
                     ) {
                         Some(restoration::RestorationPlan::CheckpointRestored) => {
                             match start_fresh(
-                                checkpoint_instructions
-                                    .as_deref()
+                                checkpoint_prompt
+                                    .as_ref()
+                                    .map(prompt_compiler::CompiledPrompt::instructions)
                                     .expect("checkpoint fallback has stored context"),
                             ) {
                                 Ok(started) => (
@@ -3026,8 +3061,9 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         }
         restoration::RestorationPlan::CheckpointRestored => {
             match start_fresh(
-                checkpoint_instructions
-                    .as_deref()
+                checkpoint_prompt
+                    .as_ref()
+                    .map(prompt_compiler::CompiledPrompt::instructions)
                     .expect("checkpoint plan has stored context"),
             ) {
                 Ok(started) => (
@@ -3127,6 +3163,12 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         // The change event of a tool set commits with the row of the launch
         // that applied it.
         let transaction = db.unchecked_transaction()?;
+        // The lists place a chat by its start. One ahead of a message, which
+        // may never come, leaves the chat where it was.
+        transaction.execute(
+            "UPDATE sessions SET listed_at=CASE WHEN ?2 THEN COALESCE(listed_at,started_at,ended_at) END WHERE id=?1",
+            params![session_id, when == StartWhen::ResumesNatively],
+        )?;
         // `ready`, not `working`: the provider is up and nothing is running yet.
         // Claiming `working` here was a lie about a turn that did not exist, and
         // `turn_is_active` reads that as a turn in flight — so on any provider
@@ -3217,8 +3259,11 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
             .unwrap()
             .arm(&session_id, &thread_id, launch_context);
         // The return is settled whichever way the start went: a resumed thread
-        // now holds the delta's frame, and a fallback projected everything.
-        if let Some(thread) = provider_id.as_deref() {
+        // now holds the delta's frame, and a fallback projected everything. An
+        // agent started ahead may stop before a message hands a delta over, so
+        // that return is settled by the delivery (`send_prepared_input`).
+        let handed_over_later = when == StartWhen::ResumesNatively && since_you_left.is_some();
+        if let Some(thread) = provider_id.as_deref().filter(|_| !handed_over_later) {
             crate::provider_threads::settle(&db, &session_id, thread)?;
         }
         // Say how much of the conversation the new provider actually inherits.
@@ -3299,21 +3344,26 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         reader,
         usage_replay,
     );
-    // Workspace open is the one place a network fetch is affordable, so the
-    // stale-base check runs against a freshly fetched ref here and against the
-    // last fetched ref everywhere else. Off the calling thread: the user should
-    // not wait on the network to see their session start.
-    if is_orchestrator {
-        let core = core.clone();
-        let session_id = session_id.clone();
-        thread::spawn(move || {
-            warn_on_stale_base(&core, &session_id, "workspace_open", true, true);
-        });
+    // It tells the model in a turn of its own, so a start ahead of a message
+    // leaves it to that message (`agent_used`).
+    if is_orchestrator && when == StartWhen::Always {
+        check_base_of_opened_workspace(core, &session_id);
     }
     timing.mark("persist");
     core.events.publish(CoreEvent::StateChanged);
     timing.record(&state.db.lock().unwrap(), &session_id, adapter_id);
     Ok(true)
+}
+
+/// Workspace open is the one place a network fetch is affordable, so the
+/// stale-base check runs against a freshly fetched ref here and against the
+/// last fetched ref everywhere else. Off the calling thread: the user should
+/// not wait on the network to see their session start.
+fn check_base_of_opened_workspace(core: &Arc<BridgeCore>, session_id: &str) {
+    let (core, session_id) = (Arc::clone(core), session_id.to_owned());
+    thread::spawn(move || {
+        warn_on_stale_base(&core, &session_id, "workspace_open", true, true);
+    });
 }
 
 fn invalidate_reader_launch(core: &BridgeCore, session_id: &str) -> Result<(), BridgeError> {
@@ -3336,7 +3386,7 @@ fn invalidate_reader_launch(core: &BridgeCore, session_id: &str) -> Result<(), B
     let db = core.db.lock().unwrap();
     db.execute(
         "UPDATE sessions
-         SET started_at=NULL,status='stopped',ended_at=?2,active_turn_id=NULL
+         SET started_at=NULL,listed_at=NULL,status='stopped',ended_at=?2,active_turn_id=NULL
          WHERE id=?1",
         params![session_id, Utc::now().to_rfc3339()],
     )?;
@@ -3526,6 +3576,9 @@ fn spawn_reader_thread(
                                 &launch_provider_session_id,
                                 &value,
                             );
+                        } else if crate::chat_warmup::failed_unused(&core, &session_id, &current_turn, &value) {
+                            // Its exit below puts the agent away.
+                            break;
                         } else {
                             handle_agent_value_timed(&core, &session_id, &current_turn, &value, frame_timing,
                                 Some((&launch_started_at, &launch_provider_session_id)));
@@ -7442,6 +7495,7 @@ fn launch_worker_for_attempt(
 
     // A worker is a session too: it resumes through the backend it recorded, and
     // a launch under a changed one is refused here rather than substituted.
+    let backing = managed_agents::backend_backing(&harness);
     let launch_plan = {
         let db = state.db.lock().unwrap();
         backend_binding::plan_launch(
@@ -7449,7 +7503,7 @@ fn launch_worker_for_attempt(
             &state.backend_resolver,
             &reservation.session_id,
             &harness,
-            &managed_agents::backend_backing(&harness),
+            &backing,
         )
     };
     let launch_plan = match launch_plan {
@@ -13429,8 +13483,20 @@ fn deliver_prepared_input(
 ) -> Result<(), DeliveryFailure> {
     let repository_state = send_prepared_input(core, session_id, prepared, delivery, timing)
         .map_err(|error| DeliveryFailure { error, accepted: false })?;
+    agent_used(core, session_id);
     persist_delivered_turn(core, session_id, prepared, delivery, repository_state)
         .map_err(|error| DeliveryFailure { error, accepted: true })
+}
+
+/// A message reached the agent. One started ahead of it has its first use, and
+/// an orchestrator's gets the check that its start left out.
+fn agent_used(core: &Arc<BridgeCore>, session_id: &str) {
+    let orchestrates = |db: &Connection| {
+        db.query_row("SELECT kind='orchestrator' FROM sessions WHERE id=?1", params![session_id], |row| row.get(0)).unwrap_or(false)
+    };
+    if core.unused_starts.forget(session_id) && core.with_read(orchestrates) {
+        check_base_of_opened_workspace(core, session_id);
+    }
 }
 
 /// Hand the input to the provider. Returns the repository state the delivery
@@ -13560,11 +13626,7 @@ fn send_prepared_input(
     // failed to hand over is still owed, and a newer one armed while this send
     // was in flight is not this send's to acknowledge.
     if let Some(frame) = &session_frame {
-        state
-            .session_context
-            .lock()
-            .unwrap()
-            .record_delivered(session_id, frame.digest());
+        acknowledge_session_frame(state, session_id, frame);
     }
     if let Some(context) = &shell_context {
         state.shell_runs.record_delivered(session_id, context);
@@ -13633,6 +13695,16 @@ fn unsend_rule_reminder(state: &BridgeCore, db: &rusqlite::Connection, session_i
     }
 }
 
+/// The provider took this frame. One that told a returned thread what it had
+/// missed settles that return (`provider_threads`).
+fn acknowledge_session_frame(state: &BridgeCore, session_id: &str, frame: &session_context::SessionContext) {
+    let caught_up = state.session_context.lock().unwrap().record_delivered(session_id, frame.digest());
+    let Some(thread) = caught_up else { return };
+    if let Err(error) = state.try_db().and_then(|db| crate::provider_threads::settle(&db, session_id, &thread)) {
+        eprintln!("[bridge] return of {session_id} to {thread} not settled: {error}");
+    }
+}
+
 /// Record the user message when this delivery owns it, then mark the session working.
 fn persist_delivered_turn(
     state: &BridgeCore,
@@ -13668,9 +13740,11 @@ fn persist_delivered_turn(
             state.events.publish(CoreEvent::Agent(event));
         }
     }
+    // The first message of an agent that was started ahead moves the chat in
+    // the lists, as an agent started by the message does.
     let _ = db.execute(
-        "UPDATE sessions SET status='working' WHERE id=?1",
-        params![session_id],
+        "UPDATE sessions SET status='working',listed_at=CASE WHEN listed_at<started_at THEN ?2 ELSE listed_at END WHERE id=?1",
+        params![session_id, Utc::now().to_rfc3339()],
     );
     drop(db);
     state.events.publish(CoreEvent::StateChanged);

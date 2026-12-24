@@ -12,7 +12,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::params;
 use serde_json::{json, Value};
 
-use super::event::{event_id, wire_harness, wire_id, DeliveredRule, Event, Kind};
+use super::event::{event_id, wire_harness, wire_id, wire_time, DeliveredRule, Event, Kind};
 use super::filter::{admits, clean_text, Paths, MAX_TEXT_BYTES};
 use super::outbox;
 use super::*;
@@ -1709,6 +1709,23 @@ fn a_capture_covers_everything_after_its_start_however_long_its_first_read_waits
     assert_eq!(of_kind(&events, "session.started").len(), 2, "{events:?}");
     assert_eq!(of_kind(&events, "turn.usage").len(), 2);
     assert_eq!(of_kind(&events, "prompt").len(), 1);
+}
+
+#[test]
+fn a_chat_that_was_only_opened_starts_no_session() {
+    let mac = Mac::managed(1);
+    mac.session("chat", "claude", Some(&mac.acme), t(-60));
+    mac.tick(None, t(0));
+    mac.sql("UPDATE sessions SET listed_at = started_at, started_at = ?1", [t(1).to_rfc3339()]);
+    mac.tick(None, t(2));
+    assert!(of_kind(&mac.outbox(), "session.started").is_empty());
+
+    mac.sql("UPDATE sessions SET listed_at = ?1", [t(3).to_rfc3339()]);
+    mac.tick(None, t(4));
+    let events = mac.outbox();
+    let started = of_kind(&events, "session.started");
+    assert_eq!(started.len(), 1, "its first message starts it: {events:?}");
+    assert_eq!(started[0]["at"], wire_time(t(3)));
 }
 
 #[test]

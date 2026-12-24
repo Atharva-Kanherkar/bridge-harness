@@ -448,6 +448,19 @@ fn only_a_persons_own_top_level_chats_are_read() {
 }
 
 #[test]
+fn a_chat_that_was_only_opened_keeps_its_age() {
+    let (_dir, db) = store();
+    seed_chat(&db, "joined");
+    db.execute_batch(
+        "UPDATE sessions SET started_at='2026-12-02T09:00:00Z' WHERE id='joined';
+         UPDATE sessions SET listed_at='2026-12-01T09:00:00Z', started_at='2026-12-03T09:00:00Z' WHERE id='s';",
+    )
+    .unwrap();
+    let ids: Vec<String> = read_chats(&db, &Scope::default()).unwrap().into_iter().map(|chat| chat.session_id).collect();
+    assert_eq!(ids, ["joined", "s"], "the oldest chat keeps a change that two chats hold");
+}
+
+#[test]
 fn a_chats_words_links_and_start_are_read() {
     let (_dir, db) = store();
     say(&db, "s", 1, json!({"text": "Do it", "data": {"attachments": [{"name": "a.png"}]}, "_bridgeRepoState": {"status": "dirty", "head": HEAD}}));

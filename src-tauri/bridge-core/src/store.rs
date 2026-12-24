@@ -102,11 +102,15 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     connection.execute_batch("PRAGMA cache_size=-16384;")?;
     // The audit of early compaction attempts, added the same version-less way.
     crate::early_compaction::install_store(&connection)?;
-    // A chat's speed tier (Claude fast mode, Codex service tier). One nullable
-    // column, added the same version-less way as the indexes above.
+    // A chat's speed tier (Claude fast mode, Codex service tier), and the time
+    // the lists place a chat by when that is not `started_at`: an agent started
+    // before its message leaves the chat where it was. Nullable columns, added
+    // the same version-less way as the indexes above.
     {
         let transaction = connection.transaction()?;
         add_column_if_missing(&transaction, "sessions", "speed", "TEXT")?;
+        add_column_if_missing(&transaction, "sessions", "listed_at", "TEXT")?;
+        crate::screen_time::skip_waiting_agents(&transaction)?;
         transaction.commit()?;
     }
     // Why a chat stopped when nobody stopped it. See `session_interruption`.
@@ -3610,7 +3614,7 @@ pub fn workspace(db: &Connection, workspace_id: &str) -> Result<Option<Workspace
 }
 
 const SESSION_COLUMNS: &str = concat!(
-    "s.id,s.workspace_id,s.harness,s.label,s.status,s.started_at,s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed,CASE WHEN s.status='stopped' THEN s.stop_reason END,s.auto_mode,s.auto_run_state,s.auto_non_interactive,",
+    "s.id,s.workspace_id,s.harness,s.label,s.status,COALESCE(s.listed_at,s.started_at),s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed,CASE WHEN s.status='stopped' THEN s.stop_reason END,s.auto_mode,s.auto_run_state,s.auto_non_interactive,",
     crate::background_activity::open_background_count_column!(),
     ",s.incognito"
 );

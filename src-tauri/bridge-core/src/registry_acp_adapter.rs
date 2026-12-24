@@ -22,7 +22,7 @@ use crate::{
     acp_harness::{self, HarnessIdentity},
     acp_registry_install::AgentReceipt,
     acp_session::{AcpAuthKind, AcpAuthMethod, AcpCapabilities, AcpError, AcpLaunch, AcpSession},
-    adapters::{LaunchFingerprint, ResumeRequest, ShutdownReason, StartRequest, StartedAdapter, StartupPhase, WarmStart},
+    adapters::{LaunchFingerprint, ResumeRequest, ShutdownReason, StartRequest, StartedAdapter, StartupPhase, WarmProcess, WarmStart},
     agent::NormalizedEvent,
     delegation::WriteMode,
     model::{AdapterDescriptor, AuthState, ModelCatalogDiagnostics, ModelCatalogSource, ModelOption, UnavailableKind},
@@ -857,7 +857,7 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
     fn prewarm_chat(&self, request: StartRequest<'_>, _tools: Option<&crate::tool_selection::ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
         let fingerprint = self.launch_fingerprint(&request);
         let started = self.start(request)?;
-        Ok(Some(WarmStart { started, fingerprint, keep_early_frames: true }))
+        Ok(Some(WarmStart { process: WarmProcess::Started { started, keep_early_frames: true }, fingerprint }))
     }
 
     fn chat_fingerprint(&self, request: StartRequest<'_>, _tools: Option<&crate::tool_selection::ToolLaunch>) -> Result<Option<LaunchFingerprint>, BridgeError> {
@@ -1087,7 +1087,8 @@ pub(crate) mod tests {
         let elsewhere = directory.path().to_string_lossy().into_owned();
         let base = StartRequest { instructions: Some("be brief"), interactive: true, ..request(&cwd, Some(WriteMode::Full)) };
         let warm = adapter.prewarm_chat(base, None).unwrap().expect("a registry agent warms");
-        assert!(warm.keep_early_frames, "an ACP agent's startup frames are the chat's");
+        let WarmProcess::Started { mut started, keep_early_frames } = warm.process else { panic!("an ACP agent opens its session ahead") };
+        assert!(keep_early_frames, "an ACP agent's startup frames are the chat's");
         let spawns = std::fs::read_to_string(directory.path().join("spawns.log")).unwrap();
         assert_eq!(spawns.lines().count(), 1, "the warm start spawned the agent");
         let cold = adapter.chat_fingerprint(base, None).unwrap().unwrap();
@@ -1104,7 +1105,6 @@ pub(crate) mod tests {
             let other = adapter.chat_fingerprint(changed, None).unwrap().unwrap();
             assert_eq!(cold.diff(&other), [name], "{name}");
         }
-        let mut started = warm.started;
         let mut line = String::new();
         started.reader.read_line(&mut line).unwrap();
         let value: Value = serde_json::from_str(line.trim()).unwrap();

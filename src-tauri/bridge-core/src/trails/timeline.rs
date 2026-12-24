@@ -130,7 +130,7 @@ pub fn session_facts(db: &Connection, id: &str) -> Result<Option<SessionFacts>, 
     Ok(db
         .query_row(
             "SELECT id, COALESCE(NULLIF(title,''), label), harness, model, workspace_id,
-                    COALESCE(started_at, (SELECT MIN(created_at) FROM session_entries WHERE session_id=sessions.id))
+                    COALESCE(listed_at, started_at, (SELECT MIN(created_at) FROM session_entries WHERE session_id=sessions.id))
              FROM sessions WHERE id=?1",
             params![id],
             |row| {

@@ -339,7 +339,7 @@ struct ProjectSection {
     text: String,
     selected: Vec<SelectedMemory>,
     /// Full bodies, so an account memory that says the same is not repeated.
-    said: Vec<String>,
+    said: Vec<crate::memory_similarity::Claim>,
 }
 
 /// What the person's chats settled about the repository this chat works in:
@@ -378,7 +378,8 @@ fn project_section(
             exclusions.push((id, EXCLUDE_UNSAFE));
             continue;
         }
-        if section.said.iter().any(|known| crate::memory_similarity::near_duplicate(known, &body)) {
+        let claim = crate::memory_similarity::Claim::new(&body);
+        if section.said.iter().any(|known| known.near_duplicate(&claim)) {
             exclusions.push((id, EXCLUDE_NEAR_DUPLICATE));
             continue;
         }
@@ -397,7 +398,7 @@ fn project_section(
             section.text.push_str(&heading);
         }
         section.text.push_str(&line);
-        section.said.push(body);
+        section.said.push(claim);
         section.selected.push(SelectedMemory {
             record_id: id,
             body: shown,
@@ -569,7 +570,7 @@ pub fn for_session(
     // The full bodies already selected. Compared in full, never as the clipped
     // text a line carries: the clip marker would make two copies of one long
     // record look different.
-    let mut said: Vec<String> = Vec::new();
+    let mut said: Vec<crate::memory_similarity::Claim> = Vec::new();
     // Rules the person's organization and teams set come first and take
     // their share of the budget before any memory: an admin made them
     // Required for every chat. What does not fit is counted in the packet.
@@ -589,10 +590,8 @@ pub fn for_session(
             exclusions.push((row.id, EXCLUDE_CONFLICT_GROUP));
             continue;
         }
-        if said
-            .iter()
-            .any(|body| crate::memory_similarity::near_duplicate(body, &row.body))
-        {
+        let claim = crate::memory_similarity::Claim::new(&row.body);
+        if said.iter().any(|other| other.near_duplicate(&claim)) {
             exclusions.push((row.id, EXCLUDE_NEAR_DUPLICATE));
             continue;
         }
@@ -611,7 +610,7 @@ pub fn for_session(
         if let Some(group) = row.conflict_group {
             spoken_for.push(group);
         }
-        said.push(row.body);
+        said.push(claim);
         selected.push(SelectedMemory {
             record_id: row.id,
             body,
