@@ -92,7 +92,7 @@ fn sample_spec(goal_kind: AutoGoalKind) -> AutoGoalSpec {
 #[derive(Default)]
 struct FakePulls {
     created: Mutex<Vec<(String, String, String, String)>>,
-    updated: Mutex<Vec<(u64, String, String)>>,
+    updated: Mutex<Vec<(u64, String)>>,
     closed: Mutex<std::collections::HashSet<u64>>,
     next_number: AtomicUsize,
 }
@@ -158,13 +158,12 @@ impl GithubPulls for FakePulls {
         slug: &RepoSlug,
         _token: &str,
         number: u64,
-        title: &str,
         body: &str,
     ) -> Result<PullRef, DeliveryError> {
         self.updated
             .lock()
             .unwrap()
-            .push((number, title.to_string(), body.to_string()));
+            .push((number, body.to_string()));
         Ok(PullRef {
             number,
             url: format!("https://github.com/{}/{}/pull/{number}", slug.owner(), slug.name()),
@@ -1171,11 +1170,14 @@ fn follow_up_reply_resumes_same_branch_snapshot_and_updates_existing_pr() {
 
     let pr2 = second.delivered_pr.as_ref().unwrap();
     assert!(!pr2.created && pr2.updated && pr2.number == 42);
-    assert_eq!(pulls.created.lock().unwrap().len(), 1);
+    {
+        let created = pulls.created.lock().unwrap();
+        assert_eq!((created.len(), created[0].0.as_str()), (1, "feat: initial version"));
+    }
     let updated = pulls.updated.lock().unwrap();
     assert_eq!(updated.len(), 1);
     assert_eq!(updated[0].0, 42);
-    assert!(updated[0].2.contains("feat: initial version") && updated[0].2.contains("fix: apply review note"));
+    assert!(updated[0].1.contains("feat: initial version") && updated[0].1.contains("fix: apply review note"));
 
     let latest = auto_run::latest_auto_run(&db, "sess-resume").unwrap().unwrap();
     assert_eq!((latest.run_id.as_str(), latest.pr_number), ("run-b", Some(42)));
@@ -1623,6 +1625,32 @@ fn container_provider_refuses_delivery_up_front() {
     .unwrap_err();
     assert_eq!(err.code(), "sandbox.delivery_unsupported");
     assert_eq!(provider.prepare_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_sandbox_commits_with_the_name_and_email_of_the_repository() {
+    let identities_set = |name: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, _bare, _) = init_git_repo_with_remote(dir.path());
+        run_local_git(&repo, &["config", "user.name", name]).unwrap();
+        let provider = Arc::new(FakeSandboxProvider::new(default_caps()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (seen_by_agent, sandbox) = (Arc::clone(&seen), provider.clone());
+        let exec = DirectExecutor::with_hook(move |_| {
+            *seen_by_agent.lock().unwrap() = sandbox.recorded_execs.lock().unwrap().clone();
+            Ok(AutoExecOutcome::default())
+        });
+        run_simple(dir.path(), Arc::new(AutoRunRegistry::new()), provider, &exec, "r-author", Some(repo), None, None).unwrap();
+        let before_the_agent = seen.lock().unwrap().clone();
+        before_the_agent.into_iter().filter(|argv| argv.get(1).is_some_and(|arg| arg == "config")).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        identities_set("Ada O'Neil; id"),
+        [["git", "config", "user.name", "Ada O'Neil; id"], ["git", "config", "user.email", "tester@example.com"]]
+    );
+    // Nothing half: without a name, the sandbox keeps its own identity.
+    assert!(identities_set("").is_empty());
+    assert!(identities_set("--global").is_empty());
 }
 
 #[test]

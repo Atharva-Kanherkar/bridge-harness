@@ -70,8 +70,8 @@ impl GithubPulls for SharedPulls {
         self.0.is_open(slug, token, number)
     }
 
-    fn update(&self, slug: &RepoSlug, token: &str, number: u64, title: &str, body: &str) -> Result<PullRef, DeliveryError> {
-        self.0.update(slug, token, number, title, body)
+    fn update(&self, slug: &RepoSlug, token: &str, number: u64, body: &str) -> Result<PullRef, DeliveryError> {
+        self.0.update(slug, token, number, body)
     }
 }
 
