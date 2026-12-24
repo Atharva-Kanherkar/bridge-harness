@@ -12974,9 +12974,13 @@ fn prune_telemetry_pass(core: &BridgeCore, convert: bool) {
 pub fn start_history_snapshot_maintenance(core: Arc<BridgeCore>) {
     let mut first_pass = true;
     thread::spawn(move || loop {
-        // The one-time rebuild of an old telemetry file waits for the second
-        // pass, so it never competes with startup.
+        // The one-time rebuild of an old telemetry file and the removal of an
+        // old cache wait for the second pass, so they never compete with
+        // startup.
         prune_telemetry_pass(&core, !first_pass);
+        if let (false, Some(data_dir)) = (first_pass, core.database_path.parent()) {
+            crate::claude_adapter::remove_shared_node_cache(data_dir);
+        }
         first_pass = false;
         // Every pass, the boot one included, is gated on the newest snapshot's
         // age, so a development restart loop does not export once per restart

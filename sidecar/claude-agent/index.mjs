@@ -51,6 +51,10 @@ const { query } = sdkEntry
 
 const sdkImportedMs = Math.round(performance.now() - bootStarted);
 
+// Node opened this process's module cache when it started. Claude Code and the
+// commands it runs inherit the environment, and must not fill the same folder.
+delete process.env.NODE_COMPILE_CACHE;
+
 // A closed pipe means the parent can no longer receive protocol frames. Exit
 // unsuccessfully instead of trying to report another frame to that same pipe.
 process.stdout.on("error", () => process.exit(1));
