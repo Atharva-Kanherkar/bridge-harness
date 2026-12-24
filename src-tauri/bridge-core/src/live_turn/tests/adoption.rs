@@ -14,7 +14,7 @@ struct World {
 }
 
 fn git(cwd: &Path, args: &[&str]) {
-    let output = std::process::Command::new("git").args(args).current_dir(cwd).output().unwrap();
+    let output = crate::git::git_command(cwd).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
 }
 
