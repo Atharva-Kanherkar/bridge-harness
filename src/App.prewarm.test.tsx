@@ -139,6 +139,22 @@ describe("new-chat draft submit before prewarm", () => {
     // No draft speed was picked, so no speed call follows the create.
     expect(speed).not.toHaveBeenCalled();
   });
+
+  it("creates from the settings on screen without asking for them again", async () => {
+    await mount("demo-1");
+    const resolve = vi.spyOn(bridgeApi, "resolveChatSettings");
+    const configured = vi.spyOn(bridgeApi, "createConfiguredChatSession");
+    await act(async () => byLabel("New Chat")!.click());
+    await settle(100);
+    const asked = resolve.mock.calls.length;
+    const held = await resolve.mock.results[asked - 1].value;
+    await type(composerField()!, "start the work");
+    await send();
+
+    expect(resolve).toHaveBeenCalledTimes(asked);
+    expect(configured).toHaveBeenCalledTimes(1);
+    expect(configured.mock.calls[0][0].expectedRevision).toEqual(held.revision);
+  });
 });
 
 /** The mock host's drafts resolve to Antigravity, a registry ACP agent, unless they pick a model. */
