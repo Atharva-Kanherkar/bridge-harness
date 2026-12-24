@@ -49,6 +49,7 @@ import type { AdapterDescriptor } from "./types";
 import { bridgeApi } from "./api";
 import { pinsOf, resetAppsStore } from "./apps/store";
 import { resetMockApps } from "./appsMock";
+import { SPLIT_VIEWPORT_WIDTH } from "./dockLayout";
 import { SHORTCUTS } from "./keymap";
 import { agentName } from "./components/agentIdentity";
 import { reportDaemonCallFailure, reportWebDaemonStatus, resetDaemonConnection } from "./daemonConnection";
@@ -416,6 +417,11 @@ describe("the dock in the session view", () => {
     await click(dockToggle()!);
     expect(container.querySelector('[aria-label="Resize dock"]')).not.toBeNull();
 
+    // A wider window would narrow the sidebar and keep the split.
+    const wide = window.innerWidth;
+    onTestFinished(() => { window.innerWidth = wide; });
+    window.innerWidth = SPLIT_VIEWPORT_WIDTH - 1;
+    act(() => { window.dispatchEvent(new Event("resize")); });
     fireSectionWidth(600);
     expect(container.querySelector('[aria-label="Resize dock"]')).toBeNull();
     const scrim = container.querySelector<HTMLButtonElement>("button.bg-scrim")!;

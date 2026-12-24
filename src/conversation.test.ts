@@ -943,7 +943,7 @@ describe("toolCallDisplay", () => {
       ["error", "failed"],
       ["completed", "completed"],
       [undefined, "idle"],
-      ["pending", "idle"],
+      ["pending", "running"],
     ] as const)("reads %s as %s", (status, expected) => {
       expect(toolCallDisplay(call({ status, data: {} })).status).toBe(expected);
     });

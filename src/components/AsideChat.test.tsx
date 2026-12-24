@@ -325,6 +325,7 @@ describe("AsideChat", () => {
     const onClose = vi.fn();
     await mount({ working: false, onSend, onClose, initialDraft: "かんじ" });
     const box = dialog().querySelector<HTMLTextAreaElement>("textarea")!;
+    await act(async () => { box.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
     for (const key of ["Enter", "Escape"]) {
       await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode: 229, bubbles: true, cancelable: true })); });
     }

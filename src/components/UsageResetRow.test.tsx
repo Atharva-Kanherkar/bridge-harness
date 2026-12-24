@@ -15,7 +15,7 @@ describe("UsageResetRow", () => {
     expect(resetSummary(snapshot({ availableCount: 0, detailsKnown: true, credits: [], nextExpiresAt: null }))).toBeNull();
     const countOnly = snapshot({ availableCount: 2, detailsKnown: false, credits: [], nextExpiresAt: null });
     expect(resetSummary(countOnly)).toBe("2 resets banked");
-    expect(renderToStaticMarkup(<UsageResetRow snapshot={countOnly} />)).not.toContain("disabled=\"\"");
+    expect(renderToStaticMarkup(<UsageResetRow snapshot={countOnly} />)).not.toContain("disabled=");
   });
 
   it("shows expiry and explains when Claude's grant needs a limit", () => {
@@ -26,6 +26,6 @@ describe("UsageResetRow", () => {
     const html = renderToStaticMarkup(<UsageResetRow snapshot={claude} />);
     expect(html).toContain("earliest expires");
     expect(html).toContain("Available when you reach a limit");
-    expect(html).toContain("disabled=\"\"");
+    expect(html).toContain("aria-disabled=\"true\"");
   });
 });

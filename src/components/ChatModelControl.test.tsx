@@ -457,7 +457,7 @@ describe("ChatModelControl pill effort", () => {
     ));
     const effort = pillEffort()!;
     expect(effort.textContent).toBe(" · High");
-    expect(effort.className.split(/\s+/)).toContain("shrink-0");
+    expect(effort.previousElementSibling!.className.split(/\s+/)).toContain("shrink-[999]");
     expect(effort.closest(".text-ellipsis")).toBeNull();
   });
 

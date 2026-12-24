@@ -114,7 +114,7 @@ describe("the CSS and the theme code", () => {
   const dark = { ...light, ...block(".dark") };
 
   it("A5: every color variable is either set by a theme or exempt with a reason", () => {
-    const NOT_COLORS = /^(?:radius|duration-|window-|skin-font|picture-)/;
+    const NOT_COLORS = /^(?:radius|duration-|window-|traffic-|skin-font|picture-)/;
     const colors = [...new Set([...Object.keys(light), ...Object.keys(dark)])].filter(name => !NOT_COLORS.test(name));
     expect(colors.length).toBeGreaterThanOrEqual(100);
     for (const { name, palette } of shipped) {

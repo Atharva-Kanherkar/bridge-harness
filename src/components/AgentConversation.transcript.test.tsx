@@ -1001,9 +1001,9 @@ describe("activity timeline", () => {
 
   it("cuts a long summary short instead of pushing the chevron out of a narrow chat", () => {
     mount([event(1, "command.completed", {
-      title: "git status",
+      title: "bun run migrate",
       createdAt: "2026-01-01T00:00:00.000Z",
-      data: { type: "commandExecution", command: "git status", durationMs: 4000, exitCode: 0 },
+      data: { type: "commandExecution", command: "bun run migrate", durationMs: 4000, exitCode: 0 },
     })]);
     const summary = [...activityToggle().querySelectorAll("span")].find(span => span.textContent === "Ran 1 command")!;
     expect(summary.classList.contains("truncate")).toBe(true);

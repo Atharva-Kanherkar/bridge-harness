@@ -115,6 +115,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  HTMLElement.prototype.scrollIntoView = vi.fn();
   resetActiveTurnInputForTests();
   acceptApplicationChatDefaults({ application: { revision: 0, defaults: {} } });
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

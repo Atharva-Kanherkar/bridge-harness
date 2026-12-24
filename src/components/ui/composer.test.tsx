@@ -92,7 +92,7 @@ describe("ComposerFrame", () => {
       vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue(new DOMRect(0, 300, 600, 100));
       act(() => { window.dispatchEvent(new Event("resize")); });
       // The pane now reports the same box as the frame, so nothing is above or below it.
-      expect(popover.style.maxHeight).toBe("0px");
+      expect(popover.style.maxHeight).toBe("0");
     });
   });
 
