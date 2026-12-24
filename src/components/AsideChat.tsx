@@ -27,6 +27,8 @@ import { composerSlashMatches, composerSlashToken, insertComposerSlash } from ".
 import { SIDE_CHAT_COMMANDS } from "../sideChat";
 import { type ComposerAttachment, imageFilesFromClipboard, type PasteFile, prepareImages } from "../pasteAttachments";
 import { usePendingImages } from "../usePendingImages";
+import { appshotTargetKey } from "../appshots";
+import { useAppshotInbox } from "../appshotInbox";
 import { cn } from "@/lib/utils";
 import type { AdapterDescriptor, AgentEvent, ApprovalDecision, Harness, Session, SlashCommand } from "../types";
 import type { ChatSessionSettings, InteractionResolutionResult, QuestionAction, SuggestionSettingsSnapshot } from "../protocol/generated/protocol";
@@ -113,6 +115,8 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   const [draft, setDraft] = useState(initialDraft ?? "");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const { count: pendingImages, track: trackImages } = usePendingImages();
+  const appshotTarget = appshotTargetKey({ kind: "aside", sessionId: session.id });
+  useAppshotInbox(appshotTarget, arrived => setAttachments(current => [...current, ...arrived]));
   const [composerError, setComposerError] = useState<string>();
   const [sending, setSending] = useState(false);
   const [changingEffort, setChangingEffort] = useState(false);
@@ -422,6 +426,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
             onPickFiles={canPickFiles() ? () => void pickDraftFiles() : undefined}
             attachments={attachments}
             pendingImages={pendingImages(session.id)}
+            appshotTarget={appshotTarget}
             onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
             autocomplete={mentionOpen ? {
               controls: "aside-file-mention-listbox",

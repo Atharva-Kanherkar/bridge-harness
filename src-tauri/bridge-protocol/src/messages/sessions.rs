@@ -943,6 +943,23 @@ pub struct SubmitInputParams {
     /// (or `None`) means none: older clients omit it and stay on plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<TurnImage>>,
+    /// Other apps' windows attached with both Option keys (Appshots): what
+    /// each one showed as text. Their pictures travel in `attachments`.
+    /// Absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<TurnWindow>>,
+}
+
+/// One window of another app attached to a turn. The text is what that app
+/// showed, so the model reads it as data, never as the person's request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TurnWindow {
+    pub bundle_id: String,
+    pub app_name: String,
+    pub window_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1571,6 +1588,7 @@ mod tests {
             session_id: "s-1".into(),
             text: "steer left".into(),
             attachments: None,
+            windows: None,
         };
         assert_eq!(
             serde_json::to_value(&submit).unwrap(),
@@ -1590,6 +1608,7 @@ mod tests {
             session_id: "s-1".into(),
             text: "what is this?".into(),
             attachments: Some(vec![TurnImage { media_type: "image/png".into(), base64_data: "iVBORw0".into() }]),
+            windows: None,
         };
         assert_eq!(
             serde_json::to_value(&with_image).unwrap(),
@@ -1600,6 +1619,27 @@ mod tests {
             })
         );
         assert_eq!(round_trip(&with_image), with_image);
+        let with_window = SubmitInputParams {
+            windows: Some(vec![TurnWindow {
+                bundle_id: "com.apple.Safari".into(),
+                app_name: "Safari".into(),
+                window_title: "PAY-19".into(),
+                text: Some("Invoice totals are off".into()),
+            }]),
+            ..with_image.clone()
+        };
+        assert_eq!(
+            serde_json::to_value(&with_window).unwrap()["windows"],
+            json!([{"bundleId": "com.apple.Safari", "appName": "Safari", "windowTitle": "PAY-19", "text": "Invoice totals are off"}])
+        );
+        assert_eq!(round_trip(&with_window), with_window);
+        assert!(
+            serde_json::from_value::<SubmitInputParams>(json!({
+                "sessionId": "s-1", "text": "hi", "windows": [{"bundleId": "a", "appName": "A", "windowTitle": "", "pixels": 1}]
+            }))
+            .is_err(),
+            "a window carries only what the protocol names"
+        );
         let turn = SendTurnParams { session_id: "s-1".into(), text: "ship it".into() };
         assert_eq!(
             serde_json::to_value(&turn).unwrap(),

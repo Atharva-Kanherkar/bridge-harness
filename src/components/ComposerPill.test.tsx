@@ -622,6 +622,49 @@ describe("ComposerPill", () => {
 
       expect(onSubmit).not.toHaveBeenCalled();
     });
+
+    it("opens an attached picture whole, with only a close button, and closes it", async () => {
+      const onSubmit = vi.fn();
+      const window = { appName: "Bridge", bundleId: "dev.bridge.deck", windowTitle: "Bridge", text: null };
+      render({ value: "draft", onSubmit, attachments: [{ id: "shot", mediaType: "image/png", dataUri: "data:image/png;base64,BBB", window }] });
+      const preview = () => document.querySelector('[data-slot="image-preview"]');
+      expect(preview()).toBeNull();
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open Window of Bridge"]')!.click());
+      expect(preview()!.querySelector("img")!.getAttribute("src")).toBe("data:image/png;base64,BBB");
+      expect(preview()!.textContent).toBe("");
+      await act(async () => preview()!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click());
+      await vi.waitFor(() => expect(preview()).toBeNull());
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it("shows an appshot with its app and window, beside a pasted image, and removes it", () => {
+      const onRemoveAttachment = vi.fn();
+      const window = { appName: "Safari", bundleId: "com.apple.Safari", windowTitle: "PAY-19 · Linear", text: "Invoice" };
+      render({
+        value: "draft",
+        appshotTarget: "chat:a",
+        attachments: [
+          { id: "pasted", mediaType: "image/png", dataUri: "data:image/png;base64,AAA" },
+          { id: "shot", mediaType: "image/png", dataUri: "data:image/png;base64,BBB", window },
+          { id: "text", mediaType: "text/plain", dataUri: "", window: { ...window, windowTitle: "" } },
+          { id: "own", mediaType: "image/png", dataUri: "data:image/png;base64,CCC", window: { appName: "Bridge", bundleId: "dev.bridge.deck", windowTitle: "Bridge", text: null } },
+        ],
+        onRemoveAttachment,
+      });
+
+      const chips = container.querySelectorAll("[data-appshot]");
+      expect(chips).toHaveLength(3);
+      expect(chips[0].textContent).toContain("Safari");
+      expect(chips[0].textContent).toContain("PAY-19 · Linear");
+      expect(chips[0].querySelector("img")?.getAttribute("alt")).toBe("Window of Safari · PAY-19 · Linear");
+      expect(chips[1].querySelector("img")).toBeNull();
+      expect(chips[1].textContent).toContain("Window text");
+      expect(chips[2].textContent).toBe("BridgeWindow");
+      expect(container.querySelectorAll('button[aria-label="Remove attached image"]')).toHaveLength(1);
+      act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Remove Safari · PAY-19 · Linear"]')!.click());
+      expect(onRemoveAttachment).toHaveBeenCalledWith("shot");
+      expect(textarea().getAttribute("data-appshot-target")).toBe("chat:a");
+    });
   });
 });
 

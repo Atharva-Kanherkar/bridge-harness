@@ -4,7 +4,7 @@ import { createChatWarmup, lastUsedAt, useWarmOpenChat } from "./chatWarmup";
 import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
-import type { ActiveTurnInput, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
+import type { ActiveTurnInput, AppshotDestination, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, usageHarness, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { adoptWarming, createChatPrefetch, type HistoryRead, type WarmingRead } from "./chatPrefetch";
@@ -42,7 +42,9 @@ import { isTransportError } from "./webDaemon";
 import { useVoiceConfig } from "./useVoiceConfig";
 import { useVoiceDictation } from "./useVoiceDictation";
 import { voiceProviderLabel } from "./voiceDictation";
-import { type ComposerAttachment, imageFilesFromClipboard, type PasteFile, prepareImages } from "./pasteAttachments";
+import { type ComposerAttachment, imageFilesFromClipboard, type PasteFile, prepareImage, prepareImages } from "./pasteAttachments";
+import { appshotAttachment, appshotCaret, appshotField, appshotTargetKey, appshotTargetOf, hasPicture, pendingAttachments, resolveAppshotDestination, type AppshotEvent, type AppshotTarget } from "./appshots";
+import { deliverAppshot, useAppshotInbox } from "./appshotInbox";
 import { scrollBehavior } from "./motion";
 import { ComposerDrafts, EMPTY_DRAFT, HeldDraft, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
 import { formatReplyPrompt, parseReplyPrompt, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
@@ -492,7 +494,7 @@ function AppContent() {
   // the user must be able to see and resolve that here — otherwise the session
   // waits forever with no visible cause.
   const [pendingAdoptions, setPendingAdoptions] = useState<WorkerRepositoryBinding[]>([]);
-  const [pending, setPending] = useState<{ key: string; sessionId: string; text: string; after?: number; delivery?: "steered" | "queued"; attachments: string[] }[]>([]);
+  const [pending, setPending] = useState<{ key: string; sessionId: string; text: string; after?: number; delivery?: "steered" | "queued"; attachments: string[]; windows: string[] }[]>([]);
   // Image attachments pasted into the composer, waiting to ride the next send.
   // Cleared on success, restored on failure — a refused send must not eat the
   // user's clipboard work.
@@ -609,6 +611,28 @@ function AppContent() {
   }, []);
   const invalidateBrowserSelection = useCallback((sessionId: string, tabId: string, navigationId?: number) => {
     setBrowserSelections(current => current.filter(item => item.sessionId !== sessionId || item.tabId !== tabId || (navigationId !== undefined && item.navigationId === navigationId)));
+  }, []);
+  // Appshots. The caret is the composer with focus, or the one that had it
+  // when Bridge left the front; a click elsewhere in Bridge clears it.
+  const appshotCaretRef = useRef<AppshotTarget | null>(null);
+  const lastUsedChatRef = useRef<{ sessionId: string; atMs: number } | null>(null);
+  const [appshotNotice, setAppshotNotice] = useState<{ title: string; message: string; tone: "warning" | "error" }>();
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      const target = appshotTargetOf(event.target);
+      appshotCaretRef.current = target;
+      if (target?.kind === "chat") lastUsedChatRef.current = { sessionId: target.sessionId, atMs: Date.now() };
+    };
+    const onFocusOut = () => window.setTimeout(() => {
+      if (!document.hasFocus()) return;
+      if (!appshotTargetOf(document.activeElement)) appshotCaretRef.current = null;
+    }, 0);
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", onFocusOut);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", onFocusOut);
+    };
   }, []);
   /** A model switch in flight, so the conversation can narrate it honestly. */
   const [modelSwitch, setModelSwitch] = useState<{ sessionId: string; harness: string; label: string } | null>(null);
@@ -3864,7 +3888,7 @@ function AppContent() {
     // should see their words the instant they press Send, and the daemon may
     // take a while to prepare the turn. If preparation rewrites the text, the
     // same row is updated in place.
-    setPending(current => [...current, { key, sessionId: target.id, text: submittedText, after: sendWatermark(target.id, submittedText), attachments: (sentAttachments ?? []).map(item => item.dataUri) }]);
+    setPending(current => [...current, { key, sessionId: target.id, text: submittedText, after: sendWatermark(target.id, submittedText), ...pendingAttachments(sentAttachments ?? []) }]);
     try {
       if (flight.ready) await flight.ready;
       if (flight.cancelled) return;
@@ -4106,7 +4130,7 @@ function AppContent() {
     // durable row the backend persists carries the same attachment data, so a
     // reload replays it identically. If preparation rewrites the text, the
     // same row is updated in place rather than re-added.
-    setPending(current => [...current, { key, sessionId: target.id, text: promptBody, after: sendWatermark(target.id, promptBody), attachments: sentAttachments.map(item => item.dataUri) }]);
+    setPending(current => [...current, { key, sessionId: target.id, text: promptBody, after: sendWatermark(target.id, promptBody), ...pendingAttachments(sentAttachments) }]);
     let localOnly = false;
     const validateSelectedPage = async () => {
       const valid = await Promise.all(selectedBrowserContexts.map(context => validateBrowserSelectionPage(context.sessionId, context.tabId, context.navigationId)));
@@ -4737,6 +4761,73 @@ function AppContent() {
     openApp: key => appNavigationRef.current.openApp(key),
     startAppChat: (request, connection) => appNavigationRef.current.startAppChat(request, connection),
   }), [appNavigationRef]);
+  const focusAppshotComposer = (target: AppshotTarget, frames = 20) => window.requestAnimationFrame(() => {
+    const field = appshotField(target);
+    if (field) field.focus();
+    else if (frames > 0) focusAppshotComposer(target, frames - 1);
+  });
+  const attachAppshot = (target: AppshotTarget, attachment: ComposerAttachment) => {
+    if (target.kind === "chat") {
+      setView("workspace");
+      setParadigm("single");
+      if (draftOwnerRef.current === target.sessionId) {
+        setAttachments(current => [...current, attachment]);
+      } else {
+        const existing = drafts.peek(target.sessionId);
+        drafts.put(target.sessionId, { ...existing, attachments: [...existing.attachments, attachment] });
+        openSession(target.sessionId);
+      }
+      lastUsedChatRef.current = { sessionId: target.sessionId, atMs: Date.now() };
+    } else {
+      const mounted = !!appshotField(target);
+      deliverAppshot(appshotTargetKey(target), attachment);
+      if (target.kind === "newChat" && !mounted) void openNewChat();
+    }
+    appshotCaretRef.current = target;
+    focusAppshotComposer(target);
+  };
+  const takeAppshot = async (event: AppshotEvent) => {
+    // Where it goes is decided now, before anything waits.
+    const open = state.sessions.find(item => item.id === selectedSessionIdRef.current);
+    const routing = {
+      caret: appshotCaret(appshotCaretRef.current),
+      lastUsed: lastUsedChatRef.current,
+      // A worker or subagent on screen has no composer to attach to.
+      currentChat: open && !isWorkerSession(open) && open.kind !== "harness_subagent" ? open.id : null,
+      liveSessions: new Set(state.sessions.map(item => item.id)),
+      nowMs: Date.now(),
+    };
+    const made = appshotAttachment(event, `appshot-${crypto.randomUUID()}`);
+    if ("refused" in made) {
+      setAppshotNotice({ title: "Nothing attached", message: made.refused, tone: "error" });
+      return;
+    }
+    let destination: AppshotDestination;
+    let attachment = made.attachment;
+    try {
+      destination = (await bridgeApi.getEverywhereSettings()).settings.appshotDestination ?? "automatic";
+      if (hasPicture(attachment)) {
+        const picture = await (await fetch(attachment.dataUri)).blob();
+        attachment = { ...attachment, ...await prepareImage(picture) };
+      }
+    } catch (value) {
+      setAppshotNotice({ title: "Nothing attached", message: friendlyError(errorMessage(value), "Bridge couldn't attach the window."), tone: "error" });
+      return;
+    }
+    const choice = resolveAppshotDestination(destination, routing);
+    if (choice.target.kind === "newChat" && !adaptersReady && !appshotField(choice.target)) {
+      setAppshotNotice({ title: "Nothing attached", message: "Bridge can't open a new chat until a model is available. Sign in to Codex, Claude or OpenCode, then try again.", tone: "error" });
+      return;
+    }
+    attachAppshot(choice.target, attachment);
+    const notice = [choice.notice, made.notice].filter(Boolean).join(" ");
+    setAppshotNotice(notice ? { title: "Appshot attached", message: notice, tone: "warning" } : undefined);
+  };
+  const takeAppshotRef = useLatest(takeAppshot);
+  useEffect(() => {
+    const unlisten = bridgeApi.onAppshot(event => void takeAppshotRef.current(event));
+    return () => { void unlisten.then(stop => stop()); };
+  }, [takeAppshotRef]);
   const devCaptureWorkspaces = useMemo(() => {
     const projectNames = new Map(state.projects.map(project => [project.id, project.name]));
     return state.workspaces.map(item => ({
@@ -5477,6 +5568,7 @@ function AppContent() {
                   <SteerComposer sessionId={session.id} steerable={!!workerSteerable} onSteer={steerWorker} className="pt-2" trailing={contextRing}/>
                 </div> : <ComposerPill
                     layout="dock"
+                    appshotTarget={appshotTargetKey({ kind: "chat", sessionId: session.id })}
                     popover={
                       agentShortcutOpen ? <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover rounded-float overflow-hidden flex min-h-0 flex-col">
                         <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
@@ -5524,9 +5616,9 @@ function AppContent() {
                       </div> : undefined
                     }
                     value={composer}
-                    onChange={value => { setComposer(value); if (value.trim() && !session.parentSessionId) chatWarmup.typed(session.id); setHarnessShortcutFailure(undefined); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); setAgentShortcutDismissed(false); setAgentShortcutIndex(0); setHarnessShortcutDismissed(false); setHarnessShortcutIndex(0); refreshReferences(value); }}
+                    onChange={value => { setComposer(value); lastUsedChatRef.current = { sessionId: session.id, atMs: Date.now() }; if (value.trim() && !session.parentSessionId) chatWarmup.typed(session.id); setHarnessShortcutFailure(undefined); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); setAgentShortcutDismissed(false); setAgentShortcutIndex(0); setHarnessShortcutDismissed(false); setHarnessShortcutIndex(0); refreshReferences(value); }}
                     onSelectionChange={(start, end) => setComposerSelection(current => current?.[0] === start && current[1] === end ? current : [start, end])}
-                    onSubmit={() => void sendPrompt()}
+                    onSubmit={() => { lastUsedChatRef.current = { sessionId: session.id, atMs: Date.now() }; void sendPrompt(); }}
                     onKeyDown={onComposerKeyDown}
                     onPaste={handleComposerPaste}
                     onAttachFiles={attachComposerFiles}
@@ -5812,6 +5904,12 @@ function AppContent() {
         onDismiss={() => setError(undefined)}
       />;
     })()}
+    {appshotNotice && <TransientAlert
+      title={appshotNotice.title}
+      message={appshotNotice.message}
+      variant={appshotNotice.tone}
+      onDismiss={() => setAppshotNotice(undefined)}
+    />}
     {archiveNotice && <TransientAlert
       title={archiveNotice.title ?? "Chat archived"}
       message={archiveNotice.message}
@@ -6221,6 +6319,10 @@ function Welcome({ held, pendingImages, onTrackImages, onOpenThemes, seed, onSee
     requestWelcomeCaret(inserted.text, inserted.caret);
     setSlashDismissed(true);
   };
+  const addImages = (images: ComposerAttachment[]) => {
+    if (!erased.current) held.update(current => ({ ...current, attachments: [...current.attachments, ...images] }));
+  };
+  useAppshotInbox(appshotTargetKey({ kind: "newChat" }), addImages);
   const [composerError, setComposerError] = useState<string>();
   const agent = selectedAgent;
   const submit = () => {
@@ -6242,9 +6344,6 @@ function Welcome({ held, pendingImages, onTrackImages, onOpenThemes, seed, onSee
     if (files.length === 0) return;
     event.preventDefault();
     attachFiles(files);
-  };
-  const addImages = (images: ComposerAttachment[]) => {
-    if (!erased.current) held.update(current => ({ ...current, attachments: [...current.attachments, ...images] }));
   };
   const attachFiles = (files: PasteFile[]) => {
     setComposerError(undefined);
@@ -6337,6 +6436,7 @@ function Welcome({ held, pendingImages, onTrackImages, onOpenThemes, seed, onSee
       pendingImages={pendingImages}
       dropping={drop.over}
       onRemoveAttachment={id => held.update(current => ({ ...current, attachments: current.attachments.filter(attachment => attachment.id !== id) }))}
+      appshotTarget={appshotTargetKey({ kind: "newChat" })}
       voiceAvailable={voice.available}
       voiceState={voice.state}
       voicePreview={voice.preview}

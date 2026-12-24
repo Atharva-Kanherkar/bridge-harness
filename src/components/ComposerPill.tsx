@@ -8,9 +8,11 @@ import { useLatest } from "../useLatest";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ComposerField, ComposerFrame, type ComposerLayout } from "@/components/ui/composer";
+import { ImagePreview } from "@/components/ui/image-preview";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 import type { ComposerAttachment } from "@/pasteAttachments";
+import { hasPicture, distinctTitle, windowLabel } from "@/appshots";
 import type { BrowserSelectionContext } from "../browserSelection";
 import { chipDetail, chipSummary, type ReferenceChipModel } from "../referenceChip";
 import { VoiceControls, VoiceStatus, voiceIsBusy } from "./VoiceControls";
@@ -73,6 +75,8 @@ export type ComposerPillProps = {
   /// that cannot see the agent's disk, the paperclip takes images only.
   onPickFiles?: () => void;
   onRemoveAttachment?: (id: string) => void;
+  /// Which composer this is, for an appshot taken in another app: see `appshotTargetKey`.
+  appshotTarget?: string;
   /// The earlier agent reply the next message answers, drawn as a banner
   /// above the input. ✕ calls `onCancelReply`; the preview calls `onRevealReply`.
   replyTo?: ReplyTarget;
@@ -182,6 +186,7 @@ export function ComposerPill(props: ComposerPillProps) {
   attachments,
   pendingImages = 0,
   dropping = false,
+  appshotTarget,
   browserSelections = [],
   onRemoveBrowserSelection,
   onAttachFiles,
@@ -441,16 +446,35 @@ export function ComposerPill(props: ComposerPillProps) {
       {dropping && <div role="status" className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-composer border border-dashed border-foreground/30 bg-composer text-ui text-foreground">Drop images to attach them</div>}
       {(hasAttachments || pendingImages > 0) && (
         <div className="flex flex-wrap items-center gap-2 px-1 pt-0.5">
-          {attachments?.map(attachment => (
+          {attachments?.map(attachment => attachment.window ? (
+            <div
+              key={attachment.id}
+              data-appshot=""
+              className={cn("flex h-14 min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-lg border border-border bg-muted pr-1 text-caption", !hasPicture(attachment) && "pl-2.5")}
+            >
+              {hasPicture(attachment) && <ImagePreview src={attachment.dataUri} alt={`Window of ${windowLabel(attachment.window)}`} className="h-full w-14 shrink-0" />}
+              <span className="min-w-0">
+                <span className="block truncate font-medium">{attachment.window.appName}</span>
+                <span className="block truncate text-muted-foreground">{distinctTitle(attachment.window) || (attachment.window.text ? "Window text" : "Window")}</span>
+              </span>
+              {onRemoveAttachment && (
+                <Button
+                  variant="ghost"
+                  size="icon-compact"
+                  onClick={() => onRemoveAttachment(attachment.id)}
+                  aria-label={`Remove ${windowLabel(attachment.window)}`}
+                  disabled={locked || voiceBusy}
+                >
+                  <X aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+          ) : (
             <div
               key={attachment.id}
               className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-border bg-accent"
             >
-              <img
-                src={attachment.dataUri}
-                alt={`Attached image, ${attachment.mediaType}`}
-                className="h-full w-full object-cover"
-              />
+              <ImagePreview src={attachment.dataUri} alt={`Attached image, ${attachment.mediaType}`} className="size-full" />
               {onRemoveAttachment && (
                 <Button
                   variant="secondary"
@@ -482,6 +506,7 @@ export function ComposerPill(props: ComposerPillProps) {
           overlay={fieldOverlay}
           overlayProps={showVoiceOverlay ? { "data-voice-overlay": "" } : undefined}
           value={displayValue}
+          data-appshot-target={appshotTarget}
           aria-label="Message Bridge"
           aria-description={voiceBusy ? "Provisional dictation. Finish to edit before sending." : undefined}
           placeholder={placeholder}

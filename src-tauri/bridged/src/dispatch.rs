@@ -589,7 +589,14 @@ pub fn dispatch(
         }
         MethodName::SubmitInput => {
             let p: wire::SubmitInputParams = decode(method, params)?;
-            reply(api::submit_input_with_preference(core, p.session_id, p.text, p.attachments.unwrap_or_default(), p.active_turn_input))
+            reply(api::submit_input_with_windows(
+                core,
+                p.session_id,
+                p.text,
+                p.attachments.unwrap_or_default(),
+                p.windows.unwrap_or_default(),
+                p.active_turn_input,
+            ))
         }
         MethodName::ApproveAutoPlan => {
             let p: wire::ApproveAutoPlanParams = decode(method, params)?;

@@ -1,7 +1,8 @@
 import AppKit
 
 // The C ABI the host links against (src/lib.rs). Every function except
-// deliver, accessibility, request_access, running and last_try must be called
+// deliver, accessibility, request_access, the screen recording pair, running
+// and last_try must be called
 // on the AppKit main thread.
 
 private var controller: EverywhereController?
@@ -45,6 +46,24 @@ public func bridgeEverywhereAccessibility() -> Bool {
 @_cdecl("bridge_everywhere_request_access")
 public func bridgeEverywhereRequestAccess() -> Bool {
     AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+}
+
+/// Screen Recording, which an appshot's picture needs. Checking never prompts.
+@_cdecl("bridge_everywhere_screen_recording")
+public func bridgeEverywhereScreenRecording() -> Bool {
+    CGPreflightScreenCaptureAccess()
+}
+
+/// Asks macOS for Screen Recording and, while it is not granted, opens its
+/// page in System Settings: macOS shows its own prompt only once. Returns
+/// whether it is granted now.
+@_cdecl("bridge_everywhere_request_screen_recording")
+public func bridgeEverywhereRequestScreenRecording() -> Bool {
+    if CGRequestScreenCaptureAccess() { return true }
+    if let page = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+        NSWorkspace.shared.open(page)
+    }
+    return false
 }
 
 @_cdecl("bridge_everywhere_running")

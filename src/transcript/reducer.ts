@@ -13,6 +13,7 @@
  */
 
 import { stripBridgeFences } from "../humanize";
+import { hasAttached } from "./attachments";
 import { orderTranscript, type TranscriptEvent } from "./events";
 import { itemIdentity, type ConversationItem, type ConversationItemType } from "./item";
 import { readToolCall } from "./toolCall";
@@ -217,7 +218,7 @@ export function finishFold(fold: Fold): ConversationItem[] {
       ? { ...item, text: stripBridgeFences(stripAutoPlanBlocks(stripWorkerResultBlocks(item.text))) }
       : item)
     .filter(item => item.type !== "reasoning" || item.text.trim().length > 0)
-    .filter(item => item.type !== "message" || item.text.trim().length > 0);
+    .filter(item => item.type !== "message" || item.text.trim().length > 0 || (item.role === "user" && hasAttached(item.data)));
   // Stable, so items that share a sequence keep the order they were folded in.
   reduced.sort((left, right) => left.sequence - right.sequence);
   return reduced.map(withIdentity);
@@ -303,7 +304,7 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
       // instead of a ghost above the real reply.
       const adopted = held ? undefined : adoptStreamingAssistant(fold, event.role, event.text);
       const target = held ?? adopted;
-      if (!event.text && !target) return;
+      if (!event.text && !target && !(event.role === "user" && hasAttached(envelope.providerData))) return;
       const item = target ?? place(fold, {
         key, type: "message", eventId: envelope.eventId, role: event.role,
         status: event.status, title: event.title, text: "", data: {},

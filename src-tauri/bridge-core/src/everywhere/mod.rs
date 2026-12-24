@@ -10,6 +10,7 @@
 //! started lazily, and, for Ask, one bounded read-only turn through the
 //! connectors their harness already holds.
 
+pub mod appshot;
 pub mod connectors;
 pub mod context;
 #[cfg(test)]

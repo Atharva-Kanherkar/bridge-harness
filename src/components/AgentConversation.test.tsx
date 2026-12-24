@@ -139,6 +139,24 @@ describe("AgentConversation", () => {
       host.remove();
     }
   });
+  it("shows a window sent without words by name, while sending and once stored", async () => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const chat: Session = { ...session, kind: "chat", status: "idle" };
+    const names = () => [...host.querySelectorAll("[data-attached-window]")].map(row => row.textContent);
+    try {
+      await act(async () => root.render(<AgentConversation session={chat} events={[]} pendingMessages={[{ text: "", after: 0, windows: ["Safari · Docs"] }]} onResolve={() => undefined} />));
+      expect(names()).toEqual(["Safari · Docs"]);
+      const stored = event(1, "message.completed", { itemId: "u1", role: "user", status: "completed", text: "", data: { windows: [{ appName: "Safari", windowTitle: "Docs" }] } });
+      await act(async () => root.render(<AgentConversation session={chat} events={[stored]} pendingMessages={[]} onResolve={() => undefined} />));
+      expect(names()).toEqual(["Safari · Docs"]);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
   it("folds a long sent prompt, leaves the rest of its bubble showing, and copies all of it", async () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const writeText = vi.fn().mockResolvedValue(undefined);
