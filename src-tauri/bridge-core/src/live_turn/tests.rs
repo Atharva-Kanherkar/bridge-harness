@@ -602,6 +602,50 @@ fn the_first_message_by_any_path_ends_the_short_life() {
     assert!(!unused(), "the next agent is not that one");
 }
 
+/// Make `chat` the orchestrator of a workspace just far enough behind its base
+/// to be told so.
+fn orchestrates_behind_its_base(core: &BridgeCore, dir: &Path, chat: &str) {
+    let repo = dir.join("behind");
+    std::fs::create_dir(&repo).unwrap();
+    let run = |args: &[&str]| assert!(crate::git::git_command(&repo).args(args).status().unwrap().success(), "git {args:?}");
+    let commit = || run(&["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "change"]);
+    run(&["init", "-q", "-b", "main"]);
+    commit();
+    run(&["branch", "task"]);
+    for _ in 0..crate::git::BaseBranchDivergence::WARN_BEHIND {
+        commit();
+    }
+    run(&["checkout", "-q", "task"]);
+    let (db, path) = (core.db.lock().unwrap(), repo.to_string_lossy());
+    db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo',?1,'now')", params![path]).unwrap();
+    db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','task',?1,'idle','now')", params![path]).unwrap();
+    db.execute("UPDATE sessions SET kind='orchestrator',workspace_id='w',cwd=?2 WHERE id=?1", params![chat, path]).unwrap();
+}
+
+#[test]
+fn a_start_ahead_leaves_the_notice_of_a_stale_base_to_the_message() {
+    let pause = |millis| std::thread::sleep(std::time::Duration::from_millis(millis));
+    for opened_first in [true, false] {
+        let (dir, core, script) = live();
+        let chat = released(&core, &script, "claude");
+        orchestrates_behind_its_base(&core, dir.path(), &chat);
+        let told = |what: &str| script.lock().unwrap().sent.iter().filter(|(_, text)| text.contains(what)).count();
+        if opened_first {
+            assert!(resume_before_send(&core, &chat).unwrap());
+            pause(500);
+            assert!(script.lock().unwrap().sent.is_empty(), "a chat that is only opened tells its model nothing");
+        }
+        submit_input(&core, chat.clone(), "hello".into()).unwrap();
+        for _ in 0..1_000 {
+            if told("bridge-workspace-behind-base") > 0 {
+                break;
+            }
+            pause(10);
+        }
+        assert_eq!((told("hello"), told("bridge-workspace-behind-base")), (1, 1), "opened first: {opened_first}");
+    }
+}
+
 /// The time the lists show for a chat and sort it by.
 fn place_of(core: &BridgeCore, chat: &str) -> String {
     store::session(&core.db.lock().unwrap(), chat).unwrap().unwrap().started_at.unwrap()

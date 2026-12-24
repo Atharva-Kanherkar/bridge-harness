@@ -47,9 +47,9 @@ impl UnusedStarts {
         }
     }
 
-    /// The agent has a turn, or is gone.
-    pub(crate) fn forget(&self, session_id: &str) {
-        self.all().remove(session_id);
+    /// The agent has a turn, or is gone. Returns whether it was unused.
+    pub(crate) fn forget(&self, session_id: &str) -> bool {
+        self.all().remove(session_id).is_some()
     }
 
     pub(crate) fn snapshot(&self) -> HashMap<String, Instant> {

@@ -3344,21 +3344,26 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         reader,
         usage_replay,
     );
-    // Workspace open is the one place a network fetch is affordable, so the
-    // stale-base check runs against a freshly fetched ref here and against the
-    // last fetched ref everywhere else. Off the calling thread: the user should
-    // not wait on the network to see their session start.
-    if is_orchestrator {
-        let core = core.clone();
-        let session_id = session_id.clone();
-        thread::spawn(move || {
-            warn_on_stale_base(&core, &session_id, "workspace_open", true, true);
-        });
+    // It tells the model in a turn of its own, so a start ahead of a message
+    // leaves it to that message (`agent_used`).
+    if is_orchestrator && when == StartWhen::Always {
+        check_base_of_opened_workspace(core, &session_id);
     }
     timing.mark("persist");
     core.events.publish(CoreEvent::StateChanged);
     timing.record(&state.db.lock().unwrap(), &session_id, adapter_id);
     Ok(true)
+}
+
+/// Workspace open is the one place a network fetch is affordable, so the
+/// stale-base check runs against a freshly fetched ref here and against the
+/// last fetched ref everywhere else. Off the calling thread: the user should
+/// not wait on the network to see their session start.
+fn check_base_of_opened_workspace(core: &Arc<BridgeCore>, session_id: &str) {
+    let (core, session_id) = (Arc::clone(core), session_id.to_owned());
+    thread::spawn(move || {
+        warn_on_stale_base(&core, &session_id, "workspace_open", true, true);
+    });
 }
 
 fn invalidate_reader_launch(core: &BridgeCore, session_id: &str) -> Result<(), BridgeError> {
@@ -13475,8 +13480,20 @@ fn deliver_prepared_input(
 ) -> Result<(), DeliveryFailure> {
     let repository_state = send_prepared_input(core, session_id, prepared, delivery, timing)
         .map_err(|error| DeliveryFailure { error, accepted: false })?;
+    agent_used(core, session_id);
     persist_delivered_turn(core, session_id, prepared, delivery, repository_state)
         .map_err(|error| DeliveryFailure { error, accepted: true })
+}
+
+/// A message reached the agent. One started ahead of it has its first use, and
+/// an orchestrator's gets the check that its start left out.
+fn agent_used(core: &Arc<BridgeCore>, session_id: &str) {
+    let orchestrates = |db: &Connection| {
+        db.query_row("SELECT kind='orchestrator' FROM sessions WHERE id=?1", params![session_id], |row| row.get(0)).unwrap_or(false)
+    };
+    if core.unused_starts.forget(session_id) && core.with_read(orchestrates) {
+        check_base_of_opened_workspace(core, session_id);
+    }
 }
 
 /// Hand the input to the provider. Returns the repository state the delivery
@@ -13693,7 +13710,6 @@ fn persist_delivered_turn(
     delivery: DeliveryMode,
     repository_state: Option<crate::repo_stamp::Prepared>,
 ) -> Result<(), BridgeError> {
-    state.unused_starts.forget(session_id);
     let (db, repository_state) = match repository_state {
         Some(prepared) => {
             let (guard, prepared) = prepared.lock_current(&state.db, session_id)?;
