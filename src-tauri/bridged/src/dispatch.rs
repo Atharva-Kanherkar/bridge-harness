@@ -1360,6 +1360,7 @@ pub fn dispatch(
         MethodName::ShareTheme => { let p:wire::ShareThemeParams=decode(method,params)?; reply_artifact(api::share_theme(core,&p)) },
         MethodName::BrowseThemeList => { let p:wire::BrowseThemeListParams=decode(method,params)?; reply_artifact(api::browse_theme_list(core,&p)) },
         MethodName::TakeListedTheme => { let p:wire::TakeListedThemeParams=decode(method,params)?; reply_artifact(api::take_listed_theme(core,&p)) },
+        MethodName::TakeLinkedTheme => { let p:wire::TakeLinkedThemeParams=decode(method,params)?; reply_artifact(api::take_linked_theme(core,&p)) },
         MethodName::ReadListedPicture => { let p:wire::ReadListedPictureParams=decode(method,params)?; reply_artifact(api::read_listed_picture(core,&p)) },
         MethodName::PublishTheme => { let p:wire::PublishThemeParams=decode(method,params)?; reply_artifact(api::publish_theme(core,&p)) },
         MethodName::ListMyListedThemes => reply_artifact(api::list_my_listed_themes(core)),

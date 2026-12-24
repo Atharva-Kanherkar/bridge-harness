@@ -1,7 +1,7 @@
 /**
- * A5: the lists behind Notes' Shared section. `mine` is what the caller owns
- * or administers; `shared_with_me` is what a counting grant reaches, published
- * and live. Each row is the view `GET /v1/artifacts/:id` gives that caller.
+ * A5: the lists behind Notes' Shared section. `mine` is what the caller owns,
+ * administers or made in a space of theirs; `shared_with_me` is what their
+ * team, their organization or a counting grant reaches, published and live. Each row is the view `GET /v1/artifacts/:id` gives that caller.
  */
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -115,6 +115,78 @@ describe("GET /v1/artifacts", () => {
     }
     // The owner's own list never repeats as shared with them.
     expect(await ids(org.teamAdmin, "shared_with_me")).not.toContain(byPerson);
+  });
+
+  it("lists a team page for the member who made it and for teammates, with no grant", async () => {
+    const mate = await fixture.person("mate");
+    const outsider = await fixture.person("outsider");
+    for (const who of [mate, outsider]) await join(org, who, org.ownerId);
+    await join(org, org.member, org.teamA);
+    await join(org, mate, org.teamA);
+    await join(org, outsider, org.teamB);
+    const page = await artifactFor(org.member, org.teamA);
+    // A draft is its maker's and the admins' alone.
+    expect(await ids(org.member, "mine")).toEqual([page]);
+    expect(await ids(mate, "shared_with_me")).toEqual([]);
+    await publish(page);
+
+    expect(await ids(org.member, "mine")).toEqual([page]);
+    expect(await ids(org.member, "shared_with_me")).toEqual([]);
+    expect(await ids(mate, "mine")).toEqual([]);
+    const seen = (await list(mate, "filter=shared_with_me")).body.artifacts;
+    expect(seen.map((row) => [row.id, row.viewer_role])).toEqual([[page, "editor"]]);
+    for (const admin of [org.teamAdmin, org.admin, org.owner]) {
+      expect(await ids(admin, "mine")).toEqual([page]);
+      expect(await ids(admin, "shared_with_me")).toEqual([]);
+    }
+    for (const filter of ["mine", "shared_with_me"]) expect(await ids(outsider, filter)).toEqual([]);
+
+    // Sharing it with the team as well lists it once.
+    await grant(org.teamAdmin, page, "team", org.teamA, "commenter");
+    expect(await ids(org.member, "shared_with_me")).toEqual([]);
+    expect(await ids(mate, "shared_with_me")).toEqual([page]);
+  });
+
+  it("lists an organization's own page for its members", async () => {
+    const page = await artifactFor(org.admin, org.ownerId);
+    await publish(page);
+    const seen = (await list(org.member, "filter=shared_with_me")).body.artifacts;
+    expect(seen.map((row) => [row.id, row.viewer_role])).toEqual([[page, "viewer"]]);
+    expect(await ids(org.member, "mine")).toEqual([]);
+  });
+
+  it("drops a team page that is taken down, or whose reader or maker left the team", async () => {
+    const mate = await fixture.person("mate");
+    await join(org, mate, org.ownerId);
+    await join(org, mate, org.teamA);
+    await join(org, org.member, org.teamA);
+    const page = await artifactFor(org.member, org.teamA);
+    const taken = await artifactFor(org.member, org.teamA);
+    for (const id of [page, taken]) await publish(id);
+    await env.DB.prepare("UPDATE artifacts SET takedown_at = ?2, takedown_reason = 'x' WHERE id = ?1").bind(taken, new Date().toISOString()).run();
+    expect(await ids(mate, "shared_with_me")).toEqual([page]);
+    for (const who of [mate, org.member]) {
+      expect((await send(org.teamAdmin, `/v1/owners/${org.teamA}/members/${who.sub}`, "DELETE")).status).toBe(200);
+      for (const filter of ["mine", "shared_with_me"]) expect(await ids(who, filter)).toEqual([]);
+    }
+    // A grant still reaches the one who made it: now it is shared with them.
+    await grant(org.teamAdmin, page, "person", org.member.sub, "viewer");
+    expect(await ids(org.member, "mine")).toEqual([]);
+    expect(await ids(org.member, "shared_with_me")).toEqual([page]);
+  });
+
+  it("never spends an admin's shared rows on pages they administer", async () => {
+    await join(org, org.teamAdmin, org.teamB);
+    const other = await artifactFor(org.admin, org.teamB);
+    await publish(other);
+    for (let index = 0; index < 3; index += 1) {
+      const own = await artifactFor(org.teamAdmin, org.teamA);
+      await grant(org.teamAdmin, own, "organization", org.id, "viewer");
+      await publish(own);
+    }
+    const first = await list(org.teamAdmin, "filter=shared_with_me&limit=1");
+    expect(first.body.artifacts.map((row) => row.id)).toEqual([other]);
+    expect(first.body.next_cursor).toBeNull();
   });
 
   it("drops a taken-down, deleted or policy-suspended share", async () => {

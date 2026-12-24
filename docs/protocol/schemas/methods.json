@@ -1017,6 +1017,13 @@
       "resultSchema": "theme-file.json"
     },
     {
+      "command": "take_linked_theme",
+      "domain": "config",
+      "method": "config/take_linked_theme",
+      "paramsSchema": "take-linked-theme-params.json",
+      "resultSchema": "theme-file.json"
+    },
+    {
       "command": "read_listed_picture",
       "domain": "config",
       "method": "config/read_listed_picture",
@@ -4071,7 +4078,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 138
+    "minor": 139
   },
   "reserved": {
     "cancel": "$/cancel",

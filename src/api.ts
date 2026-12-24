@@ -18,7 +18,8 @@ import { mockArrangeProjects, mockCreateProjectGroup, mockDeleteProjectGroup, mo
 import { projectWorld } from "./projectLayoutRules";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
-import type { ActOnListedThemeParams, AppPreferences, AppPreferenceValues, BrowseThemeListParams, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, PublishThemeParams, ReadListedPictureParams, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, SharedThemePage, ShareThemeParams, TakeListedThemeParams, ThemeDraft, ThemeFile, ThemeLibrary, ThemeListing, ThemeListings, ThemeListPage, ThemeWriteResult, WaitingThemes } from "./protocol/generated/protocol";
+import type { ActOnListedThemeParams, AppPreferences, AppPreferenceValues, BrowseThemeListParams, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, PublishThemeParams, ReadListedPictureParams, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, SharedThemePage, ShareThemeParams, TakeLinkedThemeParams, TakeListedThemeParams, ThemeDraft, ThemeFile, ThemeLibrary, ThemeListing, ThemeListings, ThemeListPage, ThemeWriteResult, WaitingThemes } from "./protocol/generated/protocol";
+import { SCENE_THEMES } from "./themes/active";
 import { listsOf } from "./themes/lists";
 import { createMockLists } from "./themes/mockLists";
 import { createMockThemes, mockOpenVsx, mockThemeDrafts } from "./themes/mockThemes";
@@ -2875,6 +2876,8 @@ export const bridgeApi = {
   browseThemeList: async (params: Partial<BrowseThemeListParams>): Promise<ThemeListPage> => hasBackend() ? call("config/browse_theme_list", { sort: "new", ...params }) : mockThemeLists.browse(params),
   /** The listed version with this hash, checked, to add it. */
   takeListedTheme: async (params: TakeListedThemeParams): Promise<ThemeFile> => hasBackend() ? call("config/take_listed_theme", params) : mockThemeLists.take(params),
+  /** The theme that **Add to Bridge** on a shared page names, checked, to add it. The browser mock knows no pages and answers one of Bridge's scenes. */
+  takeLinkedTheme: async (params: TakeLinkedThemeParams): Promise<ThemeFile> => hasBackend() ? call("config/take_linked_theme", params) : { ...SCENE_THEMES[0], id: "shared", name: "Shared theme" },
   /** The picture of a theme on a team's or organization's list, to look at before it is added. */
   readListedPicture: async (params: ReadListedPictureParams): Promise<ArtifactImage> => hasBackend() ? call("config/read_listed_picture", params) : mockThemeLists.picture(params),
   /** Put a saved theme on a list. */

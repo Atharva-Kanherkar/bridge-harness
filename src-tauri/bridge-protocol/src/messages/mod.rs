@@ -636,6 +636,7 @@ typed_methods![
     (ShareTheme, ShareThemeParams, SharedThemePage),
     (BrowseThemeList, BrowseThemeListParams, ThemeListPage),
     (TakeListedTheme, TakeListedThemeParams, ThemeFile),
+    (TakeLinkedTheme, TakeLinkedThemeParams, ThemeFile),
     (ReadListedPicture, ReadListedPictureParams, ArtifactImage),
     (PublishTheme, PublishThemeParams, ThemeListing),
     (ListMyListedThemes, _, ThemeListings),

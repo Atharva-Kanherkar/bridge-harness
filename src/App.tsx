@@ -146,7 +146,9 @@ import { AppTitleBar } from "./components/AppTitleBar";
 import { ThemeEditorHost } from "./components/themes/ThemeEditorHost";
 import { ThemeBackdrop } from "./components/ThemeBackdrop";
 import { ThemesHint } from "./components/themes/ThemesHint";
+import { LinkedThemeToast } from "./components/themes/LinkedThemeToast";
 import { TrialBar } from "./components/themes/TrialBar";
+import { addFromLink, type LinkedTheme } from "./themes/fromLink";
 import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
 // The connector Inbox pane is unmounted until it works end to end. The code
 // stays; flip this to bring the tab and its toasts back.
@@ -1523,6 +1525,7 @@ function AppContent() {
   // Trails view shows one trail when `trailId` is set.
   const [trailSummaries, setTrailSummaries] = useState<TrailSummary[]>([]);
   const [trailId, setTrailId] = useState<string | null>(null);
+  const [linkedTheme, setLinkedTheme] = useState<LinkedTheme | null>(null);
   const [trailToasts, setTrailToasts] = useState<TrailToast[]>([]);
   // A chat (its menu) or a note (its page's menu) on its way onto a trail.
   const [addToTrail, setAddToTrail] = useState<{ member: TrailMemberRef; title: string; workspaceId: string | null } | null>(null);
@@ -4577,6 +4580,9 @@ function AppContent() {
       if (waiting) openSession(waiting);
       else { setView("mission-control"); setParadigm("single"); }
     } else if (launch.kind === "mission-control") { setView("mission-control"); setParadigm("single"); }
+    else if (launch.kind === "theme") {
+      addFromLink(launch.link).then(setLinkedTheme, error => setError(friendlyError(error, "Couldn't add this theme.")));
+    }
     else if (launch.kind === "new-chat" && launch.prompt) void startChatOrShortcut(launch.prompt);
     else commandRef.current("new-chat");
   };
@@ -5052,7 +5058,7 @@ function AppContent() {
     {/* Over a chat, notices float on glass instead of pushing it down: in the
         title row's empty middle, or under the session's toolbar. An app screen
         and Settings give them a row of their own (NoticeTray). */}
-    {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
+    {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 traffic:top-2.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 traffic:top-15 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
     <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
       {view === "work" ? <Suspense fallback={<WorkScreenLoading />}><WorkView
         board={workBoard}
@@ -5797,6 +5803,16 @@ function AppContent() {
       }}
       onDismiss={key => setTrailToasts(current => current.filter(item => item.key !== key))}
     />
+    {linkedTheme && <LinkedThemeToast
+      key={linkedTheme.theme.id}
+      added={linkedTheme}
+      onOpen={() => { setLinkedTheme(null); openThemes(); }}
+      onUndo={() => {
+        setLinkedTheme(null);
+        linkedTheme.undo().catch(error => setError(friendlyError(error, "Couldn't put your theme back.")));
+      }}
+      onDismiss={() => setLinkedTheme(null)}
+    />}
     {importToast && <ImportToast
       job={importToast}
       onOpen={() => { setImportToast(null); setSettingsSection("import"); setView("settings"); }}

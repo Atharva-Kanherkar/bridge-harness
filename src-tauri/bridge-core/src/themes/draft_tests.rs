@@ -171,8 +171,10 @@ fn current_is_the_theme_that_is_showing() {
     let (_dir, core) = core();
     let current = |args: Value| stored(&core, &draft(&core, args));
     assert!(refused(&core, json!({"base": "current", "background": "darker"})).contains("follows the system"));
-    let plain = current(json!({"base": "current", "appearance": "dark", "background": "darker"}));
+    let plain = current(json!({"base": "current", "appearance": "light", "background": "darker"}));
     assert_eq!((plain.name.as_str(), plain.built_in, plain.base), ("My Bridge", None, None));
+    let default = current(json!({"base": "current", "appearance": "dark", "background": "darker"}));
+    assert_eq!((default.name.as_str(), default.built_in.as_deref(), default.base), ("My Monochrome", Some("scene-monochrome"), None));
 
     save(&core, saved("night", "Night"));
     select(&core, Some("ember"), Some("night"));
@@ -193,7 +195,7 @@ fn read_lists_the_themes_and_gives_the_colors_of_one() {
     select(&core, None, Some("night"));
     let all = run(&core, "s", true, READ_TOOL, &json!({})).unwrap();
     let ids: Vec<&str> = all["themes"].as_array().unwrap().iter().map(|theme| theme["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["grove", "ocean", "ember", "iris", "scene-ridge", "scene-first-light", "scene-dune", "scene-silk", "night"]);
+    assert_eq!(ids, ["grove", "ocean", "ember", "iris", "scene-monochrome", "scene-blue", "scene-purple", "scene-pink", "scene-red", "scene-orange", "night"]);
     assert_eq!((&all["mode"], &all["light"], &all["dark"]), (&json!("system"), &Value::Null, &json!("night")));
     mode(&core, "light");
     assert_eq!(run(&core, "s", true, READ_TOOL, &json!({})).unwrap()["mode"], "light");

@@ -960,9 +960,13 @@ fn raw(mime: &str, bytes: &[u8]) -> (u16, Value) {
     (200, json!({ "__raw": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes), "__mime": mime }))
 }
 
-/// `/p/<token>/bundle/<hash>.json` and `/p/<token>/assets/<sha256>`: only the
+/// `/p/<token>/pointer`, `/p/<token>/bundle/<hash>.json` and `/p/<token>/assets/<sha256>`: only the
 /// current version and its images, as `bridge-pages` serves them.
 fn pages_route(state: &mut State, rest: &str) -> (u16, Value) {
+    if let Some(token) = rest.strip_suffix("/pointer") {
+        let artifact = state.public_tokens.get(token).and_then(|id| state.artifacts.get(id));
+        return artifact.map_or((404, json!({ "error": "not_found" })), |artifact| (200, json!({ "artifact_id": null, "mode": "public", "current_version": artifact["current_version"] })));
+    }
     let mut parts = rest.split('/');
     let (Some(token), Some(kind), Some(file), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return (404, json!({ "error": "not_found" })) };
     let Some(artifact) = state.public_tokens.get(token).and_then(|id| state.artifacts.get(id)) else { return (404, json!({ "error": "not_found" })) };

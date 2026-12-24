@@ -33,13 +33,14 @@ const LOADS: [&str; 6] = ["@import", "url(", "src(", "image(", "image-set(", "cr
 pub const BUILT_IN_IDS: &[&str] = &["grove", "ocean", "ember", "iris"];
 
 /// The themes that ship with Bridge and have a picture. They are for dark mode only.
-pub const SCENE_IDS: &[&str] = &["scene-ridge", "scene-first-light", "scene-dune", "scene-silk"];
+/// The first is what dark mode wears until a theme is chosen.
+pub const SCENE_IDS: &[&str] = &["scene-monochrome", "scene-blue", "scene-purple", "scene-pink", "scene-red", "scene-orange"];
 
 /// Ids a saved theme cannot take: T3's list, so a file means the same in both,
-/// and the scenes.
+/// and the scenes, the ones Bridge no longer ships included.
 pub(super) const RESERVED_IDS: &[&str] = &[
     "system", "light", "dark", "t3-chat", "grove", "ocean", "ember", "iris", "t3-chat-dark", "t3-grove", "t3-ocean", "t3-ember", "t3-iris", "scene-ridge", "scene-first-light",
-    "scene-dune", "scene-silk",
+    "scene-dune", "scene-silk", "scene-monochrome", "scene-blue", "scene-purple", "scene-pink", "scene-red", "scene-orange",
 ];
 
 const COLOR_ROLES: &[&str] = &[

@@ -311,6 +311,15 @@ pub struct TakeListedThemeParams {
     pub hash: String,
 }
 
+/// Fetches the theme that **Add to Bridge** on a shared page names, checked and
+/// with its picture stored on this Mac, to add it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TakeLinkedThemeParams {
+    /// `bridge://theme/a/<artifact id>` or `bridge://theme/p/<public token>`.
+    pub link: String,
+}
+
 /// Reads the picture of a theme on a team's or organization's list, to show it
 /// before the theme is added or approved. Nothing is kept on this Mac.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

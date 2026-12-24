@@ -1,14 +1,18 @@
 // Launch requests from the command line: `bridge-deck --open <id>`,
 // `--new-chat`, `--approvals`, `--mission-control`, `--quick`. Launchers,
-// notifications and the Omarchy bar use these. The shell parses argv
+// notifications and the Omarchy bar use these, and so does a `bridge://theme/`
+// link opened in a browser. The shell parses argv
 // (src-tauri/src/launch.rs) and sends one of these as the `bridge-launch` event.
+
+import { isThemeLink } from "./themes/link";
 
 export type LaunchRequest =
   | { kind: "open"; sessionId: string }
   | { kind: "new-chat"; project: string | null; prompt: string | null }
   | { kind: "quick" }
   | { kind: "approvals" }
-  | { kind: "mission-control" };
+  | { kind: "mission-control" }
+  | { kind: "theme"; link: string };
 
 export const LAUNCH_EVENT = "bridge-launch";
 export const LAUNCH_REQUEST_EVENT = "bridge-launch-request";
@@ -26,6 +30,8 @@ export function parseLaunch(raw: unknown): LaunchRequest | null {
         project: typeof value.project === "string" && value.project ? value.project : null,
         prompt: typeof value.prompt === "string" && value.prompt.trim() ? value.prompt.trim() : null,
       };
+    case "theme":
+      return typeof value.link === "string" && isThemeLink(value.link) ? { kind: "theme", link: value.link } : null;
     case "quick":
     case "approvals":
     case "mission-control":

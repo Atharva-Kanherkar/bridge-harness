@@ -10,6 +10,7 @@
 
 pub mod check;
 pub mod draft;
+pub mod link;
 pub mod open_vsx;
 pub mod lists;
 pub mod share;

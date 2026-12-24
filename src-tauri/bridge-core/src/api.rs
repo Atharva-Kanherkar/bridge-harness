@@ -12766,6 +12766,9 @@ pub fn browse_theme_list(core: &Arc<BridgeCore>, params: &wire::BrowseThemeListP
 pub fn take_listed_theme(core: &Arc<BridgeCore>, params: &wire::TakeListedThemeParams) -> crate::artifacts::Result<wire::ThemeFile> {
     crate::themes::lists::take(core, params)
 }
+pub fn take_linked_theme(core: &Arc<BridgeCore>, params: &wire::TakeLinkedThemeParams) -> crate::artifacts::Result<wire::ThemeFile> {
+    crate::themes::link::take(core, params)
+}
 pub fn read_listed_picture(core: &Arc<BridgeCore>, params: &wire::ReadListedPictureParams) -> crate::artifacts::Result<wire::ArtifactImage> {
     crate::themes::lists::read_picture(core, params)
 }

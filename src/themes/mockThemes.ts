@@ -4,7 +4,7 @@ import type { GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, RemoveTheme
 import { checkTheme } from "./check";
 
 const BUILT_IN_IDS = ["grove", "ocean", "ember", "iris"];
-const SCENE_IDS = ["scene-ridge", "scene-first-light", "scene-dune", "scene-silk"];
+const SCENE_IDS = ["scene-monochrome", "scene-blue", "scene-purple", "scene-pink", "scene-red", "scene-orange"];
 const MAX_THEMES = 100;
 
 export function createMockThemes() {

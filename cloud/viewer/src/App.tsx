@@ -271,11 +271,12 @@ function Reader({ boot: opened }: { boot: Reading }) {
     );
   }
   const older = boot.mode === "private" && boot.version !== boot.currentVersion;
+  const linkName = boot.mode === "public" ? /^\/(p\/[^/]+)/.exec(window.location.pathname)?.[1] : followsLatest(boot) ? `a/${boot.artifactId}` : undefined;
   const pagePath = /^\/p\/[^/]+/.exec(window.location.pathname)?.[0] ?? "/";
   if (boot.mode === "public" && boot.embed === true) {
     return (
       <div ref={content} className="mx-auto flex min-h-dvh max-w-3xl flex-col gap-4 px-5 py-6">
-        {bundle === null ? <PageSkeleton title={boot.title} /> : <Page bundle={bundle} asset={routes.asset} blocks={blocks} embedded publicLink />}
+        {bundle === null ? <PageSkeleton title={boot.title} /> : <Page bundle={bundle} asset={routes.asset} blocks={blocks} linkName={linkName} embedded publicLink />}
         <footer className="mt-auto flex justify-end border-t border-border pt-3 text-meta text-muted-foreground">
           <a href={pagePath} target="_blank" rel="noopener noreferrer" className="hover:text-foreground">
             Open in Bridge
@@ -305,7 +306,7 @@ function Reader({ boot: opened }: { boot: Reading }) {
       {bundle !== null && boot.mode === "private" && followsLatest(boot) ? (
         // Comments are on the latest version only: an older one's text may not have the quotes.
         <PageComments artifactId={boot.artifactId} version={boot.version} title={bundle.title} fills={fills} actions={exportMenu} footer={footer}>
-          <Page bundle={bundle} asset={routes.asset} blocks={blocks} />
+          <Page bundle={bundle} asset={routes.asset} blocks={blocks} linkName={linkName} />
         </PageComments>
       ) : (
         <ReaderFrame title={bundle?.title ?? ""} fills={fills} actions={<>{fills && report}{exportMenu}</>} footer={footer}>
@@ -317,7 +318,7 @@ function Reader({ boot: opened }: { boot: Reading }) {
               </a>
             </p>
           )}
-          {bundle === null ? <PageSkeleton title={boot.title} /> : <Page bundle={bundle} asset={routes.asset} blocks={blocks} publicLink={boot.mode === "public"} />}
+          {bundle === null ? <PageSkeleton title={boot.title} /> : <Page bundle={bundle} asset={routes.asset} blocks={blocks} linkName={linkName} publicLink={boot.mode === "public"} />}
         </ReaderFrame>
       )}
     </div>

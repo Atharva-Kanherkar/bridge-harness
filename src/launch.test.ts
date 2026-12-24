@@ -9,6 +9,8 @@ describe("parseLaunch", () => {
     expect(parseLaunch({ kind: "quick" })).toEqual({ kind: "quick" });
     expect(parseLaunch({ kind: "approvals" })).toEqual({ kind: "approvals" });
     expect(parseLaunch({ kind: "mission-control" })).toEqual({ kind: "mission-control" });
+    const link = "bridge://theme/a/art_0123456789abcdefABCDEFgh";
+    expect(parseLaunch({ kind: "theme", link })).toEqual({ kind: "theme", link });
   });
 
   it("rejects anything else", () => {
@@ -17,6 +19,7 @@ describe("parseLaunch", () => {
     expect(parseLaunch({ kind: "open", sessionId: "" })).toBeNull();
     expect(parseLaunch({ kind: "omarchy", action: "setup" })).toBeNull();
     expect(parseLaunch("open")).toBeNull();
+    for (const link of [undefined, "", "bridge://theme/", "bridge://theme/a/art_1", "https://evil.example/theme"]) expect(parseLaunch({ kind: "theme", link })).toBeNull();
   });
 });
 

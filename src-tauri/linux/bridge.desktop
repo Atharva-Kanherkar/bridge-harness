@@ -3,12 +3,13 @@ Categories={{categories}}
 {{#if comment}}
 Comment={{comment}}
 {{/if}}
-Exec={{exec}}
+Exec={{exec}} %u
 Icon={{icon}}
 Name={{name}}
 Terminal=false
 Type=Application
 StartupWMClass=bridge
+MimeType=x-scheme-handler/bridge;
 Actions=new-chat;quick-prompt;approvals;mission-control;
 
 [Desktop Action new-chat]

@@ -92,9 +92,10 @@ fn the_rules_are_the_shared_ones() {
         assert_eq!(rules[name], limit, "{name}");
     }
     assert_eq!(rules["builtInIds"], serde_json::json!(BUILT_IN_IDS));
+    assert_eq!(rules["sceneIds"], serde_json::json!(SCENE_IDS));
     assert_eq!(rules["reservedIds"], serde_json::json!(RESERVED_IDS));
     assert_eq!(rules["colorRoles"], serde_json::json!(COLOR_ROLES));
-    assert!(BUILT_IN_IDS.iter().all(|id| RESERVED_IDS.contains(id)), "a saved theme cannot pass for a built-in one");
+    assert!(BUILT_IN_IDS.iter().chain(SCENE_IDS).all(|id| RESERVED_IDS.contains(id)), "a saved theme cannot pass for a built-in one");
 }
 
 // The generator below is the one in `src/themes/check.test.ts`, line for line.

@@ -714,7 +714,7 @@ only from WorkOS answers) and the two indexes the rate limits read.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/artifacts?filter=mine\|shared_with_me&cursor=&limit=` | Notes' **Shared** section. `mine` is every live artifact whose owner the caller administers (their own, a team they lead, anything in an organization they run), published or not; `shared_with_me` is every live, published, not taken-down artifact a counting grant reaches, minus `mine`. Newest `updated_at` first, ties by id. `limit` 1 to 200 (default 50), but a page builds at most 50 rows: each row is the view `GET /v1/artifacts/:id` gives, behind the same access check on the primary, about six D1 queries. The candidate scan reads `first-unconstrained`. A page can come back short with a `next_cursor` when candidates fail the check |
+| `GET /v1/artifacts?filter=mine\|shared_with_me&cursor=&limit=` | Notes' **Shared** section. `mine` is every live artifact whose owner the caller administers (their own, a team they lead, anything in an organization they run) or that they made in a space they still belong to, published or not; `shared_with_me` is every live, published, not taken-down artifact in a team or organization of theirs, or that a counting grant reaches, minus `mine`. Newest `updated_at` first, ties by id. `limit` 1 to 200 (default 50), but a page builds at most 50 rows: each row is the view `GET /v1/artifacts/:id` gives, behind the same access check on the primary, about six D1 queries. The candidate scan reads `first-unconstrained`. A page can come back short with a `next_cursor` when candidates fail the check |
 | `POST /v1/artifacts:resolve` | `{public_token}` in the body, never the URL: the artifact a pasted `/p/` link opens, as the caller sees it, at least `viewer`. A bad, reset, off, suspended, taken-down, deleted or unpublished link is one uniform `404` |
 
 ## Cloud routes added by A6
@@ -773,6 +773,21 @@ them; Notes shows the rail beside a synced page and nothing on others.
   `notes_comment_reply` and keeps its own access.
 - Comment words, names and the page are fenced as untrusted input in every
   prompt, and comment bodies are shown as text, never as Markdown or HTML.
+
+## Add to Bridge
+
+The web page of a theme opens the desktop app with `bridge://theme/a/<art_id>`,
+or `bridge://theme/p/<token>` on a public link, and `/<n>` for the nth theme of
+a page with several. The app registers `bridge://` with macOS and Linux, and
+takes nothing but theme links from outside: any website can send one. The link
+names no server, so a page is only ever read from the pages host of this build.
+
+`config/take_linked_theme` (protocol 1.138) reads the page and answers the
+checked theme, with its picture stored on this Mac. A public link is read
+without the account, through `/p/<token>/pointer`, `bundle` and `assets`. A
+private page needs the account it was shared with. The app then saves and wears
+the theme and offers Undo. In a browser tab inside Bridge, where no browser
+asks first, the link counts only when the tab shows a page of the pages host.
 
 ## Lists of themes
 
