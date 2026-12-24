@@ -12,9 +12,12 @@ use chrono::Utc;
 use regex::Regex;
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Condvar, LazyLock, Mutex,
+};
 use std::time::Duration;
 
 use crate::agent::NormalizedEvent;
@@ -527,6 +530,17 @@ fn read_checks(
     core.github_surface.pr_checks(path, number)
 }
 
+const MAX_CONCURRENT_PR_FALLBACKS: usize = 6;
+const MAX_CONCURRENT_WORKSPACE_BATCHES: usize = 4;
+
+enum LivePrFetch {
+    Ready {
+        brief: PullRequestBrief,
+        checks: Result<Vec<PullRequestCheck>, String>,
+    },
+    BriefError(String),
+}
+
 /// The read behind `github/github_session_prs`: every attached row with its
 /// freshest status, newest first. A row whose live read fails keeps its last
 /// good snapshot, labelled stale with a retry affordance — never a false
@@ -537,19 +551,21 @@ pub fn session_pull_requests(
     session_id: &str,
     refresh: bool,
 ) -> Result<Vec<SessionPrView>, BridgeError> {
-    let rows = list(&core.db.lock().unwrap(), session_id)?;
-    let mut views = Vec::with_capacity(rows.len());
-    for row in rows {
-        if refresh {
-            if let Ok(path) = core.workspace_path(&row.workspace_id) {
-                let path = PathBuf::from(path);
-                core.github_surface.invalidate_brief(&path, row.number);
-                core.github_surface.invalidate_checks(&path, row.number);
+    let rows = core.with_read(|db| list(db, session_id))?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workspace_paths = resolve_workspace_paths(core, &rows);
+    if refresh {
+        for row in &rows {
+            if let Some(Ok(path)) = workspace_paths.get(&row.workspace_id) {
+                core.github_surface.invalidate_brief(path, row.number);
+                core.github_surface.invalidate_checks(path, row.number);
             }
         }
-        views.push(live_view(core, &row));
     }
-    Ok(views)
+    let row_refs: Vec<&SessionPullRequestRow> = rows.iter().collect();
+    Ok(fetch_live_views(core, &row_refs, &workspace_paths))
 }
 
 /// Every chat's attached pull requests at once, for the sidebar. Without
@@ -561,37 +577,266 @@ pub fn sidebar_pull_requests(
     core: &Arc<BridgeCore>,
     refresh: bool,
 ) -> Result<Vec<(String, Vec<SessionPrView>)>, BridgeError> {
-    let rows = list_all(&core.db.lock().unwrap())?;
+    let rows = core.with_read(list_all)?;
+    let mut views: Vec<SessionPrView> = rows.iter().map(snapshot_view).collect();
+    if refresh {
+        let open_indices: Vec<usize> = views
+            .iter()
+            .enumerate()
+            .filter_map(|(index, view)| (view.state == PullRequestState::Open).then_some(index))
+            .collect();
+        if !open_indices.is_empty() {
+            let open_rows: Vec<&SessionPullRequestRow> =
+                open_indices.iter().map(|&index| &rows[index]).collect();
+            let workspace_paths = resolve_workspace_paths_refs(core, &open_rows);
+            let live_views = fetch_live_views(core, &open_rows, &workspace_paths);
+            for (index, view) in open_indices.into_iter().zip(live_views) {
+                views[index] = view;
+            }
+        }
+    }
     let mut chats: Vec<(String, Vec<SessionPrView>)> = Vec::new();
-    for row in rows {
-        let stored = snapshot_view(&row);
-        let view = if refresh && stored.state == PullRequestState::Open {
-            live_view(core, &row)
+    let mut session_slots: HashMap<String, usize> = HashMap::new();
+    for (row, view) in rows.into_iter().zip(views) {
+        if let Some(&slot) = session_slots.get(&row.session_id) {
+            chats[slot].1.push(view);
         } else {
-            stored
-        };
-        match chats.iter_mut().find(|(session_id, _)| *session_id == row.session_id) {
-            Some((_, views)) => views.push(view),
-            None => chats.push((row.session_id.clone(), vec![view])),
+            let slot = chats.len();
+            session_slots.insert(row.session_id.clone(), slot);
+            chats.push((row.session_id, vec![view]));
         }
     }
     Ok(chats)
 }
 
-/// One row read live, falling back to its last snapshot labelled stale. Also
-/// (re)arms the poller, exactly like the per-chat read.
-fn live_view(core: &Arc<BridgeCore>, row: &SessionPullRequestRow) -> SessionPrView {
-    let path = match core.workspace_path(&row.workspace_id) {
-        Ok(path) => PathBuf::from(path),
-        Err(error) => return stale_view(row, &error.to_string()),
-    };
-    match core.github_surface.pr_brief(&path, row.number) {
-        Ok(brief) => {
-            core.github_poller.watch_attached(&row.workspace_id, path.clone(), row.number, &brief.head_branch, &brief.title);
-            read_view(core, &path, row, &brief)
-        }
-        Err(error) => stale_view(row, &error.to_string()),
+fn resolve_workspace_paths(
+    core: &Arc<BridgeCore>,
+    rows: &[SessionPullRequestRow],
+) -> HashMap<String, Result<PathBuf, String>> {
+    let refs: Vec<&SessionPullRequestRow> = rows.iter().collect();
+    resolve_workspace_paths_refs(core, &refs)
+}
+
+fn resolve_workspace_paths_refs(
+    core: &Arc<BridgeCore>,
+    rows: &[&SessionPullRequestRow],
+) -> HashMap<String, Result<PathBuf, String>> {
+    let mut paths = HashMap::new();
+    for row in rows {
+        paths.entry(row.workspace_id.clone()).or_insert_with(|| {
+            core.workspace_path(&row.workspace_id)
+                .map(PathBuf::from)
+                .map_err(|error| error.to_string())
+        });
     }
+    paths
+}
+
+fn fetch_live_views(
+    core: &Arc<BridgeCore>,
+    rows: &[&SessionPullRequestRow],
+    workspace_paths: &HashMap<String, Result<PathBuf, String>>,
+) -> Vec<SessionPrView> {
+    let mut by_workspace: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    for row in rows {
+        if workspace_paths
+            .get(&row.workspace_id)
+            .is_some_and(Result::is_ok)
+        {
+            let numbers = by_workspace.entry(row.workspace_id.clone()).or_default();
+            if !numbers.contains(&row.number) {
+                numbers.push(row.number);
+            }
+        }
+    }
+
+    let mut fetched = batch_fetch_workspaces(core, &by_workspace, workspace_paths);
+
+    let mut fallbacks: Vec<(String, PathBuf, u64)> = Vec::new();
+    for (workspace_id, numbers) in &by_workspace {
+        let Some(Ok(path)) = workspace_paths.get(workspace_id) else {
+            continue;
+        };
+        for &number in numbers {
+            if !fetched.contains_key(&(workspace_id.clone(), number)) {
+                fallbacks.push((workspace_id.clone(), path.clone(), number));
+            }
+        }
+    }
+    if !fallbacks.is_empty() {
+        fetched.extend(fetch_fallbacks_concurrently(core, &fallbacks));
+    }
+
+    for ((workspace_id, number), outcome) in &fetched {
+        if let LivePrFetch::Ready { brief, .. } = outcome {
+            if let Some(Ok(path)) = workspace_paths.get(workspace_id) {
+                core.github_poller.watch_attached(
+                    workspace_id,
+                    path.clone(),
+                    *number,
+                    &brief.head_branch,
+                    &brief.title,
+                );
+            }
+        }
+    }
+
+    let mut views = Vec::with_capacity(rows.len());
+    let mut snapshots_to_save: Vec<(&SessionPullRequestRow, usize)> = Vec::new();
+    for row in rows {
+        let view = match workspace_paths.get(&row.workspace_id) {
+            Some(Err(error)) => stale_view(row, error),
+            None => stale_view(row, "workspace path unavailable"),
+            Some(Ok(_)) => match fetched.get(&(row.workspace_id.clone(), row.number)) {
+                Some(LivePrFetch::Ready {
+                    brief,
+                    checks: Ok(checks),
+                }) => {
+                    let view = build_view(brief, checks.clone(), &row.attribution, &row.created_at);
+                    snapshots_to_save.push((row, views.len()));
+                    view
+                }
+                Some(LivePrFetch::Ready {
+                    brief,
+                    checks: Err(error),
+                }) => checks_failure_view(row, brief, error),
+                Some(LivePrFetch::BriefError(error)) => stale_view(row, error),
+                None => stale_view(row, "pull request refresh did not complete"),
+            },
+        };
+        views.push(view);
+    }
+
+    if !snapshots_to_save.is_empty() {
+        let db = core
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Ok(tx) = db.unchecked_transaction() {
+            for (row, view_index) in &snapshots_to_save {
+                record_snapshot(&tx, &row.session_id, row, &views[*view_index]).ok();
+            }
+            tx.commit().ok();
+        } else {
+            for (row, view_index) in &snapshots_to_save {
+                record_snapshot(&db, &row.session_id, row, &views[*view_index]).ok();
+            }
+        };
+    }
+    views
+}
+
+fn batch_fetch_workspaces(
+    core: &Arc<BridgeCore>,
+    by_workspace: &BTreeMap<String, Vec<u64>>,
+    workspace_paths: &HashMap<String, Result<PathBuf, String>>,
+) -> HashMap<(String, u64), LivePrFetch> {
+    let jobs: Vec<(&str, &PathBuf, &[u64])> = by_workspace
+        .iter()
+        .filter_map(|(workspace_id, numbers)| {
+            let path = workspace_paths.get(workspace_id)?.as_ref().ok()?;
+            Some((workspace_id.as_str(), path, numbers.as_slice()))
+        })
+        .collect();
+    if jobs.is_empty() {
+        return HashMap::new();
+    }
+    let worker_count = jobs.len().min(MAX_CONCURRENT_WORKSPACE_BATCHES);
+    let next = AtomicUsize::new(0);
+    let results: Mutex<HashMap<(String, u64), LivePrFetch>> = Mutex::new(HashMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&(workspace_id, path, numbers)) = jobs.get(index) else {
+                    break;
+                };
+                if let Ok(batch) = core.github_surface.pr_briefs_and_checks(path, numbers) {
+                    let mut guard = results
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for (number, (brief, checks)) in batch {
+                        guard.insert(
+                            (workspace_id.to_owned(), number),
+                            LivePrFetch::Ready {
+                                brief,
+                                checks: Ok(checks),
+                            },
+                        );
+                    }
+                }
+            });
+        }
+    });
+    results
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn fetch_fallbacks_concurrently(
+    core: &Arc<BridgeCore>,
+    fallbacks: &[(String, PathBuf, u64)],
+) -> HashMap<(String, u64), LivePrFetch> {
+    let worker_count = fallbacks.len().min(MAX_CONCURRENT_PR_FALLBACKS);
+    let next = AtomicUsize::new(0);
+    let results: Mutex<HashMap<(String, u64), LivePrFetch>> =
+        Mutex::new(HashMap::with_capacity(fallbacks.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some((workspace_id, path, number)) = fallbacks.get(index) else {
+                    break;
+                };
+                let outcome = fetch_single_pr_via_gh(core, path, *number);
+                results
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert((workspace_id.clone(), *number), outcome);
+            });
+        }
+    });
+    results
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn fetch_single_pr_via_gh(
+    core: &Arc<BridgeCore>,
+    path: &std::path::Path,
+    number: u64,
+) -> LivePrFetch {
+    let (brief_result, checks_result) = std::thread::scope(|scope| {
+        let checks_handle = scope.spawn(|| read_checks(core, path, number));
+        let brief = core.github_surface.pr_brief(path, number);
+        let checks = match checks_handle.join() {
+            Ok(result) => result,
+            Err(_) => read_checks(core, path, number),
+        };
+        (brief, checks)
+    });
+    match brief_result {
+        Ok(brief) => LivePrFetch::Ready {
+            brief,
+            checks: checks_result.map_err(|error| error.to_string()),
+        },
+        Err(error) => LivePrFetch::BriefError(error.to_string()),
+    }
+}
+
+fn checks_failure_view(
+    row: &SessionPullRequestRow,
+    brief: &PullRequestBrief,
+    error: &str,
+) -> SessionPrView {
+    if row.snapshot.is_some() {
+        return stale_view(row, error);
+    }
+    let mut view = build_view(brief, Vec::new(), &row.attribution, &row.created_at);
+    view.stale = true;
+    view.error = Some(error.to_owned());
+    view.fetched_at = None;
+    view
 }
 
 /// The stored snapshot as last read, not labelled stale: it is what the chat's
@@ -618,16 +863,7 @@ fn read_view(core: &Arc<BridgeCore>, path: &std::path::Path, row: &SessionPullRe
             let _ = record_snapshot(&core.db.lock().unwrap(), &row.session_id, row, &view);
             view
         }
-        Err(error) => {
-            if row.snapshot.is_some() {
-                return stale_view(row, &error.to_string());
-            }
-            let mut view = build_view(brief, Vec::new(), &row.attribution, &row.created_at);
-            view.stale = true;
-            view.error = Some(error.to_string());
-            view.fetched_at = None;
-            view
-        }
+        Err(error) => checks_failure_view(row, brief, &error.to_string()),
     }
 }
 
@@ -1275,5 +1511,382 @@ esac
         );
         drop(second);
         assert!(waiter.join().unwrap());
+    }
+
+    fn spawn_graphql_server(
+        delay: Duration,
+        handler: impl Fn(usize, &serde_json::Value) -> (u16, String) + Send + 'static,
+    ) -> (String, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let url = format!("http://{addr}/graphql");
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&requests);
+        let handle = std::thread::spawn(move || {
+            for mut request in server.incoming_requests() {
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+                let mut body = String::new();
+                let _ = request.as_reader().read_to_string(&mut body);
+                let json: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                let index = counter.fetch_add(1, Ordering::SeqCst);
+                let (status, reply) = handler(index, &json);
+                let response = tiny_http::Response::from_string(reply)
+                    .with_status_code(status)
+                    .with_header(
+                        tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
+                            .unwrap(),
+                    );
+                let _ = request.respond(response);
+            }
+        });
+        (url, requests, handle)
+    }
+
+    #[test]
+    fn sidebar_refresh_batches_open_prs_through_graphql_in_one_request() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repo = scratch.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["commit", "--allow-empty", "-m", "fixture"]);
+        git(&repo, &["remote", "add", "origin", "https://github.com/o/r.git"]);
+        let sha = crate::git::head_commit(&repo).unwrap();
+        let gh_log = scratch.path().join("gh.log");
+        let binary = scratch.path().join("gh");
+        crate::test_exec::write_executable(&binary, &format!(r#"#!/bin/sh
+echo "$*" >> "{}"
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "auth token") echo "test-token-1" ;;
+  *) exit 1 ;;
+esac
+"#, gh_log.display())).unwrap();
+
+        let sha_for_server = sha.clone();
+        let (url, request_count, _server) = spawn_graphql_server(Duration::ZERO, move |_, payload| {
+            let query = payload["query"].as_str().unwrap_or_default();
+            assert!(!query.contains("pr_99:"), "terminal merged PR must not be queried");
+            assert!(query.contains("pr_1:") && query.contains("pr_2:") && query.contains("pr_3:"));
+            let body = serde_json::json!({
+                "data": {
+                    "repository": {
+                        "pr_1": {
+                            "number": 1, "title": "PR 1", "state": "OPEN", "isDraft": false,
+                            "headRefName": "feat/1", "headRefOid": sha_for_server,
+                            "url": "https://github.com/o/r/pull/1", "mergeable": "MERGEABLE",
+                            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
+                                "pageInfo": { "hasNextPage": false },
+                                "nodes": [
+                                    { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/1", "checkSuite": { "workflowRun": { "workflow": { "name": "CI" } } } },
+                                    { "__typename": "StatusContext", "context": "deploy/preview", "state": "PENDING", "targetUrl": "https://preview.invalid" }
+                                ]
+                            }}}}]}
+                        },
+                        "pr_2": {
+                            "number": 2, "title": "PR 2", "state": "MERGED", "isDraft": false,
+                            "headRefName": "feat/2", "headRefOid": sha_for_server,
+                            "url": "https://github.com/o/r/pull/2", "mergeable": "UNKNOWN",
+                            "commits": { "nodes": [{ "commit": { "statusCheckRollup": null }}] }
+                        },
+                        "pr_3": {
+                            "number": 3, "title": "PR 3", "state": "OPEN", "isDraft": true,
+                            "headRefName": "feat/3", "headRefOid": sha_for_server,
+                            "url": "https://github.com/o/r/pull/3", "mergeable": "CONFLICTING",
+                            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
+                                "pageInfo": { "hasNextPage": false },
+                                "nodes": [
+                                    { "__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "", "checkSuite": null }
+                                ]
+                            }}}}]}
+                        }
+                    }
+                }
+            });
+            (200, body.to_string())
+        });
+
+        let mut core = BridgeCore::for_tests(scratch.path());
+        core.github_surface = crate::github_surface::GithubSurface::discover_on_path(scratch.path())
+            .with_graphql_endpoint(url);
+        let merged_snapshot = serde_json::to_string(&SessionPrView {
+            number: 99, title: "Merged".into(), url: "https://github.com/o/r/pull/99".into(),
+            state: PullRequestState::Merged, is_draft: false, mergeability: Mergeability::Unknown,
+            head_branch: "old".into(), head_sha: sha.clone(), checks: CheckRollup::default(),
+            check_details: Vec::new(), attribution: ATTRIBUTION_MANUAL.into(),
+            attached_at: "2026-12-01T00:00:00Z".into(), fetched_at: Some("2026-12-01T00:00:00Z".into()),
+            stale: false, error: None,
+        }).unwrap();
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','P',?1,'now')", params![repo.to_str().unwrap()]).unwrap();
+            db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Kyoto','W','main',?1,'idle','now')", params![repo.to_str().unwrap()]).unwrap();
+            for (sid, number, snapshot) in [
+                ("s1", 1i64, None),
+                ("s2", 1i64, None),
+                ("s3", 2i64, None),
+                ("s4", 3i64, None),
+                ("s5", 99i64, Some(merged_snapshot.as_str())),
+            ] {
+                db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status) VALUES(?1,'w','codex',?1,'idle')", params![sid]).unwrap();
+                db.execute(
+                    "INSERT INTO session_pull_requests(session_id,workspace_id,repo_host,repo_owner,repo_name,number,url,title,head_branch,head_sha,attribution,snapshot,created_at)
+                     VALUES(?1,'w','github.com','o','r',?2,?3,'PR','b',?4,'manual',?5,'2026-12-01T00:00:00Z')",
+                    params![sid, number, format!("https://github.com/o/r/pull/{number}"), sha, snapshot],
+                ).unwrap();
+            }
+        }
+        let core = Arc::new(core);
+        let chats = sidebar_pull_requests(&core, true).unwrap();
+        assert_eq!(request_count.load(Ordering::SeqCst), 1, "all open PRs in one repo must batch into one GraphQL call");
+        let log = std::fs::read_to_string(&gh_log).unwrap();
+        assert!(!log.contains("pr view"), "GraphQL batch must not invoke gh pr view: {log}");
+        assert!(!log.contains("pr checks"), "GraphQL batch must not invoke gh pr checks: {log}");
+
+        assert_eq!(chats.len(), 5);
+        assert_eq!(chats[0].1[0].checks.passed, 1);
+        assert_eq!(chats[0].1[0].checks.queued, 1);
+        assert_eq!(chats[0].1[0].check_details[0].workflow, "CI");
+        assert_eq!(chats[1].1[0].number, 1);
+        assert_eq!(chats[1].1[0].checks, chats[0].1[0].checks);
+        assert_eq!(chats[2].1[0].state, PullRequestState::Merged);
+        assert_eq!(chats[3].1[0].mergeability, Mergeability::Conflicting);
+        assert_eq!(chats[3].1[0].checks.failed, 1);
+        assert_eq!(chats[4].1[0].state, PullRequestState::Merged);
+    }
+
+    #[test]
+    fn graphql_batch_falls_back_on_truncated_checks_and_retries_after_401() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repo = scratch.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["commit", "--allow-empty", "-m", "fixture"]);
+        git(&repo, &["remote", "add", "origin", "https://github.com/o/r.git"]);
+        let sha = crate::git::head_commit(&repo).unwrap();
+        let token_file = scratch.path().join("token");
+        std::fs::write(&token_file, "stale-token").unwrap();
+        let binary = scratch.path().join("gh");
+        crate::test_exec::write_executable(&binary, &format!(r#"#!/bin/sh
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "auth token") cat "{}" ;;
+  "pr view")
+    printf '{{"number":2,"title":"PR 2 via gh","state":"OPEN","isDraft":false,"headRefName":"feat/2","headRefOid":"{sha}","url":"https://github.com/o/r/pull/2","mergeable":"MERGEABLE"}}'
+    ;;
+  "pr checks")
+    printf '[{{"name":"gh-check","state":"SUCCESS","bucket":"pass","link":"","workflow":"CI"}}]'
+    ;;
+  *) exit 1 ;;
+esac
+"#, token_file.display())).unwrap();
+
+        let sha_for_server = sha.clone();
+        let token_for_server = token_file.clone();
+        let (url, request_count, _server) = spawn_graphql_server(Duration::ZERO, move |index, _| {
+            if index == 0 {
+                // First request warms the token cache, then we rotate and return 401 on index == 1.
+                std::fs::write(&token_for_server, "fresh-token").unwrap();
+            }
+            if index == 1 {
+                return (401, r#"{"message":"Bad credentials"}"#.into());
+            }
+            let body = serde_json::json!({
+                "data": {
+                    "repository": {
+                        "pr_1": {
+                            "number": 1, "title": "PR 1 via gql", "state": "OPEN", "isDraft": false,
+                            "headRefName": "feat/1", "headRefOid": sha_for_server,
+                            "url": "https://github.com/o/r/pull/1", "mergeable": "MERGEABLE",
+                            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
+                                "pageInfo": { "hasNextPage": false },
+                                "nodes": []
+                            }}}}]}
+                        },
+                        "pr_2": {
+                            "number": 2, "title": "PR 2 truncated", "state": "OPEN", "isDraft": false,
+                            "headRefName": "feat/2", "headRefOid": sha_for_server,
+                            "url": "https://github.com/o/r/pull/2", "mergeable": "MERGEABLE",
+                            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
+                                "pageInfo": { "hasNextPage": true },
+                                "nodes": []
+                            }}}}]}
+                        }
+                    }
+                }
+            });
+            (200, body.to_string())
+        });
+
+        let mut core = BridgeCore::for_tests(scratch.path());
+        core.github_surface = crate::github_surface::GithubSurface::discover_on_path(scratch.path())
+            .with_graphql_endpoint(url);
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','P',?1,'now')", params![repo.to_str().unwrap()]).unwrap();
+            db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Kyoto','W','main',?1,'idle','now')", params![repo.to_str().unwrap()]).unwrap();
+            db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status) VALUES('s','w','codex','S','idle')", []).unwrap();
+            for number in [1i64, 2i64] {
+                db.execute(
+                    "INSERT INTO session_pull_requests(session_id,workspace_id,repo_host,repo_owner,repo_name,number,url,title,head_branch,head_sha,attribution,created_at)
+                     VALUES('s','w','github.com','o','r',?1,?2,'PR','b',?3,'manual','2026-12-01T00:00:00Z')",
+                    params![number, format!("https://github.com/o/r/pull/{number}"), sha],
+                ).unwrap();
+            }
+        }
+        let core = Arc::new(core);
+
+        let first = session_pull_requests(&core, "s", true).unwrap();
+        let pr1 = first.iter().find(|view| view.number == 1).unwrap();
+        let pr2 = first.iter().find(|view| view.number == 2).unwrap();
+        assert_eq!(pr1.title, "PR 1 via gql");
+        assert_eq!(pr2.title, "PR 2 via gh", "truncated check page must fall back to gh");
+        assert_eq!(pr2.checks.passed, 1);
+
+        // Second refresh hits 401 with cached stale-token, invalidates it, and retries with fresh-token.
+        let second = session_pull_requests(&core, "s", true).unwrap();
+        assert_eq!(request_count.load(Ordering::SeqCst), 3);
+        assert_eq!(second.iter().find(|view| view.number == 1).unwrap().title, "PR 1 via gql");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_sidebar_refresh_17_prs() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repo = scratch.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["commit", "--allow-empty", "-m", "fixture"]);
+        git(&repo, &["remote", "add", "origin", "https://github.com/o/r.git"]);
+        let sha = crate::git::head_commit(&repo).unwrap();
+
+        let binary = scratch.path().join("gh");
+        crate::test_exec::write_executable(&binary, &format!(r#"#!/bin/sh
+root=$(dirname "$0")
+if [ "$1 $2" = "auth status" ]; then exit 0; fi
+if [ "$1 $2" = "auth token" ]; then
+  if [ -f "$root/enable_token" ]; then echo "bench-token"; exit 0; fi
+  exit 1
+fi
+if [ -f "$root/delay" ]; then sleep "$(cat "$root/delay")"; fi
+case "$1 $2" in
+  "pr view")
+    num="$3"
+    printf '{{"number":%s,"title":"PR %s","state":"OPEN","isDraft":false,"headRefName":"feat/%s","headRefOid":"{sha}","url":"https://github.com/o/r/pull/%s","mergeable":"MERGEABLE"}}' "$num" "$num" "$num" "$num"
+    ;;
+  "pr checks")
+    printf '[{{"name":"ci","state":"SUCCESS","bucket":"pass","link":"https://github.com/o/r/actions/runs/1","workflow":"CI"}}]'
+    ;;
+  *) exit 1 ;;
+esac
+"#)).unwrap();
+
+        let build_gql_body = {
+            let mut repo_map = serde_json::Map::new();
+            for number in 1..=17u64 {
+                repo_map.insert(
+                    format!("pr_{number}"),
+                    serde_json::json!({
+                        "number": number,
+                        "title": format!("PR {number}"),
+                        "state": "OPEN",
+                        "isDraft": false,
+                        "headRefName": format!("feat/{number}"),
+                        "headRefOid": sha,
+                        "url": format!("https://github.com/o/r/pull/{number}"),
+                        "mergeable": "MERGEABLE",
+                        "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
+                            "pageInfo": { "hasNextPage": false },
+                            "nodes": [{
+                                "__typename": "CheckRun",
+                                "name": "ci",
+                                "status": "COMPLETED",
+                                "conclusion": "SUCCESS",
+                                "detailsUrl": "https://github.com/o/r/actions/runs/1",
+                                "checkSuite": { "workflowRun": { "workflow": { "name": "CI" } } }
+                            }]
+                        }}}}]}
+                    }),
+                );
+            }
+            serde_json::json!({ "data": { "repository": repo_map } }).to_string()
+        };
+
+        let seed_core = |graphql_url: Option<String>| {
+            let mut core = BridgeCore::for_tests(scratch.path());
+            let surface = crate::github_surface::GithubSurface::discover_on_path(scratch.path());
+            core.github_surface = match graphql_url {
+                Some(url) => surface.with_graphql_endpoint(url),
+                None => surface,
+            };
+            {
+                let db = core.db.lock().unwrap();
+                db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','P',?1,'now')", params![repo.to_str().unwrap()]).unwrap();
+                db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Kyoto','W','main',?1,'idle','now')", params![repo.to_str().unwrap()]).unwrap();
+                for number in 1..=17u64 {
+                    let sid = format!("s-{number:02}");
+                    db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status) VALUES(?1,'w','codex',?1,'idle')", params![sid]).unwrap();
+                    db.execute(
+                        "INSERT INTO session_pull_requests(session_id,workspace_id,repo_host,repo_owner,repo_name,number,url,title,head_branch,head_sha,attribution,created_at)
+                         VALUES(?1,'w','github.com','o','r',?2,?3,?4,?5,?6,'manual','2026-12-01T00:00:00Z')",
+                        params![sid, number as i64, format!("https://github.com/o/r/pull/{number}"), format!("PR {number}"), format!("feat/{number}"), sha],
+                    ).unwrap();
+                }
+            }
+            Arc::new(core)
+        };
+
+        // 1. GraphQL batch path (zero delay and 50ms RTT).
+        std::fs::write(scratch.path().join("enable_token"), "1").unwrap();
+        for (label, delay) in [("graphql_zero_delay", Duration::ZERO), ("graphql_50ms_rtt", Duration::from_millis(50))] {
+            let reply = build_gql_body.clone();
+            let (url, reqs, _handle) = spawn_graphql_server(delay, move |_, _| (200, reply.clone()));
+            let core = seed_core(Some(url));
+            // Warm auth token cache once, matching steady-state operation.
+            let _ = sidebar_pull_requests(&core, true).unwrap();
+            let mut times = Vec::new();
+            for _ in 0..5 {
+                for number in 1..=17u64 {
+                    core.github_surface.invalidate_brief(&repo, number);
+                    core.github_surface.invalidate_checks(&repo, number);
+                }
+                let start = std::time::Instant::now();
+                let chats = sidebar_pull_requests(&core, true).unwrap();
+                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                assert_eq!(chats.len(), 17);
+                assert!(chats.iter().all(|(_, views)| views.len() == 1 && !views[0].stale));
+                times.push(elapsed);
+            }
+            times.sort_by(|a, b| a.total_cmp(b));
+            let median = times[times.len() / 2];
+            println!("BENCH sidebar_refresh_17_prs [{label}]: median={median:.2}ms samples={times:.2?} http_reqs={}", reqs.load(Ordering::SeqCst));
+        }
+
+        // 2. Concurrent gh fallback path (zero delay and 50ms RTT).
+        let _ = std::fs::remove_file(scratch.path().join("enable_token"));
+        let core = seed_core(None);
+        for (label, delay) in [("fallback_zero_delay", None), ("fallback_50ms_rtt", Some("0.05"))] {
+            match delay {
+                Some(v) => std::fs::write(scratch.path().join("delay"), v).unwrap(),
+                None => { let _ = std::fs::remove_file(scratch.path().join("delay")); }
+            }
+            let mut times = Vec::new();
+            for _ in 0..5 {
+                for number in 1..=17u64 {
+                    core.github_surface.invalidate_brief(&repo, number);
+                    core.github_surface.invalidate_checks(&repo, number);
+                }
+                let start = std::time::Instant::now();
+                let chats = sidebar_pull_requests(&core, true).unwrap();
+                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                assert_eq!(chats.len(), 17);
+                assert!(chats.iter().all(|(_, views)| views.len() == 1 && !views[0].stale));
+                times.push(elapsed);
+            }
+            times.sort_by(|a, b| a.total_cmp(b));
+            let median = times[times.len() / 2];
+            println!("BENCH sidebar_refresh_17_prs [{label}]: median={median:.2}ms samples={times:.2?}");
+        }
     }
 }

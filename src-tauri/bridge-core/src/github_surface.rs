@@ -7,16 +7,21 @@
 
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 pub const AUTH_REMEDIATION: &str = "gh auth login";
 pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(15);
+const GRAPHQL_PR_BATCH_SIZE: usize = 25;
+const AUTH_TOKEN_TTL: Duration = Duration::from_secs(300);
+const AUTH_TOKEN_NEGATIVE_TTL: Duration = Duration::from_secs(30);
+const AUTH_TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Hard ceiling on any single `gh` invocation. A hung `gh` (credential
 /// prompt, stuck network read) otherwise blocks a daemon connection forever —
@@ -814,7 +819,18 @@ pub struct GithubSurface {
     /// sometimes `gh repo set-default --view`; every surface read resolves,
     /// so an uncached resolution made each pane open pay that several times.
     resolutions: Mutex<ResolutionCache>,
+    /// Cached `gh auth token` answers per host, used for batched GraphQL reads
+    /// over a pooled HTTPS connection. Cleared on `refresh_availability` or 401.
+    tokens: Mutex<HashMap<String, CachedAuthToken>>,
+    http: OnceLock<Option<reqwest::blocking::Client>>,
     command_timeout: Duration,
+    #[cfg(test)]
+    graphql_endpoint_override: Option<String>,
+}
+
+struct CachedAuthToken {
+    stored_at: Instant,
+    token: Option<Zeroizing<String>>,
 }
 
 struct Resolution {
@@ -867,7 +883,11 @@ impl GithubSurface {
             cache_ttl,
             cache: Mutex::new(HashMap::new()),
             resolutions: Mutex::new(ResolutionCache::default()),
+            tokens: Mutex::new(HashMap::new()),
+            http: OnceLock::new(),
             command_timeout: GH_COMMAND_TIMEOUT,
+            #[cfg(test)]
+            graphql_endpoint_override: None,
         }
     }
 
@@ -884,6 +904,10 @@ impl GithubSurface {
             .availability
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = refreshed.clone();
+        self.tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         refreshed
     }
 
@@ -1662,6 +1686,203 @@ impl GithubSurface {
                 repository: repository.selector(), resource: Resource::Checks(number),
             });
         }
+    }
+
+    /// Fetch briefs and check details for a set of pull requests in one
+    /// repository, serving fresh cache hits first and batching uncached
+    /// numbers into GraphQL requests over a pooled HTTP client. Any number
+    /// omitted from the returned map (missing token, HTTP/GraphQL error, or
+    /// truncated check pagination) can be read via `pr_brief` and `pr_checks`.
+    pub fn pr_briefs_and_checks(
+        &self,
+        workspace: &Path,
+        numbers: &[u64],
+    ) -> Result<HashMap<u64, (PullRequestBrief, Vec<PullRequestCheck>)>, GithubSurfaceError> {
+        self.require_binary()?;
+        if numbers.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let repository = self.resolve_repository(workspace)?;
+        let unique: Vec<u64> = numbers.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
+        let selector = repository.selector();
+        let mut results = HashMap::with_capacity(unique.len());
+        let mut missing = Vec::new();
+        for number in unique {
+            let brief = self.cached(&CacheKey {
+                repository: selector.clone(),
+                resource: Resource::PullRequestBrief(number),
+            });
+            let checks = self.cached(&CacheKey {
+                repository: selector.clone(),
+                resource: Resource::Checks(number),
+            });
+            if let (
+                Some(CachedResource::PullRequestBrief(brief)),
+                Some(CachedResource::Checks(checks)),
+            ) = (brief, checks)
+            {
+                results.insert(number, (*brief, checks));
+            } else {
+                missing.push(number);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(results);
+        }
+        for chunk in missing.chunks(GRAPHQL_PR_BATCH_SIZE) {
+            let Some(batch) = self.fetch_pr_batch_graphql(workspace, &repository, chunk) else {
+                break;
+            };
+            for (number, (brief, checks)) in batch {
+                self.store(
+                    CacheKey {
+                        repository: selector.clone(),
+                        resource: Resource::PullRequestBrief(number),
+                    },
+                    CachedResource::PullRequestBrief(Box::new(brief.clone())),
+                );
+                self.store(
+                    CacheKey {
+                        repository: selector.clone(),
+                        resource: Resource::Checks(number),
+                    },
+                    CachedResource::Checks(checks.clone()),
+                );
+                results.insert(number, (brief, checks));
+            }
+        }
+        Ok(results)
+    }
+
+    fn http_client(&self) -> Option<&reqwest::blocking::Client> {
+        self.http
+            .get_or_init(|| {
+                reqwest::blocking::Client::builder()
+                    .timeout(self.command_timeout)
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+    }
+
+    fn graphql_endpoint(&self, host: &str) -> String {
+        #[cfg(test)]
+        if let Some(url) = &self.graphql_endpoint_override {
+            return url.clone();
+        }
+        if host.eq_ignore_ascii_case("github.com") {
+            "https://api.github.com/graphql".into()
+        } else {
+            format!("https://{host}/api/graphql")
+        }
+    }
+
+    fn auth_token(&self, workspace: &Path, host: &str) -> Option<(Zeroizing<String>, bool)> {
+        let key = host.to_ascii_lowercase();
+        {
+            let mut tokens = self
+                .tokens
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = tokens.get(&key) {
+                let ttl = if entry.token.is_some() {
+                    AUTH_TOKEN_TTL
+                } else {
+                    AUTH_TOKEN_NEGATIVE_TTL
+                };
+                if entry.stored_at.elapsed() < ttl {
+                    return entry.token.clone().map(|token| (token, true));
+                }
+                tokens.remove(&key);
+            }
+        }
+        let fetched = self.fetch_auth_token(workspace, host);
+        self.tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                key,
+                CachedAuthToken {
+                    stored_at: Instant::now(),
+                    token: fetched.clone(),
+                },
+            );
+        fetched.map(|token| (token, false))
+    }
+
+    fn fetch_auth_token(&self, workspace: &Path, host: &str) -> Option<Zeroizing<String>> {
+        let binary = self.require_binary().ok()?;
+        let mut command = Command::new(binary);
+        command
+            .current_dir(workspace)
+            .env("GH_PROMPT_DISABLED", "1")
+            .env_remove("GH_HOST")
+            .env_remove("GH_REPO")
+            .args(["auth", "token", "--hostname", host]);
+        let output = run_with_timeout(command, AUTH_TOKEN_TIMEOUT).ok()??;
+        if !output.status.success() {
+            return None;
+        }
+        let token = String::from_utf8(output.stdout).ok()?;
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some(Zeroizing::new(trimmed.to_owned()))
+    }
+
+    fn invalidate_auth_token(&self, host: &str) {
+        self.tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&host.to_ascii_lowercase());
+    }
+
+    fn fetch_pr_batch_graphql(
+        &self,
+        workspace: &Path,
+        repository: &GithubRepository,
+        numbers: &[u64],
+    ) -> Option<HashMap<u64, (PullRequestBrief, Vec<PullRequestCheck>)>> {
+        let client = self.http_client()?;
+        let endpoint = self.graphql_endpoint(&repository.host);
+        let payload = serde_json::json!({
+            "query": build_pr_batch_query(numbers),
+            "variables": {
+                "owner": repository.owner,
+                "name": repository.name,
+            }
+        });
+        let (token, from_cache) = self.auth_token(workspace, &repository.host)?;
+        let response = post_graphql(client, &endpoint, &token, &payload)?;
+        let response = if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            self.invalidate_auth_token(&repository.host);
+            if !from_cache {
+                return None;
+            }
+            let (fresh_token, _) = self.auth_token(workspace, &repository.host)?;
+            post_graphql(client, &endpoint, &fresh_token, &payload)?
+        } else {
+            response
+        };
+        if !response.status().is_success() {
+            return None;
+        }
+        let body: serde_json::Value = response.json().ok()?;
+        let repo_obj = body
+            .get("data")
+            .and_then(|data| data.get("repository"))
+            .and_then(serde_json::Value::as_object)?;
+        let mut parsed = HashMap::with_capacity(numbers.len());
+        for &number in numbers {
+            let Some(node) = repo_obj.get(&format!("pr_{number}")) else {
+                continue;
+            };
+            if let Some(entry) = parse_graphql_pr_brief_and_checks(node, number, repository) {
+                parsed.insert(number, entry);
+            }
+        }
+        Some(parsed)
     }
 
     pub fn pr_review_threads(
@@ -2844,6 +3065,226 @@ impl GithubSurface {
         self.command_timeout = timeout;
         self
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_graphql_endpoint(mut self, url: impl Into<String>) -> Self {
+        self.graphql_endpoint_override = Some(url.into());
+        self
+    }
+}
+
+fn post_graphql(
+    client: &reqwest::blocking::Client,
+    endpoint: &str,
+    token: &str,
+    payload: &serde_json::Value,
+) -> Option<reqwest::blocking::Response> {
+    client
+        .post(endpoint)
+        .bearer_auth(token)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .header(reqwest::header::USER_AGENT, "bridge-harness")
+        .json(payload)
+        .send()
+        .ok()
+}
+
+fn build_pr_batch_query(numbers: &[u64]) -> String {
+    use std::fmt::Write;
+    let mut fields = String::new();
+    for &number in numbers {
+        write!(
+            fields,
+            "pr_{number}:pullRequest(number:{number}){{number title state isDraft headRefName headRefOid url mergeable commits(last:1){{nodes{{commit{{statusCheckRollup{{contexts(first:100){{pageInfo{{hasNextPage}} nodes{{__typename ... on CheckRun{{name status conclusion detailsUrl checkSuite{{workflowRun{{workflow{{name}}}}}}}} ... on StatusContext{{context state targetUrl}}}}}}}}}}}}}}}} "
+        )
+        .ok();
+    }
+    format!(
+        "query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{fields}}}}}"
+    )
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawGraphqlPullRequest {
+    number: u64,
+    title: String,
+    state: String,
+    #[serde(default)]
+    is_draft: bool,
+    head_ref_name: String,
+    head_ref_oid: String,
+    url: String,
+    #[serde(default)]
+    mergeable: Option<String>,
+    #[serde(default)]
+    commits: Option<RawGraphqlCommitConnection>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawGraphqlCommitConnection {
+    #[serde(default)]
+    nodes: Vec<RawGraphqlCommitNode>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawGraphqlCommitNode {
+    commit: Option<RawGraphqlCommit>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawGraphqlCommit {
+    status_check_rollup: Option<RawGraphqlStatusCheckRollup>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawGraphqlStatusCheckRollup {
+    contexts: Option<RawGraphqlContextConnection>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawGraphqlContextConnection {
+    #[serde(default)]
+    page_info: RawGraphqlPageInfo,
+    #[serde(default)]
+    nodes: Vec<RawGraphqlCheckContext>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawGraphqlPageInfo {
+    #[serde(default)]
+    has_next_page: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawGraphqlCheckContext {
+    #[serde(rename = "__typename", default)]
+    typename: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    details_url: Option<String>,
+    #[serde(default)]
+    check_suite: Option<RawGraphqlCheckSuite>,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    target_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawGraphqlCheckSuite {
+    workflow_run: Option<RawGraphqlWorkflowRun>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawGraphqlWorkflowRun {
+    workflow: Option<RawGraphqlWorkflow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawGraphqlWorkflow {
+    name: Option<String>,
+}
+
+fn parse_graphql_pr_brief_and_checks(
+    node: &serde_json::Value,
+    expected_number: u64,
+    repository: &GithubRepository,
+) -> Option<(PullRequestBrief, Vec<PullRequestCheck>)> {
+    if node.is_null() {
+        return None;
+    }
+    let raw: RawGraphqlPullRequest = serde_json::from_value(node.clone()).ok()?;
+    if raw.number == 0 || raw.number != expected_number {
+        return None;
+    }
+    let state = parse_pull_request_state(&raw.state).ok()?;
+    let mergeability = raw
+        .mergeable
+        .as_deref()
+        .and_then(|value| parse_mergeability(value).ok())
+        .unwrap_or(Mergeability::Unknown);
+    let checks = parse_graphql_checks(raw.commits)?;
+    let brief = PullRequestBrief {
+        number: raw.number,
+        title: raw.title,
+        state,
+        is_draft: raw.is_draft,
+        head_branch: raw.head_ref_name,
+        head_sha: raw.head_ref_oid,
+        url: raw.url,
+        mergeability,
+        repository: repository.clone(),
+    };
+    Some((brief, checks))
+}
+
+fn parse_graphql_checks(commits: Option<RawGraphqlCommitConnection>) -> Option<Vec<PullRequestCheck>> {
+    let Some(contexts) = commits
+        .and_then(|conn| conn.nodes.into_iter().next())
+        .and_then(|node| node.commit)
+        .and_then(|commit| commit.status_check_rollup)
+        .and_then(|rollup| rollup.contexts)
+    else {
+        return Some(Vec::new());
+    };
+    if contexts.page_info.has_next_page {
+        return None;
+    }
+    let mut checks = Vec::with_capacity(contexts.nodes.len());
+    for node in contexts.nodes {
+        checks.push(parse_graphql_check_node(node)?);
+    }
+    Some(checks)
+}
+
+fn parse_graphql_check_node(node: RawGraphqlCheckContext) -> Option<PullRequestCheck> {
+    match node.typename.as_str() {
+        "CheckRun" => {
+            let name = node.name?;
+            let status_raw = node.status?;
+            let (status, conclusion) =
+                normalize_status_and_conclusion(&status_raw, node.conclusion.as_deref()).ok()?;
+            let workflow = node
+                .check_suite
+                .and_then(|suite| suite.workflow_run)
+                .and_then(|run| run.workflow)
+                .and_then(|wf| wf.name)
+                .unwrap_or_default();
+            Some(PullRequestCheck {
+                name,
+                status,
+                conclusion,
+                log_url: node.details_url.unwrap_or_default(),
+                workflow,
+            })
+        }
+        "StatusContext" => {
+            let name = node.context?;
+            let state_raw = node.state?;
+            let (status, conclusion) = normalize_check_state(&state_raw, "").ok()?;
+            Some(PullRequestCheck {
+                name,
+                status,
+                conclusion,
+                log_url: node.target_url.unwrap_or_default(),
+                workflow: String::new(),
+            })
+        }
+        _ => None,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -3948,6 +4389,7 @@ fn run_with_timeout_and_input(
         buffer
     });
     let deadline = Instant::now() + timeout;
+    let mut poll_ms = 1u64;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -3961,7 +4403,8 @@ fn run_with_timeout_and_input(
             // the deadline. The threads end when the pipe finally closes.
             return Ok(None);
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(poll_ms));
+        poll_ms = (poll_ms * 2).min(25);
     };
     let stdout = stdout_reader.join().unwrap_or_default();
     let stderr = stderr_reader.join().unwrap_or_default();
