@@ -140,9 +140,9 @@ fn themes_are_checked_announced_and_kept_over_the_wire() {
     assert_eq!(stale["result"]["outcome"], "stale");
 
     let mut styled = theme("styled", "Styled");
-    styled["css"] = "body{display:none}".into();
+    styled["css"] = "body{background:url(https://example.com/a.png)}".into();
     let refused = window.call("config/save_theme", json!({"expectedRevision": 2, "theme": styled}));
-    assert_eq!(refused["error"]["message"], "This theme was not accepted. css: custom CSS is not supported");
+    assert_eq!(refused["error"]["message"], "This theme was not accepted. css: CSS cannot load anything, so url() is not allowed");
     let draft = window.call("config/get_theme_draft", json!({"draftId": "draft-0", "contentHash": "sha256:0"}));
     assert!(draft["error"]["message"].as_str().unwrap().contains("no longer kept"), "{draft}");
     let unsaved = window.call("config/share_theme", json!({"themeId": "gone"}));
