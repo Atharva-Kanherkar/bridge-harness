@@ -80,7 +80,6 @@ pub(crate) const STAYS_LOCAL: &[(&str, &str, &str)] = &[
     ("configuration_entries/theme_state_v1", "*", "names themes saved on this Mac"),
     ("configuration_entries/theme_draft_v1", "*", "a theme a chat proposed on this Mac, not saved yet"),
     ("configuration_entries/theme_page_v1", "*", "which page a theme of this Mac was shared on"),
-    ("configuration_entries/theme_local_css_v1", "*", "the CSS of a theme of this Mac, which leaves it only once the person says so"),
     ("configuration_entries/theme_damaged_v1", "*", "copies of records this Mac could not read"),
 ];
 
