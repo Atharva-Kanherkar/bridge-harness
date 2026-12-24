@@ -347,7 +347,7 @@ pub fn read_chats(db: &Connection, scope: &Scope) -> Result<Vec<Chat>, BridgeErr
            AND s.workspace_id IS NOT NULL
            AND (?1 IS NULL OR s.workspace_id IN (SELECT value FROM json_each(?1)))
            AND (?2 IS NULL OR s.id IN (SELECT value FROM json_each(?2)))
-         ORDER BY s.started_at DESC, s.rowid DESC LIMIT ?3",
+         ORDER BY COALESCE(s.listed_at, s.started_at) DESC, s.rowid DESC LIMIT ?3",
     )?;
     let mut chats = statement
         .query_map(params![list(&scope.workspaces), list(&scope.sessions), MAX_CHATS], |row| {
