@@ -6597,8 +6597,6 @@ mod provider_login_tests {
         assert!(prepare_login_account("grok", &account("x", "~/.x", ""), &homes).is_err());
     }
 
-    /// Fuzz the ids a renderer can send: no two distinct (provider, account)
-    /// pairs share a sign-in terminal, and none collides with a default login.
     #[test]
     fn codex_signs_in_with_a_code_on_a_remote_machine() {
         use crate::credential_policy::ExecutionTopology;
@@ -6607,6 +6605,8 @@ mod provider_login_tests {
         assert_eq!(codex_login_args(ExecutionTopology::Embedded), ["login"]);
     }
 
+    /// Fuzz the ids a renderer can send: no two distinct (provider, account)
+    /// pairs share a sign-in terminal, and none collides with a default login.
     #[test]
     fn login_terminals_never_collide() {
         let mut seed: u64 = 0xdead_beef_cafe_f00d;
