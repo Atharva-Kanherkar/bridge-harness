@@ -648,7 +648,11 @@ pub(crate) fn bridge_sessions(
     edge: Edge,
     cursor: Option<&str>,
 ) -> Result<Batch, BridgeError> {
-    let column = edge.column();
+    let column = match edge {
+        // An agent started ahead of a message that may never come is no session.
+        Edge::Started => "COALESCE(listed_at, started_at)",
+        Edge::Ended => edge.column(),
+    };
     let Some((after_time, after_rowid)) = pair_position(cursor) else {
         let end: Option<(String, i64)> = reader
             .query_row(
