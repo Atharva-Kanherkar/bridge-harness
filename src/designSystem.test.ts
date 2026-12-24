@@ -266,7 +266,7 @@ describe("theme tokens", () => {
       expect(css.match(new RegExp(`\\.animate-${name} \\{\\s*animation: ([^;]+);`))?.[1], name).toMatch(/ backwards$/);
     }
     // Dialogs in the page were placed in it by that transform.
-    expect(files.find(file => file.name.endsWith("App.tsx"))!.text).toMatch(/<main className="[^"]*\bcontain-layout\b[^"]*\banimate-page-mount\b/);
+    expect(files.find(file => file.name === "App.tsx")!.text).toMatch(/<main className="[^"]*\bcontain-layout\b[^"]*\banimate-page-mount\b/);
   });
 
   it("defines the full ladder in both modes", () => {
