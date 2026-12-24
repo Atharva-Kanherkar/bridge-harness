@@ -95,6 +95,7 @@ fn run(name: &str, install: &[String], provider: &Arc<MicrosandboxProvider>, pro
         db: None,
         delivery: None,
         closed: Some(ClosedRun { install_network: EgressPolicy::parse(&["registry.npmjs.org".into()], &[]).unwrap(), install, go_hosts: Vec::new(), model, proxy }),
+        on_stage: None,
     })
     .unwrap();
     println!("=== {name}: {:?} in {} s\n{}\n{}\nreport: {:#?}", outcome.status, started.elapsed().as_secs(), outcome.exec.stdout, outcome.exec.stderr, outcome.closed);

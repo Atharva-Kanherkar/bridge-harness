@@ -164,6 +164,10 @@ impl NotesLink {
 /// without this it drives the emulator through adb.
 pub const DEVICE_LEAD: &str = "For anything on an Android emulator or phone, use this server's device_* tools, not adb or computer use.";
 
+/// Said before the paragraphs, where no harness has cut the instructions yet:
+/// without it an agent looks for a named page in the project's files only.
+pub const NOTES_LEAD: &str = "A page the person calls theirs (\"my Pricing page\") may be a Bridge Notes page: unless the project plainly has it, look with notes_search before you say it does not exist or make a file for it.";
+
 /// What the model reads about each group of chat tools, in order. Claude cuts
 /// a server's instructions after about 2000 characters, so the opt-in device
 /// tools come first. A paragraph is sent only when the chat has at least one
@@ -369,7 +373,7 @@ pub fn all_definitions() -> Vec<Value> {
         definition(
             "notes_html",
             "Add HTML to a note",
-            "Add an HTML block to a Bridge Notes page, or change one, for something better seen or tried than read: how a mechanism works step by step, a comparison, a chart, an annotated diff, a mockup, a small interactive demo. Keep prose, lists and tables in the page's Markdown. Pass the page id and the whole document as html; Bridge writes the block. Without a block number the first block is replaced; a page with none gets one at the end, as does new: true. To change part of a block, read its source with notes_read and block, then pass edits: each oldStr must match that block exactly once. Several small blocks beside the text beat one large one; when the person asks for an artifact, a dashboard or an interactive page, the page is one block and nothing else.\n\nThe block runs sandboxed in the note at the column's width (640 px in the check), in the person's light or dark theme. Inline <style> and <script>. Scripts may load from cdnjs.cloudflare.com, cdn.jsdelivr.net/npm, cdn.tailwindcss.com, code.jquery.com, unpkg.com and cdn.plot.ly, fonts from Google Fonts; nothing else loads: no fetch, no other host, no remote images (use data: URIs). The sandbox has no localStorage, sessionStorage or cookies (reading them throws), no alert, confirm or prompt, and the block cannot leave its own page. Color with the CSS variables Bridge sets on :root (--background, --foreground, --muted, --card, --border, --primary, --accent, --chart-1 to --chart-6, --radius, --font-sans, --font-mono and the rest), so it follows the theme; leave html and body without a background. Let content set the height, with fixed pixel heights for charts; vh units work only when the block is the page's only content. Beside other content a block shows at most 1200 px tall, then scrolls. A Copy button calls window.bridge.copy(text) from its click (at most 100 KB); the clipboard API is blocked. At most 256 KB per block.\n\nBridge checks the block in a headless browser before saving and refuses one that never finishes loading. The answer has the picture, contentHeight and console messages: look at the picture, fix every console error and anything missing with another notes_html call, and only then reply.",
+            "Add an HTML block to a Bridge Notes page, or change one, for something better seen or tried than read: how a mechanism works step by step, a comparison, a chart, an annotated diff, a mockup, a small interactive demo. Keep prose, lists and tables in the page's Markdown. Pass the page id and the whole document as html; Bridge writes the block. Without a block number the first block is replaced; a page with none gets one at the end, as does new: true. To change part of a block, read its source with notes_read and block, then pass edits: each oldStr must match that block exactly once. Several small blocks beside the text beat one large one; when the person asks for an artifact, a dashboard or an interactive page, the page is one block and nothing else.\n\nThe block runs sandboxed in the note at the column's width (640 px in the check), in the person's light or dark theme. Inline <style> and <script>. Scripts may load from cdnjs.cloudflare.com, cdn.jsdelivr.net/npm, cdn.tailwindcss.com, code.jquery.com, unpkg.com and cdn.plot.ly, fonts from Google Fonts; nothing else loads: no fetch, no other host, no remote images. An image on the page works by its name, <img src=\"assets/<name>\">, as notes_read shows it; embed any other as a data: URI. The sandbox has no localStorage, sessionStorage or cookies (reading them throws), no alert, confirm or prompt, and the block cannot leave its own page. Color with the CSS variables Bridge sets on :root, so it follows the theme: --foreground for text and --muted-foreground for quiet text; --card and --muted are backgrounds, never text colors; text on --primary is --primary-foreground and on --accent is --accent-foreground, never white; --border, --chart-1 to --chart-6, --radius, --font-sans and --font-mono. Leave html and body without a background. Let content set the height, with fixed pixel heights for charts; vh units work only when the block is the page's only content. Beside other content a block shows at most 1200 px tall, then scrolls. A Copy button calls window.bridge.copy(text) from its click (at most 100 KB); the clipboard API is blocked. At most 256 KB per block.\n\nBridge checks the block in a headless browser before saving and refuses one that never finishes loading. The answer has the picture, contentHeight and console messages: look at the picture, fix every console error and anything missing with another notes_html call, and only then reply.",
             json!({"type": "object", "properties": {
                 "id": {"type": "string", "description": "The page."},
                 "block": {"type": "integer", "minimum": 1, "description": "Which HTML block on the page, counting from 1. Defaults to the first."},
@@ -541,8 +545,8 @@ pub fn all_definitions() -> Vec<Value> {
         definition(
             crate::themes::draft::READ_TOOL,
             "Read Bridge themes",
-            "List Bridge's color themes and which one is in use. Pass theme for all colors of one.",
-            json!({"type": "object", "properties": {"theme": {"type": "string", "description": "A theme id."}}, "additionalProperties": false}),
+            "List Bridge's color themes and which one is in use. Pass theme for all colors of one, or scene_guide before you draw a scene for themes_draft.",
+            json!({"type": "object", "properties": {"theme": {"type": "string", "description": "A theme id."}, "scene_guide": {"type": "boolean", "description": "true: how to draw a scene, with an example."}}, "additionalProperties": false}),
             true,
         ),
         definition(
@@ -552,6 +556,8 @@ pub fn all_definitions() -> Vec<Value> {
             json!({"type": "object", "properties": {
                 "name": {"type": "string"},
                 "base": {"type": "string", "description": "What to change: a draftId, a theme id, or current. Then pass only what changes. Omit for a new theme."},
+                "picture": {"type": "string", "description": "Use \"attached\" to put the image the person attached in this chat behind the app (or \"attached:2\" for the second one). Do not pass with scene."},
+                "scene": {"type": "string", "description": "A picture behind the app, as HTML that draws it. Only when they ask for one: a picture, a scene, mountains, an ocean behind it. Read themes_read with scene_guide true first. You get it back to look at."},
                 "appearance": {"type": "string", "enum": ["light", "dark"]},
                 "background": {"type": "string", "description": "#rrggbb; with base also the word darker or lighter."},
                 "accent": {"type": "string"},

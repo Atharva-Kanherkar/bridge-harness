@@ -52,7 +52,7 @@ fn nothing_but_the_colors_the_name_and_the_credit_is_shared() {
         keys(&serde_json::from_str(&block(&theme(&random.theme("mine"))).unwrap()).unwrap(), "", &mut seen);
     }
     let top: Vec<&str> = seen.iter().map(String::as_str).filter(|path| !path.contains('.')).collect();
-    assert_eq!(top, ["accent", "appearance", "canvas", "collection", "colors", "name", "source", "syntax", "variants", "version"]);
+    assert_eq!(top, ["accent", "appearance", "canvas", "collection", "colors", "name", "picture", "source", "syntax", "variants", "version"]);
     let inside = |field: &str| -> Vec<String> { seen.iter().filter_map(|path| path.strip_prefix(field).map(str::to_owned)).collect() };
     assert_eq!(inside("collection."), ["id", "label"]);
     assert_eq!(inside("source."), ["copyright", "license", "publisher", "url"]);
@@ -75,7 +75,7 @@ fn a_code_color_bridge_does_not_know_is_refused_and_not_passed_on() {
 }
 
 #[test]
-fn a_theme_over_64_kb_is_refused() {
+fn a_theme_over_the_limit_is_refused_and_all_the_css_a_theme_may_have_fits() {
     let mut value = plain();
     for name in TOKENS {
         value["syntax"]["dark"][name] = json!({ "color": "#ffffffff", "font_style": "italic", "font_weight": 700 });
@@ -84,11 +84,14 @@ fn a_theme_over_64_kb_is_refused() {
     // Every field a theme may have at its longest is far under the limit, so
     // the limit only stops what a later version adds.
     value["source"] = json!({ "publisher": "夜".repeat(100), "license": "x".repeat(100), "copyright": "夜".repeat(1000), "url": format!("https://a.b/{}", "x".repeat(2000)) });
-    assert!(block(&theme(&value)).unwrap().len() < MAX_SHARED_BYTES / 2);
+    assert!(block(&theme(&value)).unwrap().len() < MAX_SHARED_BYTES / 4);
+    // 64 KB of CSS, half of it signs JSON writes as two.
+    value["css"] = "a{}\n\"\"\n\n".repeat(64 * 1024 / 8).into();
+    assert!(block(&theme(&value)).is_ok());
     let mut large = theme(&value);
     large.source.as_mut().unwrap().copyright = Some("x".repeat(MAX_SHARED_BYTES));
     let error = block(&large).unwrap_err().to_string();
-    assert!(error.contains("too large to share") && error.contains("the limit is 64 KB"), "{error}");
+    assert!(error.contains("too large to share") && error.contains("the limit is 192 KB"), "{error}");
 }
 
 #[test]

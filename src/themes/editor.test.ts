@@ -123,14 +123,13 @@ describe("a preview", () => {
   });
 });
 
-it("does not leave Bridge without its fades after a drag that began on Bridge's own look", async () => {
+it("does not leave Bridge without its fades after a drag that began on the default", async () => {
   const { editor } = await open([], null);
   vi.useFakeTimers();
   editor.create(null, "dark");
   editor.discard();
-  expect(page.dataset.palette).toBeUndefined();
+  expect(page.dataset.palette).toBe(paintedFor(null, {})!.key);
   paint(paintedFor(null, { dark: "ocean" }), true);
-  expect(page.dataset.palette).toBeDefined();
   expect(page.dataset.still).toBe("");
   expect(document.getElementById("bridge-palette")!.textContent).toContain("html[data-still] *,html[data-still] ::before,html[data-still] ::after{transition:none!important}");
   vi.advanceTimersByTime(200);
@@ -272,10 +271,10 @@ describe("saving", () => {
 });
 
 describe("a theme from a file", () => {
-  it("is only shown, says that custom CSS was left out, and keeps its id with its name", async () => {
+  it("is only shown, says why CSS was left out, and keeps its id with its name", async () => {
     const { core, editor } = await open();
-    editor.openFile(JSON.stringify({ version: 1, id: "rose-1", name: "Rose", appearance: "dark", colors: { canvas: "#201018" }, css: "body{}" }), "light");
-    expect(editor.state()).toMatchObject({ leftOutCss: true, half: "dark", changed: true });
+    editor.openFile(JSON.stringify({ version: 1, id: "rose-1", name: "Rose", appearance: "dark", colors: { canvas: "#201018" }, css: "a{b:url(x)}" }), "light");
+    expect(editor.state()).toMatchObject({ leftOutCss: "CSS cannot load anything, so url() is not allowed", half: "dark", changed: true });
     expect(core.list().themes).toHaveLength(1);
     await editor.save();
     expect(saved(core, "rose-1")!.colors).toEqual({ canvas: "#201018" });
@@ -285,6 +284,31 @@ describe("a theme from a file", () => {
     expect(editor.replaces()).toBeNull();
     await editor.save();
     expect(core.list().themes.map(({ id }) => id)).toEqual(["dusk", "rose-1", "rose-two"]);
+  });
+});
+
+describe("the CSS of a theme", () => {
+  it("is part of the theme, is saved with it, and goes when it is blank", async () => {
+    const { core, editor } = await open();
+    const css = ".chat-markdown { color: red }";
+    editor.change(dusk, "dark");
+    editor.setCss(css);
+    await editor.save();
+    expect(saved(core, "dusk")!.css).toBe(css);
+    editor.change(saved(core, "dusk")!, "dark");
+    editor.setCss("  \n");
+    expect(editor.state()!.theme).not.toHaveProperty("css");
+    await editor.save();
+    expect(saved(core, "dusk")).not.toHaveProperty("css");
+  });
+
+  it("is not saved while it could load something", async () => {
+    const { api, editor } = await open();
+    editor.change(dusk, "dark");
+    editor.setCss("a{background:url(x)}");
+    await editor.save();
+    expect(api.saveTheme).not.toHaveBeenCalled();
+    expect(editor.state()).toMatchObject({ saving: false, theme: { css: "a{background:url(x)}" } });
   });
 });
 
@@ -298,26 +322,28 @@ describe("what each step changes, and nothing else", () => {
     const stop = editor.subscribe(heard);
     return { editor, themes, show, heard, stop };
   }
-  const fresh = { typed: {}, leftOutCss: false, changed: false, leaving: false, saving: false, nameError: null, error: null };
+  const fresh = { typed: {}, leftOutCss: null, changed: false, leaving: false, saving: false, nameError: null, error: null };
   const both: ThemeFile = { ...ocean };
 
   it("opening", () => {
     const { editor, show, themes, heard, stop } = alone();
+    const shown = () => { const { opened: _count, ...rest } = editor.state()!; return rest; };
     editor.create(null, "dark");
-    expect(editor.state()).toEqual({ ...fresh, theme: plainTheme("dark"), base: null, half: "dark", every: false });
+    expect(shown()).toEqual({ ...fresh, theme: plainTheme("dark"), base: null, half: "dark", every: false });
     editor.create(both, "light");
-    expect(editor.state()).toEqual({ ...fresh, theme: { ...both, id: "new", name: "" }, base: null, half: "light", every: false });
+    expect(shown()).toEqual({ ...fresh, theme: { ...both, id: "new", name: "" }, base: null, half: "light", every: false });
     editor.change(dusk, "light");
     // Dusk has no light half, and no color of its own beyond the two.
-    expect(editor.state()).toEqual({ ...fresh, theme: dusk, base: dusk, half: "dark", every: false });
+    expect(shown()).toEqual({ ...fresh, theme: dusk, base: dusk, half: "dark", every: false });
     const own = { ...dusk, colors: { ...dusk.colors, text: "#ffeedd" } };
     editor.change(own, "dark");
     expect(editor.state()!.every).toBe(true);
     editor.duplicate(dusk, "dark", ["Dusk", "Dusk copy"]);
-    expect(editor.state()).toEqual({ ...fresh, theme: { ...dusk, id: "new", name: "Dusk copy 2" }, base: null, half: "dark", every: false, changed: true });
+    expect(shown()).toEqual({ ...fresh, theme: { ...dusk, id: "new", name: "Dusk copy 2" }, base: null, half: "dark", every: false, changed: true });
     editor.openFile(JSON.stringify(dusk), "dark");
-    expect(editor.state()).toEqual({ ...fresh, theme: dusk, base: null, half: "dark", every: false, changed: true });
+    expect(shown()).toEqual({ ...fresh, theme: dusk, base: null, half: "dark", every: false, changed: true });
     expect(heard).toHaveBeenCalledTimes(6);
+    expect(editor.state()!.opened, "each one counts").toBe(6);
     expect(show.mock.calls).toEqual([["dark"], ["light"], ["dark"]]);
     expect(themes.preview).toHaveBeenLastCalledWith({ theme: dusk, half: "dark" }, false);
     editor.discard();

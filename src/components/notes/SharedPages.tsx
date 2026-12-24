@@ -23,6 +23,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { Markdown } from "../Markdown";
 import { useDarkTheme } from "../../appearance";
+import { assetHash } from "../interactive/blockImages";
 import { InteractiveBlock } from "../interactive/InteractiveBlock";
 import { PageMode } from "../interactive/PageMode";
 import { ReaderAppBlock } from "../interactive/ReaderAppBlock";
@@ -475,10 +476,16 @@ export function fromOutside(artifact: Pick<Artifact, "orgId" | "viewerRole">, or
 
 /** An HTML block of a shared page, its state in the page's room. Readers who
  *  may not write `shared` get the room's refusal, not a prompt. */
-function ReadingHtml({ html, blockId, blocks, page }: { html: string; blockId: string; blocks: NonNullable<ReadingBlocks>; page: boolean }) {
+function ReadingHtml({ html, blockId, blocks, reading, page }: { html: string; blockId: string; blocks: NonNullable<ReadingBlocks>; reading: ArtifactReading; page: boolean }) {
   const dark = useDarkTheme();
   if (blocks.outside === null) return <BlockWaiting />;
-  const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} fill={page} outside={blocks.outside} />;
+  const images = async (path: string) => {
+    const image = reading.images.find(candidate => candidate.shortHash === assetHash(path));
+    if (!image) return null;
+    const { mime, data } = await bridgeApi.readArtifactImage(reading.artifact.id, image.sha256);
+    return `data:${mime};base64,${data}`;
+  };
+  const block = <InteractiveBlock html={html} blockId={blockId} images={images} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} fill={page} outside={blocks.outside} />;
   return <div className="font-sans"><PageMode on={page}>{block}</PageMode></div>;
 }
 
@@ -505,7 +512,7 @@ function ReadingBody({ pieces, reading, blocks, onChanged, page = false }: { pie
           return <SharedDrawing key={key} body={piece.body} />;
         case "theme":
           return <Suspense key={key} fallback={<SkeletonRegion label="Opening the theme"><Skeleton className="h-56 w-full" /></SkeletonRegion>}>
-            <SharedTheme body={piece.body} artifactId={reading.artifact.id} onChanged={onChanged} />
+            <SharedTheme body={piece.body} artifactId={reading.artifact.id} images={reading.images} onChanged={onChanged} />
           </Suspense>;
         case "page":
           return <div key={key} className="font-sans">
@@ -528,7 +535,7 @@ function ReadingBody({ pieces, reading, blocks, onChanged, page = false }: { pie
         case "notice":
           return null;
         case "html":
-          return blocks ? <ReadingHtml key={key} html={piece.html} blockId={piece.blockId} blocks={blocks} page={page} /> : null;
+          return blocks ? <ReadingHtml key={key} html={piece.html} blockId={piece.blockId} blocks={blocks} reading={reading} page={page} /> : null;
         case "app":
           return blocks ? <ReadingApp key={key} blockId={piece.blockId} reading={reading} blocks={blocks} /> : null;
       }

@@ -226,7 +226,11 @@ fn launch_context_parts(
     }
     let guidance = {
         let db = state.db.lock().unwrap();
-        [crate::memory_tools::session_guidance(&db, session_id), crate::themes::draft::session_guidance(&db, session_id)]
+        [
+            crate::memory_tools::session_guidance(&db, session_id),
+            crate::history_tools::why_guidance(&db, session_id),
+            crate::themes::draft::session_guidance(&db, session_id),
+        ]
     };
     for guidance in guidance.into_iter().flatten() {
         capabilities.push_str("\n\n");
@@ -8435,7 +8439,7 @@ pub(crate) fn clamp_root_write_mode(
 }
 
 fn should_auto_approve_permission(db: &Connection, session_id: &str, event: &agent::NormalizedEvent) -> bool {
-    if crate::auto_run::is_planning_phase(db, session_id) {
+    if crate::auto_run::is_planning_phase(db, session_id) || crate::auto_run::works_in_sandbox(db, session_id) {
         return false;
     }
     // Chat Full access never reaches a workflow run: its writes are outward
@@ -14980,7 +14984,8 @@ pub fn drain_queued_input(core: &Arc<BridgeCore>, session_id: &str) -> bool {
 /// queued input. Only reads, so the drain asks on a read connection; the
 /// claim that follows is the compare-and-swap that decides.
 pub(crate) fn deliverable_queued_input(db: &Connection, session_id: &str) -> Option<session_input::QueuedInput> {
-    if ensure_not_archived_in(db, session_id).is_err() {
+    // Queued words would reach the agent on the host.
+    if ensure_not_archived_in(db, session_id).is_err() || crate::auto_run::works_in_sandbox(db, session_id) {
         return None;
     }
     if prompt_mutations::pending_for_session(db, session_id)

@@ -44,6 +44,7 @@ beforeEach(() => {
   mocks.voiceStart.mockResolvedValue({ ownerKey: "chat", sessionId: "chat", voiceSessionId: "take", provider: "codex",
     encoding: "pcm_s16_le", sampleRate: 16_000, channels: 1, maxChunkBytes: 65536, maxSessionBytes: 4194304 });
   mocks.voiceCancel.mockResolvedValue(undefined);
+  mocks.voiceStop.mockResolvedValue(undefined);
   container = document.createElement("div");
   document.body.append(container);
   act(() => { root = createRoot(container); });
@@ -85,16 +86,21 @@ it("releases a delayed subscription after the hook has unmounted", async () => {
   expect(off).toHaveBeenCalledTimes(1);
 });
 
-it("cancels a take when the document is hidden", async () => {
+it("finishes a take and releases the microphone when the window is covered", async () => {
   await act(async () => root.render(<Harness />));
   await act(async () => { await voice.start(); });
   act(() => listener({ ownerKey: "chat", sessionId: "chat", voiceSessionId: "take", provider: "codex", kind: "started" }));
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   act(() => document.dispatchEvent(new Event("visibilitychange")));
+  await act(async () => { await Promise.resolve(); });
   visibility.mockRestore();
   expect(captureStop).toHaveBeenCalledTimes(1);
-  expect(mocks.voiceCancel).toHaveBeenCalledWith("take");
-  expect(voice.state).toBe("idle");
+  expect(mocks.voiceCancel).not.toHaveBeenCalled();
+  expect(mocks.voiceStop).toHaveBeenCalledWith("take");
+  const from = { ownerKey: "chat", sessionId: "chat", voiceSessionId: "take", provider: "codex" } as const;
+  act(() => { listener({ ...from, kind: "final", text: "said so far" }); listener({ ...from, kind: "closed" }); });
+  expect(commit).toHaveBeenCalledWith("draft said so far", 17);
+  expect(voice.notice).toMatch(/out of view/);
 });
 
 it("probes and starts local dictation on a fresh Claude draft without a coding session", async () => {

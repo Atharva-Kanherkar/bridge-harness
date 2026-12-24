@@ -1,5 +1,5 @@
-// "Try it" on a theme a chat proposes: all of Bridge wears it until the person
-// is done looking. At most one at a time, over every window. Nothing is
+// Trying a theme on, from a chat or from Settings: all of Bridge wears it until
+// the person puts it back or keeps it. At most one at a time, over every window. Nothing is
 // written, so ending it shows what the core has by then, never what was on
 // before.
 import { useSyncExternalStore } from "react";
@@ -11,12 +11,14 @@ import { themeEditor, type ThemeEditorStore } from "./editor";
 import { themes } from "./store";
 
 export interface Trial {
-  /** The card that is on: its draft's content hash. */
+  /** What is on: a draft's content hash, or a tile's own name. */
   card: string;
-  /** The chat the card is in. */
-  chat: string;
+  /** The chat the card is in. A theme from Settings stays on while the person looks around. */
+  chat?: string;
   theme: ThemeFile;
   half: ThemeAppearance;
+  /** Saves the theme and puts it on, which ends the trial. Answers what is in the way, for the person to read. */
+  keep?: () => Promise<string | null>;
 }
 
 const TRIAL_KEY = "bridge.themeTrial";
@@ -49,6 +51,7 @@ const choiceOf = (themes: Pick<Themes, "state">) => { const { choice, picks } = 
 export function createTrials(themes: Pick<Themes, "state" | "subscribe" | "preview">, editor: Pick<ThemeEditorStore, "state" | "subscribe">, show: (mode: ThemeAppearance | null) => void = showMode, channel: Channel = windows) {
   let trial: Trial | null = null;
   let chosen = "";
+  let keeping = false;
   let unfollow: (() => void)[] = [];
   const listeners = new Set<() => void>();
 
@@ -69,7 +72,7 @@ export function createTrials(themes: Pick<Themes, "state" | "subscribe" | "previ
   const follow = () => {
     unfollow = [
       channel.onStarted(stop),
-      themes.subscribe(() => { if (choiceOf(themes) !== chosen) stop(); }),
+      themes.subscribe(() => { if (!keeping && choiceOf(themes) !== chosen) stop(); }),
       // The editor has drawn its own theme by now, so there is nothing to put back.
       editor.subscribe(() => { if (editor.state()) end(false); }),
     ];
@@ -92,6 +95,22 @@ export function createTrials(themes: Pick<Themes, "state" | "subscribe" | "previ
       channel.started(next);
       listeners.forEach(listener => listener());
       return true;
+    },
+    /** Keeps the current trial. Stays open if saving fails so the bar can show why. */
+    async keep(): Promise<string | null> {
+      const current = trial;
+      if (!current?.keep) return null;
+      keeping = true;
+      try {
+        const problem = await current.keep();
+        if (trial === current) {
+          if (problem) chosen = choiceOf(themes);
+          else stop();
+        }
+        return problem;
+      } finally {
+        keeping = false;
+      }
     },
     stop,
     /** The person went to another chat, or closed this one. */

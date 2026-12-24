@@ -12,7 +12,7 @@ import { ArrowUpRight, FileText, Info, Lightbulb, MessageSquareWarning, OctagonA
 // clsx rather than cn: tailwind-merge does not know the text-ui and
 // text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
-import { assetUrl } from "./assets";
+import { assetData, assetUrl } from "./assets";
 import { RichFence, richFenceKind } from "../../Markdown";
 import { useDarkTheme } from "../../../appearance";
 import { InteractiveBlock, type SharedConsent } from "../../interactive/InteractiveBlock";
@@ -352,7 +352,7 @@ function InteractiveFence({ html, blockId, blockNumber, blocks, page }: { html: 
     if (number === null) throw new Error("This block is no longer on the page.");
     return chat.send(number, problem);
   } };
-  const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} fill={page} outside={blocks.outside === true} fix={fix} />;
+  const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} images={assetData} fill={page} outside={blocks.outside === true} fix={fix} />;
   return <PageMode on={page}>{block}</PageMode>;
 }
 

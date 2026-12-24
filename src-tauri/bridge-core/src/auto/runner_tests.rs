@@ -25,6 +25,8 @@ use crate::store;
 
 #[path = "closed_tests.rs"]
 mod closed_runs;
+#[path = "sandbox_run_tests.rs"]
+mod sandbox_runs;
 
 fn init_git_repo_with_remote(root: &Path) -> (PathBuf, PathBuf, String) {
     let bare = root.join("remote.git");
@@ -596,6 +598,7 @@ fn direct_e2e_runs_inside_sandbox_and_opens_pr_with_evidence_summary() {
     };
     let outcome = execute_auto_run(ExecuteAutoRunParams {
         closed: None,
+        on_stage: None,
         registry: Arc::clone(&registry),
         provider: provider.clone(),
         executor: &executor,
@@ -658,6 +661,7 @@ fn orchestrator_e2e_delegates_steps_and_opens_pr() {
     let spec = sample_spec(AutoGoalKind::CodeChange);
     let outcome = execute_auto_run(ExecuteAutoRunParams {
         closed: None,
+        on_stage: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider: provider.clone(),
         executor: &executor,
@@ -786,6 +790,7 @@ fn gpu_and_oversized_resource_requests_fail_preflight_before_prepare() {
     });
     let err = execute_auto_run(ExecuteAutoRunParams {
         closed: None,
+        on_stage: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider: provider.clone(),
         executor: &executor,
@@ -820,6 +825,7 @@ fn gpu_and_oversized_resource_requests_fail_preflight_before_prepare() {
     big_spec.resources.cpus = 64;
     let err = execute_auto_run(ExecuteAutoRunParams {
         closed: None,
+        on_stage: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider: provider.clone(),
         executor: &executor,
@@ -877,6 +883,7 @@ fn wall_clock_timeout_stops_execution_collects_evidence_and_tears_down() {
     let spec = sample_spec(AutoGoalKind::CodeChange);
     let outcome = execute_auto_run(ExecuteAutoRunParams {
         closed: None,
+        on_stage: None,
         registry: Arc::clone(&registry),
         provider: provider.clone(),
         executor: &executor,
@@ -943,6 +950,7 @@ fn cancel_stops_execution_tears_down_vm_and_releases_lock() {
         let spec = sample_spec(AutoGoalKind::CodeChange);
         execute_auto_run(ExecuteAutoRunParams {
             closed: None,
+            on_stage: None,
             registry: registry_t,
             provider: provider_t,
             executor: &executor,
@@ -1042,6 +1050,7 @@ fn local_only_goals_bootstrap_local_git_repo_without_pushing() {
         let spec = sample_spec(kind);
         let outcome = execute_auto_run(ExecuteAutoRunParams {
             closed: None,
+            on_stage: None,
             registry: Arc::new(AutoRunRegistry::new()),
             provider,
             executor: &executor,
@@ -1106,6 +1115,7 @@ fn follow_up_reply_resumes_same_branch_snapshot_and_updates_existing_pr() {
     let run_step = |provider, executor: &dyn AutoExecutor, run_id, follow_up, resume_from| {
         execute_auto_run(ExecuteAutoRunParams {
             closed: None,
+            on_stage: None,
             registry: Arc::new(AutoRunRegistry::new()),
             provider,
             executor,
@@ -1196,7 +1206,7 @@ fn workflow_changes_refused_unless_explicitly_allowed() {
         commit_file(&repo_clone, ".github/workflows/ci.yml", "name: ci\n", "ci: add workflow");
         Ok(AutoExecOutcome::default())
     });
-    let err = run_simple(
+    let denied = run_simple(
         dir.path(),
         Arc::new(AutoRunRegistry::new()),
         provider.clone(),
@@ -1206,8 +1216,10 @@ fn workflow_changes_refused_unless_explicitly_allowed() {
         None,
         Some(local_delivery(&bare, &pulls)),
     )
-    .unwrap_err();
-    assert_eq!(err.code(), "workflow_change");
+    .unwrap();
+    assert_eq!(denied.status, AutoRunStatus::Completed);
+    assert!(denied.delivered_pr.is_none() && denied.exported.is_some_and(|exported| exported.commits == 1), "the work is kept");
+    assert!(denied.delivery_error.is_some_and(|reason| reason.contains(".github/workflows/ci.yml")));
     assert_eq!(provider.teardown_calls.load(Ordering::SeqCst), 1);
 
     // Retry with allow_workflow_changes = true succeeds.
@@ -1300,6 +1312,7 @@ fn direct_executor_runs_all_registered_harness_recipes() {
         let spec = sample_spec(AutoGoalKind::CodeChange);
         let outcome = execute_auto_run(ExecuteAutoRunParams {
             closed: None,
+            on_stage: None,
             registry,
             provider,
             executor: &executor,
@@ -1338,6 +1351,7 @@ fn direct_executor_runs_all_registered_harness_recipes() {
     let dir = tempfile::tempdir().unwrap();
     let err = execute_auto_run(ExecuteAutoRunParams {
         closed: None,
+        on_stage: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider: Arc::new(FakeSandboxProvider::new(default_caps())),
         executor: &executor,
@@ -1384,6 +1398,7 @@ fn run_simple<'a>(
     let data = dir.join("data");
     execute_auto_run(ExecuteAutoRunParams {
         closed: None,
+        on_stage: None,
         registry,
         provider,
         executor,
@@ -1569,7 +1584,8 @@ fn resume_force_with_lease_rejects_moved_remote_branch() {
         commit_file(&r2, "b.txt", "2\n", "feat: diverge");
         Ok(AutoExecOutcome::default())
     });
-    let err = run_simple(
+    let human = run_local_git(&other, &["rev-parse", "HEAD"]).unwrap();
+    let second = run_simple(
         dir.path(),
         Arc::new(AutoRunRegistry::new()),
         Arc::new(FakeSandboxProvider::new(default_caps())),
@@ -1579,8 +1595,10 @@ fn resume_force_with_lease_rejects_moved_remote_branch() {
         Some(&first.record),
         Some(local_delivery(&bare, &pulls)),
     )
-    .unwrap_err();
-    assert_eq!(err.code(), "push_failed");
+    .unwrap();
+    assert!(second.delivery_error.is_some_and(|reason| reason.contains("push failed")));
+    assert!(second.exported.is_some(), "the work is still on its local branch");
+    assert_eq!(run_local_git(&bare, &["rev-parse", &first.branch]).unwrap(), human);
 }
 
 #[test]

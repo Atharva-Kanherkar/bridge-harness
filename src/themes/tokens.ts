@@ -254,6 +254,38 @@ function seeThrough(variables: Readonly<Record<string, string>>, mode: ThemeAppe
   return Object.fromEntries(Object.entries(veils).map(([name, veil]) => [name, `${veil}%`]));
 }
 
+/** Shades of gray that [`coverOver`] is worked out for, from black to white. */
+const GRAYS = 17;
+
+/** The least a panel has to cover of a gray picture behind it, in whole percent, per shade of gray from black to white. `dim` percent of the background lies between the two. */
+export function coverOver({ variables }: Palette, surface: "sidebar" | "background", dim: number): number[] {
+  const inks = [
+    ...SEE_THROUGH_FADES.map(percent => ["foreground", percent] as const),
+    ["muted-foreground", 100] as const,
+    ["faint", 100] as const,
+    ...(surface === "sidebar" ? ([["sidebar-foreground", 100], ["sidebar-accent-foreground", 100]] as const) : []),
+  ].map(([name, percent]) => ({ ink: rgbOf(variables[name]), alpha: Number.parseInt(variables[`ink-${name}-${percent}`] ?? `${percent}`, 10) / 100 }));
+  const ground = rgbOf(variables[surface]);
+  const canvas = rgbOf(variables.background);
+  const wash = rgbOf(variables.foreground);
+  const washed = Number.parseInt(/(\d+)%/.exec(variables.accent)![1], 10) / 100;
+  return Array.from({ length: GRAYS }, (_, step) => {
+    const gray = (255 * step) / (GRAYS - 1);
+    const behind = over(canvas, [gray, gray, gray], dim / 100);
+    const readable = (panel: number) => {
+      const flat = over(ground, behind, panel / 100);
+      return [flat, over(wash, flat, washed)].every(on => inks.every(({ ink, alpha }) => contrast(over(ink, on, alpha), on) >= TEXT_CONTRAST));
+    };
+    let enough = 100;
+    for (let least = 0; least < enough;) {
+      const half = Math.floor((least + enough) / 2);
+      if (readable(half)) enough = half;
+      else least = half + 1;
+    }
+    return enough;
+  });
+}
+
 /** The names a palette sets only when the readability rule changed an opacity. */
 export const FADE_NAMES: readonly string[] = [
   ...(["ink", "wash", "fill"] as const).flatMap(kind => Object.entries<readonly number[]>(fades[kind]).flatMap(([color, percents]) => percents.map(percent => `${kind}-${color}-${percent}`))),

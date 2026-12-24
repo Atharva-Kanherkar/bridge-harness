@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Radio } from "@base-ui/react/radio";
-import { Check, ChevronDown, ChevronRight, FileText, Lock, Pause, Pencil, Play, Plus, Send, Share2, Trash2, X } from "lucide-react";
+import { BookOpen, Check, ChevronDown, ChevronRight, FileText, Lock, Pause, Pencil, Play, Plus, Send, Share2, Trash2, X } from "lucide-react";
 import { Pin, PinOff } from "./pinIcons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -12,20 +12,21 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tip } from "@/components/ui/tooltip";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
+import { LearnFromChatDialog, type LearnChat } from "./LearnFromChat";
 import { ProposeDialog, proposeTargets, TeamPlaybooks } from "./TeamPlaybooks";
 import type { CloudOwner, ExportTasteRulesResult, ImportTasteRulesResult, MemoryRecord, PermissionSuggestion, TasteEvidence } from "../protocol/generated/protocol";
 
-// The Memory app's Taste tab: rules learned from what you keep, edit and drop
-// in reviews, and the ones you write yourself. Learned rules wait here for
-// you; nothing is active until you approve it. Every rule opens onto the
-// decisions behind it.
+// The Memory app's Taste tab: rules learned from the times you corrected an
+// agent, from the review findings you edit and drop, and the ones you write
+// yourself. A correction is active at once when memory saves by itself; what
+// reviews teach waits here for you. Every rule opens onto what is behind it.
 
 type Kind = "review_avoid" | "review_prefer" | "code_prefer";
 
 export const KIND_LABEL: Record<Kind, string> = {
   review_avoid: "Review · don't raise",
   review_prefer: "Review · raise this way",
-  code_prefer: "Code · write it this way",
+  code_prefer: "Agents · do it this way",
 };
 
 const kindLabel = (kind: string) => KIND_LABEL[kind as Kind] ?? kind;
@@ -35,7 +36,7 @@ export const repositoryLabel = (scopeKey: string) =>
   scopeKey.startsWith("project:") ? scopeKey.slice("project:".length) : scopeKey === "account:local" ? "Every repository" : scopeKey;
 
 const VERDICT: Record<string, string> = {
-  kept: "Kept", edited: "Edited", dropped: "Dropped", fixed: "Fixed", resolved: "Resolved", ignored: "Ignored", allowed: "Allowed", declined: "Declined",
+  kept: "Kept", edited: "Edited", dropped: "Dropped", fixed: "Fixed", resolved: "Resolved", ignored: "Ignored", allowed: "Allowed", declined: "Declined", corrected: "You said",
 };
 
 function Evidence({ recordId, onError }: { recordId: string; onError: (message: string) => void }) {
@@ -52,7 +53,8 @@ function Evidence({ recordId, onError }: { recordId: string; onError: (message: 
   return <ul aria-label="Decisions behind this rule" className="grid gap-1">
     {evidence.signals.map(signal => <li key={signal.id} className="flex flex-wrap items-baseline gap-x-2 text-meta">
       <span className="font-medium text-foreground">{VERDICT[signal.verdict] ?? signal.verdict}</span>
-      <span className="min-w-0 flex-1 text-foreground/90">{signal.title}</span>
+      <span className="min-w-0 flex-1 text-foreground/90">{signal.source === "chat_correction" ? <q>{signal.title}</q> : signal.title}</span>
+      {signal.source === "chat_correction" && <time dateTime={signal.at} className="text-muted-foreground">{new Date(signal.at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}</time>}
       {signal.path && <span className="font-mono text-muted-foreground">{signal.path}</span>}
       {signal.prNumber != null && <span className="text-muted-foreground">#{signal.prNumber}</span>}
     </li>)}
@@ -130,7 +132,7 @@ function RuleRow({ rule, busy, showRepository, neverUsed, onApprove, onReject, o
           : rule.provenance === "user_explicit"
             ? <span>Written by you</span>
             : <span>Learned{rule.pinned ? " · pinned" : ""}</span>}
-      {learned && rule.status !== "proposed" && <Tip label="Rises when what it shaped is kept, falls when it is dropped; halves every 60 days."><span className="tabular-nums">Trust {trust(rule.outcomeScore ?? 0)}</span></Tip>}
+      {learned && rule.status !== "proposed" && <Tip label="Rises each time you say it and when what it shaped is kept, falls when that is dropped; halves every 60 days."><span className="tabular-nums">Trust {trust(rule.outcomeScore ?? 0)}</span></Tip>}
       {neverUsed && !isShared && <span className="text-warning">Never used</span>}
       {rule.pausedReason && <span>{rule.pausedReason}</span>}
       {rule.rationale && <span>{rule.rationale}</span>}
@@ -236,7 +238,7 @@ function Suggestions({ items, busy, onDismiss, onRule }: {
             <span className="mt-0.5 block text-meta text-muted-foreground">
               {item.verdict === "allowed"
                 ? "To stop being asked, give chats there more access in Settings, Chats. Bridge grants nothing on its own."
-                : "Write it down as a code rule, so agents stop asking to run it."}
+                : "Write it down as a rule, so agents stop asking to run it."}
             </span>
           </span>
           <span className="flex shrink-0 gap-1">
@@ -255,7 +257,7 @@ function group(rules: MemoryRecord[]): [string, MemoryRecord[]][] {
   return [...byScope.entries()].sort(([a], [b]) => (a === "account:local" ? 1 : b === "account:local" ? -1 : a.localeCompare(b)));
 }
 
-export function TasteRules({ onError, onCount }: { onError: (message: string) => void; onCount?: (waiting: number) => void }) {
+export function TasteRules({ onError, onCount, chats }: { /** Chats that can be read on request, newest first. */ chats?: readonly LearnChat[]; onError: (message: string) => void; onCount?: (waiting: number) => void }) {
   const [waiting, setWaiting] = useState<MemoryRecord[]>();
   const [active, setActive] = useState<MemoryRecord[]>();
   const [paused, setPaused] = useState<MemoryRecord[]>([]);
@@ -280,11 +282,16 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
   const teams = tasteSync ? owners.filter(owner => owner.kind === "team") : [];
   const canPropose = proposeTargets(owners).length > 0;
 
+  const [learning, setLearning] = useState(false);
+  const newestLoad = useRef(0);
   const load = async () => {
+    const ticket = ++newestLoad.current;
     const [proposed, current, resting, hints] = await Promise.all([
       bridgeApi.listTasteRules("proposed"), bridgeApi.listTasteRules("active"), bridgeApi.listTasteRules("paused"),
       bridgeApi.listPermissionSuggestions(),
     ]);
+    // A slow read must not cover a newer one.
+    if (ticket !== newestLoad.current) return;
     setSuggested(hints.suggestions);
     setWaiting(proposed.rules);
     setActive(current.rules);
@@ -318,6 +325,11 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- load sets state only from its answers, after an await
     void load().catch(cause => onError(friendlyError(cause, "Couldn't load your taste rules.")));
+    // A chat that goes quiet can teach a rule while this tab is open.
+    const stop = bridgeApi.onMemoryChanged(() => {
+      void load().catch(cause => onError(friendlyError(cause, "Couldn't load your taste rules.")));
+    });
+    return () => { void stop.then(unlisten => unlisten()).catch(() => undefined); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -371,7 +383,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
   if (!waiting || !active) return <SkeletonRows label="Loading your taste" rows={3} />;
   return <div className="space-y-8">
     <p className="px-0.5 text-meta leading-relaxed text-muted-foreground">
-      Rules learned from what you keep, edit and drop in reviews. The reviewer follows the review rules; coding agents follow the code rules. Nothing learned is active until you approve it.
+      Rules learned when you correct an agent in a chat, and from the review findings you edit or drop. What you say in a chat applies at once when memory saves automatically, and otherwise waits here. What reviews teach always waits here. Delete a rule and it won't come back.
     </p>
     {shareNotice && <p role="status" className="rounded-panel border border-border bg-card px-4 py-2.5 text-meta text-foreground">{shareNotice}</p>}
     {waiting.length > 0 && <section>
@@ -384,6 +396,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
     <section>
       <div className="mb-2 flex items-center gap-2 px-0.5">
         <h2 className="flex-1 text-ui font-medium text-foreground">Active rules</h2>
+        {chats && <Button variant="outline" onClick={() => setLearning(true)}><BookOpen className="size-3" aria-hidden="true" /> Learn from a chat</Button>}
         {!writing && <Button variant="outline" onClick={() => setWriting(true)}><Plus className="size-3" aria-hidden="true" /> New rule</Button>}
       </div>
       {writing && <div aria-label="New taste rule" role="group" className="mb-3 grid gap-2 rounded-panel border border-border-card bg-card px-4 py-3">
@@ -405,7 +418,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
       </div>}
       {active.length === 0
         ? <p className="py-6 text-ui text-muted-foreground">
-            No rules yet. As you keep and drop review findings, Bridge proposes rules here; you can also write one.
+            No rules yet. Correct an agent in a chat and the rule appears here once the chat has been quiet for a while. You can also have a chat read now, or write a rule yourself.
           </p>
         : <div className="space-y-4">
             {group(active).map(([scope, rules]) => <div key={scope}>
@@ -451,6 +464,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
       </ul>
       <p className="mt-2 px-0.5 text-meta text-faint">A learned rule pauses itself when what it shapes keeps getting dropped. Paused rules reach no review and no chat.</p>
     </section>}
+    {learning && <LearnFromChatDialog chats={chats} onClose={() => setLearning(false)} />}
     <ProposeDialog rule={proposingRule} owners={owners} onClose={() => setProposingRule(undefined)}
       onDone={message => { setProposingRule(undefined); setShareNotice(message); setProposed(count => count + 1); }} />
     <Dialog open={Boolean(sharingRule)} onOpenChange={open => { if (!open && !sharing) closeShare(); }}>

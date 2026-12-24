@@ -7,6 +7,8 @@ import { ChevronRight, Code2, FileText, Table2 } from "lucide-react";
 import { useDarkTheme } from "@/appearance";
 import { onlyHtmlBlock, pieceKeys } from "@/artifactBundle";
 import { Markdown, loadMath } from "@/components/Markdown";
+import { themeLink } from "@/themes/link";
+import { fetchedImages, type BlockImages } from "@/components/interactive/blockImages";
 import { InteractiveBlock } from "@/components/interactive/InteractiveBlock";
 import { PageMode } from "@/components/interactive/PageMode";
 import { AppBlockView } from "@/components/interactive/AppBlock";
@@ -114,10 +116,17 @@ function Database({ database, title }: { database: BundleDatabase | undefined; t
   );
 }
 
+/** The page's images for its HTML blocks, by the hash their names carry. */
+export const bundleImages = (bundle: Bundle, asset: (sha256: string) => string, fetcher?: typeof fetch): BlockImages =>
+  fetchedImages((shortHash) => {
+    const image = bundle.images.find((candidate) => candidate.shortHash === shortHash);
+    return image && asset(image.sha256);
+  }, fetcher);
+
 /** An HTML block, run in the sandbox host's frame. Comments quote around it, never inside. */
-function HtmlBlock({ blockId, html, blocks, page }: { blockId: string; html: string; blocks: Blocks; page: boolean }) {
+function HtmlBlock({ blockId, html, blocks, images, page }: { blockId: string; html: string; blocks: Blocks; images: BlockImages; page: boolean }) {
   const dark = useDarkTheme();
-  const block = <InteractiveBlock html={html} blockId={blockId} frame={blocks.frame} storage={blocks.storage(blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} fill={page} />;
+  const block = <InteractiveBlock html={html} blockId={blockId} frame={blocks.frame} storage={blocks.storage(blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} images={images} fill={page} />;
   return (
     <div data-comment-skip="" data-export-block={blockId}>
       <PageMode on={page}>{block}</PageMode>
@@ -136,9 +145,9 @@ function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle
   const callTool = useMemo(() => snapshotCaller(app?.snapshot?.calls ?? []), [app]);
   if (!app) {
     return (
-      <p role="note" className="rounded-lg border border-dashed border-border px-3 py-2 text-ui text-muted-foreground">
+      <div role="note" className="rounded-lg border border-dashed border-border px-3 py-2 text-ui text-muted-foreground">
         {APP_UNAVAILABLE}
-      </p>
+      </div>
     );
   }
   return (
@@ -159,7 +168,10 @@ function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle
   );
 }
 
-function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null; embedded: boolean; /** The pieces are one HTML block, which fills the reading area. */ page?: boolean }) {
+/** The themes of a page, in the order the core counts them. */
+const themesOf = (pieces: readonly Piece[]): string[] => pieces.flatMap((piece) => (piece.kind === "toggle" ? themesOf(piece.pieces) : piece.kind === "theme" ? [piece.body] : []));
+
+function Pieces({ pieces, bundle, asset, blocks, embedded, addTheme, page = false }: { /** The link that adds a theme of this page to Bridge. */ addTheme: (body: string) => string | null; pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null; embedded: boolean; /** The pieces are one HTML block, which fills the reading area. */ page?: boolean }) {
   const keys = pieceKeys(pieces);
   return (
     <>
@@ -173,7 +185,7 @@ function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pie
           case "theme":
             return (
               <Suspense key={key} fallback={<div className="skeleton-shimmer h-56 rounded-lg" aria-busy="true" />}>
-                <ThemeBlock body={piece.body} />
+                <ThemeBlock body={piece.body} link={addTheme(piece.body)} image={(shortHash) => { const found = bundle.images.find((candidate) => candidate.shortHash === shortHash); return found ? asset(found.sha256) : null; }} />
               </Suspense>
             );
           case "image": {
@@ -191,7 +203,7 @@ function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pie
                   {piece.summary || "Toggle"}
                 </summary>
                 <div className="mt-2 flex flex-col gap-3 pl-5">
-                  <Pieces pieces={piece.pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} />
+                  <Pieces pieces={piece.pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} addTheme={addTheme} />
                 </div>
               </details>
             );
@@ -200,7 +212,7 @@ function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pie
           case "page":
             return (
               // In another site's frame the page route refuses to be framed, so it opens in a new tab.
-              <a key={key} href={`/a/${piece.artifactId}`} {...(embedded ? { target: "_blank", rel: "noopener noreferrer" } : {})} className="inline-flex w-fit items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui hover:bg-accent">
+              <a key={key} href={`/a/${piece.artifactId}`} {...(embedded ? { target: "_blank", rel: "noopener noreferrer" } : {})} className="flex w-fit items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui hover:bg-accent">
                 <FileText size={14} aria-hidden="true" className="text-muted-foreground" />
                 {piece.title || "Untitled"}
               </a>
@@ -213,13 +225,18 @@ function Pieces({ pieces, bundle, asset, blocks, embedded, page = false }: { pie
               </div>
             );
           case "html":
-            return blocks ? <HtmlBlock key={key} blockId={piece.blockId} html={piece.html} blocks={blocks} page={page} /> : null;
+            return blocks ? <HtmlBlock key={key} blockId={piece.blockId} html={piece.html} blocks={blocks} images={bundleImages(bundle, asset)} page={page} /> : null;
           case "app":
             return blocks ? <AppBlock key={key} blockId={piece.blockId} bundle={bundle} blocks={blocks} /> : null;
         }
       })}
     </>
   );
+}
+
+/** Whether the page is one running HTML block, which gets the window instead of a column. */
+export function fillsWindow(bundle: Bundle, blocks: Blocks | null): boolean {
+  return blocks !== null && onlyHtmlBlock(splitPieces(bundle.markdown, true)) !== null;
 }
 
 /** Said on a public page that runs someone's code. */
@@ -233,11 +250,15 @@ interface PageProps {
   embedded?: boolean;
   /** Opened by its public link, by anyone who has it. */
   publicLink?: boolean;
+  /** What a link into Bridge calls this page (`@/themes/link`). Left out for an earlier version: Bridge would add the latest. */
+  linkName?: string;
 }
 
-export function Page({ bundle, asset, blocks = null, embedded = false, publicLink = false }: PageProps) {
+export function Page({ bundle, asset, blocks = null, embedded = false, publicLink = false, linkName }: PageProps) {
   const interactive = blocks !== null;
+  const fills = !embedded && fillsWindow(bundle, blocks);
   const pieces = useMemo(() => splitPieces(bundle.markdown, interactive), [bundle.markdown, interactive]);
+  const themes = useMemo(() => themesOf(pieces), [pieces]);
   useEffect(() => {
     // Math's stylesheet and KaTeX itself load only for a page that has math.
     if (!bundle.features.includes("math")) return;
@@ -248,18 +269,18 @@ export function Page({ bundle, asset, blocks = null, embedded = false, publicLin
     <>
       {/* Outside the article, which is what an export copies. */}
       {publicLink && interactive && runsBlock(pieces) && (
-        <p role="note" className="text-meta text-muted-foreground print:hidden">
+        <p role="note" className={cn("text-meta text-muted-foreground print:hidden", fills && "flex h-8 shrink-0 items-center px-4")}>
           {NOT_CHECKED}
         </p>
       )}
-      <article className="flex flex-col gap-4 text-message print:[&>*]:break-inside-avoid">
+      <article className="note-md print:[&>*]:break-inside-avoid">
         {/* The title is not in the page's words, so comment quotes leave it out. */}
         {bundle.title && (
-          <h1 data-comment-skip="" className="text-title font-semibold">
+          <h1 data-comment-skip="" className="font-reading text-note-title font-semibold text-foreground">
             {bundle.title}
           </h1>
         )}
-        <Pieces pieces={pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} page={onlyHtmlBlock(pieces) !== null} />
+        <Pieces pieces={pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} addTheme={(body) => (linkName ? themeLink(linkName, themes.indexOf(body) + 1) : null)} page={onlyHtmlBlock(pieces) !== null} />
       </article>
     </>
   );

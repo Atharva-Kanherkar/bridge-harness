@@ -23,6 +23,10 @@ import { RunButton } from "./RunInTerminal";
 import { BlockAction } from "@/components/ui/block-action";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 
+/** T3 Code's names, by which the CSS of a theme finds a message and its code (src/themes/wornCss.ts). */
+// oxlint-disable-next-line shadcn/no-unknown-classes -- names for a theme's CSS to match; Bridge styles nothing by them
+const THEME_HOOKS = { text: "chat-markdown", code: "chat-markdown-codeblock" } as const;
+
 type Block =
   /** `closed` is false while a streaming fence still lacks its closing line. */
   | { kind: "code"; lang: string; body: string; closed: boolean }
@@ -524,7 +528,7 @@ function CodeBlock({ lang, body, closed = true }: { lang: string; body: string; 
   }, [body, lang, visible]);
   const label = normalizeLang(lang) || lang.toLowerCase() || "text";
   return (
-    <div ref={blockRef} className="code-block">
+    <div ref={blockRef} className={`code-block ${THEME_HOOKS.code}`}>
       <div className="code-block-header">
         <span className="code-block-lang">{label}</span>
         <div className="flex items-center gap-0.5">
@@ -831,5 +835,5 @@ function renderBlocks(blocks: Block[]): React.ReactNode[] {
 const TASK_ITEM = /^\[([ xX])\]\s+([\s\S]*)$/;
 
 export const Markdown = memo(function Markdown({ text, richFences = true }: { text: string; richFences?: boolean }) {
-  return <div className="md select-text">{renderBlocks(splitBlocks(text, { richFences }))}</div>;
+  return <div className={`md select-text ${THEME_HOOKS.text}`}>{renderBlocks(splitBlocks(text, { richFences }))}</div>;
 });

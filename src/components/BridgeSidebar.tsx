@@ -35,6 +35,7 @@ import { SidebarFilterMenu } from "./SidebarFilterMenu";
 import { CHAT_SEARCH_LIST_ID, ChatSearchResults, chatSearchOptionId } from "./ChatSearchResults";
 import { CHAT_SEARCH_MIN_CHARS, useChatSearch, type ChatSearchRequest, type ChatSearchSnapshot, type OpenSearchHit } from "../chatSearch";
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
+import { canLearnFrom } from "./LearnFromChat";
 import { SidebarRunning } from "./SidebarRunning";
 import { backgroundLabel, rememberRunning, runningChats } from "../sidebarRunning";
 import {
@@ -143,6 +144,7 @@ type ChatRowActions = {
   mention?: (chat: Session) => void;
   fork?: (chat: Session) => void;
   saveAsWorkflow?: (chat: Session) => void;
+  learnFrom?: (chat: Session) => void;
   openTrail?: (trailId: string) => void;
   /** Pin the chat, or unpin it. */
   togglePin?: (chatId: string) => void;
@@ -215,6 +217,7 @@ const ChatRow = memo(function ChatRow({
   const onMention = actions.mention && !chat.incognito ? () => actions.mention?.(chat) : undefined;
   const onFork = actions.fork && forkable ? () => actions.fork?.(chat) : undefined;
   const onSaveAsWorkflow = actions.saveAsWorkflow && forkable ? () => actions.saveAsWorkflow?.(chat) : undefined;
+  const onLearnFrom = actions.learnFrom && canLearnFrom(chat) ? () => actions.learnFrom?.(chat) : undefined;
   const onJumpToParent = forkedFrom ? () => actions.open(forkedFrom) : undefined;
   const onMarkRead = actions.markRead && (() => actions.markRead?.(chat.id));
   const onMarkUnread = actions.markUnread && (() => actions.markUnread?.(chat.id));
@@ -323,6 +326,7 @@ const ChatRow = memo(function ChatRow({
       onMention={onMention}
       onFork={onFork}
       onSaveAsWorkflow={onSaveAsWorkflow}
+      onLearnFrom={onLearnFrom}
       onArchive={onArchive}
       forkLabel={forkLabel}
       onJumpToParent={onJumpToParent}
@@ -399,6 +403,7 @@ function ChatRowMenu({
   onMention,
   onFork,
   onSaveAsWorkflow,
+  onLearnFrom,
   onArchive,
   forkLabel,
   onJumpToParent,
@@ -414,6 +419,8 @@ function ChatRowMenu({
   onMention?: () => void;
   onFork?: () => void;
   onSaveAsWorkflow?: () => void;
+  /** Read this chat for rules and memories now. */
+  onLearnFrom?: () => void;
   onArchive?: () => void;
   forkLabel?: string;
   onJumpToParent?: () => void;
@@ -477,6 +484,9 @@ function ChatRowMenu({
         )}
         {onSaveAsWorkflow && (
           <MenuItem label="Save as workflow…" onClick={run(onSaveAsWorkflow)} leading={<APP_GLYPHS.workflows size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+        )}
+        {onLearnFrom && (
+          <MenuItem label="Learn from this chat" onClick={run(onLearnFrom)} leading={<APP_GLYPHS.memory size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
         )}
         {onJumpToParent && forkLabel && (
           <MenuItem label={`Open parent: ${forkLabel}`} onClick={run(onJumpToParent)} leading={<GitFork size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
@@ -783,6 +793,7 @@ export type BridgeSidebarProps = {
   onForkChat?: (chat: Session) => void;
   /** Draft a workflow from this chat and open it in the Workflows page. */
   onSaveChatAsWorkflow?: (chat: Session) => void;
+  onLearnFromChat?: (chat: Session) => void;
   /** Chats the person pinned, in pin order (`sessions/get_chat_layout`). */
   pinnedChatIds?: readonly string[];
   /** The order the person arranged chats in, first to last. */
@@ -853,6 +864,7 @@ export function BridgeSidebar({
   onMentionChat,
   onForkChat,
   onSaveChatAsWorkflow,
+  onLearnFromChat,
   pinnedChatIds = NO_IDS,
   chatOrder = NO_IDS,
   onArrangeChats,
@@ -1095,10 +1107,10 @@ export function BridgeSidebar({
   const chatsById = useMemo(() => new Map(chats.map(chat => [chat.id, chat])), [chats]);
   const trailBySession = useMemo(() => trailsBySession(trails ?? []), [trails]);
   // One actions object for every chat row; see `ChatRowActions`.
-  const rowHandlers = useLatest({ onOpenSession, onPrefetchSession, onArchiveChat, onMarkChatRead, onMarkChatUnread, onMentionChat, onForkChat, onSaveChatAsWorkflow, onOpenTrail });
+  const rowHandlers = useLatest({ onOpenSession, onPrefetchSession, onArchiveChat, onMarkChatRead, onMarkChatUnread, onMentionChat, onForkChat, onSaveChatAsWorkflow, onLearnFromChat, onOpenTrail });
   const canArrange = !!onArrangeChats;
   const canPrefetch = !!onPrefetchSession, canArchive = !!onArchiveChat, canMarkRead = !!onMarkChatRead, canMarkUnread = !!onMarkChatUnread;
-  const canMention = !!onMentionChat, canFork = !!onForkChat, canSaveAsWorkflow = !!onSaveChatAsWorkflow, canOpenTrail = !!onOpenTrail;
+  const canMention = !!onMentionChat, canFork = !!onForkChat, canSaveAsWorkflow = !!onSaveChatAsWorkflow, canLearn = !!onLearnFromChat, canOpenTrail = !!onOpenTrail;
   // The project tree, built from every chat so a filter never reorders it:
   // what was never arranged sits by its newest chat.
   const projectTree = useMemo(() => {
@@ -1276,13 +1288,14 @@ export function BridgeSidebar({
     mention: canMention ? chat => rowHandlers.current.onMentionChat?.(chat) : undefined,
     fork: canFork ? chat => rowHandlers.current.onForkChat?.(chat) : undefined,
     saveAsWorkflow: canSaveAsWorkflow ? chat => rowHandlers.current.onSaveChatAsWorkflow?.(chat) : undefined,
+    learnFrom: canLearn ? chat => rowHandlers.current.onLearnFromChat?.(chat) : undefined,
     openTrail: canOpenTrail ? id => rowHandlers.current.onOpenTrail?.(id) : undefined,
     togglePin: canArrange ? id => arrangement.current.togglePin(id) : undefined,
     moveToTop: canArrange ? id => arrangement.current.moveToTop(id) : undefined,
     moveBy: canArrange ? (id, delta) => arrangement.current.moveBy(id, delta) : undefined,
     dragStart: canArrange ? id => arrangement.current.dragStart(id) : undefined,
     dragEnd: canArrange ? () => arrangement.current.dragEnd() : undefined,
-  }), [rowHandlers, arrangement, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canOpenTrail, canArrange]);
+  }), [rowHandlers, arrangement, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canLearn, canOpenTrail, canArrange]);
   // Every chat with a turn or a worker in flight, whatever the filters say.
   // The clocks carry from pass to pass, so a run whose start the live buffer
   // has since dropped keeps the time it had rather than starting over.
@@ -1314,6 +1327,7 @@ export function BridgeSidebar({
         key={chat.id}
         className="relative flex flex-col gap-0.5"
         data-chat-row={chat.id}
+        data-thread-item=""
         onDragOver={dragging ? overRow(section, index) : undefined}
         onDrop={dragging ? dropHere : undefined}
       >
@@ -1408,14 +1422,15 @@ export function BridgeSidebar({
         // spread in as the plain attribute it is.
         {...(hidden ? { inert: "" } : {})}
         aria-hidden={hidden || undefined}
+        data-slot="sidebar"
         className={cn(
           "z-40 flex shrink-0 flex-col font-sans antialiased",
           "fixed inset-y-0 left-0 w-[min(84vw,20rem)] transition-transform duration-300 ease-out-bridge",
           mobileOpen ? "visible translate-x-0" : "invisible -translate-x-full",
-          "sm:visible sm:relative sm:z-20 sm:w-(--sidebar-w) sm:translate-x-0",
+          "sm:visible sm:relative sm:z-20 sm:w-(--sidebar-w) sm:translate-none",
           "u-vibrancy-sidebar bg-sidebar",
           // Hidden means hidden: no rail, no icons, not even the seam.
-          hidden ? "overflow-hidden" : "border-r border-sidebar-border",
+          hidden ? "overflow-hidden" : "border-r border-sidebar-border picture:border-transparent",
           animateWidth ? "sm:transition-[width] sm:duration-300 sm:ease-out-bridge" : "sm:transition-none",
         )}
         style={{
@@ -1427,12 +1442,12 @@ export function BridgeSidebar({
           rail wipes off the edge instead of reflowing every row on the way out. */}
       {/* The contents fade as the width goes, so the outgoing header does not
           sit beside the chrome row's incoming panel button for the whole wipe. */}
-      <div className={cn(
+      <div data-slot="sidebar-inner" className={cn(
         "flex w-full min-h-0 flex-1 flex-col sm:w-(--sidebar-panel-w) sm:transition-opacity sm:duration-200",
         hidden && "sm:opacity-0",
       )}>
       {showWindowNav && (
-        <div className="flex h-11 shrink-0 items-center gap-0.5 u-traffic-inset pl-24 pr-1.5" data-tauri-drag-region="deep">
+        <div className="flex h-11 shrink-0 items-center gap-0.5 u-traffic-inset pl-22 pr-3 traffic:h-13" data-tauri-drag-region="deep">
           <WindowNavButtons
             spread
             // In the drawer this is the one visible way to put the rail
@@ -1494,11 +1509,11 @@ export function BridgeSidebar({
           <Tip label="New Chat" shortcut={chordLabel("new-chat")}>
             <Button
               variant="outline"
-              size={searchOpen ? "icon-sm" : "sm"}
+              size={searchOpen ? "icon" : "default"}
               onClick={() => { closeSearch(); onOpenNewChat(); }}
               disabled={newChatBusy}
               aria-label="New Chat"
-              className={cn(searchOpen ? "size-8 sm:size-8" : "min-w-0 flex-1 justify-start")}
+              className={cn(!searchOpen && "min-w-0 flex-1 justify-start")}
             >
               <SquarePen strokeWidth={1.6} aria-hidden="true" />
               {!searchOpen && <><span className="min-w-0 flex-1 truncate text-left">New Chat</span><span aria-hidden="true" className="text-caption font-normal text-muted-foreground">{chordLabel("new-chat")}</span></>}
@@ -1507,19 +1522,18 @@ export function BridgeSidebar({
           {!searchOpen && onOpenIncognitoChat && (
             <Button
               variant={incognitoDraftOpen ? "secondary" : "outline"}
-              size="icon-sm"
+              size="icon"
               onClick={onOpenIncognitoChat}
               disabled={newChatBusy}
               aria-label="New incognito chat"
               aria-pressed={incognitoDraftOpen}
               tooltip={incognitoDraftOpen ? "Leave incognito" : "New incognito chat"}
-              className="size-8 sm:size-8"
             >
               <EyeOff strokeWidth={1.6} aria-hidden="true" />
             </Button>
           )}
           {!searchOpen && (
-            <Button variant="outline" size="icon-sm" onClick={openSearch} aria-label="Search" tooltip="Search" className="size-8 sm:size-8">
+            <Button variant="outline" size="icon" onClick={openSearch} aria-label="Search" tooltip="Search">
               <Search strokeWidth={1.6} aria-hidden="true" />
             </Button>
           )}

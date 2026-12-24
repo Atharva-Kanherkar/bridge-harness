@@ -69,7 +69,11 @@ export function useVoiceDictation(options: Options) {
   }, [controller, refresh]);
 
   useEffect(() => {
-    const onHidden = () => { if (document.visibilityState === "hidden") controller.cancel(); };
+    // A window covered by another one counts as hidden. The microphone is
+    // released, and what was said so far still reaches the draft.
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") void controller.stop("Dictation finished because Bridge went out of view.");
+    };
     const onPageHide = () => controller.cancel();
     document.addEventListener("visibilitychange", onHidden);
     window.addEventListener("pagehide", onPageHide);

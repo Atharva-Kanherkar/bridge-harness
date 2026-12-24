@@ -855,7 +855,7 @@ fn tool_module_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, ac
         if !crate::themes::draft::offered(harness) {
             return Some(Err(ToolError { status: 403, message: "This agent cannot propose themes yet. Tell the person to make one in Settings, Appearance.".into() }));
         }
-        return Some(crate::themes::draft::run(core, access == Access::Write, tool, args));
+        return Some(crate::themes::draft::run(core, session_id, access == Access::Write, tool, args));
     }
     if crate::cloud_sync::comments::READ_TOOLS.contains(&tool) || crate::cloud_sync::comments::WRITE_TOOLS.contains(&tool) {
         return Some(crate::cloud_sync::comments::run_tool(core, harness, access == Access::Write, tool, args));
@@ -2042,6 +2042,24 @@ mod tests {
         let full = run(&notes, Access::Write, actor, "notes_create", &json!({"title": "Big", "content": format!("{third}\n\n{third}")})).unwrap()["created"]["id"].as_str().unwrap().to_owned();
         let over = html_call(&notes, actor, json!({"id": full, "html": format!("<p>{}</p>", "z".repeat(100 * 1024))})).unwrap_err();
         assert!(over.message.contains("the page would be"), "{}", over.message);
+    }
+
+    #[test]
+    fn notes_html_pictures_a_block_with_the_pages_images_and_saves_their_names() {
+        let (_dir, notes) = service();
+        let actor = "agent:claude:chat-1";
+        let part = notes.put_asset_part(None, "iVBORw0KGgo=").unwrap();
+        let image = notes.finish_asset(&part.upload_id, "image/png").unwrap().path;
+        let id = run(&notes, Access::Write, actor, "notes_create", &json!({"title": "Shot", "content": format!("![shot]({image})")})).unwrap()["created"]["id"].as_str().unwrap().to_owned();
+        let missing = "assets/0000000000000000.png";
+        let html = format!("<img src=\"{image}\"><style>a{{background:url({image})}}</style><img src=\"{missing}\"><p>{image}</p>");
+        super::super::html_block::run(&notes, actor, &json!({"id": id, "html": html}), &|document, _, _| {
+            let uri = "data:image/png;base64,iVBORw0KGgo=";
+            assert!(document.contains(&format!("<img src=\"{uri}\"><style>a{{background:url({uri})}}</style><img src=\"{missing}\"><p>{image}</p>")), "{document}");
+            Ok(shot())
+        })
+        .unwrap();
+        assert!(notes.read(&id).unwrap().markdown.contains(&html));
     }
 
     #[test]

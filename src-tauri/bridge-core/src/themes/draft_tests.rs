@@ -9,11 +9,11 @@ fn core() -> (tempfile::TempDir, Arc<BridgeCore>) {
 }
 
 fn draft(core: &Arc<BridgeCore>, args: Value) -> Value {
-    run(core, true, DRAFT_TOOL, &args).unwrap()
+    run(core, "s", true, DRAFT_TOOL, &args).unwrap()
 }
 
 fn refused(core: &Arc<BridgeCore>, args: Value) -> String {
-    let error = run(core, true, DRAFT_TOOL, &args).unwrap_err();
+    let error = run(core, "s", true, DRAFT_TOOL, &args).unwrap_err();
     assert_eq!(error.status, 400, "{}", error.message);
     error.message
 }
@@ -56,9 +56,9 @@ fn cafe() -> Value {
 fn a_worker_can_neither_read_nor_draft() {
     let (_dir, core) = core();
     for tool in TOOLS {
-        assert_eq!(run(&core, false, tool, &cafe()).unwrap_err().status, 403);
+        assert_eq!(run(&core, "s", false, tool, &cafe()).unwrap_err().status, 403);
     }
-    assert_eq!(run(&core, true, "themes_apply", &json!({})).unwrap_err().status, 404);
+    assert_eq!(run(&core, "s", true, "themes_apply", &json!({})).unwrap_err().status, 404);
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn a_new_theme_needs_a_name_a_mode_and_a_background_in_hex() {
     ] {
         assert!(refused(&core, relative).contains("need a base"));
     }
-    assert!(run(&core, true, DRAFT_TOOL, &json!("Cafe")).is_err());
+    assert!(run(&core, "s", true, DRAFT_TOOL, &json!("Cafe")).is_err());
     assert!(refused(&core, json!({"base": 4, "accent": "#d9a066"})).starts_with("base:"));
 }
 
@@ -171,8 +171,10 @@ fn current_is_the_theme_that_is_showing() {
     let (_dir, core) = core();
     let current = |args: Value| stored(&core, &draft(&core, args));
     assert!(refused(&core, json!({"base": "current", "background": "darker"})).contains("follows the system"));
-    let plain = current(json!({"base": "current", "appearance": "dark", "background": "darker"}));
+    let plain = current(json!({"base": "current", "appearance": "light", "background": "darker"}));
     assert_eq!((plain.name.as_str(), plain.built_in, plain.base), ("My Bridge", None, None));
+    let default = current(json!({"base": "current", "appearance": "dark", "background": "darker"}));
+    assert_eq!((default.name.as_str(), default.built_in.as_deref(), default.base), ("My Monochrome", Some("scene-monochrome"), None));
 
     save(&core, saved("night", "Night"));
     select(&core, Some("ember"), Some("night"));
@@ -191,18 +193,18 @@ fn read_lists_the_themes_and_gives_the_colors_of_one() {
     let (_dir, core) = core();
     save(&core, saved("night", "Night"));
     select(&core, None, Some("night"));
-    let all = run(&core, true, READ_TOOL, &json!({})).unwrap();
+    let all = run(&core, "s", true, READ_TOOL, &json!({})).unwrap();
     let ids: Vec<&str> = all["themes"].as_array().unwrap().iter().map(|theme| theme["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["grove", "ocean", "ember", "iris", "night"]);
+    assert_eq!(ids, ["grove", "ocean", "ember", "iris", "scene-monochrome", "scene-blue", "scene-purple", "scene-pink", "scene-red", "scene-orange", "night"]);
     assert_eq!((&all["mode"], &all["light"], &all["dark"]), (&json!("system"), &Value::Null, &json!("night")));
     mode(&core, "light");
-    assert_eq!(run(&core, true, READ_TOOL, &json!({})).unwrap()["mode"], "light");
+    assert_eq!(run(&core, "s", true, READ_TOOL, &json!({})).unwrap()["mode"], "light");
 
-    let night = run(&core, true, READ_TOOL, &json!({"theme": "night"})).unwrap();
+    let night = run(&core, "s", true, READ_TOOL, &json!({"theme": "night"})).unwrap();
     assert_eq!(night["colors"], json!({"dark": {"canvas": "#101418"}}));
-    let ocean = run(&core, true, READ_TOOL, &json!({"theme": "ocean"})).unwrap();
+    let ocean = run(&core, "s", true, READ_TOOL, &json!({"theme": "ocean"})).unwrap();
     assert!(ocean["colors"]["light"]["canvas"].is_string() && ocean["colors"]["dark"]["canvas"].is_string());
-    assert_eq!(run(&core, true, READ_TOOL, &json!({"theme": "gone"})).unwrap_err().status, 400);
+    assert_eq!(run(&core, "s", true, READ_TOOL, &json!({"theme": "gone"})).unwrap_err().status, 400);
 }
 
 #[test]
@@ -300,14 +302,14 @@ fn no_sequence_of_calls_applies_or_saves_a_theme() {
             match random.below(6) {
                 0 => {
                     let theme = [json!({}), json!({"theme": "night"}), json!({"theme": 4}), json!({"theme": "gone"})][random.below(4) as usize].clone();
-                    run(&core, true, READ_TOOL, &theme).ok();
+                    run(&core, "s", true, READ_TOOL, &theme).ok();
                 }
                 1 => {
                     let key = ["appearance.theme", "appearance.skin", "appearance.palette", "appearance.colorTheme", "theme"][random.below(5) as usize];
                     let value = ["light", "dark", "system", "ocean", "night", "vibrancy"][random.below(6) as usize];
                     crate::settings_tools::run(&core, true, "settings_change", &json!({"key": key, "value": value})).ok();
                 }
-                _ => match run(&core, true, DRAFT_TOOL, &any_call(&mut random, &drafts)) {
+                _ => match run(&core, "s", true, DRAFT_TOOL, &any_call(&mut random, &drafts)) {
                     Ok(answer) => {
                         accepted += 1;
                         drafts.push(answer["draftId"].as_str().unwrap().to_owned());
@@ -363,7 +365,7 @@ fn a_chat_and_a_file_get_the_same_verdict() {
         // A chat may leave space around a name; it is taken off before the check.
         file["name"] = json!(args["name"].as_str().unwrap().trim());
         let imported = check::check_text(&file.to_string()).is_ok();
-        let drafted = run(&core, true, DRAFT_TOOL, &Value::Object(args)).is_ok();
+        let drafted = run(&core, "s", true, DRAFT_TOOL, &Value::Object(args)).is_ok();
         assert_eq!(drafted, imported, "{index}: {file}");
         if imported { good += 1 } else { bad += 1 }
     }
@@ -436,4 +438,154 @@ fn the_kept_eval_results_can_be_read_and_each_one_passes() {
     if std::env::var_os("BRIDGE_THEME_EVALS").is_none() {
         assert!(!offered("an agent without a run"));
     }
+}
+
+fn scene(more: impl Fn(&mut Scene)) -> Scene {
+    let mut scene = Scene { webp: b"RIFF a scene".to_vec(), jpeg_base64: "/9j/".into(), words: false, console: Vec::new() };
+    more(&mut scene);
+    scene
+}
+
+fn with_scene(html: &str) -> Value {
+    let mut args = cafe();
+    args["scene"] = json!(html);
+    args
+}
+
+const SCENE: &str = "<script>paint(() => [0, 0, 0])</script>";
+
+#[test]
+fn a_scene_is_kept_as_a_still_picture_and_goes_back_to_the_chat_to_look_at() {
+    let (_dir, core) = core();
+    let answer = run_with(&core, "s", DRAFT_TOOL, &with_scene(SCENE), &|document| {
+        assert!(document.contains(SCENE) && document.contains("connect-src 'none'") && document.contains("function paint"), "{document}");
+        assert!(core.db.try_lock().is_ok(), "drawing takes seconds, and the database is free meanwhile");
+        Ok(scene(|_| ()))
+    })
+    .unwrap();
+    assert_eq!(answer["image"], json!({"mimeType": "image/jpeg", "data": "/9j/"}));
+    assert!(answer["scene"].as_str().unwrap().contains("Look at it"));
+    let first = stored(&core, &answer);
+    let picture = first.picture.clone().unwrap();
+    assert_eq!((picture.dim, picture.solid), (0, 30));
+    assert_eq!(core.notes.read_asset(&picture.id).unwrap().mime, "image/webp");
+    assert!(!serde_json::to_string(&first).unwrap().contains("paint"), "the page is not kept, only its picture");
+    // What the app saves passes the check of every theme file.
+    let mut file = saved("cafe", "Cafe");
+    file["picture"] = json!(picture);
+    assert!(check::check(&file).is_ok());
+
+    // Another color keeps the picture; another scene replaces it, without any color.
+    let next = draft(&core, json!({"base": answer["draftId"], "accent": "darker"}));
+    assert_eq!(stored(&core, &next).picture, first.picture);
+    let other = run_with(&core, "s", DRAFT_TOOL, &json!({"base": answer["draftId"], "scene": SCENE}), &|_| Ok(scene(|scene| scene.webp.push(1)))).unwrap();
+    let other = stored(&core, &other);
+    assert!(other.picture.is_some() && other.picture != first.picture && other.steps == first.steps);
+}
+
+#[test]
+fn a_scene_with_a_fault_is_refused_and_says_what_to_do() {
+    let (_dir, core) = core();
+    let refused = |args: Value, look: Result<Scene, String>| {
+        let error = run_with(&core, "s", DRAFT_TOOL, &args, &|_| look.clone()).unwrap_err();
+        assert_eq!(error.status, 400, "{}", error.message);
+        error.message
+    };
+    let good = || Ok(scene(|_| ()));
+    assert!(refused(with_scene("a mountain"), good()).contains("scene_guide"));
+    assert!(refused(with_scene(&format!("<p>{}", "a".repeat(MAX_SCENE_BYTES))), good()).contains("64 KB"));
+    assert!(refused(with_scene(SCENE), Err(preview::TOO_LONG.into())).contains("takes too long"));
+    assert!(refused(with_scene(SCENE), Ok(scene(|scene| scene.words = true))).contains("words"));
+    let failed = Ok(scene(|scene| scene.console.push(("error".into(), "ReferenceError: moon is not defined".into()))));
+    assert!(refused(with_scene(SCENE), failed).contains("moon is not defined"));
+    assert!(refused(json!({"css": "body{}", "scene": SCENE}), good()).starts_with("css:"));
+}
+
+#[test]
+fn without_a_browser_the_colors_are_drafted_and_the_chat_is_told() {
+    let (_dir, core) = core();
+    let none = |_: &str| Err("no Chrome, Brave or Chromium is installed in /Applications".to_owned());
+    let answer = run_with(&core, "s", DRAFT_TOOL, &with_scene(SCENE), &none).unwrap();
+    assert!(answer["scene"].as_str().unwrap().contains("no Chrome") && answer.get("image").is_none());
+    assert_eq!(stored(&core, &answer).picture, None);
+    let only = run_with(&core, "s", DRAFT_TOOL, &json!({"base": answer["draftId"], "scene": SCENE}), &none).unwrap_err();
+    assert!(only.message.contains("cannot draw one here"));
+}
+
+#[test]
+fn the_guide_comes_only_when_it_is_asked_for() {
+    let (_dir, core) = core();
+    let guide = run(&core, "s", true, READ_TOOL, &json!({"scene_guide": true})).unwrap();
+    assert!(guide["guide"].as_str().unwrap().contains("paint((x, y, e)"));
+    assert!(run(&core, "s", true, READ_TOOL, &json!({"scene_guide": false})).unwrap()["themes"].is_array());
+}
+
+/// The guide's own examples, drawn by a real browser with what Bridge gives a scene.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_real_browser_draws_the_examples_of_the_guide() {
+    if crate::browser_clone::discover_browser().is_none() {
+        eprintln!("skipped: no Chrome-family browser installed");
+        return;
+    }
+    let examples: Vec<&str> = SCENE_GUIDE.split("<script>").skip(1).map(|rest| rest.split("</script>").next().unwrap()).collect();
+    assert_eq!(examples.len(), 2);
+    for example in examples {
+        let look = preview::scene(&crate::html_render::scene_document(&format!("<script>{example}</script>"))).unwrap();
+        assert_eq!((look.words, look.console), (false, Vec::new()));
+        assert_eq!((&look.webp[..4], &look.webp[8..12]), (b"RIFF".as_slice(), b"WEBP".as_slice()));
+        assert!(look.webp.len() > 100_000 && look.webp.len() < 4_000_000, "{} bytes: it has the grain and stays small", look.webp.len());
+    }
+    let words = preview::scene(&crate::html_render::scene_document("<svg><text>hello</text></svg>")).unwrap();
+    assert!(words.words);
+}
+
+#[test]
+fn a_chat_can_use_an_attached_picture_behind_a_theme() {
+    let (_dir, core) = core();
+    let none = refused(&core, json!({"name": "Photo", "appearance": "dark", "background": "#101418", "picture": "attached"}));
+    assert!(none.contains("no PNG, JPEG or WebP image attached"), "{none}");
+
+    let conflict = refused(&core, json!({"name": "Photo", "appearance": "dark", "background": "#101418", "picture": "attached", "scene": SCENE}));
+    assert!(conflict.contains("not both"), "{conflict}");
+
+    let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nfirst");
+    let jpg = base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xff\xe0second");
+    {
+        let db = core.db.lock().unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        db.execute(
+            "INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo','/tmp/demo',?1)",
+            params![now],
+        ).unwrap();
+        db.execute(
+            "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Kyoto','Task','bridge/task','/tmp/w','idle',?1)",
+            params![now],
+        ).unwrap();
+        db.execute(
+            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,provider_session_id) VALUES('s','w','claude','Claude','idle','reported','native-s')",
+            [],
+        ).unwrap();
+        let payload = json!({
+            "text": "make a theme from this",
+            "data": {
+                "attachments": [
+                    {"mediaType": "image/png", "dataUri": format!("data:image/png;base64,{png}")},
+                    {"mediaType": "image/jpeg", "dataUri": format!("data:image/jpeg;base64,{jpg}")},
+                ]
+            }
+        });
+        crate::store::append_session_entry(&db, "s", None, "user.message", &payload, None, "eligible", Some(1)).unwrap();
+    }
+
+    let first = draft(&core, json!({"name": "Photo", "appearance": "dark", "background": "#101418", "picture": "attached"}));
+    let pic1 = stored(&core, &first).picture.unwrap();
+    assert!(pic1.id.starts_with("assets/") && pic1.id.ends_with(".png"), "{}", pic1.id);
+
+    let second = draft(&core, json!({"base": first["draftId"], "picture": "attached:2"}));
+    let pic2 = stored(&core, &second).picture.unwrap();
+    assert!(pic2.id.starts_with("assets/") && pic2.id.ends_with(".jpg"), "{}", pic2.id);
+
+    let oob = refused(&core, json!({"base": first["draftId"], "picture": "attached:3"}));
+    assert!(oob.contains("2 image(s)"), "{oob}");
 }

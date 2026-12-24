@@ -2,6 +2,10 @@
 // Shared by the web viewer and Bridge Notes: string work, plus the DOM step
 // that turns a rendered page into static, self-contained HTML.
 
+import { HTML_POLICY } from "../shared/interactive/frame";
+import { dataPrefix, dataUri, imageBytes, withBlockImages, type BlockImages } from "./components/interactive/blockImages";
+import { STILL_CLIENT, blockVariables, widgetDocument, type FrameTheme } from "./components/interactive/widget";
+
 /** The bundle fields export reads. */
 export interface ExportBundle {
   title: string;
@@ -113,17 +117,32 @@ export function exportMarkdown(bundle: ExportBundle, origin: string | null, imag
 const ATTRIBUTE: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 export const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => ATTRIBUTE[char] ?? char);
 
-/** What a block's frame may do inside an exported file: run its own inline code, reach nothing. */
+/** What an app block's view may do inside an exported file: run its own inline code, reach nothing. */
 export const BLOCK_FRAME_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'";
+
+/** An interactive block to export: an HTML block's own HTML, or an app's view. */
+export interface BlockSource {
+  kind: "html" | "app";
+  html: string;
+  /** How tall it last was on screen. */
+  height?: number;
+}
+
+const FRAME_HEIGHT = 320;
 
 /**
  * An interactive block as a sandboxed frame of its own: its scripts run on an
- * opaque origin, away from the exported file and the reader's disk, with a
- * policy that lets them load and send nothing.
+ * opaque origin, away from the exported file and the reader's disk. An HTML
+ * block gets the policy and theme it has on the page (A15), so a library it
+ * loads still draws; an app's view may load and send nothing.
  */
-export function sandboxFrame(html: string, title = "Interactive block"): string {
-  const doc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${escapeHtml(BLOCK_FRAME_CSP)}"></head><body>${html}</body></html>`;
-  return `<iframe sandbox="allow-scripts" title="${escapeHtml(title)}" srcdoc="${escapeHtml(doc)}" style="width:100%;min-height:320px;border:1px solid rgba(127,127,127,.25);border-radius:8px"></iframe>`;
+export function sandboxFrame({ kind, html, height = 0 }: BlockSource, theme: FrameTheme = { theme: "light", variables: {} }): string {
+  const doc = kind === "html"
+    ? widgetDocument(html, theme, HTML_POLICY, STILL_CLIENT)
+    : `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${escapeHtml(BLOCK_FRAME_CSP)}"></head><body>${html}</body></html>`;
+  // A frame whose scheme differs from its document's gets an opaque backdrop.
+  const scheme = kind === "html" ? `color-scheme:${theme.theme};` : "";
+  return `<iframe sandbox="allow-scripts" title="Interactive block" srcdoc="${escapeHtml(doc)}" style="${scheme}width:100%;height:${Math.max(FRAME_HEIGHT, Math.ceil(height))}px;border:1px solid rgba(127,127,127,.25);border-radius:8px"></iframe>`;
 }
 
 /** One self-contained HTML file. Throws {@link ExportTooLarge} above {@link HTML_EXPORT_LIMIT}. */
@@ -137,6 +156,8 @@ export function htmlDocument({ title, css, body, dark = false }: { title: string
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta name="referrer" content="no-referrer">',
+    // A block's frame may not leave for a site: its own policy cannot stop that, only its parent's.
+    `<meta http-equiv="Content-Security-Policy" content="frame-src 'none'">`,
     `<title>${escapeHtml(title || "Untitled")}</title>`,
     `<style>${safeCss}</style>`,
     "</head>",
@@ -160,28 +181,6 @@ export function fileName(title: string, extension: "md" | "html"): string {
 
 // ---------------------------------------------------------------- DOM
 
-const IMAGE_TYPE = /^image\/(png|jpeg|gif|webp|svg\+xml)$/;
-
-/** An image's type and bytes, or null when it does not load or is not an image. */
-async function imageBytes(src: string, fetcher: typeof fetch): Promise<{ type: string; bytes: Uint8Array } | null> {
-  try {
-    const response = await fetcher(src, { credentials: "same-origin" });
-    const type = (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
-    if (!response.ok || !IMAGE_TYPE.test(type)) return null;
-    return { type, bytes: new Uint8Array(await response.arrayBuffer()) };
-  } catch {
-    return null;
-  }
-}
-
-const dataPrefix = (type: string) => `data:${type};base64,`;
-
-function dataUri({ type, bytes }: { type: string; bytes: Uint8Array }): string {
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  return `${dataPrefix(type)}${btoa(binary)}`;
-}
-
 /** At most this many images download at once. */
 const IMAGE_FETCHES = 4;
 
@@ -189,21 +188,30 @@ const FRAME_MARK = "data-export-frame";
 
 /**
  * The article as static, self-contained HTML: interactive blocks (and the
- * notices that stand in for them) become sandboxed frames of their own HTML,
- * the page's images become `data:` URIs within the size cap, `/`-relative
+ * notices that stand in for them) become sandboxed frames of their own HTML
+ * with the page `images` they name inside, the page's images become `data:` URIs within the size cap, `/`-relative
  * links resolve against `origin` when one is given, and no script, other
  * frame or inline handler survives.
  */
-export async function staticHtml(article: HTMLElement, sources: ReadonlyMap<string, string>, fetcher: typeof fetch = fetch, origin: string | null = null): Promise<string> {
+export async function staticHtml(
+  article: HTMLElement,
+  sources: ReadonlyMap<string, BlockSource>,
+  { images: blockImages, fetcher = fetch, origin = null }: { images: BlockImages; fetcher?: typeof fetch; origin?: string | null },
+): Promise<string> {
+  const theme: FrameTheme = { theme: document.documentElement.classList.contains("dark") ? "dark" : "light", variables: blockVariables() };
   const copy = article.cloneNode(true) as HTMLElement;
   for (const node of [...copy.querySelectorAll("script, iframe, object, embed, template, noscript")]) node.remove();
+  let framed = 0;
   for (const block of [...copy.querySelectorAll<HTMLElement>("[data-export-block]")]) {
     // A running block or, on a site that runs none, its notice: both become the block's own frame.
-    const html = sources.get(block.dataset.exportBlock ?? "");
+    const source = sources.get(block.dataset.exportBlock ?? "");
     block.removeAttribute("data-export-block");
-    if (html === undefined) continue;
+    if (source === undefined) continue;
+    const html = (source.kind === "html" && (await withBlockImages(source.html, blockImages))) || source.html;
+    framed += html.length;
+    if (framed > HTML_EXPORT_LIMIT) throw new ExportTooLarge(framed);
     const holder = copy.ownerDocument.createElement("div");
-    holder.innerHTML = sandboxFrame(html);
+    holder.innerHTML = sandboxFrame({ ...source, html }, theme);
     holder.firstElementChild?.setAttribute(FRAME_MARK, "");
     block.replaceWith(...holder.childNodes);
   }

@@ -4,8 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { bridgeApi } from "./api";
-import { receiveOmarchyTheme, resetOmarchyTheme } from "./omarchy";
-import { AppearancePage } from "./components/settings/AppearancePage";
+import { resetOmarchyTheme } from "./omarchy";
 import { mermaidColors } from "./components/Markdown";
 import { themeVariables } from "./html-render/themeVariables";
 import { paintedFor } from "./themes/active";
@@ -25,9 +24,9 @@ const mount = async (node: React.ReactNode) => {
   await act(async () => { root = createRoot(container); root.render(node); });
   await settle();
 };
-const group = (half: "light" | "dark") => container.querySelector(`[role="radiogroup"][aria-labelledby="theme-${half}"]`)!;
-const choice = (half: "light" | "dark", name: string) => [...group(half).querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(button => button.textContent === name)!;
-const chosen = (half: "light" | "dark") => group(half).querySelector('[aria-checked="true"]')!.textContent;
+const tile = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(each => (each.getAttribute("aria-label") ?? each.textContent) === name)!;
+const click = async (name: string) => { expect(button(name), name).toBeTruthy(); await act(async () => button(name).click()); await settle(); };
 const press = (init: KeyboardEventInit, target: Element = document.body) => act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); });
 
 beforeEach(async () => {
@@ -55,41 +54,55 @@ describe("choosing a theme", () => {
     const recommended = [...container.querySelectorAll("button")].find(button => button.textContent === "Use recommended defaults");
     if (recommended) { await act(async () => recommended.click()); await settle(); }
   });
-  const openPicker = async () => {
+  const openThemes = async () => {
     await press({ key: "å", code: "KeyA", metaKey: true, altKey: true });
-    for (let tries = 0; tries < 50 && !container.querySelector('[data-settings-row="theme"]'); tries += 1) await settle(60);
+    for (let tries = 0; tries < 50 && !container.querySelector("[data-theme-tile]"); tries += 1) await settle(60);
   };
 
-  it("opens from the keyboard, draws a pick at once in that half only, and keeps it in the core", async () => {
-    await openPicker();
-    expect([chosen("light"), chosen("dark")]).toEqual(["Paper", "Graphite"]);
-    act(() => choice("light", "Grove").click());
+  it("opens from the keyboard, shows a theme on all of Bridge, and writes nothing until it is kept", async () => {
+    await openThemes();
+    expect(tile("On now: Paper")).toBeTruthy();
+    act(() => tile("Try on: Grove").click());
+    await settle();
+    expect(page.dataset.palette).toBeTruthy();
+    expect(document.querySelector("[data-trial-bar]")?.textContent).toContain("Trying Grove");
+    expect((await bridgeApi.listThemes()).state.light).toBeUndefined();
+    await click("Put back");
+    expect([page.dataset.palette, document.querySelector("[data-trial-bar]")]).toEqual([paintedFor(null, {})!.key, null]);
+
+    act(() => tile("Try on: Grove").click());
+    // It stays on while the person looks around.
+    await click("Yours");
+    await click("Keep it");
     expect(page.dataset.palette).toBe(paintedFor(null, { light: "grove" })!.key);
-    await settle();
-    expect([chosen("light"), chosen("dark")]).toEqual(["Grove", "Graphite"]);
-    expect(container.textContent).toContain("Showing Grove");
     expect((await bridgeApi.listThemes()).state).toMatchObject({ light: "grove" });
-    // Arrow keys move the choice and the focus along.
-    await press({ key: "ArrowRight" }, choice("light", "Grove"));
-    await settle();
-    expect([chosen("light"), document.activeElement?.textContent]).toEqual(["Ocean", "Ocean"]);
-    await press({ key: "End" }, choice("light", "Ocean"));
-    await press({ key: "Home" }, choice("light", "Iris"));
-    await settle();
-    expect([chosen("light"), page.dataset.palette]).toEqual(["Paper", undefined]);
+    expect(document.querySelector("[data-trial-bar]")).toBeNull();
+    await click("Explore");
+    expect(tile("On now: Grove")).toBeTruthy();
   });
 
-  it("goes back to Bridge's own look from the native menu, also while a dialog is open", async () => {
-    await openPicker();
-    act(() => choice("dark", "Iris").click());
-    await settle();
+  it("goes back to the default from the native menu, also while a dialog is open", async () => {
+    await openThemes();
+    act(() => tile("Try on: Iris").click());
+    await click("Keep it");
     await press({ key: "k", metaKey: true });
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     act(() => menu("default-theme"));
-    expect(page.dataset.palette).toBeUndefined();
+    expect(page.dataset.palette).toBe(paintedFor(null, {})!.key);
     await settle();
     const { light, dark } = (await bridgeApi.listThemes()).state;
     expect([light, dark]).toEqual([undefined, undefined]);
+  });
+
+  it("starts a chat with a description, and sends nothing", async () => {
+    const sent = vi.spyOn(bridgeApi, "sendTurn");
+    await openThemes();
+    const field = container.querySelector<HTMLInputElement>('input[aria-label="Describe the look"]')!;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, " quiet mountains "); field.dispatchEvent(new Event("input", { bubbles: true })); });
+    await click("Make it in chat");
+    for (let tries = 0; tries < 50 && !document.body.innerHTML.includes("Make a theme for Bridge: quiet mountains"); tries += 1) await settle(60);
+    expect(document.body.innerHTML).toContain("Make a theme for Bridge: quiet mountains");
+    expect(sent).not.toHaveBeenCalled();
   });
 
   it("switches light, dark and system from the keyboard", async () => {
@@ -99,61 +112,6 @@ describe("choosing a theme", () => {
       modes.push(localStorage.getItem("bridge.theme"));
     }
     expect(modes).toEqual(["light", "dark", "system", "light"]);
-  });
-});
-
-describe("the theme settings", () => {
-  it("say why a pick was not kept, and show what is", async () => {
-    await mount(<AppearancePage />);
-    await act(async () => { await themes.refresh(); });
-    vi.spyOn(bridgeApi, "selectThemes").mockRejectedValue(new Error("disk full"));
-    await act(async () => choice("dark", "Ocean").click());
-    await settle();
-    expect(container.querySelector('[role="alert"]')?.textContent).toBeTruthy();
-    expect([chosen("dark"), page.dataset.palette]).toEqual(["Graphite", undefined]);
-  });
-
-  it("list a saved theme in the halves it has, in its own colors", async () => {
-    const { state } = await bridgeApi.listThemes();
-    await bridgeApi.saveTheme({ expectedRevision: state.revision, theme: { version: 1, id: "mine", name: "Mine", appearance: "dark", canvas: "#101820", accent: "#e0a050", colors: { text: "#e8e8e8" } } });
-    await mount(<AppearancePage />);
-    await act(async () => { await themes.refresh(); });
-    expect(choice("light", "Mine")).toBeUndefined();
-    expect(choice("dark", "Mine").querySelector<HTMLElement>("[aria-hidden]")!.style.getPropertyValue("--preview-graphite-canvas")).toBe("#101820");
-    const { state: now } = await bridgeApi.listThemes();
-    await bridgeApi.removeTheme({ expectedRevision: now.revision, themeId: "mine" });
-    await act(async () => { await themes.refresh(); });
-  });
-
-  it("share a theme: its page goes up for nobody, and a public link asks first", async () => {
-    const { state } = await bridgeApi.listThemes();
-    await bridgeApi.saveTheme({ expectedRevision: state.revision, theme: { version: 1, id: "mine", name: "Mine", appearance: "dark", colors: { text: "#e8e8e8" } } });
-    await mount(<AppearancePage />);
-    await act(async () => { await themes.refresh(); });
-    const share = vi.spyOn(bridgeApi, "shareTheme");
-    const named = (name: string) => [...document.querySelectorAll<HTMLElement>("button, [role=menuitem], [role=switch]")].find(each => (each.getAttribute("aria-label") ?? each.textContent) === name);
-    const click = async (name: string) => { expect(named(name), name).toBeTruthy(); await act(async () => named(name)!.click()); await settle(); };
-    share.mockRejectedValueOnce(new Error("Sign in to Bridge to share pages."));
-    await click("More for Mine");
-    await click("Share");
-    expect(container.querySelector("#theme-file-problem")?.textContent).toContain("Sign in to Bridge");
-    await click("More for Mine");
-    await click("Share");
-    for (let tries = 0; tries < 50 && !named("Anyone with the link can view"); tries += 1) await settle(60);
-    expect(share).toHaveBeenLastCalledWith("mine");
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Only you can open it.");
-    expect(container.querySelector("#theme-file-problem")).toBeNull();
-    await click("Anyone with the link can view");
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Did you make this theme, or may you share it?");
-    const { state: now } = await bridgeApi.listThemes();
-    await bridgeApi.removeTheme({ expectedRevision: now.revision, themeId: "mine" });
-    await act(async () => { await themes.refresh(); });
-  });
-
-  it("are not shown while Omarchy decides the colors", async () => {
-    receiveOmarchyTheme({ available: true, themeName: "Nord", mode: "dark", colors: { background: "#2e3440", foreground: "#d8dee9", accent: "#81a1c1" }, font: null });
-    await mount(<AppearancePage />);
-    expect(container.querySelector('[data-settings-row="theme"]')).toBeNull();
   });
 });
 

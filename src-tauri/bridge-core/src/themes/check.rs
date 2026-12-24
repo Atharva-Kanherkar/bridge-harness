@@ -6,7 +6,7 @@
 //! unknown fields lets an older Bridge read a newer one's themes.
 
 use bridge_protocol::messages::{
-    ThemeAppearance, ThemeCollection, ThemeColors, ThemeFile, ThemeSource, ThemeSyntax, ThemeTokenStyle, ThemeVariants,
+    ThemeAppearance, ThemeCollection, ThemeColors, ThemeFile, ThemePicture, ThemeSource, ThemeSyntax, ThemeTokenStyle, ThemeVariants,
 };
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -23,13 +23,24 @@ const MAX_LICENSE: usize = 100;
 const MAX_COPYRIGHT: usize = 1000;
 const MAX_URL: usize = 2048;
 const MAX_DEPTH: usize = 64;
+const MAX_SCENE: usize = 32;
+const MAX_BLUR: u32 = 40;
+const MAX_CSS_BYTES: usize = 64 * 1024;
+/// Whatever could name a file or an address in CSS.
+const LOADS: [&str; 6] = ["@import", "url(", "src(", "image(", "image-set(", "cross-fade("];
 
 /// The themes that ship with Bridge. Each has light and dark colors.
 pub const BUILT_IN_IDS: &[&str] = &["grove", "ocean", "ember", "iris"];
 
-/// Ids a saved theme cannot take: T3's list, so a file means the same in both.
+/// The themes that ship with Bridge and have a picture. They are for dark mode only.
+/// The first is what dark mode wears until a theme is chosen.
+pub const SCENE_IDS: &[&str] = &["scene-monochrome", "scene-blue", "scene-purple", "scene-pink", "scene-red", "scene-orange"];
+
+/// Ids a saved theme cannot take: T3's list, so a file means the same in both,
+/// and the scenes, the ones Bridge no longer ships included.
 pub(super) const RESERVED_IDS: &[&str] = &[
-    "system", "light", "dark", "t3-chat", "grove", "ocean", "ember", "iris", "t3-chat-dark", "t3-grove", "t3-ocean", "t3-ember", "t3-iris",
+    "system", "light", "dark", "t3-chat", "grove", "ocean", "ember", "iris", "t3-chat-dark", "t3-grove", "t3-ocean", "t3-ember", "t3-iris", "scene-ridge", "scene-first-light",
+    "scene-dune", "scene-silk", "scene-monochrome", "scene-blue", "scene-purple", "scene-pink", "scene-red", "scene-orange",
 ];
 
 const COLOR_ROLES: &[&str] = &[
@@ -142,9 +153,6 @@ pub fn check(value: &Value) -> Result<ThemeFile, ThemeFault> {
     if file.get("version").and_then(Value::as_f64) != Some(f64::from(VERSION)) {
         return fault("version", "only version 1 theme files are supported");
     }
-    if file.contains_key("css") {
-        return fault("css", "custom CSS is not supported");
-    }
     let id = match file.get("id") {
         Some(Value::String(id)) if is_id(id) => id.clone(),
         _ => return fault("id", "use 1 to 48 lowercase letters, numbers and hyphens, starting with a letter or number"),
@@ -184,7 +192,31 @@ pub fn check(value: &Value) -> Result<ThemeFile, ThemeFault> {
         None => None,
         Some(value) => Some(source(value)?),
     };
-    Ok(ThemeFile { version: VERSION, id, name, appearance, canvas, accent, colors, variants, collection, syntax, source })
+    let picture = file.get("picture").map(picture).transpose()?;
+    let css = file.get("css").map(css).transpose()?;
+    Ok(ThemeFile { version: VERSION, id, name, appearance, canvas, accent, colors, variants, collection, syntax, source, picture, css })
+}
+
+/// CSS that loads nothing. Which of it is a look, and where it reaches, is
+/// decided where it is drawn (`src/themes/wornCss.ts`).
+fn css(value: &Value) -> Result<String, ThemeFault> {
+    let Some(css) = value.as_str().filter(|css| !css.is_empty()) else { return fault("css", "this must be text") };
+    if css.len() > MAX_CSS_BYTES {
+        return fault("css", "use 64 KB of CSS or less");
+    }
+    // A letter or a digit after a backslash can spell one of the words below another way.
+    // Each backslash is looked at by itself, as `cssFault` does: a second one is no excuse for what follows it.
+    let mut signs = css.chars();
+    while let Some(sign) = signs.next() {
+        if sign == '\\' && signs.clone().next().is_none_or(|next| next.is_ascii_alphanumeric() || matches!(next, '\n' | '\r' | '\x0c')) {
+            return fault("css", "a backslash can only stand before a sign such as : or /");
+        }
+    }
+    let text = css.to_ascii_lowercase();
+    match LOADS.iter().find(|word| text.contains(**word)) {
+        Some(word) => fault("css", format!("CSS cannot load anything, so {} is not allowed", word.replace('(', "()"))),
+        None => Ok(css.to_owned()),
+    }
 }
 
 fn is_id(id: &str) -> bool {
@@ -197,6 +229,33 @@ fn is_collection_id(id: &str) -> bool {
     id.len() <= MAX_COLLECTION_ID
         && id.starts_with(|first: char| first.is_ascii_alphanumeric())
         && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b':' | b'-'))
+}
+
+/// A scene that ships with Bridge or a picture stored beside the notes: never
+/// an address, so a theme from somebody else cannot make Bridge load one. A
+/// scene this version does not have is left out where it is drawn.
+pub(super) fn is_picture(id: &str) -> bool {
+    if let Some(scene) = id.strip_prefix("scene:") {
+        return !scene.is_empty() && scene.len() <= MAX_SCENE && scene.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    }
+    let Some((hash, kind)) = id.strip_prefix("assets/").and_then(|name| name.split_once('.')) else { return false };
+    hash.len() == 16 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) && matches!(kind, "jpg" | "png" | "webp")
+}
+
+/// Fields a later version adds are left out, as at the top of a file.
+fn picture(value: &Value) -> Result<ThemePicture, ThemeFault> {
+    let Value::Object(map) = value else { return fault("picture", "this must be an object") };
+    let id = match map.get("id") {
+        Some(Value::String(id)) if is_picture(id) => id.clone(),
+        _ => return fault("picture.id", "use a scene of Bridge or a picture saved in Bridge"),
+    };
+    let number = |field: &str, max: u32| match map.get(field).and_then(Value::as_f64) {
+        // Whole and in range, so nothing is cut off.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Some(number) if number.fract() == 0.0 && (0.0..=f64::from(max)).contains(&number) => Ok(number as u32),
+        _ => fault(format!("picture.{field}"), format!("use a whole number from 0 to {max}")),
+    };
+    Ok(ThemePicture { id, dim: number("dim", 100)?, blur: number("blur", MAX_BLUR)?, solid: number("solid", 100)?, x: number("x", 100)?, y: number("y", 100)? })
 }
 
 fn is_token(name: &str) -> bool {

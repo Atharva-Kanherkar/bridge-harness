@@ -56,7 +56,10 @@ impl BridgeServer {
     /// paragraph for each group of chat tools the core lists for this chat.
     fn instructions(&self) -> String {
         let visuals = "Use html_render to show a chart, diagram, table or other visual as a self-contained HTML page inline in the chat when it carries the answer better than prose; check the page with html_preview first. Most turns need no visual.";
-        match self.notes.as_ref().map(NotesLink::instructions).filter(|text| !text.is_empty()) {
+        let chat_tools = self.notes.as_ref().map(NotesLink::instructions).filter(|text| !text.is_empty()).map(|text| {
+            if text.contains("notes_*") { format!("{} {text}", super::notes_tools::NOTES_LEAD) } else { text }
+        });
+        match chat_tools {
             Some(chat_tools) if chat_tools.contains("device_*") => format!("{} {visuals} {chat_tools}", super::notes_tools::DEVICE_LEAD),
             Some(chat_tools) => format!("{visuals} {chat_tools}"),
             None => visuals.to_owned(),
@@ -370,7 +373,11 @@ mod tests {
         assert_eq!(created["result"]["structuredContent"]["created"]["id"], "p1");
         assert_eq!(calls.lock().unwrap()[0].0, "notes_create");
         let init = server.handle(&request(3, "initialize", json!({}))).unwrap();
-        assert!(init["result"]["instructions"].as_str().unwrap().contains("notes_*"));
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("notes_*"));
+        // Claude cuts these after about 2000 characters: what "my page" means comes well before.
+        assert!(instructions.find(crate::mcp_apps::notes_tools::NOTES_LEAD).is_some_and(|at| at < 500), "{instructions}");
+        assert!(!BridgeServer::default().instructions().contains(crate::mcp_apps::notes_tools::NOTES_LEAD));
         // A core that cannot be asked lists no notes tools rather than tools that only fail.
         let (mut unreachable, _) = with_core(None);
         assert_eq!(tool_names(&mut unreachable), HTML_TOOLS);

@@ -8,6 +8,9 @@
 //! policy. A block that never settles in the preview would freeze Bridge when
 //! the page opens, so it is refused.
 
+use std::collections::HashMap;
+
+use base64::Engine;
 use bridge_protocol::messages::{NoteAppend, NoteEditResult, NoteTextEdit};
 use serde_json::{json, Value};
 
@@ -23,6 +26,8 @@ pub const MAX_BLOCK_BYTES: usize = 256 * 1024;
 /// The most Markdown a page may have after one `notes_html` write. Cloud
 /// takes 512 KB per change, and a larger one stops the page syncing.
 pub const MAX_PAGE_BYTES: usize = 480 * 1024;
+/// The most `data:` URI text the images a block names may add to it.
+const IMAGE_LIMIT: usize = 20 * 1024 * 1024;
 /// The preview's width: the notes column.
 pub const PREVIEW_WIDTH: u32 = 640;
 /// One part of a block's source, as `notes_read { block }` returns it. Small
@@ -176,11 +181,24 @@ pub fn problems(source: &str, alone: bool) -> Vec<String> {
             ));
         }
     }
+    if faint_text(source) {
+        problems.push("the block colors text with var(--muted), which is a background and nearly invisible as text in dark mode. Use var(--muted-foreground) for quiet text.".to_owned());
+    }
     let local = html_render::local_image_paths(source);
     if !local.is_empty() {
         problems.push(format!("the block cannot read local files: {}. Embed each image as a data: URI.", local.join(", ")));
     }
     problems
+}
+
+/// Whether the block colors text with Bridge's `--muted`. A block that sets a
+/// `--muted` of its own means that one.
+fn faint_text(source: &str) -> bool {
+    use std::sync::OnceLock;
+    static TEXT: OnceLock<regex::Regex> = OnceLock::new();
+    static OWN: OnceLock<regex::Regex> = OnceLock::new();
+    super::publish::regex(&TEXT, r"(?i)(?:^|[^\w-])color\s*:\s*var\(\s*--muted\s*[,)]").is_match(source)
+        && !super::publish::regex(&OWN, r"(?:^|[^\w-])--muted\s*:").is_match(source)
 }
 
 /// Problems with every HTML block on a page, for the tools that write
@@ -208,6 +226,34 @@ fn refused(problems: &[String]) -> ToolError {
         message.push_str(problem);
     }
     bad(message)
+}
+
+/// `source` as the preview draws it: each image of a page it names
+/// (`assets/<16 hex>.<ext>`) is inside it as a `data:` URI. The same names and
+/// limit as `src/components/interactive/blockImages.ts`, which does this where
+/// the block runs; the saved source keeps the names.
+fn with_page_images(notes: &NotesService, source: &str) -> String {
+    use std::sync::OnceLock;
+    static NAME: OnceLock<regex::Regex> = OnceLock::new();
+    let pattern = super::publish::regex(&NAME, r#"(["'`(=]\s*|&quot;|&#39;)(assets/[0-9a-f]{16}\.(?:png|jpg|gif|webp|svg))\b"#);
+    let mut uris: HashMap<String, Option<String>> = HashMap::new();
+    let mut left = IMAGE_LIMIT;
+    pattern
+        .replace_all(source, |found: &regex::Captures<'_>| {
+            let path = &found[2];
+            let uri = uris.entry(path.to_owned()).or_insert_with(|| {
+                let (mime, bytes) = notes.asset_bytes(path).ok().flatten()?;
+                Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+            });
+            match uri {
+                Some(uri) if uri.len() <= left => {
+                    left -= uri.len();
+                    format!("{}{uri}", &found[1])
+                }
+                _ => found[0].to_owned(),
+            }
+        })
+        .into_owned()
 }
 
 /// `notes_html`: add, replace or edit one HTML block on a page.
@@ -280,7 +326,7 @@ pub fn run(notes: &NotesService, actor: &str, args: &Value, capture: Capture<'_>
     if !found.is_empty() {
         return Err(refused(&found));
     }
-    let shot = match capture(&html_render::block_document(&source, Appearance::Dark), PREVIEW_WIDTH, Appearance::Dark) {
+    let shot = match capture(&html_render::block_document(&with_page_images(notes, &source), Appearance::Dark), PREVIEW_WIDTH, Appearance::Dark) {
         Ok(shot) => Ok(shot),
         Err(reason) if reason == preview::TOO_LONG => {
             return Err(bad(format!(
@@ -437,5 +483,20 @@ mod tests {
         assert_eq!(page_problems(&format!("Intro\n\n{}", fence(tall))).len(), 1);
         assert!(problems(&"x".repeat(MAX_BLOCK_BYTES + 1), true)[0].contains("limit"));
         assert!(problems(" ", true)[0].contains("empty"));
+    }
+
+    #[test]
+    fn text_in_the_muted_background_color_is_refused() {
+        for faint in ["<style>.q{color:var(--muted)}</style>", "<p style=\"margin:0;color: var( --muted , #888)\">x</p>", "<script>p.style.cssText='color:var(--muted)'</script>"] {
+            assert!(problems(faint, true).iter().any(|problem| problem.contains("--muted-foreground")), "{faint}");
+        }
+        for fine in [
+            "<style>.q{color:var(--muted-foreground)}</style>",
+            "<style>.q{background-color:var(--muted);border-color:var(--muted)}</style>",
+            "<style>.q{color:var(--muted-foreground,var(--muted))}</style>",
+            "<style>:root{--muted:#888}.q{color:var(--muted)}</style>",
+        ] {
+            assert!(problems(fine, true).is_empty(), "{fine}");
+        }
     }
 }

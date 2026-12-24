@@ -681,6 +681,43 @@ pub struct AutoPlanProposal {
 pub struct ApproveAutoPlanParams {
     pub session_id: String,
     pub plan_id: String,
+    /// Runs the plan in a closed sandbox instead of on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<AutoSandboxSetup>,
+}
+
+/// What the person approved for the sandbox of an Auto run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutoSandboxSetup {
+    /// Sites the install commands may reach, such as `registry.npmjs.org`.
+    /// None is open once the agent starts.
+    pub sites: Vec<String>,
+    /// Commands that install the repository, in order.
+    pub install: Vec<String>,
+}
+
+/// `sessions/get_auto_sandbox`: what running this plan in a closed sandbox
+/// would use. Changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetAutoSandboxParams {
+    pub session_id: String,
+    pub plan_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoSandboxOffer {
+    /// Why this chat cannot use a closed sandbox now, for the person to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+    /// Bridge's proposal from the lockfiles, or what the person made of it.
+    pub setup: AutoSandboxSetup,
+    /// `setup` is what the person approved for this repository before.
+    pub remembered: bool,
+    /// Files that are not committed, so the sandbox does not have them.
+    pub uncommitted_files: u32,
 }
 
 /// `sessions/revise_auto_plan`: request changes to the active proposed plan in
@@ -1485,8 +1522,8 @@ mod tests {
         assert_eq!(proposal_wire["goalSpec"]["goalKind"], json!("code_change"));
         assert_eq!(round_trip(&proposal), proposal);
         assert_eq!(
-            round_trip(&ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into() }),
-            ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into() }
+            round_trip(&ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into(), sandbox: None }),
+            ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into(), sandbox: None }
         );
         assert_eq!(
             round_trip(&ReviseAutoPlanParams {

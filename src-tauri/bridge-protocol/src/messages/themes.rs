@@ -76,6 +76,26 @@ pub struct ThemeSource {
     pub url: Option<String>,
 }
 
+/// A picture behind the window. The theme's own background is laid over it, and
+/// what holds text is a see-through panel on top.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ThemePicture {
+    /// A scene that ships with Bridge, `scene:ridge`, or a stored picture,
+    /// `assets/<16 hex>.<jpg|png|webp>`.
+    pub id: String,
+    /// How much of the background covers it, 0 to 100.
+    pub dim: u32,
+    /// In pixels, 0 to 40.
+    pub blur: u32,
+    /// How solid the panels with text are, 0 to 100. Spots of the picture on
+    /// which text would be hard to read are covered more than this.
+    pub solid: u32,
+    /// Which part stays in view when it is cropped, 0 to 100 from the left.
+    pub x: u32,
+    /// The same, from the top.
+    pub y: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ThemeFile {
     pub version: u32,
@@ -96,6 +116,12 @@ pub struct ThemeFile {
     pub syntax: Option<ThemeSyntax>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ThemeSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<ThemePicture>,
+    /// CSS for the chat and the sidebar, at most 64 KB. It names no file and no
+    /// address, and the app leaves out what is not a look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css: Option<String>,
 }
 
 /// The theme for light and the theme for dark, by id: a saved theme or a
@@ -119,6 +145,11 @@ pub struct ThemeLibrary {
     pub themes: Vec<ThemeFile>,
     /// Ids of stored themes this version cannot read. They are kept, not used.
     pub damaged: Vec<String>,
+    /// Ids of themes whose CSS was saved when CSS stayed on this Mac. It is in
+    /// `themes` like any other, and goes into no link, list or file until the
+    /// person says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub css_kept_here: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -192,11 +223,27 @@ pub struct GetThemeDraftParams {
 }
 
 /// Puts a saved theme on its page in Notes and publishes that page. Who can
-/// open it is chosen with `artifacts/share_artifact`, as for any page.
+/// open it is chosen with `artifacts/share_artifact`, as for any page. A page
+/// that is there already is only looked at, unless `update` is set.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShareThemeParams {
     pub theme_id: String,
+    /// Bring the page up to date with the theme as it is saved now.
+    #[serde(default)]
+    pub update: bool,
+    /// Let CSS that was kept on this Mac (`cssKeptHere`) go with the theme from now on.
+    #[serde(default)]
+    pub include_css: bool,
+}
+
+/// The page a theme is shared on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedThemePage {
+    pub artifact: super::Artifact,
+    /// Whether the page shows the theme as it is saved now.
+    pub current: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -237,6 +284,9 @@ pub struct ListedTheme {
     pub hash: String,
     /// How many people added it.
     pub added: u64,
+    /// The person who published it, when they want to be named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
     pub theme: ThemeFile,
 }
 
@@ -261,6 +311,25 @@ pub struct TakeListedThemeParams {
     pub hash: String,
 }
 
+/// Fetches the theme that **Add to Bridge** on a shared page names, checked and
+/// with its picture stored on this Mac, to add it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TakeLinkedThemeParams {
+    /// `bridge://theme/a/<artifact id>` or `bridge://theme/p/<public token>`.
+    pub link: String,
+}
+
+/// Reads the picture of a theme on a team's or organization's list, to show it
+/// before the theme is added or approved. Nothing is kept on this Mac.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadListedPictureParams {
+    pub list_id: String,
+    /// As the theme names it, `assets/<name>.<ending>`.
+    pub picture: String,
+}
+
 /// Puts a saved theme on a list: up at once on the public one, and after an
 /// admin approved it on a team's or organization's.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -271,9 +340,15 @@ pub struct PublishThemeParams {
     pub list_id: Option<String>,
     /// The person said that they made this theme.
     pub mine: bool,
+    /// Show their name with it on the list.
+    #[serde(default)]
+    pub named: bool,
     /// Their listing that this is the new version of.
     #[serde(default)]
     pub listing_id: Option<String>,
+    /// Let CSS that was kept on this Mac (`cssKeptHere`) go with the theme from now on.
+    #[serde(default)]
+    pub include_css: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -402,6 +477,10 @@ pub struct ThemeDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<ThemeFile>,
     pub steps: Vec<ThemeDraftStep>,
+    /// The scene the chat drew for it, as a still picture. Without it the
+    /// theme keeps the picture it started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<ThemePicture>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

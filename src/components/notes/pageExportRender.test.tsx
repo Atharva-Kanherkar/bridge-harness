@@ -38,6 +38,17 @@ describe("renderExportHtml", () => {
     expect(document.body.children).toHaveLength(0);
   });
 
+  it("puts the page's images inside its HTML blocks, and counts them against the cap (A15)", async () => {
+    const block = '```html\n<img src="assets/0123456789abcdef.png">\n```';
+    const image = (data: string) => [{ shortHash: "0123456789abcdef", mime: "image/png", data }];
+    const html = await renderExportHtml({ title: "T", markdown: block, images: image(PNG) });
+    const frame = new DOMParser().parseFromString(html, "text/html").querySelector("iframe");
+    expect(frame?.getAttribute("srcdoc")).toContain(`<img src="data:image/png;base64,${PNG}">`);
+    // 9 MB at six blocks passes the 50 MB cap.
+    await expect(renderExportHtml({ title: "T", markdown: Array.from({ length: 6 }, () => block).join("\n\n"), images: image("A".repeat(9 * 1024 * 1024)) })).rejects.toBeInstanceOf(ExportTooLarge);
+    expect(document.body.children).toHaveLength(0);
+  });
+
   it("draws a color theme as its sample, with nothing to press", async () => {
     const html = await renderExportHtml({ title: "Night", markdown: '```bridge-theme\n{"version":1,"name":"Night","appearance":"dark","colors":{"canvas":"#101418","text":"#f0f0f0"},"source":{"publisher":"Ana"}}\n```', images: [] });
     const doc = new DOMParser().parseFromString(html, "text/html");

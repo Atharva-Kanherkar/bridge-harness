@@ -3,25 +3,28 @@
 // nothing of either. Every color comes out of paletteFrom, which only makes hex
 // colors out of a checked theme; no text of a shared theme becomes a style.
 import type { CSSProperties } from "react";
+import { ChevronRight } from "lucide-react";
 import type { ThemeAppearance, ThemeFile } from "../../protocol/generated/protocol";
 import { paletteFrom } from "../../themes/active";
 import { halvesOf } from "../../themes/draft";
+import { cn } from "@/lib/utils";
 
 const SWATCHES = ["bg-background", "bg-sidebar", "bg-foreground", "bg-primary", "bg-syn-keyword", "bg-syn-string", "bg-syn-function", "bg-syn-number"];
 
-function Half({ theme, half }: { theme: ThemeFile; half: ThemeAppearance }) {
+function Half({ theme, half, picture }: { theme: ThemeFile; half: ThemeAppearance; picture?: string | null }) {
   const palette = paletteFrom(theme, half);
   if (!palette) return null;
   // The app's own variables, set for this box only: everything in it is drawn with the classes the app uses.
   const style = Object.fromEntries(Object.entries(palette.variables).map(([name, value]) => [`--${name}`, value])) as CSSProperties;
-  return <figure role="img" aria-label={`${theme.name} in ${half} mode`} data-theme-half={half} style={style} className="m-0 min-w-64 flex-1 overflow-hidden rounded-card border border-border bg-background font-sans text-foreground">
-    <div aria-hidden="true" className="flex">
-      <div className="flex w-24 shrink-0 flex-col gap-1 border-r border-sidebar-border bg-sidebar p-2 text-caption text-sidebar-foreground">
+  return <figure role="img" aria-label={`${theme.name} in ${half} mode`} data-theme-half={half} style={style} className="relative m-0 min-w-64 flex-1 overflow-hidden rounded-card border border-border bg-background font-sans text-foreground">
+    {picture && <img alt="" src={picture} className="absolute inset-0 size-full object-cover" />}
+    <div aria-hidden="true" className="relative flex">
+      <div className={cn("flex w-24 shrink-0 flex-col gap-1 border-r border-sidebar-border p-2 text-caption text-sidebar-foreground", picture ? "bg-sidebar/85" : "bg-sidebar")}>
         <p className="m-0 px-1.5 py-1">New chat</p>
         <p className="m-0 rounded-control bg-sidebar-accent px-1.5 py-1 text-sidebar-accent-foreground">Slow login</p>
         <p className="m-0 px-1.5 py-1">Release</p>
       </div>
-      <div className="flex min-w-0 flex-1 flex-col items-start gap-2.5 p-3 text-meta">
+      <div className={cn("flex min-w-0 flex-1 flex-col items-start gap-2.5 p-3 text-meta", picture && "bg-background/70")}>
         <p className="m-0 self-end rounded-card bg-bubble px-2.5 py-1.5">Why is login slow?</p>
         <p className="m-0">It asks the server twice. <span className="text-muted-foreground">Now it asks once.</span></p>
         <p className="m-0 self-stretch overflow-hidden rounded-app bg-code px-2.5 py-2 font-mono text-caption text-code-ink">
@@ -31,14 +34,24 @@ function Half({ theme, half }: { theme: ThemeFile; half: ThemeAppearance }) {
         <span className="rounded-control bg-primary px-2 py-1 text-caption text-primary-foreground">Send</span>
       </div>
     </div>
-    <div aria-hidden="true" className="flex gap-1.5 border-t border-border bg-card px-3 py-2">
+    <div aria-hidden="true" className="relative flex gap-1.5 border-t border-border bg-card px-3 py-2">
       {SWATCHES.map(color => <span key={color} className={`size-4 rounded-full border border-border ${color}`} />)}
     </div>
   </figure>;
 }
 
-export function ThemeSample({ theme }: { theme: ThemeFile }) {
-  return <div className="flex flex-wrap gap-3">{halvesOf(theme).map(half => <Half key={half} theme={theme} half={half} />)}</div>;
+/** `picture`: the address of the theme's picture, for whoever has it. */
+export function ThemeSample({ theme, picture }: { theme: ThemeFile; picture?: string | null }) {
+  return <div className="flex flex-wrap gap-3">{halvesOf(theme).map(half => <Half key={half} theme={theme} half={half} picture={picture} />)}</div>;
+}
+
+/** The CSS a theme brings, to read before it is added or approved. */
+export function ThemeCss({ theme }: { theme: ThemeFile }) {
+  if (!theme.css) return null;
+  return <details data-theme-css-text="" className="group/css text-meta text-muted-foreground">
+    <summary className="flex cursor-default list-none items-center gap-1 marker:hidden"><ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open/css:rotate-90" />It has CSS of its own, for the look of the chat and the sidebar</summary>
+    <pre className="m-0 mt-2 max-h-48 overflow-auto rounded-app bg-code p-2.5 font-mono text-caption whitespace-pre-wrap text-code-ink">{theme.css}</pre>
+  </details>;
 }
 
 /** Who made a theme and under which terms, as its file says. `onOpen` opens the link where a plain link would not. */

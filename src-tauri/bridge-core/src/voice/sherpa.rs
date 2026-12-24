@@ -12,7 +12,7 @@ use super::{
     catalog,
     local::{EngineFailure, LocalVoiceService, VoiceProvider, VoiceStream},
 };
-use crate::{adapters, process_ledger, BridgeError};
+use crate::{adapters, diagnostics, process_ledger, BridgeError};
 use bridge_protocol::messages as wire;
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,7 @@ const RESPONSE_FINAL: u8 = 0x82;
 const RESPONSE_CLOSED: u8 = 0x83;
 const RESPONSE_STREAM_STARTED: u8 = 0x84;
 const RESPONSE_ACK: u8 = 0x85;
+const RESPONSE_ERROR: u8 = 0xff;
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -631,10 +632,10 @@ impl Drop for MetalHelperStream {
         let Some(mut helper) = self.helper.take() else {
             return;
         };
-        // Only try a fast reset if the stream is healthy and was not interrupted
-        // mid-inference; otherwise kill and reap immediately.
+        // Only try a fast reset if the stream is healthy; an interrupted
+        // inference clears that flag and is killed and reaped immediately. A
+        // cancel between chunks keeps the loaded model for the next take.
         if self.healthy
-            && !self.cancelled.load(Ordering::Acquire)
             && write_frame(&mut helper.stdin, COMMAND_CANCEL, &[]).is_ok()
             && matches!(
                 helper.frames.recv_timeout(Duration::from_millis(500)),
@@ -690,12 +691,15 @@ fn read_frames_loop(
             RESPONSE_STREAM_STARTED => Ok(HelperFrame::StreamStarted),
             RESPONSE_ACK => Ok(HelperFrame::Ack),
             RESPONSE_CLOSED => Ok(HelperFrame::Closed),
-            RESPONSE_PARTIAL => String::from_utf8(payload)
-                .map(HelperFrame::Partial)
-                .map_err(|_| EngineFailure::Inference),
-            RESPONSE_FINAL => String::from_utf8(payload)
-                .map(HelperFrame::Final)
-                .map_err(|_| EngineFailure::Inference),
+            RESPONSE_PARTIAL => Ok(HelperFrame::Partial(decode_text(&payload))),
+            RESPONSE_FINAL => Ok(HelperFrame::Final(decode_text(&payload))),
+            RESPONSE_ERROR => {
+                diagnostics::record(&format!(
+                    "local dictation: helper reported {}",
+                    error_code(&payload)
+                ));
+                Err(EngineFailure::Inference)
+            }
             _ => Err(EngineFailure::Inference),
         };
         let err = frame.is_err();
@@ -703,6 +707,25 @@ fn read_frames_loop(
             return;
         }
     }
+}
+
+/// A streaming model can end a hypothesis inside a multi-byte character. The
+/// next one completes it, so show the text without the broken tail.
+fn decode_text(payload: &[u8]) -> String {
+    String::from_utf8_lossy(payload)
+        .trim_end_matches(char::REPLACEMENT_CHARACTER)
+        .to_owned()
+}
+
+/// The helper sends fixed identifiers here. Keep only identifier characters so
+/// a damaged frame can never put transcript text in the log.
+fn error_code(payload: &[u8]) -> String {
+    payload
+        .iter()
+        .map(|byte| char::from(*byte))
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .take(64)
+        .collect()
 }
 
 fn recv_with_cancel(
@@ -1178,7 +1201,10 @@ fn run_install(
     on_ready: &(dyn Fn() + Send + Sync),
 ) -> Result<(), String> {
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(600))
+        .connect_timeout(Duration::from_secs(20))
+        // Applies to each read, not the whole download: a slow connection may
+        // take as long as it needs, a stalled one fails.
+        .timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| format!("HTTP client setup failed: {e}"))?;
 
@@ -1242,7 +1268,30 @@ fn run_install(
     Ok(())
 }
 
+/// Download to `dest`, leaving no partial file behind on any failure.
 fn download_verified<F: FnMut(u64)>(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    dest: &Path,
+    expected_bytes: u64,
+    expected_sha256: &str,
+    on_progress: F,
+) -> Result<(), String> {
+    let result = fetch_verified(
+        client,
+        url,
+        dest,
+        expected_bytes,
+        expected_sha256,
+        on_progress,
+    );
+    if result.is_err() {
+        drop(fs::remove_file(dest));
+    }
+    result
+}
+
+fn fetch_verified<F: FnMut(u64)>(
     client: &reqwest::blocking::Client,
     url: &str,
     dest: &Path,
@@ -1270,8 +1319,6 @@ fn download_verified<F: FnMut(u64)>(
         }
         written += n as u64;
         if written > expected_bytes {
-            drop(file);
-            drop(fs::remove_file(dest));
             return Err(format!(
                 "Downloaded file exceeded expected size ({expected_bytes} bytes)"
             ));
@@ -1283,16 +1330,12 @@ fn download_verified<F: FnMut(u64)>(
     }
     file.flush().map_err(|e| e.to_string())?;
     if written != expected_bytes {
-        drop(file);
-        drop(fs::remove_file(dest));
         return Err(format!(
             "Downloaded size mismatch (expected {expected_bytes} bytes, got {written} bytes)"
         ));
     }
     let actual_hash = format!("{:x}", hasher.finalize());
     if actual_hash != expected_sha256 {
-        drop(file);
-        drop(fs::remove_file(dest));
         return Err(format!(
             "Checksum mismatch (expected {expected_sha256}, got {actual_hash})"
         ));
@@ -1617,6 +1660,108 @@ while True:
         let err_short = download_verified(&client, &url_short, &dest_short, 32, &good_sha, |_| {});
         assert!(err_short.is_err());
         assert!(!dest_short.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn an_interrupted_download_leaves_no_partial_file() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_millis(300))
+            .build()?;
+        // `hold` keeps the connection open and silent; otherwise it drops early.
+        for hold in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut request = [0u8; 1024];
+                    drop(stream.read(&mut request));
+                    drop(stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\npartial"));
+                    drop(stream.flush());
+                    if hold {
+                        thread::sleep(Duration::from_secs(3));
+                    }
+                }
+            });
+            let dest = dir.path().join("model.part");
+            let started = Instant::now();
+            let result = download_verified(
+                &client,
+                &format!("http://{addr}/model"),
+                &dest,
+                64,
+                "unused",
+                |_| {},
+            );
+            assert!(result.is_err());
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert!(!dest.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn helper_text_and_error_codes_are_decoded_safely() {
+        assert_eq!(decode_text("日本".as_bytes()), "日本");
+        assert_eq!(decode_text(&"日本".as_bytes()[..4]), "日");
+        assert_eq!(decode_text(b""), "");
+        assert_eq!(error_code(b"stream_feed_failed"), "stream_feed_failed");
+        assert_eq!(error_code(b"code then spoken words"), "code");
+        assert_eq!(error_code(&[b'x'; 500]).len(), 64);
+    }
+
+    #[test]
+    fn cancelling_between_chunks_keeps_the_loaded_model() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("cut-character-helper.py");
+        write_executable_script(
+            &script,
+            r#"#!/usr/bin/env python3
+import struct, sys
+
+def send(kind, payload=b""):
+    sys.stdout.buffer.write(struct.pack("<BI", kind, len(payload)) + payload)
+    sys.stdout.buffer.flush()
+
+send(0x80) # READY
+while True:
+    hdr = sys.stdin.buffer.read(5)
+    if len(hdr) < 5:
+        break
+    cmd, length = struct.unpack("<BI", hdr)
+    if length:
+        sys.stdin.buffer.read(length)
+    if cmd == 5:
+        break
+    elif cmd == 4:
+        send(0x84)
+    elif cmd == 1:
+        send(0x81, "caf\u00e9".encode()[:-1]) # cut inside the last character
+    elif cmd == 3:
+        send(0x83)
+"#,
+        )?;
+        let provider = MetalHelperProvider::for_test(
+            script,
+            dir.path().join("lib.dylib"),
+            dir.path().join("model.gguf"),
+        );
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut stream = provider
+            .start(cancelled.clone())
+            .map_err(|_| "start failed")?;
+        assert_eq!(
+            stream
+                .append(&[0i16; 160])
+                .map_err(|_| "a cut character failed the take")?
+                .as_deref(),
+            Some("caf")
+        );
+        cancelled.store(true, Ordering::Release);
+        drop(stream);
+        assert!(lock_unpoisoned(&provider.warm.inner).slot.is_some());
         Ok(())
     }
 

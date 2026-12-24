@@ -16,7 +16,7 @@ import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
 import { type ClipboardEvent, type ComponentProps, lazy, startTransition, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { appendFileMention, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
+import { appendFileMention, appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
 import { useChatChangedFiles } from "./chatChangedFiles";
 import { COMPOSER_MENTION_TRIGGERS, FileMentionMenu } from "./components/FileMentionMenu";
 import { findReferences, insertMention, referenceAlias, removeReferenceToken, type ReferenceChipModel } from "./referenceChip";
@@ -28,14 +28,16 @@ import { Activity, Bot, Braces, Bug, Check, Clock3, FileCode2, FileDiff, FolderG
 import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
 import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
 import { WarmStartDialog } from "./components/WarmStartDialog";
+import { watchLinkCards } from "./linkCard";
 import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, isMissingMethod, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
-import { pickPath } from "./pathPicker";
+import { canPickFiles, pickPath } from "./pathPicker";
+import { pickAttachments } from "./pickAttachments";
 import { isTransportError } from "./webDaemon";
+import { useVoiceConfig } from "./useVoiceConfig";
 import { useVoiceDictation } from "./useVoiceDictation";
 import { voiceProviderLabel } from "./voiceDictation";
-import type { VoiceConfigResult } from "./protocol/generated/protocol";
 import { type ComposerAttachment, imageFilesFromClipboard, prepareImage } from "./pasteAttachments";
 import { scrollBehavior } from "./motion";
 import { ComposerDrafts, EMPTY_DRAFT, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
@@ -47,7 +49,7 @@ import { parseInsightLink } from "./insightLinks";
 import { appendAgentEventBatch } from "./agentEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
-import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
+import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoSandboxSetup, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
@@ -143,7 +145,11 @@ import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
 import { AppTitleBar } from "./components/AppTitleBar";
 import { ThemeEditorHost } from "./components/themes/ThemeEditorHost";
+import { ThemeBackdrop } from "./components/ThemeBackdrop";
+import { ThemesHint } from "./components/themes/ThemesHint";
+import { LinkedThemeToast } from "./components/themes/LinkedThemeToast";
 import { TrialBar } from "./components/themes/TrialBar";
+import { addFromLink, type LinkedTheme } from "./themes/fromLink";
 import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
 // The connector Inbox pane is unmounted until it works end to end. The code
 // stays; flip this to bring the tab and its toasts back.
@@ -163,6 +169,7 @@ import { activeTurnAction, queuedFollowUps } from "./sessionInput";
 import { OrchestratorCreateDialog } from "./components/OrchestratorCreateDialog";
 import { ForkDialog } from "./components/ForkDialog";
 import { RouterSettingsDialog } from "./components/RouterSettingsDialog";
+import { LearnFromChatDialog, learnableChats, type LearnChat } from "./components/LearnFromChat";
 import { MemoryDialog } from "./components/MemoryDialog";
 import { MemoryUsedChip } from "./components/MemoryUsedChip";
 import { ModelSetupWizard } from "./components/ModelSetupWizard";
@@ -697,6 +704,9 @@ function AppContent() {
       setError(friendlyError(reason, "Couldn't turn this chat into a workflow."));
     }
   };
+
+  // Sidebar "Learn from this chat": the window reads it and shows what it taught.
+  const [learnFrom, setLearnFrom] = useState<LearnChat | null>(null);
 
   // Sidebar "Fork chat…": the dialog needs an entry to fork at, so resolve the
   // chat's head first. A chat with no messages has nothing to fork.
@@ -1362,6 +1372,7 @@ function AppContent() {
   }, [askForPage, session?.id, setChatPage]);
   const chatOnScreen = !!session && view === "workspace" && paradigm !== "grid";
   const [mayOpenPage] = useState(pageOpenings);
+  useEffect(() => watchLinkCards(), []);
   const pageHost = useLatest({ chat: chatOnScreen ? session?.id : undefined, mayOpen: !fullscreen && !dockSheet, turn: session?.activeTurnId ?? null, browsing: dock.open && dock.pane === "browser", dispatchDock });
   useEffect(() => {
     let alive = true;
@@ -1516,6 +1527,7 @@ function AppContent() {
   // Trails view shows one trail when `trailId` is set.
   const [trailSummaries, setTrailSummaries] = useState<TrailSummary[]>([]);
   const [trailId, setTrailId] = useState<string | null>(null);
+  const [linkedTheme, setLinkedTheme] = useState<LinkedTheme | null>(null);
   const [trailToasts, setTrailToasts] = useState<TrailToast[]>([]);
   // A chat (its menu) or a note (its page's menu) on its way onto a trail.
   const [addToTrail, setAddToTrail] = useState<{ member: TrailMemberRef; title: string; workspaceId: string | null } | null>(null);
@@ -2070,9 +2082,12 @@ function AppContent() {
   useEffect(() => {
     setAutoRevisionTarget(current => (current && current.sessionId === currentSessionId ? current : null));
   }, [currentSessionId]);
-  const handleApproveAutoPlan = useCallback(async (planId: string) => {
+  const handleLoadAutoSandbox = useCallback((planId: string) => currentSessionId
+    ? bridgeApi.getAutoSandbox(currentSessionId, planId)
+    : Promise.reject(new Error("No chat is open")), [currentSessionId]);
+  const handleApproveAutoPlan = useCallback(async (planId: string, sandbox?: AutoSandboxSetup) => {
     if (!currentSessionId) return;
-    const result = await bridgeApi.approveAutoPlan(currentSessionId, planId);
+    const result = await bridgeApi.approveAutoPlan(currentSessionId, planId, sandbox);
     setState(current => upsertSession(current, result.session));
     setAutoRevisionTarget(current => (current?.sessionId === currentSessionId ? null : current));
   }, [currentSessionId]);
@@ -2174,7 +2189,7 @@ function AppContent() {
   // an opinion: sending someone hunting through Agents for the switch they just
   // clicked "click to change" on is the wrong end of the promise.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
-  const [settingsRow, setSettingsRow] = useState<{ page: "general"; row: string }>();
+  const [settingsRow, setSettingsRow] = useState<{ page: "themes"; row: string }>();
   useEffect(() => { if (view !== "settings") setSettingsRow(undefined); }, [view]);
   useEffect(() => {
     let active = true;
@@ -2208,15 +2223,9 @@ function AppContent() {
   );
   const activeTurnInput = useActiveTurnInput(currentChatConfiguration);
   const activeAction = activeTurnAction(adapters.find(adapter => adapter.id === session?.harness)?.capabilities, activeTurnInput);
-  const [voiceConfig, setVoiceConfig] = useState<VoiceConfigResult>();
+  const [voiceConfig, refreshVoiceConfig] = useVoiceConfig();
   const voiceProvider: "local" | "cloud" = voiceConfig?.provider === "cloud" ? "cloud" : "local";
   const activeVoiceProviderLabel = voiceProviderLabel(voiceConfig);
-  const refreshVoiceConfig = useCallback(() => {
-    void bridgeApi.voiceConfigGet()
-      .then(cfg => setVoiceConfig(cfg))
-      .catch(cause => { console.warn("[bridge] voiceConfigGet failed", cause); });
-  }, []);
-  useEffect(() => { refreshVoiceConfig(); }, [refreshVoiceConfig]);
   const voice = useVoiceDictation({
     ownerKey: composerOwnerRef.current,
     sessionId: session?.id,
@@ -3775,6 +3784,15 @@ function AppContent() {
     composerRef.current?.focus();
   };
 
+  const pickComposerFiles = async () => {
+    try {
+      const { images, paths } = await pickAttachments();
+      setAttachments(current => [...current, ...images]);
+      setComposer(current => appendFileMentions(current, paths));
+    } catch (error) { setError(errorMessage(error)); }
+    composerRef.current?.focus();
+  };
+
   /// The newest user turn with `text` this chat already has, from what the app
   /// holds for it: the live stream always, and the forest when it is the open
   /// chat's. The pending bubble for a new send waits for a turn newer than
@@ -4510,9 +4528,7 @@ function AppContent() {
         setShortcutsOpen(open => !open);
         return;
       case "open-themes":
-        setSettingsSection("general");
-        setSettingsRow({ page: "general", row: "theme" });
-        setView("settings");
+        openThemes();
         return;
       case "cycle-mode":
         setModePreference(modePreference === "light" ? "dark" : modePreference === "dark" ? "system" : "light");
@@ -4564,6 +4580,9 @@ function AppContent() {
       if (waiting) openSession(waiting);
       else { setView("mission-control"); setParadigm("single"); }
     } else if (launch.kind === "mission-control") { setView("mission-control"); setParadigm("single"); }
+    else if (launch.kind === "theme") {
+      addFromLink(launch.link).then(setLinkedTheme, error => setError(friendlyError(error, "Couldn't add this theme.")));
+    }
     else if (launch.kind === "new-chat" && launch.prompt) void startChatOrShortcut(launch.prompt);
     else commandRef.current("new-chat");
   };
@@ -4664,6 +4683,8 @@ function AppContent() {
     chatPrewarm.arm();
     setAppChatRequest(request + missingConnectionNote(restored.missing));
   };
+  // Another open while Settings is up goes there too: the row is a new object each time.
+  const openThemes = () => { setSettingsSection("themes"); setSettingsRow({ page: "themes", row: "theme" }); setView("settings"); };
   const appNavigationRef = useLatest({ openApp, startAppChat });
   const appNavigation = useMemo<AppNavigation>(() => ({
     openApp: key => appNavigationRef.current.openApp(key),
@@ -4994,6 +5015,7 @@ function AppContent() {
       onMentionChat={session ? mentionChat : undefined}
       onForkChat={chat => void forkChatFromSidebar(chat)}
       onSaveChatAsWorkflow={chat => void saveChatAsWorkflow(chat)}
+      onLearnFromChat={chat => setLearnFrom({ id: chat.id, title: chatName(chat) })}
       pinnedChatIds={chatLayout.pinned}
       chatOrder={chatLayout.order}
       onArrangeChats={arrangeSidebarChats}
@@ -5019,10 +5041,11 @@ function AppContent() {
   // nothing. Content opts back in with `select-text`, and editing surfaces stay
   // selectable through the base layer in index.css.
   return <AppNavigationContext.Provider value={appNavigation}><WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
+    <ThemeBackdrop />
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView || (appView && !missionSidebarShown && !(missionView && navOpen)) ? "hidden" : "contents"}>{sidebar}</div>
-    <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} data-open-canvas={settingsView || appView ? undefined : ""} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!isSessionChrome && !settingsView && !appView && <AppTitleBar
       flush
       hideBrand
@@ -5035,7 +5058,7 @@ function AppContent() {
     {/* Over a chat, notices float on glass instead of pushing it down: in the
         title row's empty middle, or under the session's toolbar. An app screen
         and Settings give them a row of their own (NoticeTray). */}
-    {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
+    {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 traffic:top-2.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 traffic:top-15 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
     <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
       {view === "work" ? <Suspense fallback={<WorkScreenLoading />}><WorkView
         board={workBoard}
@@ -5095,6 +5118,7 @@ function AppContent() {
         open
         initialBody={memoryDraft}
         adapters={adapters}
+        chats={learnableChats(state.sessions)}
         onClose={() => {
           setMemoryDraft(null);
           if (navPlaces.index > 0) goBack();
@@ -5106,7 +5130,7 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
+      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} onMakeInChat={startAppChat} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}
@@ -5254,7 +5278,7 @@ function AppContent() {
             onPromote={() => { setAsideLifecycle(undefined); openSession(asideSession.id); }}
             onClose={() => setAsideLifecycle(undefined)}
           />}
-          <div className={cn("flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
+          <div data-workspace-area="conversation" className={cn("u-picture-column flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
             <>
               {session.incognito && <div className="shrink-0 px-4 pt-3"><IncognitoNotice harness={session.harness} onEnd={() => void archiveChat(session)} busy={busy} /></div>}
               {recallOpen && (
@@ -5312,6 +5336,7 @@ function AppContent() {
                    onResolve={resolveApproval}
                    onAnswerQuestion={resolveQuestion}
                    onApproveAutoPlan={session.autoMode ? handleApproveAutoPlan : undefined}
+                   onLoadAutoSandbox={session.autoMode ? handleLoadAutoSandbox : undefined}
                    onRequestAutoPlanChanges={session.autoMode ? handleRequestAutoPlanChanges : undefined}
                    onRetryAutoPlan={session.autoMode ? handleRetryAutoPlan : undefined}
                    onCancelAutoRun={session.autoMode ? handleCancelAutoRun : undefined}
@@ -5342,37 +5367,37 @@ function AppContent() {
                 {/* Soft bottom fade into the composer without a CSS mask-image
                     on the scroller ancestor, which triggers WKWebView backing-
                     store flashes when streaming lines grow the scroll height. */}
-                <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent" />
+                <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent picture:hidden" />
               </div>
               <div className="relative z-10 flex-none safe-bottom">
                 {/* A follow-up the provider cannot take mid-turn is held, not
                     dropped. Saying so is the difference between a considered
                     queue and an agent that ignored you. */}
-                {queuedFollowUpCount > 0 && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {queuedFollowUpCount > 0 && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex items-center gap-2 h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <Clock3 size={12} aria-hidden="true" />
                     <span>{`${queuedFollowUpCount} follow-up${queuedFollowUpCount === 1 ? "" : "s"} queued — sent when this step finishes`}</span>
                   </div>
                 </div>}
                 {!isWorkerView && <LimitRecoveryBanner sessionId={session.id} sessionStatus={session.status} adapters={adapters} onError={message => setError(message)} />}
-                {continuation && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {continuation && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div data-import-continuation={importContinuation?.plan.mode} className="u-glass-soft flex max-w-full items-start gap-2 rounded-card px-3.5 py-2 text-xs text-muted-foreground" role="status">
                     <History size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
                     <span><span className="font-medium text-foreground">{continuation.headline}</span><span className="block">{continuation.detail}</span></span>
                   </div>
                 </div>}
-                {fallbackNotice && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {fallbackNotice && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex items-center gap-2 h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <span>{fallbackNotice}</span>
                   </div>
                 </div>}
-                {agentDispatchNotice && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {agentDispatchNotice && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex items-center gap-2 min-h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <Bot size={12} aria-hidden="true" />
                     <span>{agentDispatchNotice}</span>
                   </div>
                 </div>}
-                {autoRevisionTarget?.sessionId === session.id && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {autoRevisionTarget?.sessionId === session.id && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex min-h-[30px] items-center gap-2 rounded-full pl-3.5 pr-1.5 text-xs text-muted-foreground" role="status">
                     <ListChecks size={12} aria-hidden="true" />
                     <span>{`Revising plan v${autoRevisionTarget.revision} : send changes in the composer`}</span>
@@ -5389,7 +5414,7 @@ function AppContent() {
                 {/* A worker gets a steering composer, not the chat composer: what
                     you type amends the objective its orchestrator gave it, and
                     the orchestrator is told so it does not fight the change. */}
-                {session.kind === "harness_subagent" ? <div className="mx-auto flex max-w-conversation items-center gap-3 px-4 py-3 text-meta text-muted-foreground sm:px-6">
+                {session.kind === "harness_subagent" ? <div data-own-look="" className="mx-auto flex max-w-conversation items-center gap-3 px-4 py-3 text-meta text-muted-foreground sm:px-6">
                   <span className="flex-1">Started by {harnessLabel(session.harness)} in its parent chat. Runs with that chat’s permissions. Not a Bridge worker.</span>
                   {/* A child waiting on an approval has no turn of its own to interrupt. */}
                   {(turnActive || session.status === "waiting") && <Button variant="outline" size="xs" onClick={() => void stopWorker(session.id).catch(value => setError(errorMessage(value)))}>Stop subagent</Button>}
@@ -5451,6 +5476,7 @@ function AppContent() {
                     onKeyDown={onComposerKeyDown}
                     onPaste={handleComposerPaste}
                     onAttachFiles={attachComposerFiles}
+                    onPickFiles={canPickFiles() ? () => void pickComposerFiles() : undefined}
                     attachments={attachments}
                     browserSelections={browserSelections.filter(context => context.sessionId === session.id)}
                     onRemoveBrowserSelection={id => setBrowserSelections(current => current.filter(context => context.id !== id))}
@@ -5635,6 +5661,7 @@ function AppContent() {
           </SessionDock>
         </section>
       </> : <Welcome
+        onOpenThemes={openThemes}
         seed={appChatRequest}
         onSeedTaken={takeAppChatRequest}
         accessControl={accessControl}
@@ -5777,6 +5804,16 @@ function AppContent() {
       }}
       onDismiss={key => setTrailToasts(current => current.filter(item => item.key !== key))}
     />
+    {linkedTheme && <LinkedThemeToast
+      key={linkedTheme.theme.id}
+      added={linkedTheme}
+      onOpen={() => { setLinkedTheme(null); openThemes(); }}
+      onUndo={() => {
+        setLinkedTheme(null);
+        linkedTheme.undo().catch(error => setError(friendlyError(error, "Couldn't put your theme back.")));
+      }}
+      onDismiss={() => setLinkedTheme(null)}
+    />}
     {importToast && <ImportToast
       job={importToast}
       onOpen={() => { setImportToast(null); setSettingsSection("import"); setView("settings"); }}
@@ -5826,6 +5863,7 @@ function AppContent() {
       onUseCurrentFolder={() => void newWorkspaceSession(false)}
       onClose={() => { if (!busy) { closeModal(); setPendingWorkspaceId(undefined); } }}
     />
+    {learnFrom && <LearnFromChatDialog key={learnFrom.id} chat={learnFrom} onClose={() => setLearnFrom(null)} />}
     {addToTrail && <AddToTrailDialog
       member={addToTrail.member}
       title={addToTrail.title}
@@ -5960,7 +5998,8 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+  onOpenThemes: () => void;
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
@@ -6137,9 +6176,21 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       .then(pasted => setAttachments(current => [...current, ...pasted]))
       .catch(error => setComposerError(friendlyError(error, "Couldn't attach the image.")));
   };
+  const pickDraftFiles = async () => {
+    setComposerError(undefined);
+    try {
+      const { images, paths } = await pickAttachments();
+      setAttachments(current => [...current, ...images]);
+      if (paths.length > 0) {
+        setDraft(current => appendFileMentions(current, paths));
+        onDraftChange();
+      }
+    } catch (error) { setComposerError(friendlyError(error, "Couldn't attach the file.")); }
+    inputRef.current?.focus();
+  };
   const failure = composerError ?? harnessShortcutFailure;
   const modeToggle = !!workspace && !agent;
-  return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
+  return <div data-workspace-area="conversation" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
     {/* An incognito chat is a plain direct chat, so Auto mode is not offered. */}
     <div className="flex min-h-8 shrink-0 justify-center">
       {!incognito && <AutoModeToggle
@@ -6149,7 +6200,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
         describedBy={autoModeHintId}
       />}
     </div>
-    <div className="mx-auto my-auto w-full max-w-3xl pb-viewport-lg pt-8">
+    <div className="mx-auto my-auto w-full max-w-3xl pb-viewport-lg pt-8 u-picture-panel picture:pb-8">
     {!adapters.some(adapter => adapter.available && adapter.id !== "bridge") && <div className="mb-10 rounded-xl border border-border bg-card p-4">
       <h2 className="text-sm font-medium">Connect your first agent</h2>
       <p className="mt-1 mb-3 text-ui text-muted-foreground">Install an agent and sign in here. Bridge handles the setup commands.</p>
@@ -6200,6 +6251,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       }}
       onPaste={handlePaste}
       onAttachFiles={attachFiles}
+      onPickFiles={canPickFiles() ? () => void pickDraftFiles() : undefined}
       attachments={attachments}
       onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
       voiceAvailable={voice.available}
@@ -6265,6 +6317,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
     </div>
     </div>
+    {!incognito && !firstRun && <ThemesHint onOpen={onOpenThemes} />}
     {!incognito && <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>}
     {modeToggle && <span id={sessionModeHintId} className="sr-only">{sessionModeDescription(sessionKind)}</span>}
     {incognito ? null : workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">

@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "./api";
-import { CARD_HEIGHT, CARD_WIDTH, drawLinkCard, forgetSentCards, refreshLinkCard, wrapLines } from "./linkCard";
-import type { Artifact } from "./types";
+import { CARD_HEIGHT, CARD_WIDTH, drawLinkCard, forgetSentCards, refreshLinkCard, watchLinkCards, wrapLines } from "./linkCard";
+import { linkPicturePng } from "./themes/linkPicture";
+import type { Artifact, ArtifactsChangedPayload } from "./types";
+
+vi.mock("./themes/linkPicture", () => ({ linkPicturePng: vi.fn(async (theme: { colors: { canvas?: string } }) => `theme ${theme.colors.canvas}`) }));
 
 const measure = (text: string) => text.length * 10;
 const texts: string[] = [];
@@ -16,7 +19,7 @@ function fakeCanvas() {
 
 const artifact = (patch: Partial<Artifact> = {}) => ({ id: "art_1", title: "Launch plan", summary: "What ships", publicLinkRole: "viewer", publicLinkSuspended: false, viewerRole: "owner", ...patch }) as Artifact;
 
-beforeEach(() => forgetSentCards());
+beforeEach(() => { forgetSentCards(); vi.mocked(linkPicturePng).mockClear(); });
 afterEach(() => vi.restoreAllMocks());
 
 describe("wrapLines", () => {
@@ -116,5 +119,83 @@ describe("refreshLinkCard", () => {
     // The failed older card did not evict the newer one, so it is not sent again.
     await refreshLinkCard(artifact({ title: "New" }));
     expect(put).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the theme on a theme's page, whoever asks, and sends it again when only the theme changed", async () => {
+    fakeCanvas();
+    const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockResolvedValue(artifact());
+    const page = (canvas: string) => ({ markdown: `A color theme for Bridge.\n\n\`\`\`bridge-theme\n${JSON.stringify({ version: 1, name: "Night", appearance: "dark", colors: { canvas } })}\n\`\`\`\n` }) as never;
+    const read = vi.spyOn(bridgeApi, "readNotePage").mockResolvedValue(page("#101418"));
+    const night = artifact({ pageId: "page_1", title: "Night" });
+    await refreshLinkCard(night);
+    await refreshLinkCard(night);
+    read.mockResolvedValue(page("#201010"));
+    await refreshLinkCard(night);
+    expect(put.mock.calls).toEqual([["art_1", "theme #101418"], ["art_1", "theme #201010"]]);
+    expect(texts, "no text card").toEqual([]);
+  });
+
+  it("gives any other page the text card, also one whose theme Bridge cannot read", async () => {
+    fakeCanvas();
+    const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockResolvedValue(artifact());
+    const read = vi.spyOn(bridgeApi, "readNotePage").mockResolvedValue({ markdown: "What ships" } as never);
+    await refreshLinkCard(artifact({ pageId: "page_1" }));
+    read.mockResolvedValue({ markdown: "```bridge-theme\n{}\n```" } as never);
+    await refreshLinkCard(artifact({ pageId: "page_1" }));
+    expect(put.mock.calls.map(([, png]) => png)).toEqual(["iVBORw0KGgo=", "iVBORw0KGgo="]);
+    expect(linkPicturePng).not.toHaveBeenCalled();
+  });
+
+  it("keeps the card there is when the page cannot be read", async () => {
+    fakeCanvas();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockResolvedValue(artifact());
+    vi.spyOn(bridgeApi, "readNotePage").mockRejectedValue(new Error("busy"));
+    await refreshLinkCard(artifact({ pageId: "page_1" }));
+    expect(put).not.toHaveBeenCalled();
+  });
+});
+
+describe("watchLinkCards", () => {
+  async function watching() {
+    let send!: (payload: ArtifactsChangedPayload) => void;
+    const unlisten = vi.fn();
+    vi.spyOn(bridgeApi, "onArtifactsChanged").mockImplementation(async handler => { send = handler; return unlisten; });
+    const stop = watchLinkCards();
+    await Promise.resolve();
+    return { stop, unlisten, change: (reason: ArtifactsChangedPayload["reason"]) => send({ artifactId: "art_1", pageId: "page_1", reason }) };
+  }
+
+  it("draws the card when an agent publishes or an approval turns the link on, with no panel open", async () => {
+    fakeCanvas();
+    const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockResolvedValue(artifact());
+    const read = vi.spyOn(bridgeApi, "pageArtifact").mockResolvedValue(artifact());
+    const { change, stop, unlisten } = await watching();
+    change("shared");
+    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    read.mockResolvedValue(artifact({ summary: "A new first paragraph" }));
+    change("published");
+    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+    expect(texts).toContain("A new first paragraph");
+    stop();
+    expect(unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads nothing for a change that leaves the card alone", async () => {
+    const read = vi.spyOn(bridgeApi, "pageArtifact").mockResolvedValue(artifact());
+    const { change } = await watching();
+    change("versions_changed");
+    change("deleted");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("draws a card again when a title comes back after a failed upload", async () => {
+    fakeCanvas();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockResolvedValueOnce(artifact()).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(artifact());
+    await refreshLinkCard(artifact());
+    await refreshLinkCard(artifact({ title: "Renamed" }));
+    await refreshLinkCard(artifact());
+    expect(put).toHaveBeenCalledTimes(3);
   });
 });

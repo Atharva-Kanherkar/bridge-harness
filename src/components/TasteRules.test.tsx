@@ -143,11 +143,46 @@ describe("TasteRules", () => {
     expect(decisions.textContent).toContain("1 older decision no longer kept");
   });
 
+  it("shows what you said, and when, behind a rule learned from a correction", async () => {
+    mockRules({ extraActive: [rule("said", { kind: "code_prefer", body: "Run the changed tests only.", evidenceCount: 1 })] });
+    vi.spyOn(bridgeApi, "getTasteEvidence").mockResolvedValue({
+      signals: [{ id: "c1", at: "2026-12-01T10:00:00Z", source: "chat_correction", verdict: "corrected", title: "stop running the whole suite", weight: 1 }],
+      swept: 0,
+    });
+    await mount();
+    expect(row("said").textContent).toContain("Agents · do it this way");
+    await act(async () => { button(row("said"), "From 1 decision").click(); await flush(); });
+    const said = row("said").querySelector('[aria-label="Decisions behind this rule"]')!;
+    expect(said.textContent).toContain("You said");
+    expect(said.querySelector("q")?.textContent).toBe("stop running the whole suite");
+    expect(said.querySelector("time")?.getAttribute("datetime")).toBe("2026-12-01T10:00:00Z");
+  });
+
+  it("offers to learn from a chat only when it is given chats", async () => {
+    mockRules();
+    await mount();
+    expect(button(host!, "Learn from a chat")).toBeUndefined();
+    await act(async () => { root!.render(<TasteRules onError={vi.fn()} chats={[{ id: "c", title: "Checkout page" }]} />); await flush(); });
+    await act(async () => { button(host!, "Learn from a chat").click(); await flush(); });
+    expect(document.body.querySelector('[aria-label="Chats to learn from"]')!.textContent).toContain("Checkout page");
+  });
+
+  it("shows a rule learned while the tab is open", async () => {
+    let changed = () => {};
+    vi.spyOn(bridgeApi, "onMemoryChanged").mockImplementation(async handler => { changed = handler as () => void; return () => {}; });
+    mockRules();
+    await mount();
+    expect(row("said")).toBeNull();
+    vi.spyOn(bridgeApi, "listTasteRules").mockImplementation(async status => ({ rules: status === "active" ? [rule("said", { kind: "code_prefer" })] : [] }));
+    await act(async () => { changed(); await flush(); });
+    expect(row("said")).not.toBeNull();
+  });
+
   it("writes a rule for a repository or for every repository, and deletes one", async () => {
     const { add, remove } = mockRules();
     await mount();
     await act(async () => { button(host!, "New rule").click(); await flush(); });
-    await act(async () => { button(host!, "Code · write it this way").click(); await flush(); });
+    await act(async () => { button(host!, "Agents · do it this way").click(); await flush(); });
     await type(host!.querySelector<HTMLTextAreaElement>('[aria-label="Rule"]')!, "Prefer early returns");
     await type(host!.querySelector<HTMLInputElement>('[aria-label="Repository"]')!, "octo/repo");
     await type(host!.querySelector<HTMLInputElement>('[aria-label="Paths"]')!, "src/**, , tests/**");

@@ -10,6 +10,7 @@ import { applyTheme } from "../theme";
 import { drawDraft } from "../themes/chatDraft";
 import { themeEditor } from "../themes/editor";
 import { colorsOnPage } from "../themes/measure";
+import { paintedFor } from "../themes/active";
 import { themes } from "../themes/store";
 import { trials } from "../themes/trying";
 import { ThemeDraftCall } from "./ThemeDraftCall";
@@ -49,6 +50,9 @@ const button = (text: string, at = 0) => [...(cards()[at] ?? container).querySel
 const click = async (text: string, at = 0) => { expect(button(text, at), text).toBeTruthy(); await act(async () => button(text, at)!.click()); await settle(); };
 const saved = () => themes.state().library!.themes;
 
+/** The card draws a picture only when this Bridge has it. */
+const drawnScene = { id: "scene:ridge", dim: 0, blur: 0, solid: 86, x: 50, y: 50 };
+
 beforeEach(async () => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal("matchMedia", (media: string) => ({ matches: true, media, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
@@ -78,6 +82,17 @@ afterEach(async () => {
 });
 
 describe("a theme a chat proposes", () => {
+  it("shows the scene the chat drew, and wears it with the theme", async () => {
+    await show([call(drafted({ picture: drawnScene }))]);
+    await settle();
+    expect(container.querySelector("[data-theme-draft] img")?.getAttribute("src")).toBeTruthy();
+    await click("Try it on");
+    expect(trials.state()?.theme.picture).toEqual(drawnScene);
+    expect(saved()).toEqual([]);
+    await click("Save");
+    expect(saved()[0].picture).toEqual(drawnScene);
+  });
+
   it("E5: leaves no style sheet, listener or timer behind after 100 drafts, tries and closes", { timeout: 60_000 }, async () => {
     const listeners = new Map<string, number>();
     const targets: [string, EventTarget][] = [["window", window], ["document", document], ["html", document.documentElement], ["body", document.body]];
@@ -113,9 +128,9 @@ describe("a theme a chat proposes", () => {
     });
     const once = async () => {
       await show([call(drafted())]);
-      await click("Try it");
+      await click("Try it on");
       expect(colorsOnPage()).not.toBeNull();
-      await click("Stop trying");
+      await click("Put back");
       await show([]);
     };
     await once();
@@ -131,40 +146,40 @@ describe("a theme a chat proposes", () => {
   it("changes nothing until a person clicks", async () => {
     await show([call(drafted())]);
     expect(cards()[0].textContent).toContain("Nothing has changed yet.");
-    expect([colorsOnPage(), saved(), trials.state()]).toEqual([null, [], null]);
+    expect([colorsOnPage(), saved(), trials.state()]).toEqual([paintedFor(null, {})!.values, [], null]);
   });
 
   it("is tried and put back, from the card or from the bar", async () => {
     await show([call(drafted())]);
-    await click("Try it");
+    await click("Try it on");
     expect(cards()[0].dataset.themeDraft).toBe("trying");
     expect(colorsOnPage()).toMatchObject({ "--dark-background": "#2a1f1a" });
-    await click("Stop trying");
-    expect(colorsOnPage()).toBeNull();
-    await click("Try it");
-    const bar = [...container.querySelectorAll("button")].filter(node => node.textContent === "Stop trying").at(-1)!;
+    await click("Put back");
+    expect(colorsOnPage()).toEqual(paintedFor(null, {})!.values);
+    await click("Try it on");
+    const bar = [...container.querySelectorAll("button")].filter(node => node.textContent === "Put back").at(-1)!;
     expect(bar.closest("[data-theme-draft]")).toBeNull();
     await act(async () => bar.click());
-    expect([colorsOnPage(), cards()[0].dataset.themeDraft, saved()]).toEqual([null, "draft", []]);
+    expect([colorsOnPage(), cards()[0].dataset.themeDraft, saved()]).toEqual([paintedFor(null, {})!.values, "draft", []]);
   });
 
   it("tries one card at a time", async () => {
     await show([call(drafted()), call(drafted({ steps: [cafe, { appearance: "dark", background: "darker" }] }))]);
-    await click("Try it", 0);
-    await click("Try it", 1);
+    await click("Try it on", 0);
+    await click("Try it on", 1);
     expect(cards().map(card => card.dataset.themeDraft)).toEqual(["draft", "trying"]);
   });
 
   it("is saved and worn with Save, and says so", async () => {
     await show([call(drafted())]);
-    await click("Try it");
+    await click("Try it on");
     await click("Save");
     expect(saved().map(theme => [theme.id, theme.name])).toEqual([["cafe", "Cafe"]]);
     expect(themes.state().choice.dark).toBe("cafe");
     expect(trials.state()).toBeNull();
     expect(colorsOnPage()).toMatchObject({ "--dark-background": "#2a1f1a" });
     expect(cards()[0].textContent).toContain("Saved, and on in dark mode");
-    expect(button("Try it")).toBeUndefined();
+    expect(button("Try it on")).toBeUndefined();
   });
 
   it("does not take the place of a newer choice by itself, and can be used again", async () => {
@@ -237,12 +252,12 @@ describe("a theme a chat proposes", () => {
   it("cannot be tried while a theme is being made, or under Omarchy", async () => {
     await show([call(drafted())]);
     await act(async () => themeEditor.create(null, "dark"));
-    expect(button("Try it")!.disabled).toBe(true);
+    expect(button("Try it on")!.disabled).toBe(true);
     await act(async () => themeEditor.discard());
-    expect(button("Try it")!.disabled).toBe(false);
+    expect(button("Try it on")!.disabled).toBe(false);
     await act(async () => { document.documentElement.dataset.skin = "omarchy"; });
     await settle();
-    expect(button("Try it")!.disabled).toBe(true);
+    expect(button("Try it on")!.disabled).toBe(true);
     expect(cards()[0].textContent).toContain("Omarchy");
     await act(async () => { delete document.documentElement.dataset.skin; });
   });

@@ -561,7 +561,7 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
         existing.itemId = key;
         existing.eventId = envelope.eventId;
         existing.status = "approved";
-        existing.data = { ...existing.data, nonInteractive: event.nonInteractive };
+        existing.data = { ...existing.data, nonInteractive: event.nonInteractive, ...(event.sandbox ? { sandbox: event.sandbox } : {}) };
         return;
       }
       const item = place(fold, {
@@ -578,6 +578,7 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
           revision: event.revision ?? 1,
           executionMode: event.executionMode ?? "orchestrator",
           nonInteractive: event.nonInteractive,
+          ...(event.sandbox ? { sandbox: event.sandbox } : {}),
         },
         sequence: envelope.sequence,
         entryId: envelope.entryId,
@@ -587,7 +588,55 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
       return;
     }
 
+    case "auto.run_stage": {
+      const runKey = `auto-run:${event.runId}`;
+      const plan = event.planId ? fold.items.get(`auto-plan:${event.planId}`) : undefined;
+      // The first run of a plan shows on the plan. A reply starts another
+      // run, which gets a card of its own where the chat is now.
+      const onPlan = plan && (plan.data.runId === undefined || plan.data.runId === event.runId) ? plan : undefined;
+      const target = fold.items.get(runKey) ?? onPlan;
+      if (target) {
+        target.eventId = envelope.eventId;
+        target.data = { ...target.data, runId: event.runId, stage: event.stage ?? "working" };
+        return;
+      }
+      place(fold, {
+        key: runKey,
+        itemId: runKey,
+        type: "auto-plan",
+        eventId: envelope.eventId,
+        title: "Auto run",
+        text: "",
+        status: "approved",
+        data: {
+          planId: event.planId ?? "",
+          runId: event.runId,
+          summary: "",
+          steps: [],
+          verificationChecklist: [],
+          revision: 0,
+          executionMode: "direct",
+          sandbox: { uncommittedFiles: 0 },
+          stage: event.stage ?? "working",
+        },
+        sequence: envelope.sequence,
+        entryId: envelope.entryId,
+        identity: runKey,
+      });
+      return;
+    }
+
     case "auto.run_cancelled": {
+      const cards = [...fold.items.values()].filter(item => item.type === "auto-plan");
+      const running = cards.filter(item => item.data.stage !== undefined && item.data.outcome === undefined).at(-1);
+      if (running) {
+        running.eventId = envelope.eventId;
+        running.data = { ...running.data, outcome: { status: "cancelled", text: event.text, runId: running.data.runId } };
+        return;
+      }
+      // The same cancel arrives live and again from history.
+      const latest = cards.at(-1);
+      if (latest?.data.stage !== undefined && (latest.data.outcome as { status?: string } | undefined)?.status === "cancelled") return;
       const target = event.planId ? fold.items.get(`auto-plan:${event.planId}`) : undefined;
       if (target && (target.status === "pending" || target.status === "planning")) {
         target.eventId = envelope.eventId;
@@ -640,6 +689,8 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
         ...(event.commitsAhead !== undefined ? { commitsAhead: event.commitsAhead } : {}),
         ...(event.commandsPassed !== undefined ? { commandsPassed: event.commandsPassed } : {}),
         ...(event.commandsFailed !== undefined ? { commandsFailed: event.commandsFailed } : {}),
+        ...(event.deliveryError ? { deliveryError: event.deliveryError } : {}),
+        ...(event.blocked ? { blocked: event.blocked } : {}),
       };
       const runKey = event.runId ? `auto-run:${event.runId}` : undefined;
       // Match an existing standalone card for the same runId (e.g. async draft

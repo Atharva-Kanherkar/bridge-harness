@@ -193,7 +193,8 @@ describe("BridgeSidebar responsive rail", () => {
     expect(html).toContain("invisible -translate-x-full");
     expect(html).toContain("sm:visible");
     // It must still be laid out normally from the sm breakpoint up.
-    expect(html).toContain("sm:translate-x-0");
+    // No translate at all: one of zero would cut the theme's picture to the rail.
+    expect(html).toContain("sm:translate-none");
     expect(html).toContain("sm:relative");
   });
 
@@ -218,8 +219,9 @@ describe("BridgeSidebar responsive rail", () => {
 
   it("puts panel beside the traffic lights and chevrons on the right of that strip", () => {
     const html = render();
-    expect(html).toContain("pl-24");
+    expect(html).toContain("pl-22");
     expect(html).toContain("u-traffic-inset");
+    expect(html).toContain("pr-3 traffic:h-13");
     expect(html).toContain("Hide sidebar");
     expect(html).toContain("ml-auto");
     expect(html).toContain("aria-label=\"Back\"");
@@ -703,6 +705,9 @@ describe("BridgeSidebar action rows", () => {
     expect(compose).toContain("bg-popover");
     expect(compose).toContain(">New Chat</span>");
     expect(search).not.toContain(">Search</span>");
+    // One height across the row, below sm and above it.
+    expect(compose).toMatch(/\bh-9\b.*\bsm:h-8\b/);
+    expect(search).toMatch(/\bsize-9\b.*\bsm:size-8\b/);
     expect(html.indexOf('aria-label="New Chat"')).toBeLessThan(html.indexOf('aria-label="Search"'));
   });
 

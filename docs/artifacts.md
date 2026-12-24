@@ -381,7 +381,9 @@ criterion.
 - A15 slice 4: a public page that runs an HTML or app block says "Made by a
   Bridge user. Not checked by Bridge." above the page. A page that is one HTML
   block fills the reading area in Notes, in the shared-page reader and on the
-  web (`src/components/interactive/PageMode.tsx`). The hostile checks
+  web (`src/components/interactive/PageMode.tsx`). On the web that is the whole
+  window under the bar, not the text column (`cloud/viewer/src/ReaderFrame.tsx`).
+  The hostile checks
   (`scripts/e2e-interactive-blocks.mjs`) run through both relays, in Chromium,
   WebKit and a `WKWebView`.
 - A15 slice 3: a note opens beside the chat that writes it, in the dock's Page
@@ -399,6 +401,13 @@ criterion.
   images and frames stay blocked. App blocks keep `/frame/v1` and its closed
   policy. A loaded library is code the block runs, so it can do whatever the
   block's own script can, and no more.
+- A15 block images: an HTML block may name an image of its page as
+  `assets/<16 hex>.<ext>`. The host puts the image's `data:` URI in the name's
+  place just before the block runs (`src/components/interactive/blockImages.ts`,
+  at most 20 MB per block), in the `notes_html` picture and in exports too. The
+  saved source keeps the name. An exported HTML block runs under `HTML_POLICY`,
+  so opening the file may load a library from the hosts above; an exported app
+  view keeps the closed policy.
 - A9 part 1 as built: the viewer frames one relay page (`/frame/v1`) that
   takes the block's HTML once, from an allowed host, and runs it in an inner
   `sandbox="allow-scripts"` srcdoc. The widget's only way out is the port:
@@ -705,7 +714,7 @@ only from WorkOS answers) and the two indexes the rate limits read.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/artifacts?filter=mine\|shared_with_me&cursor=&limit=` | Notes' **Shared** section. `mine` is every live artifact whose owner the caller administers (their own, a team they lead, anything in an organization they run), published or not; `shared_with_me` is every live, published, not taken-down artifact a counting grant reaches, minus `mine`. Newest `updated_at` first, ties by id. `limit` 1 to 200 (default 50), but a page builds at most 50 rows: each row is the view `GET /v1/artifacts/:id` gives, behind the same access check on the primary, about six D1 queries. The candidate scan reads `first-unconstrained`. A page can come back short with a `next_cursor` when candidates fail the check |
+| `GET /v1/artifacts?filter=mine\|shared_with_me&cursor=&limit=` | Notes' **Shared** section. `mine` is every live artifact whose owner the caller administers (their own, a team they lead, anything in an organization they run) or that they made in a space they still belong to, published or not; `shared_with_me` is every live, published, not taken-down artifact in a team or organization of theirs, or that a counting grant reaches, minus `mine`. Newest `updated_at` first, ties by id. `limit` 1 to 200 (default 50), but a page builds at most 50 rows: each row is the view `GET /v1/artifacts/:id` gives, behind the same access check on the primary, about six D1 queries. The candidate scan reads `first-unconstrained`. A page can come back short with a `next_cursor` when candidates fail the check |
 | `POST /v1/artifacts:resolve` | `{public_token}` in the body, never the URL: the artifact a pasted `/p/` link opens, as the caller sees it, at least `viewer`. A bad, reset, off, suspended, taken-down, deleted or unpublished link is one uniform `404` |
 
 ## Cloud routes added by A6
@@ -765,29 +774,58 @@ them; Notes shows the rail beside a synced page and nothing on others.
 - Comment words, names and the page are fenced as untrusted input in every
   prompt, and comment bodies are shown as text, never as Markdown or HTML.
 
+## Add to Bridge
+
+The web page of a theme opens the desktop app with `bridge://theme/a/<art_id>`,
+or `bridge://theme/p/<token>` on a public link, and `/<n>` for the nth theme of
+a page with several. The app registers `bridge://` with macOS and Linux, and
+takes nothing but theme links from outside: any website can send one. The link
+names no server, so a page is only ever read from the pages host of this build.
+
+`config/take_linked_theme` (protocol 1.138) reads the page and answers the
+checked theme, with its picture stored on this Mac. A public link is read
+without the account, through `/p/<token>/pointer`, `bundle` and `assets`. A
+private page needs the account it was shared with. The app then saves and wears
+the theme and offers Undo. In a browser tab inside Bridge, where no browser
+asks first, the link counts only when the tab shows a page of the pages host.
+
 ## Lists of themes
 
 One public list, and one for each team and organization. They are not made of
 artifacts: a page always shows its newest version, and a list shows only the
-version that was checked. The text of a theme is at most 64 KB and is kept in
-D1 by its SHA-256 (`theme_copies`), so lists need no R2.
+version that was checked. The text of a theme is at most 192 KB and is kept in
+D1 by its SHA-256 (`theme_copies`).
 
 | Route | Purpose |
 | --- | --- |
 | `GET /v1/themes?sort=new\|added&mode=light\|dark&q=&after=` | The public list, 24 a page, without an account. A marker from two daily counts ago answers `410 list_moved` |
 | `GET /v1/themes/:id` | One public theme with its text |
-| `POST /v1/themes` | `{list, theme, mine}`. Public: up at once. A team's or organization's: waits, unless the caller is its admin. `409 theme_listed_already`, `429 theme_day_limit` |
+| `POST /v1/themes` | `{list, theme, mine, named}`. Public: up at once. A team's or organization's: waits, unless the caller is its admin. `409 theme_listed_already`, `429 theme_day_limit` |
 | `PUT /v1/themes/:id`, `POST .../withdraw` | A new version, or off the list for good, by its author |
 | `GET /v1/me/themes` | What the caller submitted, with its state and the reason it was refused |
 | `GET /v1/owners/:owner_id/themes`, `.../themes/:id`, `.../themes/waiting` | A team's or organization's list, for members; what waits, for its admins |
+| `PUT /v1/owners/:owner_id/themes/pictures/:sha256` | The bytes of a picture, by any member, before the theme that uses it: JPEG, PNG or WebP, 10 MB, 20 new ones a person a day, 50 MB a person that no theme uses |
+| `GET /v1/owners/:owner_id/themes/pictures/:name` | The picture a theme calls `assets/<name>.<ending>`: of a theme on the list, for members; any, for its admins |
 | `POST /v1/themes/:id/approve`, `.../reject` | `{hash}`, `{hash, reason}`: a decision on one version. `409 theme_moved` when it changed since |
 | `POST /v1/themes/:id/remove`, `.../restore` | An admin of a team's or organization's list |
 | `POST /v1/themes/:id/added`, `.../report` | Count the caller once; report a public theme |
 | `GET /v1/ops/theme-reports`, `POST /v1/ops/themes/:id` | The operator, for the public list: `node scripts/cloud-abuse-triage.mjs themes` |
 
 Every version is checked by the app's own checker (`src/themes/check.ts`) and
-needs a license from the list Bridge imports under, or its author's word. The
-same colors are listed once. A person submits five a day.
+needs a license from the list Bridge imports under, or its author's word. With
+`named`, the list shows the author's name as it was when they sent the version,
+and never an address. A scene that ships with Bridge may be behind a listed
+theme. A person's own picture or CSS may only be on the list of a team or an
+organization, where an admin sees both before anybody else does: the public
+list answers `theme_picture` or `theme_css`. The same look is listed once. A
+person submits five a day.
+
+A picture is in R2 under `themes/<owner>/<sha256>/<random>` and in
+`theme_pictures`, and counts toward the owner's space. A theme that names one
+the list does not have is refused with `409 theme_picture_missing`. An hourly
+run takes away the ones no theme has used for a day, through `r2_gc_queue`. A
+key is in that queue before its bytes are stored and leaves it with the row, so
+an upload that breaks off leaves nothing behind.
 
 What a list shows is one column, `shown`, kept by triggers on every change of a
 listing, of an organization's policy and of who manages a person. Each order

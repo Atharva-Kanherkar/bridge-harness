@@ -2,11 +2,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { checkThemeText } from "@/themes/check";
+import { isThemeLink } from "@/themes/link";
 import { App, REVALIDATE_MS } from "./App";
 import type { Boot } from "./boot";
 import { NOT_CHECKED } from "./Page";
 import shellHtml from "../index.html?raw";
+import entrySource from "./main.tsx?raw";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -193,7 +194,21 @@ describe("reading a page", () => {
     watch.disconnect();
   });
 
-  it("shows a color theme from its checked colors only, with its credit and the file to download", async () => {
+  it("shows a theme with the picture of its page, and its CSS as text", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const css = ".chat-markdown { color: red }";
+    const theme = { version: 1, name: "Film", appearance: "dark", colors: { canvas: "#101418" }, css, picture: { id: "assets/0123456789abcdef.png", dim: 0, blur: 0, solid: 86, x: 50, y: 50 } };
+    const sha256 = `0123456789abcdef${"0".repeat(48)}`;
+    const page = { ...bundle(`\`\`\`bridge-theme\n${JSON.stringify(theme)}\n\`\`\``), images: [{ sha256, shortHash: "0123456789abcdef", mime: "image/png" }] };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(page));
+    await render({ mode: "public", title: "Film", currentVersion: HASH, sandboxOrigin: null });
+    for (let tries = 0; tries < 50 && !host.querySelector("[data-theme-half]"); tries += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(host.querySelector("[data-theme-half] img")?.getAttribute("src")).toBe(`/p/pub_token/assets/${sha256}`);
+    expect(host.querySelector("[data-theme-css-text] pre")?.textContent).toBe(css);
+    expect(host.querySelector("style")).toBeNull();
+  });
+
+  it("shows a color theme from its checked colors only, with its credit", async () => {
     window.history.replaceState(null, "", "/p/pub_token");
     const theme = { version: 1, name: "Night sky", appearance: "dark", colors: { canvas: "#101418", text: "#f0f0f0" }, source: { publisher: "Ana", license: "MIT", url: "https://a.b/night" } };
     const fence = (value: unknown) => `\`\`\`bridge-theme\n${JSON.stringify(value)}\n\`\`\``;
@@ -206,20 +221,34 @@ describe("reading a page", () => {
     expect(host.querySelector("[data-theme-credit] a")?.getAttribute("rel")).toContain("noopener");
     expect(host.querySelector("pre")?.textContent).toContain("evil.example");
     expect([...host.querySelectorAll("[style]")].filter((node) => node.getAttribute("style")!.includes("evil"))).toEqual([]);
+  });
 
-    const files: { name: string; blob: Blob }[] = [];
-    let blob = new Blob();
-    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: (made: Blob) => ((blob = made), "blob:theme"), revokeObjectURL: () => {} }));
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { files.push({ name: this.download, blob }); });
-    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Download theme file")!.click());
-    vi.unstubAllGlobals();
-    expect(files.map((file) => file.name)).toEqual(["night-sky.json"]);
-    const text = await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.readAsText(files[0]!.blob);
-    });
-    expect(checkThemeText(text)).toEqual({ ...theme, id: "night-sky" });
+  it("has one button per theme, which opens Bridge with that theme", async () => {
+    const token = `pub_${"Ab9_".repeat(10)}xyz`;
+    const fence = (name: string) => `\`\`\`bridge-theme\n${JSON.stringify({ version: 1, name, appearance: "dark", colors: { canvas: "#101418" } })}\n\`\`\``;
+    const page = bundle(`${fence("Night")}\n\n<details>\n<summary>More</summary>\n\n${fence("Dusk")}\n\n</details>`);
+    const links = () => [...host.querySelectorAll("a")].filter((link) => link.textContent === "Add to Bridge").map((link) => link.getAttribute("href"));
+    const drawn = async (boot: Boot) => {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => (String(input).includes("/bundle/") ? Response.json(page) : new Response(null, { status: 503 })));
+      await render(boot);
+      for (let tries = 0; tries < 50 && host.querySelectorAll("[data-theme-half]").length < 2; tries += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    };
+    window.history.replaceState(null, "", `/p/${token}`);
+    await drawn({ mode: "public", title: "Night", currentVersion: HASH, sandboxOrigin: null });
+    expect(links()).toEqual([`bridge://theme/p/${token}`, `bridge://theme/p/${token}/2`]);
+    expect(links().every((link) => isThemeLink(link!))).toBe(true);
+    expect([...host.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Download theme file");
+
+    // An earlier version is only looked at: Bridge would add the latest one.
+    const old: Boot = { mode: "private", artifactId: ART, role: "viewer", title: "Night", currentVersion: IMAGE, version: HASH, history: true };
+    act(() => root.unmount());
+    root = createRoot(host);
+    await drawn(old);
+    expect(links()).toEqual([]);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await drawn({ ...old, currentVersion: HASH });
+    expect(links()).toEqual([`bridge://theme/a/${ART}`, `bridge://theme/a/${ART}/2`]);
   });
 
   it("moves to a newer version once when an image misses after a republish", async () => {
@@ -310,6 +339,21 @@ describe("reading a page", () => {
     expect(fetch).toHaveBeenCalledWith(`/a/${ART}/bundle/${"c".repeat(64)}.json`, expect.anything());
     expect(host.textContent).toContain("You're reading an earlier version.");
     expect(host.querySelector(`a[href="/a/${ART}"]`)).not.toBeNull();
+  });
+
+  it("reads in the same type as a note in Bridge, before and after the page lands", async () => {
+    expect(entrySource).toContain('import "@/fonts";');
+    window.history.replaceState(null, "", "/p/pub_token");
+    let answer: (response: Response) => void = () => {};
+    vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise<Response>((resolve) => { answer = resolve; }));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    // The note style spaces the page. A gap or a flex column of the page's own would add to it.
+    const reads = () => [/^note-md(?! flex)/.test(host.querySelector("article")!.className) && !host.querySelector("article")!.className.includes("gap-"), host.querySelector("article h1")?.classList.contains("font-reading")];
+    expect(reads()).toEqual([true, true]);
+    await act(async () => answer(Response.json(bundle("Ready to ship."))));
+    for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(host.textContent).toContain("Ready to ship.");
+    expect(reads()).toEqual([true, true]);
   });
 
   it("shows the page's shape with its title while the bundle is on the way, then the page", async () => {
@@ -707,6 +751,35 @@ describe("comments on a shared page", () => {
     await act(async () => host.querySelector<HTMLFormElement>("aside form")!.requestSubmit());
     await settle();
     expect(posts).toEqual([{ url: `/api/a/${ART}/comments`, body: { body: "Too soon?", anchor: { exact: "Friday", prefix: "We ship on ", suffix: " after the docs land. Another li", start_utf16: 11, end_utf16: 17, version_hash: HASH } } }]);
+  });
+
+  it("gives a page that is one HTML block the window, with its title in the bar and Comments beside it", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    const { fetch } = serve(list("commenter", [thread("c1")]));
+    const answer = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) => (String(input).includes("/bundle/") ? Response.json(bundle("```html id=calc\n<b>x</b>\n```\n")) : answer(input, init)));
+    await render({ ...reading("commenter"), sandboxOrigin: "https://sandbox.example" } as Boot);
+    const block = host.querySelector("[data-interactive-block=calc]")!;
+    expect(block.closest("[class*='max-w-']")).toBeNull();
+    expect(host.querySelector("header")?.textContent).toContain("Launch plan");
+    expect(host.querySelector("article h1")?.textContent).toBe("Launch plan");
+    const frame = host.querySelector("iframe");
+    await press("Comments");
+    // In the window wherever the page is scrolled, and the block is not remounted to make room.
+    expect(host.querySelector("aside[aria-label='Comments']")?.classList.contains("fixed")).toBe(true);
+    expect(host.querySelector("iframe")).toBe(frame);
+  });
+
+  it("closes Comments on Escape, but not while a comment is being written", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    serve(list("commenter", [thread("c1")]));
+    await render(reading("commenter"));
+    await press("Comments");
+    const escape = (target: EventTarget) => act(async () => void target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await escape(host.querySelector("aside textarea")!);
+    expect(host.querySelector("aside[aria-label='Comments']")).not.toBeNull();
+    await escape(document.body);
+    expect(host.querySelector("aside[aria-label='Comments']")).toBeNull();
   });
 
   it("prints the page only: the Export menu, Comments and the quote popover hide", async () => {

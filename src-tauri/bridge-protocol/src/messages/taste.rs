@@ -55,10 +55,11 @@ pub struct GetTasteEvidenceParams {
 pub struct TasteSignal {
     pub id: String,
     pub at: String,
-    /// `review_decision`, `review_fixed`, `review_thread` or `permission`.
+    /// `review_decision`, `review_fixed`, `review_thread`, `permission` or
+    /// `chat_correction`, whose title is what the person said.
     pub source: String,
     /// `kept`, `edited`, `dropped`, `fixed`, `resolved`, `ignored`,
-    /// `allowed` or `declined`.
+    /// `allowed`, `declined` or `corrected`.
     pub verdict: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,

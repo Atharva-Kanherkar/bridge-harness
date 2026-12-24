@@ -5,7 +5,8 @@
 //
 // A check never repairs. It answers with the theme it was given, less the
 // top-level fields it does not know, or throws a ThemeFault naming the field.
-import type { ThemeAppearance, ThemeCollection, ThemeFile, ThemeSource, ThemeSyntax, ThemeTokenStyle, ThemeVariants } from "../protocol/generated/protocol";
+import type { ThemeAppearance, ThemeCollection, ThemeFile, ThemePicture, ThemeSource, ThemeSyntax, ThemeTokenStyle, ThemeVariants } from "../protocol/generated/protocol";
+import { cssFault } from "./css";
 import { RESERVED_THEME_IDS, THEME_COLOR_ROLES } from "./roles";
 
 type Fields = Record<string, unknown>;
@@ -23,6 +24,8 @@ export const THEME_LIMITS = {
   maxCopyrightLength: 1000,
   maxUrlLength: 2048,
   maxDepth: 64,
+  maxSceneLength: 32,
+  maxBlur: 40,
 } as const;
 
 const ROLES: ReadonlySet<string> = new Set(THEME_COLOR_ROLES);
@@ -30,6 +33,8 @@ const ID = /^[a-z0-9][a-z0-9-]*$/;
 const COLLECTION_ID = /^[A-Za-z0-9][A-Za-z0-9.:-]*$/;
 const TOKEN = /^[a-z][a-z0-9._-]*$/;
 const COLOR = /^#(?:[0-9a-f]{6}|[0-9a-f]{8})$/;
+/** A scene that ships with Bridge or a picture stored beside the notes: never an address, so a theme from somebody else cannot make Bridge load one. */
+const PICTURE = /^(?:scene:[a-z0-9-]{1,32}|assets\/[0-9a-f]{16}\.(?:jpg|png|webp))$/;
 /** `https`, a plain host, and a path of characters that need no escaping. */
 const URL_TEXT = /^https:\/\/[A-Za-z0-9][A-Za-z0-9.-]*(?:\/[!#-;=?-[\]_a-z~]*)?$/;
 /** Characters that hide, or that make text read in another order than it is
@@ -94,7 +99,6 @@ export function checkThemeText(text: string): ThemeFile {
 export function checkTheme(value: unknown): ThemeFile {
   if (!isFields(value)) throw new ThemeFault("file", "a theme file holds one JSON object");
   if (get(value, "version") !== THEME_VERSION) throw new ThemeFault("version", "only version 1 theme files are supported");
-  if (Object.hasOwn(value, "css")) throw new ThemeFault("css", "custom CSS is not supported");
   const id = get(value, "id");
   if (typeof id !== "string" || id.length > THEME_LIMITS.maxIdLength || !ID.test(id)) {
     throw new ThemeFault("id", "use 1 to 48 lowercase letters, numbers and hyphens, starting with a letter or number");
@@ -112,6 +116,8 @@ export function checkTheme(value: unknown): ThemeFile {
   if (Object.hasOwn(value, "collection")) theme.collection = collection(value.collection);
   if (Object.hasOwn(value, "syntax")) theme.syntax = checkSyntax(value.syntax);
   if (Object.hasOwn(value, "source")) theme.source = source(value.source);
+  if (Object.hasOwn(value, "picture")) theme.picture = picture(value.picture);
+  if (Object.hasOwn(value, "css")) theme.css = css(value.css);
   return theme;
 }
 
@@ -160,6 +166,26 @@ function collection(value: unknown): ThemeCollection {
     throw new ThemeFault("collection.id", "use 1 to 128 letters, numbers, dots, colons and hyphens");
   }
   return { id, label: label(get(value, "label"), "collection.label") };
+}
+
+function css(value: unknown): string {
+  const fault = cssFault(value);
+  if (fault) throw new ThemeFault("css", fault);
+  return value as string;
+}
+
+/** Fields a later version adds are left out, as at the top of a file. */
+function picture(value: unknown): ThemePicture {
+  if (!isFields(value)) throw new ThemeFault("picture", "this must be an object");
+  const id = get(value, "id");
+  if (typeof id !== "string" || !PICTURE.test(id)) throw new ThemeFault("picture.id", "use a scene of Bridge or a picture saved in Bridge");
+  const number = (field: string, max: number): number => {
+    const item = get(value, field);
+    if (typeof item !== "number" || !Number.isInteger(item) || item < 0 || item > max) throw new ThemeFault(`picture.${field}`, `use a whole number from 0 to ${max}`);
+    // -0 is 0 here as it is in the core.
+    return Math.abs(item);
+  };
+  return { id, dim: number("dim", 100), blur: number("blur", THEME_LIMITS.maxBlur), solid: number("solid", 100), x: number("x", 100), y: number("y", 100) };
 }
 
 export function checkSyntax(value: unknown): ThemeSyntax {

@@ -1996,6 +1996,13 @@ pub fn read_workspace_file(
     workspace_files::read_file(Path::new(&root), path)
 }
 
+/// A file the person picked, as an image attachment if it is an image.
+pub fn read_image_file(path: &str) -> Result<wire::ReadImageFileResult, BridgeError> {
+    let image = workspace_files::read_image(Path::new(path))?
+        .map(|(media_type, base64_data)| wire::TurnImage { media_type, base64_data });
+    Ok(wire::ReadImageFileResult { image })
+}
+
 fn with_workspace_lock<T>(
     core: &BridgeCore,
     workspace_id: &str,
@@ -3598,12 +3605,20 @@ pub fn approve_auto_plan(
     core: &Arc<BridgeCore>,
     session_id: &str,
     plan_id: &str,
+    sandbox: Option<wire::AutoSandboxSetup>,
 ) -> Result<wire::AutoRunActionResult, BridgeError> {
-    let (session, proposal) = crate::auto_run::approve_with_events(core, session_id, plan_id)?;
+    let (session, proposal) = match sandbox {
+        Some(setup) => crate::auto::sandbox_run::approve(core, session_id, plan_id, setup)?,
+        None => crate::auto_run::approve_with_events(core, session_id, plan_id)?,
+    };
     Ok(wire::AutoRunActionResult {
         session: protocol_wire(session)?,
         proposal,
     })
+}
+
+pub fn get_auto_sandbox(core: &Arc<BridgeCore>, session_id: &str, plan_id: &str) -> Result<wire::AutoSandboxOffer, BridgeError> {
+    crate::auto::sandbox_run::offer(core, session_id, plan_id)
 }
 
 pub fn revise_auto_plan(
@@ -4536,6 +4551,16 @@ pub fn move_memory_record(
     }
     crate::cloud_sync::notify_local_change(core);
     Ok(record)
+}
+
+/// Read one chat for memory and taste now. Answers as the reading starts.
+/// `rest_of` names a finished reading to go on from.
+pub fn learn_from_chat(core: &Arc<BridgeCore>, session_id: &str, rest_of: Option<&str>) -> Result<wire::ChatLearning, BridgeError> {
+    crate::memory_learn::start(core, session_id.trim(), rest_of.map(str::trim))
+}
+
+pub fn get_chat_learning(core: &Arc<BridgeCore>, run_id: &str) -> Result<wire::ChatLearning, BridgeError> {
+    core.with_read(|db| crate::memory_learn::learning(db, run_id.trim()))
 }
 
 pub fn get_memory_model(core: &Arc<BridgeCore>) -> Result<wire::MemoryModelSettings, BridgeError> {
@@ -12734,7 +12759,7 @@ pub fn download_open_vsx_pack(params: &wire::DownloadOpenVsxPackParams) -> Resul
 pub fn get_theme_draft(core: &Arc<BridgeCore>, params: &wire::GetThemeDraftParams) -> Result<wire::ThemeDraft, BridgeError> {
     core.with_read(|db| crate::themes::draft::get(db, params))
 }
-pub fn share_theme(core: &Arc<BridgeCore>, params: &wire::ShareThemeParams) -> crate::artifacts::Result<wire::Artifact> {
+pub fn share_theme(core: &Arc<BridgeCore>, params: &wire::ShareThemeParams) -> crate::artifacts::Result<wire::SharedThemePage> {
     crate::themes::share::share(core, params)
 }
 pub fn browse_theme_list(core: &Arc<BridgeCore>, params: &wire::BrowseThemeListParams) -> crate::artifacts::Result<wire::ThemeListPage> {
@@ -12742,6 +12767,12 @@ pub fn browse_theme_list(core: &Arc<BridgeCore>, params: &wire::BrowseThemeListP
 }
 pub fn take_listed_theme(core: &Arc<BridgeCore>, params: &wire::TakeListedThemeParams) -> crate::artifacts::Result<wire::ThemeFile> {
     crate::themes::lists::take(core, params)
+}
+pub fn take_linked_theme(core: &Arc<BridgeCore>, params: &wire::TakeLinkedThemeParams) -> crate::artifacts::Result<wire::ThemeFile> {
+    crate::themes::link::take(core, params)
+}
+pub fn read_listed_picture(core: &Arc<BridgeCore>, params: &wire::ReadListedPictureParams) -> crate::artifacts::Result<wire::ArtifactImage> {
+    crate::themes::lists::read_picture(core, params)
 }
 pub fn publish_theme(core: &Arc<BridgeCore>, params: &wire::PublishThemeParams) -> crate::artifacts::Result<wire::ThemeListing> {
     crate::themes::lists::publish(core, params)

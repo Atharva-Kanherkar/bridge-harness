@@ -11,10 +11,29 @@ import { Tip } from "@/components/ui/tooltip";
 // `openAt` opens the same panel at a pointer position, for a context menu; focus
 // then returns to the element that was focused when it opened.
 
+type MenuAnchor = {
+  left: number;
+  top: number;
+  /** Set when the panel sits above its trigger, so a shorter list stays next to it. */
+  bottom?: number;
+  /** The room on the side the panel opened to. */
+  room?: number;
+};
+
+/** The side of the trigger with room for the panel, or the larger side when neither has it. */
+function besideTrigger(rect: DOMRect, width: number, height: number, gap: number): MenuAnchor {
+  const below = window.innerHeight - rect.bottom - gap - 8;
+  const above = rect.top - gap - 8;
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+  return below >= height || below >= above
+    ? { left, top: rect.bottom + gap, room: below }
+    : { left, top: 8, bottom: window.innerHeight - rect.top + gap, room: above };
+}
+
 export type MenuPanelController<T extends HTMLElement> = {
   open: boolean;
   openSeq: number;
-  anchor: { left: number; top: number };
+  anchor: MenuAnchor;
   triggerRef: RefObject<T>;
   panelRef: RefObject<HTMLDivElement>;
   width: number;
@@ -30,11 +49,13 @@ export type MenuPanelController<T extends HTMLElement> = {
 };
 
 /** `gap` is the space between the trigger and the panel: 6px for a chat
- *  menu, 11px for an app toolbar's, which drops past the toolbar's hairline. */
-export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6 }: { width: number; height: number; gap?: number }): MenuPanelController<T> {
+ *  menu, 11px for an app toolbar's, which drops past the toolbar's hairline.
+ *  `beside` is for a tall panel: it opens to the side of the trigger that has
+ *  room, never covers the trigger, and stays with it through a resize. */
+export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, beside = false }: { width: number; height: number; gap?: number; beside?: boolean }): MenuPanelController<T> {
   const [open, setOpen] = useState(false);
   const [openSeq, setOpenSeq] = useState(0);
-  const [anchor, setAnchor] = useState({ left: 0, top: 0 });
+  const [anchor, setAnchor] = useState<MenuAnchor>({ left: 0, top: 0 });
   const triggerRef = useRef<T>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const origin = useRef<HTMLElement | null>(null);
@@ -75,14 +96,34 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6 }: 
       const rect = triggerRef.current?.getBoundingClientRect();
       if (rect) {
         const clampedWidth = Math.min(width, Math.max(0, window.innerWidth - 16));
-        setAnchor({
+        setAnchor(beside ? besideTrigger(rect, clampedWidth, height, gap) : {
           left: Math.max(8, Math.min(rect.right - clampedWidth, window.innerWidth - clampedWidth - 8)),
           top: Math.max(8, Math.min(rect.bottom + gap, window.innerHeight - height - 8)),
         });
       }
       return true;
     });
-  }, [width, height, gap]);
+  }, [width, height, gap, beside]);
+
+  // A resized window, sidebar or dock resizes something around the trigger.
+  useEffect(() => {
+    const trigger = triggerRef.current;
+    if (!open || !beside || !trigger) return;
+    const place = () => {
+      const rect = trigger.getBoundingClientRect();
+      // In a small window the dock slides over the chat. A menu whose trigger is covered has nothing to belong to.
+      const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (!top || !(trigger.contains(top) || panelRef.current?.contains(top))) return close();
+      setAnchor(besideTrigger(rect, Math.min(width, Math.max(0, window.innerWidth - 16)), height, gap));
+    };
+    const observer = new ResizeObserver(place);
+    for (let element: HTMLElement | null = trigger; element; element = element.parentElement) observer.observe(element);
+    window.addEventListener("resize", place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", place);
+    };
+  }, [open, beside, width, height, gap, close]);
 
   useEffect(() => {
     if (!open) return;
@@ -105,14 +146,14 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6 }: 
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
     window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", close);
+    if (!beside) window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", close);
     };
-  }, [open, close, restoreFocus]);
+  }, [open, beside, close, restoreFocus]);
 
   return { open, openSeq, anchor, triggerRef, panelRef, width, height, toggle, openAt, close, restoreFocus, isOrigin };
 }
@@ -202,9 +243,10 @@ export function MenuPanel<T extends HTMLElement>({
       }}
       style={{
         left: anchor.left,
-        top: app ? top : anchor.top,
+        top: anchor.bottom !== undefined ? undefined : app && anchor.room === undefined ? top : anchor.top,
+        bottom: anchor.bottom,
         width: controller.width,
-        maxHeight: app ? "min(26rem, calc(100dvh - 1rem))" : `min(${controller.height}px, calc(100dvh - ${anchor.top + 8}px))`,
+        maxHeight: anchor.room !== undefined ? Math.min(controller.height, anchor.room) : app ? "min(26rem, calc(100dvh - 1rem))" : `min(${controller.height}px, calc(100dvh - ${anchor.top + 8}px))`,
       }}
       className={cn(
         "fixed z-50 max-w-[calc(100vw-1rem)] overflow-y-auto p-1.5 text-popover-foreground",

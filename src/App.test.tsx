@@ -1590,6 +1590,8 @@ describe("a new chat's model before the host answers", () => {
 
   beforeAll(async () => {
     vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    // jsdom has no layout. Nothing covers the Tools chip in these tests.
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => container.querySelector('button[aria-label^="Tools:"]') });
     health = await bridgeApi.health();
   });
 

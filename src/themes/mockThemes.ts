@@ -4,13 +4,14 @@ import type { GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, RemoveTheme
 import { checkTheme } from "./check";
 
 const BUILT_IN_IDS = ["grove", "ocean", "ember", "iris"];
+const SCENE_IDS = ["scene-monochrome", "scene-blue", "scene-purple", "scene-pink", "scene-red", "scene-orange"];
 const MAX_THEMES = 100;
 
 export function createMockThemes() {
   let library: ThemeLibrary = { state: { revision: 0 }, themes: [], damaged: [] };
   const listeners = new Set<() => void>();
   const hasColors = (theme: ThemeFile, half: ThemeAppearance) => theme.appearance === half || !!theme.variants?.[half];
-  const usable = (themes: ThemeFile[], id: string | null | undefined, half: ThemeAppearance) => !!id && (BUILT_IN_IDS.includes(id) || themes.some(theme => theme.id === id && hasColors(theme, half)));
+  const usable = (themes: ThemeFile[], id: string | null | undefined, half: ThemeAppearance) => !!id && (BUILT_IN_IDS.includes(id) || (half === "dark" && SCENE_IDS.includes(id)) || themes.some(theme => theme.id === id && hasColors(theme, half)));
 
   const change = (expected: number, next: () => Partial<ThemeLibrary> | ThemeWriteOutcome): ThemeWriteResult => {
     const made = expected === library.state.revision ? next() : "stale";

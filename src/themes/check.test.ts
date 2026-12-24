@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkTheme, checkThemeText, ThemeFault, THEME_LIMITS, THEME_VERSION } from "./check";
+import { MAX_THEME_CSS_BYTES } from "./css";
 import { RESERVED_THEME_IDS, THEME_COLOR_ROLES } from "./roles";
 
 interface Case { id: string; text: string; ok: boolean; field?: string; padTo?: number }
@@ -35,8 +36,8 @@ describe("the theme file check", () => {
   });
 
   it("answers with the theme it was given, less the fields it does not know", () => {
-    const known = ["version", "id", "name", "appearance", "canvas", "accent", "colors", "variants", "collection", "syntax", "source"];
-    for (const item of cases.filter(item => item.ok && item.id !== "good-collection-extra-field")) {
+    const known = ["version", "id", "name", "appearance", "canvas", "accent", "colors", "variants", "collection", "syntax", "source", "picture", "css"];
+    for (const item of cases.filter(item => item.ok && item.id !== "good-collection-extra-field" && item.id !== "good-picture-extra-field")) {
       const given = Object.fromEntries(Object.entries(JSON.parse(item.text) as object).filter(([key]) => known.includes(key)));
       expect(canonical(checkThemeText(textOf(item))), item.id).toBe(canonical(given));
     }
@@ -44,9 +45,10 @@ describe("the theme file check", () => {
   });
 
   it("knows the shared rules", () => {
-    const { version, maxThemes: _maxThemes, builtInIds: _builtInIds, reservedIds, colorRoles, ...limits } = rules;
+    const { version, maxThemes: _maxThemes, builtInIds: _builtInIds, sceneIds: _sceneIds, reservedIds, colorRoles, maxCssBytes, ...limits } = rules;
     expect(THEME_VERSION).toBe(version);
     expect(THEME_LIMITS).toEqual(limits);
+    expect(MAX_THEME_CSS_BYTES).toBe(maxCssBytes);
     expect([...RESERVED_THEME_IDS]).toEqual(reservedIds);
     expect([...THEME_COLOR_ROLES]).toEqual(colorRoles);
   });
@@ -62,7 +64,10 @@ describe("the theme file check", () => {
       [{ ...good, more: deep(64) }, "file: this is nested too deeply for a theme"],
       [[], "file: a theme file holds one JSON object"],
       [{ ...good, version: 2 }, "version: only version 1 theme files are supported"],
-      [{ ...good, css: "" }, "css: custom CSS is not supported"],
+      [{ ...good, css: "" }, "css: this must be text"],
+      [{ ...good, css: "a".repeat(64 * 1024 + 1) }, "css: use 64 KB of CSS or less"],
+      [{ ...good, css: "a{b:URL(x)}" }, "css: CSS cannot load anything, so url() is not allowed"],
+      [{ ...good, css: "\\75rl" }, "css: a backslash can only stand before a sign such as : or /"],
       [{ ...good, id: "Mine" }, "id: use 1 to 48 lowercase letters, numbers and hyphens, starting with a letter or number"],
       [{ ...good, id: "grove" }, "id: this id is taken by Bridge"],
       [{ ...good, name: " Mine" }, "name: use 1 to 48 visible characters, with no space at the start or end"],
@@ -91,6 +96,9 @@ describe("the theme file check", () => {
       [{ ...good, source: { license: "x".repeat(101) } }, "source.license: use 1 to 100 visible characters"],
       [{ ...good, source: { copyright: "a\u202e\nb" } }, "source.copyright: use 1 to 1000 visible characters"],
       [{ ...good, source: { url: "http://a.b" } }, "source.url: use a plain https link"],
+      [{ ...good, picture: 1 }, "picture: this must be an object"],
+      [{ ...good, picture: { id: "https://a.b/c.jpg" } }, "picture.id: use a scene of Bridge or a picture saved in Bridge"],
+      [{ ...good, picture: { id: "scene:ridge", dim: 101 } }, "picture.dim: use a whole number from 0 to 100"],
       [{ ...good, source: { author: "x" } }, "source.author: a source has a publisher, a license, a copyright and a url"],
     ];
     for (const [given, message] of wrong) {
@@ -134,7 +142,7 @@ function random(seed: number): () => number {
 
 /** Members put at the end of a file, where they win over an earlier one. */
 const BAD_MEMBERS = [
-  '"version":2', '"css":"a{}"', '"id":"Night"', '"id":"grove"', '"name":""', '"name":"a\\u202eb"', '"appearance":"dim"', '"colors":{}', '"colors":{"canvas":"red"}', '"colors":{"shadow":"#000000"}',
+  '"version":2', '"css":"a{b:url(x)}"', '"id":"Night"', '"id":"grove"', '"name":""', '"name":"a\\u202eb"', '"appearance":"dim"', '"colors":{}', '"colors":{"canvas":"red"}', '"colors":{"shadow":"#000000"}',
   '"canvas":"#FFF"', '"variants":[]', '"collection":{"id":"p"}', '"syntax":{"dark":{"K":{}}}', '"source":{"url":"http://a.b"}', '"more":1e999', '"more":"\\ud800"', '"more":',
 ];
 const NOISE = ['"', "{", "}", "[", "]", ",", ":", "\\", "#", "G", "é", "\u0000", "\u202e", "null", "1e999", "\\ud800", '"css":1,', " "];

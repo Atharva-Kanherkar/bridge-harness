@@ -20,7 +20,7 @@ describe("a theme file", () => {
       const theme = random();
       const text = themeText(theme);
       const { theme: back, leftOutCss } = openThemeFile(text);
-      if (themeText(back) !== text || leftOutCss) expect(themeText(back)).toBe(text);
+      if (themeText(back) !== text || leftOutCss !== null) expect(themeText(back)).toBe(text);
       if (run % 10 === 0) expect(back).toEqual(theme);
     }
   });

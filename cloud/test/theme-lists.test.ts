@@ -8,9 +8,11 @@ import { sha256Hex } from "../src/bytes";
 import { linkCounts } from "../src/page-access";
 import type { OrgPolicy } from "../src/directory";
 import { publicPolicy } from "../src/policy";
+import { runArtifactGc } from "../src/gc";
+import { MAX_THEME_PICTURE_BYTES, MAX_UNUSED_BYTES, sweepThemePictures, THEME_PICTURES_PER_DAY } from "../src/theme-pictures";
 import { countThemes, readList, THEME_PAGE, THEMES_PER_DAY, type ThemeState } from "../src/theme-lists";
 import { phrasesOf } from "../src/theme-body";
-import { callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
+import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
 import { join, manage, orgFixture, type Org, type Person } from "./org-fixture";
 import { WorkosDirectoryFake } from "./workos-fake";
 
@@ -28,13 +30,13 @@ beforeEach(() => {
   workos.install();
   new WorkosDirectoryFake().install(workos);
 });
-const empty = () => env.DB.batch(["theme_adds", "theme_reports", "theme_names", "theme_listings", "theme_copies", "theme_submissions"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
+const empty = () => env.DB.batch(["theme_adds", "theme_reports", "theme_names", "theme_listings", "theme_copies", "theme_submissions", "theme_pictures", "theme_picture_days"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
 afterEach(async () => {
   vi.restoreAllMocks();
   await empty();
 });
 
-interface Item { id: string; hash: string; added: number; card: { name: string } }
+interface Item { id: string; hash: string; added: number; author: string | null; card: { name: string } }
 interface Answer {
   listing: { id: string; state: ThemeState; name: string; hash: string | null; waiting_hash: string | null; reason: string | null; added: number };
   listings: Answer["listing"][];
@@ -66,6 +68,7 @@ const post = (who: Person, path: string, body: unknown = {}) => callJson<Answer>
 const submit = (who: Person, file: unknown = theme(), list = "public", mine = true) => post(who, "/v1/themes", { list, theme: file, mine });
 const change = (who: Person, id: string, file: unknown = theme()) => callJson<Answer>(`/v1/themes/${id}`, { method: "PUT", ...as(who), body: { theme: file, mine: true } });
 const browse = (query = "") => callJson<Answer>(`/v1/themes${query}`);
+const authors = async () => (await browse()).body.themes.map((each) => each.author);
 const teamList = (who: Person, list: string, query = "") => callJson<Answer>(`/v1/owners/${list}/themes${query}`, as(who));
 const ops = (path: string, body?: unknown) =>
   callJson<Answer>(path, { method: body === undefined ? "GET" : "POST", token: OPS, ...(body === undefined ? {} : { body }) });
@@ -95,7 +98,7 @@ describe("the public list", () => {
   it("refuses what the app would refuse, and names the field", async () => {
     const ada = await person("ada");
     for (const [file, detail] of [
-      [theme({ css: "body{}" }), "css"],
+      [theme({ css: "a{background:url(//example.org/a)}" }), "css"],
       [theme({ colors: { canvas: "red" } }), "colors.canvas"],
       [theme({ colors: { nothing: "#ffffff" } }), "colors.nothing"],
       [theme({ name: "a\u202eb" }), "name"],
@@ -106,10 +109,45 @@ describe("the public list", () => {
       expect([answer.status, answer.body.error], JSON.stringify(file)).toEqual([400, "theme_refused"]);
       expect(answer.body.detail).toMatch(new RegExp(`^${detail.replace(".", "\\.")}: `));
     }
-    const tokens = Object.fromEntries(Array.from({ length: 256 }, (_, i) => [`t${i}`.padEnd(64, "x"), { color: "#12345678", font_style: "italic", font_weight: 700 }]));
-    const big = theme({ syntax: { dark: tokens, light: tokens } });
-    expect((await submit(ada, big)).body.error).toBe("theme_too_large");
     expect((await browse()).body.themes).toEqual([]);
+  });
+
+  it("names the author only when they ask for it, and stops when they stop", async () => {
+    const ada = await person("ada");
+    const { id } = (await submit(ada)).body.listing;
+    expect(await authors()).toEqual([null]);
+    const send = (named: unknown) => callJson<Answer>(`/v1/themes/${id}`, { method: "PUT", ...as(ada), body: { theme: theme(), mine: true, named } });
+    await env.DB.prepare("UPDATE persons SET name = ' Ada L ' WHERE id = ?1").bind(ada.sub).run();
+    expect((await send(true)).status).toBe(200);
+    expect(await authors()).toEqual(["Ada L"]);
+    // Without a name there is nothing to show, and an address is not a name.
+    await env.DB.prepare("UPDATE persons SET name = '' WHERE id = ?1").bind(ada.sub).run();
+    await send(true);
+    expect(await authors()).toEqual([null]);
+    await env.DB.prepare("UPDATE persons SET name = 'Ada L' WHERE id = ?1").bind(ada.sub).run();
+    await send(true);
+    await send(false);
+    expect(await authors()).toEqual([null]);
+    expect((await send("yes")).status).toBe(400);
+  });
+
+  it("lists a theme with one of Bridge's scenes, and none with a person's own picture", async () => {
+    const ada = await person("ada");
+    const picture = { id: "scene:ridge", dim: 10, blur: 0, solid: 86, x: 50, y: 50 };
+    const colors = { canvas: "#0b1020", text: "#ffffff" };
+    expect((await submit(ada, theme({ colors, picture }))).status).toBe(201);
+    expect((await browse()).body.themes[0]?.card).toMatchObject({ picture });
+    // The same colors over another scene are another theme.
+    expect((await submit(ada, theme({ colors, picture: { ...picture, id: "scene:dune" } }))).status).toBe(201);
+    const own = theme({ picture: { ...picture, id: "assets/0123456789abcdef.jpg" } });
+    const styled = theme({ css: ".chat-markdown{color:red}" });
+    for (const [file, error] of [[own, "theme_picture"], [styled, "theme_css"]] as const) {
+      const answer = await submit(ada, file);
+      expect([answer.status, answer.body.error]).toEqual([400, error]);
+      // Nor as a new version of one that is listed.
+      const { id } = (await submit(ada)).body.listing;
+      expect((await change(ada, id, file)).body.error).toBe(error);
+    }
   });
 
   it("H7: needs a license or the author's word", async () => {
@@ -241,6 +279,220 @@ describe("a team's list", () => {
       ["theme.approve", org.teamAdmin.sub, org.id],
       ["theme.reject", org.teamAdmin.sub, org.id],
     ]);
+  });
+});
+
+/** A PNG no other call made, as far as the cloud reads one. */
+const png = (size = 64) => {
+  seed += 1;
+  const bytes = new Uint8Array(size);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, seed & 255, seed >> 8]);
+  return bytes;
+};
+const putPicture = (who: Person, list: string, sha: string, bytes: Uint8Array<ArrayBuffer>) => callJson<Answer & { name?: string }>(`/v1/owners/${list}/themes/pictures/${sha}`, { method: "PUT", ...as(who), bytes });
+const sendPicture = async (who: Person, list: string, bytes: Uint8Array<ArrayBuffer> = png()) => {
+  const sha = await sha256Hex(bytes);
+  const answer = await putPicture(who, list, sha, bytes);
+  return { ...answer, sha, name: sha.slice(0, 16), bytes };
+};
+const openPicture = (who: Person, list: string, name: string) => call(`/v1/owners/${list}/themes/pictures/${name}`, as(who));
+const overPicture = (name: string, more: Record<string, unknown> = {}) => theme({ picture: { id: `assets/${name}.png`, dim: 10, blur: 0, solid: 86, x: 50, y: 50 }, ...more });
+const usedBytes = async (list: string) => (await env.DB.prepare("SELECT asset_bytes AS n FROM owner_usage WHERE owner_id = ?1").bind(list).first<{ n: number }>())?.n ?? 0;
+const picturesInR2 = async (list: string) => (await env.PAGES_BUCKET.list({ prefix: `themes/${list}/` })).objects.length;
+const orgWithTeam = async () => {
+  const org = await organization();
+  await join(org, org.member, org.teamA);
+  return org;
+};
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const picturesLeft = async (list: string) => (await env.DB.prepare("SELECT name FROM theme_pictures WHERE list_id = ?1").bind(list).all<{ name: string }>()).results.map(({ name }) => name).toSorted();
+const queued = async () => (await env.DB.prepare("SELECT count(*) AS n FROM r2_gc_queue WHERE r2_key LIKE 'themes/%'").first<{ n: number }>())?.n;
+/** Makes the pictures of a list look older. */
+const age = (list: string, by: number) => env.DB.prepare("UPDATE theme_pictures SET sent_at = ?2, created_at = ?2 WHERE list_id = ?1").bind(list, new Date(Date.now() - by).toISOString()).run();
+
+const textsKept = async () => (await env.DB.prepare("SELECT hash, body FROM theme_copies ORDER BY hash").all()).results;
+
+describe("a picture and CSS of somebody's own on a team's list", () => {
+  it("only its admins see the picture until one of them approved the theme, then every member does", async () => {
+    const org = await orgWithTeam();
+    await join(org, org.member, org.teamB);
+    const outsider = await person("outsider");
+    const { status, name, bytes } = await sendPicture(org.member, org.teamA);
+    expect(status).toBe(201);
+    const css = ".chat-markdown { color: red }";
+    const { id, waiting_hash: hash, state } = (await submit(org.member, overPicture(name, { css }), org.teamA)).body.listing;
+    expect(state).toBe("waiting");
+    expect((await callJson<Answer>(`/v1/owners/${org.teamA}/themes/waiting`, as(org.teamAdmin))).body.waiting).toMatchObject([{ card: { css, picture: { id: `assets/${name}.png` } } }]);
+    expect((await openPicture(org.member, org.teamA, name)).status).toBe(404);
+    const seen = await openPicture(org.teamAdmin, org.teamA, name);
+    expect([seen.status, seen.headers.get("content-type"), seen.headers.get("x-content-type-options")]).toEqual([200, "image/png", "nosniff"]);
+    expect(new Uint8Array(await seen.arrayBuffer())).toEqual(bytes);
+    await post(org.teamAdmin, `/v1/themes/${id}/approve`, { hash });
+    expect((await openPicture(org.member, org.teamA, name)).status).toBe(200);
+    // Not on another list, and not for anybody outside.
+    for (const [who, list] of [[org.member, org.teamB], [org.admin, org.teamB], [outsider, org.teamA]] as const) expect((await openPicture(who, list, name)).status).toBe(404);
+    expect((await call(`/v1/owners/${org.teamA}/themes/pictures/${name}`)).status).toBe(401);
+    await post(org.teamAdmin, `/v1/themes/${id}/remove`, { reason: "Old" });
+    expect((await openPicture(org.member, org.teamA, name)).status).toBe(404);
+  });
+
+  it("takes only a member's picture, of a known type, with the bytes its name says", async () => {
+    const org = await orgWithTeam();
+    const outsider = await person("outsider");
+    const bytes = png();
+    const sha = await sha256Hex(bytes);
+    const text = new Uint8Array(new TextEncoder().encode("<svg onload=alert(1)>"));
+    const large = png(MAX_THEME_PICTURE_BYTES + 1);
+    expect((await putPicture(outsider, org.teamA, sha, bytes)).status).toBe(404);
+    expect((await putPicture(org.member, "public", sha, bytes)).status).toBe(404);
+    expect((await putPicture(org.member, org.teamA, await sha256Hex(text), text)).status).toBe(415);
+    expect((await putPicture(org.member, org.teamA, "0".repeat(64), bytes)).status).toBe(400);
+    expect((await putPicture(org.member, org.teamA, await sha256Hex(large), large)).status).toBe(413);
+    expect([await usedBytes(org.teamA), await picturesInR2(org.teamA)]).toEqual([0, 0]);
+  });
+
+  it("refuses a theme whose picture the list does not have, also when another list has it", async () => {
+    const org = await orgWithTeam();
+    const { name } = await sendPicture(org.member, org.teamA);
+    for (const [file, list] of [[overPicture("0123456789abcdef"), org.teamA], [overPicture(name), org.ownerId]] as const) {
+      const answer = await submit(org.member, file, list);
+      expect([answer.status, answer.body.error]).toEqual([409, "theme_picture_missing"]);
+    }
+    const jpg = theme({ picture: { id: `assets/${name}.jpg`, dim: 10, blur: 0, solid: 86, x: 50, y: 50 } });
+    expect((await submit(org.member, jpg, org.teamA)).body.error).toBe("theme_picture_missing");
+    const { id } = (await submit(org.member, theme(), org.teamA)).body.listing;
+    expect((await change(org.member, id, overPicture("0123456789abcdef"))).body.error).toBe("theme_picture_missing");
+    expect((await change(org.member, id, overPicture(name))).status).toBe(200);
+  });
+
+  it("the same colors under other CSS are another theme", async () => {
+    const org = await orgWithTeam();
+    const file = theme();
+    expect((await submit(org.teamAdmin, file, org.teamA)).status).toBe(201);
+    expect((await submit(org.teamAdmin, { ...file, css: ".chat-markdown{color:red}" }, org.teamA)).status).toBe(201);
+    expect((await submit(org.teamAdmin, file, org.teamA)).body.error).toBe("theme_listed_already");
+  });
+
+  it("keeps and counts the same picture once, sent one after another or at once", async () => {
+    const org = await orgWithTeam();
+    const bytes = png(1_000);
+    const answers = await Promise.all([org.member, org.teamAdmin, org.member].map((who) => sendPicture(who, org.teamA, bytes)));
+    expect(answers.map(({ status }) => status).toSorted()).toEqual([200, 200, 201]);
+    expect((await sendPicture(org.teamAdmin, org.teamA, bytes)).status).toBe(200);
+    expect(await usedBytes(org.teamA)).toBe(1_000);
+    await runArtifactGc(env, Date.now() + 2 * HOUR);
+    expect([await usedBytes(org.teamA), await picturesInR2(org.teamA), await queued()]).toEqual([1_000, 1, 0]);
+  });
+
+  it("stops at the owner's space and at a day's pictures", async () => {
+    const org = await orgWithTeam();
+    await env.DB.prepare("INSERT INTO owner_quotas (owner_id, max_total_bytes, updated_at) VALUES (?1, 100, '2026-12-23T00:00:00.000Z')").bind(org.teamA).run();
+    expect((await sendPicture(org.member, org.teamA, png(60))).status).toBe(201);
+    expect((await sendPicture(org.member, org.teamA, png(60))).body.error).toBe("quota_exceeded");
+    expect(await usedBytes(org.teamA)).toBe(60);
+    await env.DB.prepare("DELETE FROM owner_quotas WHERE owner_id = ?1").bind(org.teamA).run();
+    // One went up. Of those that come at once, the day has room for the rest only.
+    const answers = await Promise.all(Array.from({ length: THEME_PICTURES_PER_DAY + 5 }, () => sendPicture(org.member, org.teamA)));
+    expect(answers.filter(({ status }) => status === 201)).toHaveLength(THEME_PICTURES_PER_DAY - 1);
+    expect(new Set(answers.filter(({ status }) => status !== 201).map(({ body }) => body.error))).toEqual(new Set(["theme_picture_day_limit"]));
+    // Nothing was stored for those that were refused, not even for a while.
+    expect(await picturesInR2(org.teamA)).toBe(THEME_PICTURES_PER_DAY);
+    expect((await sendPicture(org.teamAdmin, org.teamA)).status).toBe(201);
+  });
+
+  it("does not let one person fill a list with pictures no theme uses", async () => {
+    const org = await orgWithTeam();
+    const { name } = await sendPicture(org.member, org.teamA);
+    await env.DB.prepare("UPDATE theme_pictures SET size_bytes = ?2 WHERE list_id = ?1").bind(org.teamA, MAX_UNUSED_BYTES - 10).run();
+    const refused = await sendPicture(org.member, org.teamA);
+    expect([refused.status, refused.body.error, await picturesInR2(org.teamA)]).toEqual([429, "theme_pictures_unused", 1]);
+    expect((await sendPicture(org.teamAdmin, org.teamA)).status).toBe(201);
+    // One that a theme uses does not count.
+    await submit(org.member, overPicture(name), org.teamA);
+    expect((await sendPicture(org.member, org.teamA)).status).toBe(201);
+  });
+
+  it("collects bytes that got no row, and never those that have one", async () => {
+    const org = await orgWithTeam();
+    // The bytes are up, and then the database fails.
+    await env.DB.prepare("CREATE TRIGGER lost BEFORE INSERT ON theme_pictures BEGIN SELECT RAISE(ABORT, 'lost'); END").run();
+    expect((await sendPicture(org.member, org.teamA)).status).toBe(500);
+    await env.DB.prepare("DROP TRIGGER lost").run();
+    expect([await picturesInR2(org.teamA), await usedBytes(org.teamA), await queued()]).toEqual([1, 0, 1]);
+    await runArtifactGc(env, Date.now());
+    expect(await picturesInR2(org.teamA), "an upload may still be on its way").toBe(1);
+    await runArtifactGc(env, Date.now() + 2 * HOUR);
+    expect([await picturesInR2(org.teamA), await queued()]).toEqual([0, 0]);
+
+    const { status } = await sendPicture(org.member, org.teamA);
+    expect(status).toBe(201);
+    await env.DB.prepare("INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at) SELECT r2_key, list_id, 'asset', size_bytes, sent_at, sent_at FROM theme_pictures").run();
+    // Queued already, it is still taken off the list.
+    await runArtifactGc(env, Date.now() + 2 * HOUR);
+    expect([await picturesInR2(org.teamA), await queued()]).toEqual([1, 0]);
+  });
+
+  it("a picture sent again is not kept longer, and one a theme was just listed with is", async () => {
+    const org = await orgWithTeam();
+    const again = await sendPicture(org.member, org.teamA);
+    const used = await sendPicture(org.member, org.teamA);
+    await age(org.teamA, 2 * DAY);
+    expect((await sendPicture(org.member, org.teamA, again.bytes)).status).toBe(200);
+    const { id } = (await submit(org.member, overPicture(used.name), org.teamA)).body.listing;
+    await post(org.member, `/v1/themes/${id}/withdraw`);
+    // Queued by a run that did not get further.
+    await env.DB.prepare("INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at) SELECT r2_key, list_id, 'asset', size_bytes, sent_at, sent_at FROM theme_pictures WHERE name = ?1").bind(again.name).run();
+    await sweepThemePictures(env, Date.now());
+    expect(await picturesLeft(org.teamA)).toEqual([used.name]);
+    // The sweep came between the picture and its theme: nothing is listed without it.
+    const late = await submit(org.member, overPicture(again.name), org.teamA);
+    expect([late.status, late.body.error]).toEqual([409, "theme_picture_missing"]);
+    expect((await callJson<Answer>("/v1/me/themes", as(org.member))).body.listings.map(({ state }) => state)).toEqual(["withdrawn"]);
+  });
+
+  it("lists a theme with all the CSS a theme may have", async () => {
+    const org = await orgWithTeam();
+    const css = ".a{color:red}\n".repeat(5_000).slice(0, 64 * 1024 - 14).replace(/[^\n]*$/, "");
+    expect((await submit(org.teamAdmin, theme({ css }), org.teamA)).status).toBe(201);
+    // JSON writes this one six times as long.
+    expect((await submit(org.teamAdmin, theme({ css: "\u0001".repeat(64 * 1024) }), org.teamA)).body.error).toBe("theme_too_large");
+  });
+
+  it("gets that room without losing a theme that is listed or waits", async () => {
+    const org = await orgWithTeam();
+    expect((await submit(org.teamAdmin, theme({ css: ".a{color:red}" }), org.teamA)).status).toBe(201);
+    expect((await submit(org.member, theme({ css: ".b{color:red}" }), org.teamA)).body.listing.state).toBe("waiting");
+    const before = await textsKept();
+    // The end of the migration, on a table with rows that listings point at.
+    const queries: string[] = env.TEST_MIGRATIONS.find(({ name }) => name === "0008_theme_pictures.sql")?.queries ?? [];
+    await env.DB.batch(queries.slice(queries.findIndex((query) => query.includes("defer_foreign_keys"))).map((query) => env.DB.prepare(query)));
+    expect(before.length).toBeGreaterThan(1);
+    expect(await textsKept()).toEqual(before);
+    await expect(env.DB.prepare("DELETE FROM theme_copies").run(), "listings still point at it").rejects.toThrow(/FOREIGN KEY/);
+  });
+
+  it("a picture no theme uses goes after a day, with its bytes; one in use or waiting stays", async () => {
+    const org = await orgWithTeam();
+    const [shown, waiting, removed, withdrawn, unused] = await Promise.all(Array.from({ length: 5 }, () => sendPicture(org.member, org.teamA, png(100))));
+    const listed = async (who: Person, name = "") => (await submit(who, overPicture(name), org.teamA)).body.listing.id;
+    await listed(org.teamAdmin, shown?.name);
+    await listed(org.member, waiting?.name);
+    await post(org.teamAdmin, `/v1/themes/${await listed(org.teamAdmin, removed?.name)}/remove`, { reason: "Old" });
+    await post(org.member, `/v1/themes/${await listed(org.member, withdrawn?.name)}/withdraw`);
+    await sweepThemePictures(env, Date.now());
+    expect(await picturesLeft(org.teamA)).toHaveLength(5);
+    await sweepThemePictures(env, Date.now() + DAY + 60_000);
+    expect(await picturesLeft(org.teamA)).toEqual([shown?.name, waiting?.name, removed?.name].toSorted());
+    expect(await usedBytes(org.teamA)).toBe(300);
+    await runArtifactGc(env, Date.now() + DAY + 60_000);
+    expect([await usedBytes(org.teamA), await picturesInR2(org.teamA)]).toEqual([300, 3]);
+    // Sent again, the picture is there again.
+    expect((await sendPicture(org.member, org.teamA, unused?.bytes)).status).toBe(201);
+    // A list that is gone keeps none.
+    await env.DB.prepare("UPDATE owners SET deleted_at = '2026-12-23T00:00:00.000Z' WHERE id = ?1").bind(org.teamA).run();
+    await sweepThemePictures(env, Date.now() + 3 * DAY);
+    expect(await picturesLeft(org.teamA)).toEqual([]);
   });
 });
 

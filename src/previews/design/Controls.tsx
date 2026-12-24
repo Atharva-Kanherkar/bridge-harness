@@ -13,6 +13,7 @@ import { RowButton, type RowButtonProps } from "@/components/ui/row";
 import { Segmented, SegmentedRadio } from "@/components/ui/segmented";
 import { Select, SelectButton, SelectField, SelectItem, SelectLabel, SelectPopup, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
+import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -118,6 +119,7 @@ export function Choices() {
   const [on, setOn] = useState(true);
   const [range, setRange] = useState("week");
   const [density, setDensity] = useState("normal");
+  const [blur, setBlur] = useState(12);
   const [metric, setMetric] = useState<"cost" | "tokens">("cost");
   return <div className="space-y-5 text-ui">
     <div className="flex flex-wrap items-center gap-5">
@@ -126,6 +128,10 @@ export function Choices() {
       <Label><Checkbox disabled />Read only</Label>
       <Switch aria-label="Notify me" checked={on} onCheckedChange={setOn} />
       <Switch aria-label="Locked setting" checked={false} disabled onCheckedChange={setOn} />
+    </div>
+    <div className="flex max-w-80 items-center gap-3">
+      <span className="shrink-0">Blur</span>
+      <Slider label="Blur" value={blur} max={40} unit="px" onSlide={setBlur} />
     </div>
     <RadioGroup aria-label="Run location" defaultValue="here">
       <div className="flex flex-wrap gap-5">

@@ -56,7 +56,7 @@ export const rowVariants = cva(
         // A choice card: bordered, and marked when checked or pressed.
         choice: "border border-border text-foreground hover:border-foreground/25 hover:bg-accent aria-checked:border-info/60 aria-checked:bg-info/10 aria-checked:hover:bg-info/10 aria-pressed:border-info/60 aria-pressed:bg-info/10",
         // A picture to choose by: the window previews in Settings.
-        tile: "border border-foreground/12 text-foreground hover:border-foreground/30 aria-checked:border-foreground/70 aria-checked:bg-foreground/6 aria-checked:ring-1 aria-checked:ring-foreground/70",
+        tile: "border border-foreground/12 text-foreground hover:border-foreground/30 aria-checked:border-foreground/70 aria-checked:bg-foreground/6 aria-checked:ring-1 aria-checked:ring-foreground/70 aria-pressed:border-foreground/70 aria-pressed:ring-1 aria-pressed:ring-foreground/70",
         // A raised card that fills on hover.
         surface: "u-surface text-foreground hover:bg-accent",
         // A menu's destructive entry.

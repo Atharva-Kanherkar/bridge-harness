@@ -448,9 +448,10 @@ Functional behaviour:
 - Cloud `GET /v1/artifacts?filter=mine|shared_with_me&cursor=&limit=`:
   - `mine` is every live artifact whose owner gives the caller `owner`
     (their own, a team they administer, an organization they administer),
-    published or not; `shared_with_me` is every live, published artifact the
-    caller reaches through a grant that still counts under policy, minus
-    `mine`;
+    or that the caller made in a space they still belong to, published or
+    not; `shared_with_me` is every live, published artifact in a team or
+    organization the caller belongs to, or that they reach through a grant
+    that still counts under policy, minus `mine`;
   - newest `updated_at` first, ties by id; `limit` 1 to 200, default 50,
     and at most 50 rows per page (each row's view costs about six D1
     queries, and a Worker may run 1000); a page can come back short with a
@@ -517,7 +518,9 @@ Functional behaviour:
 Unit and integration tests:
 
 - `cloud/test/artifact-list.test.ts`: `mine` and `shared_with_me` for person,
-  team and organization grants, a policy-suspended grant, a takedown, a
+  team and organization grants, a team or organization page with no grant (its
+  maker, a teammate, an admin, another team, someone who left), a
+  policy-suspended grant, a takedown, a
   delete, an unpublished artifact, pagination across ties, bad params, and
   the per-row view hiding grants from non-owners.
 - `cloud/test/artifact-resolve.test.ts`: every refusal is the same `404`; a
@@ -3184,6 +3187,59 @@ Added after review:
   that ends clears a removed copy and locks a kept one, visible or hidden, and
   a read already on its way does not bring it back, nor does an edit's save
   that finishes after the locked or removed state is on screen.
+
+### A15 block images and exports plan (locked before code)
+
+Plan note: bridge://p/01a2a1c7-4f3f-7b91-a9cb-277b48757468.
+
+- An HTML block may name an image of its page as `assets/<16 hex>.<ext>`, in a
+  quoted or bare attribute, a CSS `url()` or a string of its script. The host
+  puts a `data:` URI in its place just before the block runs: in Notes, in the
+  shared-page reader, on the web, in the HTML and PDF export, and in the
+  picture `notes_html` takes. The block still reaches no network for it.
+- The saved source never changes, so the block's key, saved data, running
+  marker and remembered height stay the same.
+- One block gets at most 20 MB of `data:` URIs, counted at every place a name
+  shows. An image past that, missing, or not read within 10 seconds keeps its
+  name, and the rest of the block runs.
+- An app block's view is never changed.
+- An exported HTML block runs under `HTML_POLICY` with the page's theme
+  variables, and with `window.bridge` answering as if nothing was saved, as in
+  the `notes_html` picture. An exported app view keeps the closed policy.
+- An exported block is as tall as it last was on screen, at least 320 px.
+- Images inside blocks count against the export's 50 MB cap.
+- The PDF prints from a frame as wide as a page and waits for blocks to finish
+  drawing: a chart in a 1 px frame has no width to draw in.
+
+### A15 block images and exports test plan (locked before code)
+
+- `blockImages.test.ts`: every place a name may stand; prose and other hosts
+  untouched; each image read once; missing, failing and slow images; the cap.
+- `InteractiveBlock.test.tsx`: the document the relay gets has the image and
+  the block's key does not change; an app view is left alone; a block removed
+  while its image loads never starts.
+- `NoteEditor.test.tsx`, `SharedPages.test.tsx`, `Page.test.tsx`: each surface
+  reads the image from its own place.
+- `artifactExport.test.ts`, `exportPage.test.tsx`, `pageExportRender.test.tsx`,
+  `pageExport.test.ts`: the policy per kind, theme, images, height, cap, and
+  the wait before printing.
+- Rust: the document the preview draws has the image, the saved page does not,
+  and the tool says how to name one.
+- A real exported file with a Chart.js block and a page image, opened in
+  Chromium and WebKit, and a real PDF of it.
+
+### A15 what the live eval found (locked before the fixes)
+
+Plan note: bridge://p/01a2a216-2889-76b1-ad1a-c8c0b0a31aa6.
+
+- Agents colored quiet text with `--muted`, a background: contrast 1.14 in
+  dark. `notes_html` now says which variables are text and which are
+  backgrounds, and refuses `color: var(--muted)` unless the block sets its own.
+- "my Team page" sent agents to the project folder. One sentence at the front
+  of the server's instructions names Bridge Notes as the place to look.
+- Tests: `html_block.rs` for the refusal and what it leaves alone;
+  `server.rs` for the sentence, there with the notes tools and absent without
+  them. The live eval, before and after.
 
 ## A13: browser editing (#1469)
 

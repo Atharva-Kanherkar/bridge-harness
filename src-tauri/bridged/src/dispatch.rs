@@ -362,6 +362,10 @@ pub fn dispatch(
             let p: wire::ReadWorkspaceFileParams = decode(method, params)?;
             reply(api::read_workspace_file(core, &p.workspace_id, &p.path))
         }
+        MethodName::ReadImageFile => {
+            let p: wire::ReadImageFileParams = decode(method, params)?;
+            reply(api::read_image_file(&p.path))
+        }
         MethodName::WriteWorkspaceFile => {
             let p: wire::WriteWorkspaceFileParams = decode(method, params)?;
             reply(api::write_workspace_file(
@@ -589,7 +593,11 @@ pub fn dispatch(
         }
         MethodName::ApproveAutoPlan => {
             let p: wire::ApproveAutoPlanParams = decode(method, params)?;
-            reply(api::approve_auto_plan(core, &p.session_id, &p.plan_id))
+            reply(api::approve_auto_plan(core, &p.session_id, &p.plan_id, p.sandbox))
+        }
+        MethodName::GetAutoSandbox => {
+            let p: wire::GetAutoSandboxParams = decode(method, params)?;
+            reply(api::get_auto_sandbox(core, &p.session_id, &p.plan_id))
         }
         MethodName::ReviseAutoPlan => {
             let p: wire::ReviseAutoPlanParams = decode(method, params)?;
@@ -798,6 +806,14 @@ pub fn dispatch(
         MethodName::MoveMemoryRecord => {
             let p: wire::MoveMemoryRecordParams = decode(method, params)?;
             reply(api::move_memory_record(core, &p.record_id, &p.scope_key))
+        }
+        MethodName::LearnFromChat => {
+            let p: wire::LearnFromChatParams = decode(method, params)?;
+            reply(api::learn_from_chat(core, &p.session_id, p.rest_of.as_deref()))
+        }
+        MethodName::GetChatLearning => {
+            let p: wire::GetChatLearningParams = decode(method, params)?;
+            reply(api::get_chat_learning(core, &p.run_id))
         }
         MethodName::GetMemoryModel => reply(api::get_memory_model(core)),
         MethodName::SetMemoryModel => {
@@ -1348,6 +1364,8 @@ pub fn dispatch(
         MethodName::ShareTheme => { let p:wire::ShareThemeParams=decode(method,params)?; reply_artifact(api::share_theme(core,&p)) },
         MethodName::BrowseThemeList => { let p:wire::BrowseThemeListParams=decode(method,params)?; reply_artifact(api::browse_theme_list(core,&p)) },
         MethodName::TakeListedTheme => { let p:wire::TakeListedThemeParams=decode(method,params)?; reply_artifact(api::take_listed_theme(core,&p)) },
+        MethodName::TakeLinkedTheme => { let p:wire::TakeLinkedThemeParams=decode(method,params)?; reply_artifact(api::take_linked_theme(core,&p)) },
+        MethodName::ReadListedPicture => { let p:wire::ReadListedPictureParams=decode(method,params)?; reply_artifact(api::read_listed_picture(core,&p)) },
         MethodName::PublishTheme => { let p:wire::PublishThemeParams=decode(method,params)?; reply_artifact(api::publish_theme(core,&p)) },
         MethodName::ListMyListedThemes => reply_artifact(api::list_my_listed_themes(core)),
         MethodName::ListWaitingThemes => { let p:wire::ListWaitingThemesParams=decode(method,params)?; reply_artifact(api::list_waiting_themes(core,&p)) },

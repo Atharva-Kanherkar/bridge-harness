@@ -73,6 +73,7 @@ fn run_live_script(
     });
     execute_auto_run(ExecuteAutoRunParams {
         closed: None,
+        on_stage: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider,
         executor: &executor,
@@ -699,6 +700,7 @@ mod harness_e2e {
         let started = std::time::Instant::now();
         let outcome = execute_auto_run(ExecuteAutoRunParams {
             closed: None,
+            on_stage: None,
             registry: Arc::new(AutoRunRegistry::new()),
             provider: provider.clone(),
             executor,
@@ -860,6 +862,7 @@ mod harness_e2e {
 
         let outcome = execute_auto_run(ExecuteAutoRunParams {
             closed: None,
+            on_stage: None,
             registry,
             provider: provider.clone(),
             executor: &executor,
@@ -957,6 +960,7 @@ mod harness_e2e {
         });
         execute_auto_run(ExecuteAutoRunParams {
             closed: None,
+            on_stage: None,
             registry: Arc::new(AutoRunRegistry::new()),
             provider,
             executor: &exec,

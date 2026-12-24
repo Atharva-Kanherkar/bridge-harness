@@ -94,6 +94,7 @@ methods![
     (ListWorkspaceTree, "workspaces", "list_workspace_tree"),
     (ReadWorkspaceFile, "workspaces", "read_workspace_file"),
     (WriteWorkspaceFile, "workspaces", "write_workspace_file"),
+    (ReadImageFile, "workspaces", "read_image_file"),
     (RefreshWorkspace, "workspaces", "refresh_workspace"),
     (RefreshWorkspaceStats, "workspaces", "refresh_workspace_stats"),
     (ListWorkspaceBranches, "workspaces", "list_workspace_branches"),
@@ -143,6 +144,7 @@ methods![
     (SendTurn, "sessions", "send_turn"),
     (SubmitInput, "sessions", "submit_input"),
     (ApproveAutoPlan, "sessions", "approve_auto_plan"),
+    (GetAutoSandbox, "sessions", "get_auto_sandbox"),
     (ReviseAutoPlan, "sessions", "revise_auto_plan"),
     (CancelAutoRun, "sessions", "cancel_auto_run"),
     (DispatchAgentShortcut, "sessions", "dispatch_agent_shortcut"),
@@ -189,6 +191,8 @@ methods![
     (ShareTheme, "config", "share_theme"),
     (BrowseThemeList, "config", "browse_theme_list"),
     (TakeListedTheme, "config", "take_listed_theme"),
+    (TakeLinkedTheme, "config", "take_linked_theme"),
+    (ReadListedPicture, "config", "read_listed_picture"),
     (PublishTheme, "config", "publish_theme"),
     (ListMyListedThemes, "config", "list_my_listed_themes"),
     (ListWaitingThemes, "config", "list_waiting_themes"),
@@ -263,6 +267,8 @@ methods![
     // what is about a repository rather than about the person
     (ListMemoryProjects, "memory", "list_memory_projects"),
     (MoveMemoryRecord, "memory", "move_memory_record"),
+    (LearnFromChat, "memory", "learn_from_chat"),
+    (GetChatLearning, "memory", "get_chat_learning"),
     // taste — rules learned from what a person keeps, edits and drops; they
     // are memory records, approved and edited through the memory methods
     (ListTasteRules, "taste", "list_taste_rules"),

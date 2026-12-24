@@ -38,23 +38,32 @@ export async function exportHtmlDocument(page: NotePageExport, render: (page: No
   return htmlDocument({ title: page.title, css: pageCss(), body, dark: document.documentElement.classList.contains("dark") });
 }
 
-/** Print the HTML from a hidden frame, so the save-as-PDF panel shows the page alone. */
+/** How long a page's blocks get to finish drawing before it prints: Chart.js
+ *  animates for a second, and nothing tells the page when a block is done. */
+export const PRINT_SETTLE_MS = 1_500;
+
+/** Print the HTML from a hidden frame, so the save-as-PDF panel shows the page
+ *  alone. The frame is as wide as a page: a chart draws at the width it finds. */
 export function printHtml(html: string): Promise<void> {
   return new Promise(resolve => {
     const frame = document.createElement("iframe");
     frame.setAttribute("aria-hidden", "true");
     frame.tabIndex = -1;
-    frame.className = "fixed -left-[10000px] top-0 h-[1px] w-[1px] border-0 opacity-0";
+    frame.className = "fixed -left-[10000px] top-0 h-[900px] w-[760px] border-0 opacity-0";
     frame.srcdoc = html;
     frame.onload = () => {
       const view = frame.contentWindow;
       const done = () => { frame.remove(); resolve(); };
       if (!view) return done();
       view.addEventListener("afterprint", done, { once: true });
-      view.focus();
-      view.print();
-      // WebKit's print may return before the panel closes and never fire afterprint.
-      setTimeout(done, 60_000);
+      const print = () => {
+        view.focus();
+        view.print();
+        // WebKit's print may return before the panel closes and never fire afterprint.
+        setTimeout(done, 60_000);
+      };
+      if (view.document.querySelector("iframe")) setTimeout(print, PRINT_SETTLE_MS);
+      else print();
     };
     document.body.append(frame);
   });

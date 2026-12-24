@@ -19,7 +19,7 @@ describe("themes without a core", () => {
     expect(themes.select({ expectedRevision: 3, light: "night" }).state).toEqual({ revision: 4, light: "night" });
     expect(themes.remove({ expectedRevision: 4, themeId: "night" })).toEqual({ outcome: "applied", state: { revision: 5 } });
     expect(() => themes.remove({ expectedRevision: 5, themeId: "night" })).toThrow("That theme is not saved.");
-    expect(() => themes.save({ expectedRevision: 5, theme: { ...night, css: "a{}" } })).toThrow("css");
+    expect(() => themes.save({ expectedRevision: 5, theme: { ...night, css: "a{b:url(x)}" } })).toThrow("css");
     expect(changed).toHaveBeenCalledTimes(5);
     stop();
     themes.save({ expectedRevision: 5, theme: night });

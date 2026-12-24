@@ -769,6 +769,7 @@ impl BridgeCore {
         crate::team_telemetry::wake(self);
         // A warm process is no chat's yet; nothing else would stop it.
         self.chat_prewarm.shutdown(self);
+        self.auto_runs.cancel_all();
         self.bench.retire();
         self.devices.close_all();
     }

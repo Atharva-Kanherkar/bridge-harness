@@ -3,20 +3,19 @@
 // The mode is three small windows rather than a select, because it is the one
 // setting here whose value is a look. Everything else is a row.
 
-import { useRef } from "react";
+import { useContext, useRef } from "react";
 import { CircleCheck, Minus, Plus } from "lucide-react";
 import { useThemePreference, type ThemePreference, type ThemeSkin } from "../../theme";
 import { useShowWorkerChatsInMissionControl } from "../../missionControlSettings";
 import { TOOL_CALLS_IN_CHAT, useAutoExpandEditActivity, useShowThinking, useToolCallsInChat } from "../../transcriptSettings";
 import type { ToolCallsInChat } from "../../protocol/generated/protocol";
-import { Select, SettingsFold, SettingsGroup, SettingsPage, SettingsRow, Switch, TextButton } from "./kit";
+import { Select, SettingsFold, SettingsGroup, SettingsNavContext, SettingsPage, SettingsRow, Switch, TextButton } from "./kit";
 import { canZoom, stepZoom, useZoomLevel } from "../../zoom";
 import { useOmarchyTheme } from "../../omarchy";
 import { chordLabel } from "../../keymap";
 import { PAGES } from "./sections";
-import { ThemePicker } from "./ThemePicker";
 import { radioKeys, WindowPreview, type Ground } from "./WindowPreview";
-import { allThemes, useThemesState } from "../../themes/active";
+import { useThemesState, wornTheme } from "../../themes/active";
 import { themes } from "../../themes/store";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
@@ -24,8 +23,8 @@ import { SegmentedRadio } from "@/components/ui/segmented";
 
 const MODES: { id: ThemePreference; label: string; hint: string; sidebar: Ground; canvas: Ground }[] = [
   { id: "system", label: "Match macOS", hint: "Follows your system appearance", sidebar: "paper", canvas: "graphite" },
-  { id: "light", label: "Paper", hint: "Light mode", sidebar: "paper", canvas: "paper" },
-  { id: "dark", label: "Graphite", hint: "Dark mode", sidebar: "graphite", canvas: "graphite" },
+  { id: "light", label: "Light", hint: "Light mode", sidebar: "paper", canvas: "paper" },
+  { id: "dark", label: "Dark", hint: "Dark mode", sidebar: "graphite", canvas: "graphite" },
 ];
 
 const SKINS: { value: ThemeSkin; label: string; hint: string }[] = [
@@ -82,6 +81,7 @@ export function AppearancePage() {
     // Reset leaves with the choice it undid; the keyboard stays on the row.
     toolCallsControl.current?.querySelector("button")?.focus();
   };
+  const open = useContext(SettingsNavContext);
   const [zoom, setZoom] = useZoomLevel();
   const omarchy = useOmarchyTheme();
   const skins: { value: ThemeSkin; label: string; hint: string }[] = omarchy ? [OMARCHY_SKIN, ...SKINS] : SKINS;
@@ -89,19 +89,20 @@ export function AppearancePage() {
   const shownSkin: ThemeSkin = skin === "omarchy" && !omarchy ? "graphite" : skin;
   const onOmarchy = shownSkin === "omarchy" && omarchy;
   const { library, choice } = useThemesState(themes);
-  const theme = allThemes(library).find(each => each.id === choice[resolved]);
+  const theme = wornTheme(library, choice, resolved);
   return <SettingsPage
     title={PAGES.general.label}
   >
     <div>
       <SettingsGroup anchor="mode" label="Appearance" note={onOmarchy
         ? `Following your Omarchy theme${omarchy.themeName ? ` (${omarchy.themeName})` : ""}, which decides light or dark`
-        : `Showing ${theme?.name ?? (resolved === "dark" ? "Graphite" : "Paper")}`}>
+        : `Showing ${theme?.name ?? "Paper"}`}>
         <ModePicker value={preference} onChange={setPreference} />
       </SettingsGroup>
-      {/* Omarchy's skin paints its own colors, so a choice here would do nothing. */}
-      {!onOmarchy && <ThemePicker />}
       <SettingsGroup className="mt-4">
+        {/* Omarchy's skin paints its own colors, so a choice here would do nothing. */}
+        {!onOmarchy && open && <SettingsRow label="Theme" description="Colors, and a picture behind your chats if you like"
+          control={<Button variant="secondary" onClick={() => open("themes")}>Open Themes</Button>} />}
         <SettingsRow anchor="window-background" label="Window background"
           control={<SegmentedRadio label="Shell" value={shownSkin} options={skins} onChange={setSkin} />} />
         <SettingsRow anchor="zoom" label="Window zoom" description={`Also on ${chordLabel("zoom-in")} and ${chordLabel("zoom-out")}. Kept between launches.`}

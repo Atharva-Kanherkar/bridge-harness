@@ -9,13 +9,15 @@
 //! - A posted review that was given a `review_avoid` rule: `+0.5`, or `-1`
 //!   when the person kept a finding like the rule's evidence anyway (they
 //!   raised what it avoids).
+//! - A correction in a chat behind the rule: `+1`.
 //! - A finding the taste layer hid that the person brought back and kept:
 //!   `-2` for each rule whose evidence hid it.
 //!
 //! A learned rule pauses itself when its score reaches [`PAUSE_SCORE`] or
 //! when at least [`NOISY_MIN_EVENTS`] events in [`NOISY_WINDOW_DAYS`] are
 //! mostly against it, and expires after [`EXPIRE_DAYS`] without anything for
-//! it. Rules the person wrote, and rules they pinned, do neither.
+//! it. Rules the person wrote, and rules they pinned, do neither. A rule with a
+//! correction behind it never expires: one that works is never said again.
 
 use std::collections::{HashMap, HashSet};
 
@@ -142,6 +144,8 @@ pub fn events(db: &Connection) -> Result<Vec<Event>, BridgeError> {
         }
     }
 
+    correction_events(db, &known, &mut events)?;
+
     // Posted reviews that were given an avoid rule.
     let posted: Vec<(String, String, Vec<String>)> = {
         let mut statement = db.prepare(
@@ -167,6 +171,22 @@ pub fn events(db: &Connection) -> Result<Vec<Event>, BridgeError> {
         }
     }
     Ok(events)
+}
+
+/// What the person said in a chat, each time they said it.
+fn correction_events(db: &Connection, known: &HashSet<&str>, events: &mut Vec<Event>) -> Result<(), BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT e.record_id, s.at FROM memory_evidence e JOIN taste_signals s ON s.id=e.signal_id
+         WHERE s.source='chat_correction' AND s.superseded_by IS NULL ORDER BY s.at, s.id",
+    )?;
+    let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (rule_id, at) = row?;
+        if let (true, Some(at)) = (known.contains(rule_id.as_str()), instant(&at)) {
+            events.push(Event { rule_id, at, delta: 1.0 });
+        }
+    }
+    Ok(())
 }
 
 /// Whether a kept finding is like the decisions an avoid rule learned from.
@@ -230,6 +250,7 @@ pub fn recompute(db: &Connection, now: DateTime<Utc>) -> Result<Recomputed, Brid
         })?;
         rows.collect::<Result<_, _>>()?
     };
+    let corrected = super::corrections::corrected_rules(db)?;
     let mut done = Recomputed::default();
     let stamp = super::signals::instant(&now.to_rfc3339());
     for row in rows {
@@ -271,7 +292,7 @@ pub fn recompute(db: &Connection, now: DateTime<Utc>) -> Result<Recomputed, Brid
             continue;
         }
         let since = confirmed.or_else(|| instant(&row.created_at));
-        if since.is_some_and(|since| now - since > Duration::days(EXPIRE_DAYS)) {
+        if !corrected.contains(&row.id) && since.is_some_and(|since| now - since > Duration::days(EXPIRE_DAYS)) {
             if crate::memory_ledger::retire(db, &row.id, &stamp)? {
                 done.expired.push(row.id);
             }

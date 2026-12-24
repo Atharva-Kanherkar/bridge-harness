@@ -51,7 +51,7 @@ export function IncognitoNotice({ harness, onEnd, busy }: {
   onEnd: () => void;
   busy?: boolean;
 }) {
-  return <div role="note" data-incognito-notice="" className="mx-auto mb-3 flex w-full max-w-3xl items-start gap-3 rounded-lg border border-border bg-muted/40 px-3 py-2 text-caption text-muted-foreground">
+  return <div role="note" data-own-look="" data-incognito-notice="" className="mx-auto mb-3 flex w-full max-w-3xl items-start gap-3 rounded-lg border border-border bg-muted/40 px-3 py-2 text-caption text-muted-foreground">
     <EyeOff className="mt-0.5 size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
     <p className="min-w-0 flex-1">
       Bridge deletes this chat when you end it or quit.{" "}

@@ -6,7 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 import { bridgeApi } from "./api";
 import { ExportTooLarge } from "./artifactExport";
-import { exportPage, saveExportFile } from "./pageExport";
+import { exportPage, PRINT_SETTLE_MS, printHtml, saveExportFile } from "./pageExport";
 
 const saved: { name: string; text: string }[] = [];
 
@@ -97,5 +97,36 @@ describe("exportPage", () => {
     vi.spyOn(bridgeApi, "exportNotePage").mockRejectedValue(new Error("This page is too large to export (11 MB; the limit is 10 MB)."));
     await expect(exportPage("page-1", "html", async () => "")).rejects.toThrow("too large to export");
     expect(saved).toEqual([]);
+  });
+});
+
+describe("printHtml", () => {
+  /** A frame whose document has `inside`, loaded. */
+  const print = (inside: string) => {
+    void printHtml("<p>page</p>");
+    const frame = document.body.querySelector("iframe")!;
+    const view = { document: new DOMParser().parseFromString(inside, "text/html"), focus: vi.fn(), print: vi.fn(), addEventListener: vi.fn() };
+    Object.defineProperty(frame, "contentWindow", { value: view });
+    frame.onload!(new Event("load"));
+    return { frame, view };
+  };
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.replaceChildren();
+  });
+
+  it("prints a page of words at once, from a frame as wide as a page", () => {
+    const { frame, view } = print("<p>words</p>");
+    expect(view.print).toHaveBeenCalledTimes(1);
+    expect(frame.className).toContain("w-[760px]");
+  });
+
+  it("lets a page's blocks finish drawing before it prints (A15)", () => {
+    const { view } = print("<iframe></iframe>");
+    vi.advanceTimersByTime(PRINT_SETTLE_MS - 1);
+    expect(view.print).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(view.print).toHaveBeenCalledTimes(1);
   });
 });

@@ -6,8 +6,21 @@
 // answers with `{ bridge: 1, id, result }` or `{ bridge: 1, id, error }`.
 
 import { FRAME_POLICY } from "../../../shared/interactive/frame";
+import { themeVariables } from "../../html-render/themeVariables";
+import { styleVariables } from "../../mcp-apps/styleVariables";
 
 export type FrameTheme = { theme: "light" | "dark"; variables: Record<string, string> };
+
+/** A block's theme: the variables `notes_html` tells agents to color with, and
+ *  the MCP Apps names. */
+export const blockVariables = (anchor?: Element | null): Record<string, string> => ({ ...themeVariables(anchor), ...styleVariables(anchor) });
+
+/** `window.bridge` where no host answers, as in an exported file: nothing is
+ *  saved, and nothing waits. The same answers as the `notes_html` picture. */
+export const STILL_CLIENT = `(()=>{"use strict";
+const storage=Object.freeze({get:async()=>({value:null,rev:0}),set:async()=>({rev:1}),delete:async()=>({deleted:false}),list:async()=>({items:[],cursor:null})});
+Object.defineProperty(window,"bridge",{value:Object.freeze({storage,download:async()=>({saved:false}),copy:async()=>({copied:false}),resize:()=>undefined})});
+})();`;
 
 /** What the block's script can call. Values are strings; a block stores JSON as text.
  *  The height it reports is its content's, not the frame's: `scrollHeight` never
@@ -52,8 +65,8 @@ function initialStyle(theme: FrameTheme): string {
  * it from the relay), Bridge's theme, and the client. The block's own markup
  * follows; its own CSS still wins.
  */
-export function widgetDocument(html: string, theme: FrameTheme, policy: string = FRAME_POLICY): string {
-  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="color-scheme" content="light dark">${initialStyle(theme)}<script>${CLIENT_SCRIPT}</script>`;
+export function widgetDocument(html: string, theme: FrameTheme, policy: string = FRAME_POLICY, client: string = CLIENT_SCRIPT): string {
+  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="color-scheme" content="light dark">${initialStyle(theme)}<script>${client}</script>`;
   const doctype = html.match(/^\s*(<!doctype\s+html\s*>)/i)?.[0] ?? "<!doctype html>";
   return `${doctype}${head}${html.replace(/^\s*<!doctype\s+html\s*>/i, "")}`;
 }

@@ -68,6 +68,7 @@ fn run(provider: &Arc<FakeSandboxProvider>, executor: &DirectExecutor, closed: C
         db: None,
         delivery: None,
         closed: Some(closed),
+        on_stage: None,
     })
 }
 
@@ -205,4 +206,45 @@ fn what_a_closed_run_cannot_do_is_refused_before_a_sandbox_exists() {
     let open = ClosedRun { install_network: EgressPolicy::guardrail(), ..closed(&proxy, &[]) };
     assert_eq!(code(open, Run::default()), "auto.closed_without_list");
     assert_eq!(provider.prepare_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_run_waits_for_memory_before_it_gets_a_sandbox() {
+    let (proxy, provider) = (proxy(), provider());
+    let registry = Arc::new(AutoRunRegistry::with_memory(MemoryQueue::new(1024)));
+    let executor = DirectExecutor::new();
+    let held = registry.memory().wait(1024, || false).unwrap();
+    let queued = || {
+        let started = std::time::Instant::now();
+        while registry.memory().waiting() == 0 {
+            assert!(started.elapsed() < Duration::from_secs(10), "the run never queued");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(provider.prepare_calls.load(Ordering::SeqCst), 0, "it got a sandbox without room");
+    };
+    std::thread::scope(|scope| {
+        let start = || run(&provider, &executor, closed(&proxy, &[]), Run { registry: registry.clone(), ..Run::default() }).unwrap();
+        let cancelled = scope.spawn(start);
+        queued();
+        assert!(registry.cancel("sess-closed"));
+        assert_eq!(cancelled.join().unwrap().status, AutoRunStatus::Cancelled);
+        assert_eq!(provider.prepare_calls.load(Ordering::SeqCst), 0);
+
+        let waited = scope.spawn(start);
+        queued();
+        drop(held);
+        assert_eq!(waited.join().unwrap().status, AutoRunStatus::Completed);
+    });
+    assert!(registry.memory().wait(1024, || true).is_none());
+    assert!(registry.memory().wait(1024, || false).is_some(), "the memory was not given back");
+}
+
+#[test]
+fn a_sandbox_on_another_computer_does_not_wait_for_memory() {
+    let proxy = proxy();
+    let provider = Arc::new(FakeSandboxProvider::new(default_caps()).with_kind(SandboxProviderKind::E2b));
+    let registry = Arc::new(AutoRunRegistry::with_memory(MemoryQueue::new(1024)));
+    let _held = registry.memory().wait(1024, || false).unwrap();
+    let outcome = run(&provider, &DirectExecutor::new(), closed(&proxy, &[]), Run { registry, ..Run::default() }).unwrap();
+    assert_eq!(outcome.status, AutoRunStatus::Completed);
 }

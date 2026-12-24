@@ -105,6 +105,8 @@ export interface CallOptions {
   token?: string | null;
   device?: string | null;
   body?: unknown;
+  /** Sent as they are, instead of a body in JSON. */
+  bytes?: Uint8Array<ArrayBuffer>;
   headers?: Record<string, string>;
 }
 
@@ -112,7 +114,7 @@ export async function call(path: string, options: CallOptions = {}): Promise<Res
   const headers = new Headers(options.headers);
   if (options.token) headers.set("authorization", `Bearer ${options.token}`);
   if (options.device) headers.set("x-bridge-device", options.device);
-  let body: string | undefined;
+  let body: string | Uint8Array<ArrayBuffer> | undefined = options.bytes;
   if (options.body !== undefined) {
     headers.set("content-type", "application/json");
     body = JSON.stringify(options.body);

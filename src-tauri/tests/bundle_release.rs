@@ -141,3 +141,13 @@ fn claude_sidecar_is_bundled_under_resources() {
         "prepare:claude-sidecar stages a real npm tree here because bun workspace hoists are symlinks"
     );
 }
+
+#[test]
+fn bridge_links_open_the_installed_app() {
+    let plist = include_str!("../Info.plist");
+    let schemes = plist.split("<key>CFBundleURLSchemes</key>").nth(1).and_then(|rest| rest.split("</array>").next()).unwrap_or_default();
+    assert!(schemes.contains("<string>bridge</string>"), "macOS finds the app by this");
+    let desktop = include_str!("../linux/bridge.desktop");
+    assert!(desktop.lines().any(|line| line == "MimeType=x-scheme-handler/bridge;"));
+    assert!(desktop.lines().any(|line| line == "Exec={{exec}} %u"), "the link comes as an argument");
+}

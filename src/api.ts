@@ -18,7 +18,8 @@ import { mockArrangeProjects, mockCreateProjectGroup, mockDeleteProjectGroup, mo
 import { projectWorld } from "./projectLayoutRules";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
-import type { ActOnListedThemeParams, AppPreferences, AppPreferenceValues, BrowseThemeListParams, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, PublishThemeParams, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, TakeListedThemeParams, ThemeDraft, ThemeFile, ThemeLibrary, ThemeListing, ThemeListings, ThemeListPage, ThemeWriteResult, WaitingThemes } from "./protocol/generated/protocol";
+import type { ActOnListedThemeParams, AppPreferences, AppPreferenceValues, BrowseThemeListParams, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, PublishThemeParams, ReadListedPictureParams, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, SharedThemePage, ShareThemeParams, TakeLinkedThemeParams, TakeListedThemeParams, ThemeDraft, ThemeFile, ThemeLibrary, ThemeListing, ThemeListings, ThemeListPage, ThemeWriteResult, WaitingThemes } from "./protocol/generated/protocol";
+import { SCENE_THEMES } from "./themes/active";
 import { listsOf } from "./themes/lists";
 import { createMockLists } from "./themes/mockLists";
 import { createMockThemes, mockOpenVsx, mockThemeDrafts } from "./themes/mockThemes";
@@ -37,7 +38,7 @@ import { mockExecuteSharedSkillChange, mockListSharedSkills, mockPreviewSharedSk
 import type { SharedSkill, SharedSkillList, SharedSkillPublishPreview } from "./protocol/generated/protocol";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, mockTelemetryStatus, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
-import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
+import type { AddTasteRuleParams, ChatLearning, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
 import type { LimitRecoverySettings, LimitRecoveryStatus } from "./protocol/generated/protocol";
 import type { AlwaysAllowToolResult, RunWorkflowResult, ShareWorkflowResult, WorkflowDraftResult, WorkflowImportResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
 import type { DeliverQueuedInputResult, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, ReportPresenceResult, UnreadSummary } from "./protocol/generated/protocol";
@@ -58,7 +59,7 @@ import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDa
 import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, SessionHistoryPage, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryProjectsResult, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryCleanUpResult, MemoryCleanupSuggestion, MemoryCleanupSuggestions, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
-import type { AutoPlanProposal, AutoRunActionResult } from "./types";
+import type { AutoPlanProposal, AutoRunActionResult, AutoSandboxOffer, AutoSandboxSetup } from "./types";
 import type { AgentArtifactChange, OrgChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
 import { mockCopySharedPage, mockDecideAgentArtifactChange, mockDecideOrgChange, mockGetAgentArtifactChange, mockGetOrgChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockPutArtifactOgImage, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockShareTheme, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
@@ -124,6 +125,7 @@ import type {
   ManagedAgentOperationResult,
   ManagedAgentStatus,
   ListWorkspaceBranchesResult,
+  ReadImageFileResult,
   ReadWorkspaceFileResult,
   DispatchAgentShortcutResult,
   SubmitInputResult,
@@ -1028,6 +1030,8 @@ const mockKeptMemories = new Set<string>();
 const mockCleanupSuggestions = (): MemoryCleanupSuggestion[] => mockMemoryRecords
   .filter(record => record.status === "active" && !mockKeptMemories.has(record.id) && MOCK_AGENT_REPLIES.includes(record.body))
   .map(record => ({ record: structuredClone(record), reason: "agent_reply" }));
+const mockTasteRules: MemoryRecord[] = [];
+const mockChatLearnings = new Map<string, ChatLearning>();
 const mockMemoryRecords: MemoryRecord[] = [
   memRecord("mem_a1c4", "Styles exclusively with Tailwind v4 utilities — no CSS-in-JS, no inline style a utility can express.", "preference", "active", "user_explicit", { confidenceBps: 9600 }),
   memRecord("mem_a2f7", "Ships every commit as Conventional Commits; never cites issue or PR numbers in the message.", "decision", "active", "user_explicit", { confidenceBps: 8800 }),
@@ -1910,6 +1914,34 @@ function appendAgent(sessionId: string, kind: string, fields: Partial<AgentEvent
   // Cloned per listener so no subscriber can mutate the stored row or another
   // subscriber's copy — the same isolation a wire round-trip gives.
   agentListeners.forEach(listener => listener(structuredClone(event)));
+}
+
+/** Mock sandbox runs, by chat, so a cancel can end one. */
+const mockSandboxRuns = new Map<string, ReturnType<typeof setTimeout>>();
+
+function mockSandboxRun(session: BridgeState["sessions"][number], planId: string) {
+  const runId = `mock-sandbox-${nextEventId}`;
+  const stages = ["waitingForMemory", "creating", "installing", "closing", "working", "saving"];
+  const step = (index: number) => {
+    if (index < stages.length) {
+      appendAgent(session.id, "auto.run_stage", { itemId: `auto-run:${runId}`, role: "system", status: "running", data: { runId, planId, stage: stages[index] } });
+      mockSandboxRuns.set(session.id, setTimeout(() => step(index + 1), 700));
+      return;
+    }
+    mockSandboxRuns.delete(session.id);
+    session.autoRunState = "completed";
+    appendAgent(session.id, "message.completed", { itemId: `auto-run-message:${runId}`, role: "assistant", status: "completed", text: "The work is committed and the tests pass." });
+    appendAgent(session.id, "auto.run_completed", {
+      itemId: `auto-run:${runId}`,
+      role: "system",
+      title: "Auto run completed",
+      status: "completed",
+      text: "The run finished.",
+      data: { runId, planId, status: "completed", branch: "bridge/auto-1a2b3c4d5e6f", commitsAhead: 2, prNumber: 128, prUrl: "https://github.com/example/demo/pull/128", closedNetwork: { failedInstalls: [], blocked: [{ host: "fonts.googleapis.com", code: "not_allowed", times: 2 }], refused: 2 } },
+    });
+    emitState();
+  };
+  step(0);
 }
 
 /** Mock `!` runs: one at a time per chat, settled after a short beat. */
@@ -2861,17 +2893,21 @@ export const bridgeApi = {
   downloadOpenVsxPack: async (extensionId: string): Promise<OpenVsxPack> => hasBackend() ? call("config/download_open_vsx_pack", { extensionId }) : mockOpenVsx.download(extensionId),
   /** The theme behind a `themes_draft` card. It is not saved. */
   getThemeDraft: async (params: GetThemeDraftParams): Promise<ThemeDraft> => hasBackend() ? call("config/get_theme_draft", params) : mockThemeDrafts.get(params),
-  /** Put a saved theme on its page and publish that. Nobody new can open it by this. */
-  shareTheme: async (themeId: string): Promise<Artifact> => {
-    if (hasBackend()) return call("config/share_theme", { themeId });
-    const theme = mockThemes.list().themes.find(({ id }) => id === themeId);
+  /** Put a saved theme on its page and publish that. Nobody new can open it by this, and a page that is there already changes only with `update`. */
+  shareTheme: async (params: ShareThemeParams): Promise<SharedThemePage> => {
+    if (hasBackend()) return call("config/share_theme", params);
+    const theme = mockThemes.list().themes.find(({ id }) => id === params.themeId);
     if (!theme) throw new Error("That theme is not saved.");
-    return mockShareTheme(theme);
+    return mockShareTheme(theme, params.update);
   },
   /** One page of a list of themes. The public one, without `listId`, needs no account. */
   browseThemeList: async (params: Partial<BrowseThemeListParams>): Promise<ThemeListPage> => hasBackend() ? call("config/browse_theme_list", { sort: "new", ...params }) : mockThemeLists.browse(params),
   /** The listed version with this hash, checked, to add it. */
   takeListedTheme: async (params: TakeListedThemeParams): Promise<ThemeFile> => hasBackend() ? call("config/take_listed_theme", params) : mockThemeLists.take(params),
+  /** The theme that **Add to Bridge** on a shared page names, checked, to add it. The browser mock knows no pages and answers one of Bridge's scenes. */
+  takeLinkedTheme: async (params: TakeLinkedThemeParams): Promise<ThemeFile> => hasBackend() ? call("config/take_linked_theme", params) : { ...SCENE_THEMES[0], id: "shared", name: "Shared theme" },
+  /** The picture of a theme on a team's or organization's list, to look at before it is added. */
+  readListedPicture: async (params: ReadListedPictureParams): Promise<ArtifactImage> => hasBackend() ? call("config/read_listed_picture", params) : mockThemeLists.picture(params),
   /** Put a saved theme on a list. */
   publishTheme: async (params: PublishThemeParams): Promise<ThemeListing> => {
     if (hasBackend()) return call("config/publish_theme", params);
@@ -5172,6 +5208,32 @@ export const bridgeApi = {
         .sort((a, b) => (b.active + b.waiting) - (a.active + a.waiting) || a.name.localeCompare(b.name)),
     };
   },
+  /** Reads one chat for rules and memories now. Answers as the reading starts.
+   *  `restOf` is the finished reading to go on from. */
+  learnFromChat: async (sessionId: string, restOf?: string): Promise<ChatLearning> => {
+    if (hasBackend()) return call("memory/learn_from_chat", { sessionId, restOf });
+    const learning: ChatLearning = { runId: crypto.randomUUID(), sessionId, status: "reading", rules: [], memories: [], alreadyKnown: 0, more: false };
+    mockChatLearnings.set(learning.runId, learning);
+    return structuredClone(learning);
+  },
+  /** How a reading is going, and what it learned. */
+  getChatLearning: async (runId: string): Promise<ChatLearning> => {
+    if (hasBackend()) return call("memory/get_chat_learning", { runId });
+    const learning = mockChatLearnings.get(runId);
+    if (!learning) throw new Error("That reading no longer exists.");
+    if (learning.status === "reading") {
+      const now = new Date().toISOString();
+      const taught = (id: string, body: string, over: Partial<MemoryRecord>): MemoryRecord =>
+        ({ id, scopeKey: "project:acme/storefront", kind: "code_prefer", body, provenance: "model_proposal", status: "active", validFrom: now, createdAt: now, updatedAt: now, ...over });
+      const rule = taught(crypto.randomUUID(), "Run only the tests for the files you changed, not the whole suite.", { layer: "taste", evidenceCount: 1, outcomeScore: 1 });
+      const memory = taught(crypto.randomUUID(), "The storefront's checkout ships behind a flag until February 2027.", { kind: "decision" });
+      mockTasteRules.unshift(rule);
+      mockMemoryRecords.unshift(memory);
+      Object.assign(learning, { status: "done", rules: [{ record: rule, said: "stop running the whole suite, just the changed ones" }], memories: [memory], alreadyKnown: 2 });
+      emitMemoryChanged(rule.scopeKey);
+    }
+    return structuredClone(learning);
+  },
   /** Moves a saved or waiting memory between Memories and a project. The answer has a new id. */
   moveMemoryRecord: async (recordId: string, scopeKey: string): Promise<MemoryRecord> => {
     if (hasBackend()) return call("memory/move_memory_record", { recordId, scopeKey });
@@ -5288,7 +5350,7 @@ export const bridgeApi = {
   },
   deleteMemoryRecord: async (recordId: string): Promise<MemoryRecord> => {
     if (hasBackend()) return call("memory/delete_memory_record", { recordId });
-    const record = mockMemoryRecords.find(item => item.id === recordId && item.status === "active");
+    const record = [...mockMemoryRecords, ...mockTasteRules].find(item => item.id === recordId && item.status === "active");
     if (!record) throw new Error("That memory pin is not active (unknown id or already forgotten).");
     const closedAt = new Date().toISOString();
     record.status = "deleted";
@@ -5313,10 +5375,10 @@ export const bridgeApi = {
   },
   // Without `refresh` this reads the stored report; running the model is always
   // an explicit action, because it sends memory text to the harness.
-  /** Taste rules in one status across every repository. The preview has
-   *  no reviews to learn from, so it has none. */
+  /** Taste rules in one status across every repository. The preview starts
+   *  with none; learning from a chat adds one. */
   listTasteRules: (status?: "active" | "proposed" | "paused" | "rejected" | "expired"): Promise<ListTasteRulesResult> =>
-    hasBackend() ? call("taste/list_taste_rules", { status: status ?? null }) : Promise.resolve({ rules: [] }),
+    hasBackend() ? call("taste/list_taste_rules", { status: status ?? null }) : Promise.resolve({ rules: structuredClone(mockTasteRules.filter(rule => rule.status === (status ?? "active"))) }),
   /** The review decisions behind one taste rule, oldest first. */
   getTasteEvidence: (recordId: string): Promise<TasteEvidence> =>
     hasBackend() ? call("taste/get_taste_evidence", { recordId }) : Promise.resolve({ signals: [], swept: 0 }),
@@ -5640,23 +5702,46 @@ export const bridgeApi = {
     await bridgeApi.sendTurn(sessionId, text);
     return { disposition: "startedNewTurn", interceptions: [] };
   },
-  approveAutoPlan: async (sessionId: string, planId: string): Promise<AutoRunActionResult> => {
-    if (hasBackend()) return call("sessions/approve_auto_plan", { sessionId, planId });
+  /** What running this plan in a closed sandbox would use, or why it cannot. */
+  getAutoSandbox: async (sessionId: string, planId: string): Promise<AutoSandboxOffer> => {
+    if (hasBackend()) return call("sessions/get_auto_sandbox", { sessionId, planId });
+    const unavailable = mockState.sessions.find(item => item.id === sessionId)?.harness === "claude"
+      ? undefined
+      : "Only Claude Code can work in a closed sandbox for now. Choose This Mac.";
+    return {
+      unavailable,
+      setup: { sites: ["registry.npmjs.org"], install: ["npm install -g bun@1", "bun install --frozen-lockfile"] },
+      remembered: false,
+      uncommittedFiles: 2,
+    };
+  },
+  approveAutoPlan: async (sessionId: string, planId: string, sandbox?: AutoSandboxSetup): Promise<AutoRunActionResult> => {
+    if (hasBackend()) return call("sessions/approve_auto_plan", sandbox ? { sessionId, planId, sandbox } : { sessionId, planId });
     const session = mockState.sessions.find(item => item.id === sessionId);
     if (!session || !session.autoMode) throw new Error("Session is not an Auto mode chat");
     const proposal = mockAutoPlans.get(sessionId);
     if (!proposal || proposal.planId !== planId) throw new Error("Plan proposal is stale or missing");
     session.autoRunState = "running";
-    session.autoNonInteractive = true;
+    session.autoNonInteractive = !sandbox;
     appendAgent(sessionId, "auto.plan_approved", {
       itemId: `auto-plan:${proposal.planId}`,
       role: "assistant",
       title: `Plan v${proposal.revision} approved`,
       status: "approved",
       text: "Approved by human. Running end-to-end with no further prompts.",
-      data: { planId: proposal.planId, revision: proposal.revision, executionMode: proposal.executionMode, nonInteractive: true },
+      data: {
+        planId: proposal.planId,
+        revision: proposal.revision,
+        executionMode: proposal.executionMode,
+        nonInteractive: true,
+        ...(sandbox ? { runsIn: "closedSandbox", sandbox: { ...sandbox, uncommittedFiles: 2 } } : {}),
+      },
     });
     emitState();
+    if (sandbox) {
+      mockSandboxRun(session, proposal.planId);
+      return { session: structuredClone(session), proposal: structuredClone(proposal) };
+    }
     // As the core does: the approved plan is the first turn of the run.
     await bridgeApi.sendTurn(sessionId, `Carry out this approved plan end to end.\n\nGoal:\n${proposal.summary}\n\nPlan:\n${proposal.steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}`);
     return { session: structuredClone(session), proposal: structuredClone(proposal) };
@@ -5718,6 +5803,8 @@ export const bridgeApi = {
     if (!session || !session.autoMode) throw new Error("Session is not an Auto mode chat");
     const proposal = mockAutoPlans.get(sessionId) ?? null;
     session.autoRunState = "cancelled";
+    clearTimeout(mockSandboxRuns.get(sessionId));
+    mockSandboxRuns.delete(sessionId);
     appendAgent(sessionId, "auto.run_cancelled", {
       itemId: proposal ? `auto-plan:${proposal.planId}` : `auto-run:${sessionId}`,
       role: "system",
@@ -6049,6 +6136,8 @@ export const bridgeApi = {
   // of rejecting — the one way a mock can behave unlike the daemon.
   readWorkspaceFile: async (workspaceId: string, path: string): Promise<ReadWorkspaceFileResult> =>
     hasBackend() ? call("workspaces/read_workspace_file", { workspaceId, path }) : mockReadFile(path),
+  readImageFile: async (path: string): Promise<ReadImageFileResult> =>
+    hasBackend() ? call("workspaces/read_image_file", { path }) : {},
   writeWorkspaceFile: async (workspaceId: string, path: string, content: string, baseSha256: string | null): Promise<WriteWorkspaceFileResult> =>
     hasBackend() ? call("workspaces/write_workspace_file", { workspaceId, path, content, baseSha256 }) : mockWriteFile(path, content, baseSha256),
   onTerminal: async (handler: (chunk: TerminalChunk) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalChunk>("session-output", handler) : () => undefined,
