@@ -244,7 +244,7 @@ describe("the tab's count", () => {
   });
 
   it("marks an agent that waits on the person without counting it as running", () => {
-    expect(agentsBadge("chat", [chat, session("asking", { status: "waiting" })], [])).toEqual({ running: 0, attention: true });
+    expect(agentsBadge("chat", [chat, session("asking", { status: "waiting" })], [runtime("asking", { lifecycleState: "waiting" })])).toEqual({ running: 0, attention: true });
   });
 });
 
