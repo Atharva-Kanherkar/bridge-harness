@@ -2736,6 +2736,12 @@ fn claude_result_data(message: &Value, subtype: &str) -> Value {
     data
 }
 
+/// Whether a Claude `result` frame reports an error.
+pub(crate) fn claude_result_failed(result: &Value) -> bool {
+    result.get("is_error").and_then(Value::as_bool) == Some(true)
+        || result.get("subtype").and_then(Value::as_str).is_some_and(|subtype| subtype.contains("error"))
+}
+
 fn normalize_claude_result(
     message: &Value,
     state: &mut ClaudeStreamState,
@@ -2802,12 +2808,7 @@ fn normalize_claude_result(
             events.push(event);
         }
     }
-    if message
-        .get("is_error")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || subtype.contains("error")
-    {
+    if claude_result_failed(message) {
         let mut redacted = message.clone();
         if let Some(denials) = redacted
             .get_mut("permission_denials")

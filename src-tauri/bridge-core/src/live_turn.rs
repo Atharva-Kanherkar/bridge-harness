@@ -3576,6 +3576,9 @@ fn spawn_reader_thread(
                                 &launch_provider_session_id,
                                 &value,
                             );
+                        } else if crate::chat_warmup::failed_unused(&core, &session_id, &value) {
+                            // Its exit below puts the agent away.
+                            break;
                         } else {
                             handle_agent_value_timed(&core, &session_id, &current_turn, &value, frame_timing,
                                 Some((&launch_started_at, &launch_provider_session_id)));

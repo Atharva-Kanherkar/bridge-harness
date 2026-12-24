@@ -581,6 +581,33 @@ fn a_thread_that_does_not_load_waits_for_the_send() {
     }
 }
 
+/// V8
+#[test]
+fn a_failure_before_any_message_waits_for_the_send() {
+    let (_dir, core, script) = live();
+    let chat = released(&core, &script, "claude");
+    let entries = || store::session_entries(&core.db.lock().unwrap(), &chat).unwrap().into_iter().map(|entry| entry.kind).collect::<Vec<_>>();
+    let gone = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while core.adapters.lock().unwrap().contains_key(&chat) {
+            assert!(std::time::Instant::now() < deadline, "the failed agent stays");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let (row, history) = (row_of(&core, &chat), entries());
+    script.lock().unwrap().output = vec![failed_turn()];
+    assert!(resume_before_send(&core, &chat).unwrap());
+    gone();
+    assert_eq!(row_of(&core, &chat), row);
+    assert_eq!(entries(), history);
+
+    // The same failure of an agent that a send started is the chat's.
+    script.lock().unwrap().output = vec![failed_turn()];
+    start_chat(&core, chat.clone()).unwrap();
+    wait_for_entries(&core, &chat, "error", 1);
+    assert_eq!(row_of(&core, &chat).0, "failed");
+}
+
 #[test]
 fn the_first_message_by_any_path_ends_the_short_life() {
     let (_dir, core, script) = live();
