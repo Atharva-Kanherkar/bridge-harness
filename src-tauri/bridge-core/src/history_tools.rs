@@ -48,6 +48,24 @@ pub const HISTORY: &str = "chats_history";
 pub const PREFIX: &str = "chats_";
 pub const TOOLS: [&str; 3] = [SEARCH, READ, HISTORY];
 
+/// One paragraph for the session-context frame of a chat that has these tools,
+/// for the reason of [`crate::memory_tools::SESSION_GUIDANCE`]. Asked "why does
+/// the app do this?" with no mention of an earlier chat, agents read the code
+/// and the commit and stopped there in about half of the runs. A commit says
+/// what changed; what the person asked for is only in their chats.
+pub const WHY_GUIDANCE: &str = "Why the project works as it does: when the person asks why this project, its app or one of its features behaves the way it does, code and commits only show how. The reason is what the person asked for, and that is in their earlier chats. Look for it with chats_search and chats_read even when a commit message seems to explain it. Answer in plain words: what they asked for and when, what changed since, then the chat and pull request it came from. If no chat has the reason, say so. Name files or code only when they ask for them.";
+
+/// [`WHY_GUIDANCE`] for `session_id`, when the chat will have the tools.
+pub fn why_guidance(db: &Connection, session_id: &str) -> Option<&'static str> {
+    why_guidance_when(db, session_id, crate::notes::tool::listener_url().is_some() && crate::mcp_apps::helper_binary().is_some())
+}
+
+fn why_guidance_when(db: &Connection, session_id: &str, tools_served: bool) -> Option<&'static str> {
+    let harness: String = db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get(0)).ok()?;
+    let top_level = crate::chat_defaults::is_top_level_chat(db, session_id).unwrap_or(false);
+    crate::memory_tools::guidance_applies(&harness, top_level, tools_served).then_some(WHY_GUIDANCE)
+}
+
 const DEFAULT_SEARCH_LIMIT: usize = 5;
 const MAX_SEARCH_LIMIT: usize = 8;
 const DEFAULT_WINDOWS: usize = 3;
@@ -595,6 +613,26 @@ mod tests {
             .iter()
             .map(|item| (item["sequence"].as_i64().unwrap(), item["role"].as_str().unwrap().to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn why_guidance_is_only_for_chats_that_have_the_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
+        for (id, harness, parent) in [("chat", "claude", None), ("cursor", "cursor", None), ("worker", "claude", Some("chat"))] {
+            db.execute(
+                "INSERT INTO sessions(id,harness,label,status,metric_source,kind,parent_session_id) VALUES(?1,?2,?1,'ready','none','direct',?3)",
+                params![id, harness, parent],
+            )
+            .unwrap();
+        }
+        assert_eq!(why_guidance_when(&db, "chat", true), Some(WHY_GUIDANCE));
+        assert_eq!(why_guidance_when(&db, "chat", false), None, "a host without the route");
+        assert_eq!(why_guidance_when(&db, "cursor", true), None, "no bridge server on this harness");
+        assert_eq!(why_guidance_when(&db, "worker", true), None, "a worker has no history tools");
+        assert_eq!(why_guidance_when(&db, "ghost", true), None);
+        assert!(WHY_GUIDANCE.contains(SEARCH) && WHY_GUIDANCE.contains(READ));
+        assert!(WHY_GUIDANCE.len() <= 700, "{} bytes in every chat", WHY_GUIDANCE.len());
     }
 
     #[test]

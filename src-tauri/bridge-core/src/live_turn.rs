@@ -226,7 +226,11 @@ fn launch_context_parts(
     }
     let guidance = {
         let db = state.db.lock().unwrap();
-        [crate::memory_tools::session_guidance(&db, session_id), crate::themes::draft::session_guidance(&db, session_id)]
+        [
+            crate::memory_tools::session_guidance(&db, session_id),
+            crate::history_tools::why_guidance(&db, session_id),
+            crate::themes::draft::session_guidance(&db, session_id),
+        ]
     };
     for guidance in guidance.into_iter().flatten() {
         capabilities.push_str("\n\n");
