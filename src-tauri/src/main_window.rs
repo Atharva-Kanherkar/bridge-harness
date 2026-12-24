@@ -98,6 +98,17 @@ pub fn handle_reopen<R: tauri::Runtime>(app: &tauri::AppHandle<R>, has_visible_w
     if !reopen_reveals_main(has_visible_windows, visible) {
         return;
     }
+    show(&window);
+}
+
+/// Bring the main window to the front, wherever it is.
+pub fn reveal<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(LABEL) {
+        show(&window);
+    }
+}
+
+fn show<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     if let Err(error) = window.show() {
         eprintln!("bridge: could not show the main window ({error})");
     }

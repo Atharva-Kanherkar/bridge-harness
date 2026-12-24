@@ -10,6 +10,7 @@ import { applyTheme } from "../theme";
 import { drawDraft } from "../themes/chatDraft";
 import { themeEditor } from "../themes/editor";
 import { colorsOnPage } from "../themes/measure";
+import { paintedFor } from "../themes/active";
 import { themes } from "../themes/store";
 import { trials } from "../themes/trying";
 import { ThemeDraftCall } from "./ThemeDraftCall";
@@ -145,7 +146,7 @@ describe("a theme a chat proposes", () => {
   it("changes nothing until a person clicks", async () => {
     await show([call(drafted())]);
     expect(cards()[0].textContent).toContain("Nothing has changed yet.");
-    expect([colorsOnPage(), saved(), trials.state()]).toEqual([null, [], null]);
+    expect([colorsOnPage(), saved(), trials.state()]).toEqual([paintedFor(null, {})!.values, [], null]);
   });
 
   it("is tried and put back, from the card or from the bar", async () => {
@@ -154,12 +155,12 @@ describe("a theme a chat proposes", () => {
     expect(cards()[0].dataset.themeDraft).toBe("trying");
     expect(colorsOnPage()).toMatchObject({ "--dark-background": "#2a1f1a" });
     await click("Put back");
-    expect(colorsOnPage()).toBeNull();
+    expect(colorsOnPage()).toEqual(paintedFor(null, {})!.values);
     await click("Try it on");
     const bar = [...container.querySelectorAll("button")].filter(node => node.textContent === "Put back").at(-1)!;
     expect(bar.closest("[data-theme-draft]")).toBeNull();
     await act(async () => bar.click());
-    expect([colorsOnPage(), cards()[0].dataset.themeDraft, saved()]).toEqual([null, "draft", []]);
+    expect([colorsOnPage(), cards()[0].dataset.themeDraft, saved()]).toEqual([paintedFor(null, {})!.values, "draft", []]);
   });
 
   it("tries one card at a time", async () => {

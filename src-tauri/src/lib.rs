@@ -2138,9 +2138,9 @@ async fn list_themes(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protoco
     blocking("Theme list", move || api::list_themes(&core)).await
 }
 #[tauri::command]
-async fn save_theme(expected_revision: u64, theme: serde_json::Value, replace: Option<bool>, local_css: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+async fn save_theme(expected_revision: u64, theme: serde_json::Value, replace: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
     let core = state.inner().clone();
-    let params = bridge_protocol::messages::SaveThemeParams { expected_revision, theme, replace: replace.unwrap_or_default(), local_css };
+    let params = bridge_protocol::messages::SaveThemeParams { expected_revision, theme, replace: replace.unwrap_or_default() };
     blocking("Theme save", move || api::save_theme(&core, &params)).await
 }
 #[tauri::command]
@@ -2171,9 +2171,9 @@ async fn get_theme_draft(draft_id: String, content_hash: String, state: State<'_
     blocking("Theme draft", move || api::get_theme_draft(&core, &bridge_protocol::messages::GetThemeDraftParams { draft_id, content_hash })).await
 }
 #[tauri::command]
-async fn share_theme(theme_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+async fn share_theme(theme_id: String, update: Option<bool>, include_css: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SharedThemePage, bridge_core::artifacts::ArtifactError> {
     let core = core.inner().clone();
-    artifact_blocking(move || api::share_theme(&core, &bridge_protocol::messages::ShareThemeParams { theme_id })).await
+    artifact_blocking(move || api::share_theme(&core, &bridge_protocol::messages::ShareThemeParams { theme_id, update: update.unwrap_or_default(), include_css: include_css.unwrap_or_default() })).await
 }
 #[tauri::command]
 async fn browse_theme_list(list_id: Option<String>, sort: Option<bridge_protocol::messages::ThemeListSort>, mode: Option<bridge_protocol::messages::ThemeAppearance>, query: Option<String>, after: Option<String>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeListPage, bridge_core::artifacts::ArtifactError> {
@@ -2186,9 +2186,19 @@ async fn take_listed_theme(list_id: Option<String>, listing_id: String, hash: St
     artifact_blocking(move || api::take_listed_theme(&core, &bridge_protocol::messages::TakeListedThemeParams { list_id, listing_id, hash })).await
 }
 #[tauri::command]
-async fn publish_theme(theme_id: String, list_id: Option<String>, mine: bool, named: Option<bool>, listing_id: Option<String>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeListing, bridge_core::artifacts::ArtifactError> {
+async fn take_linked_theme(link: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeFile, bridge_core::artifacts::ArtifactError> {
     let core = core.inner().clone();
-    artifact_blocking(move || api::publish_theme(&core, &bridge_protocol::messages::PublishThemeParams { theme_id, list_id, mine, named: named.unwrap_or_default(), listing_id })).await
+    artifact_blocking(move || api::take_linked_theme(&core, &bridge_protocol::messages::TakeLinkedThemeParams { link })).await
+}
+#[tauri::command]
+async fn read_listed_picture(list_id: String, picture: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactImage, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::read_listed_picture(&core, &bridge_protocol::messages::ReadListedPictureParams { list_id, picture })).await
+}
+#[tauri::command]
+async fn publish_theme(theme_id: String, list_id: Option<String>, mine: bool, named: Option<bool>, listing_id: Option<String>, include_css: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeListing, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::publish_theme(&core, &bridge_protocol::messages::PublishThemeParams { theme_id, list_id, mine, named: named.unwrap_or_default(), listing_id, include_css: include_css.unwrap_or_default() })).await
 }
 #[tauri::command]
 async fn list_my_listed_themes(core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeListings, bridge_core::artifacts::ArtifactError> {
@@ -4284,6 +4294,12 @@ async fn read_workspace_file(
     .await
 }
 
+/// Read a picked file as an image attachment, if it is an image.
+#[tauri::command]
+async fn read_image_file(path: String) -> Result<wire::ReadImageFileResult, BridgeError> {
+    blocking("Picked file read", move || api::read_image_file(&path)).await
+}
+
 /// Write one workspace file. Fails rather than clobbering when the bytes on
 /// disk are no longer the ones the editor read — an agent may share this tree.
 #[tauri::command]
@@ -5409,6 +5425,7 @@ fn select_host(
     create_window()?;
     if let Some(window) = app.get_webview_window("main") {
         let window = window.as_ref().window();
+        window_chrome::install_titlebar_toolbar(&window);
         window_chrome::apply_wallpaper_tint(&window);
         window_chrome::sync_fullscreen_chrome(&window);
     }
@@ -5433,17 +5450,7 @@ fn select_host(
     let _ = app.listen("bridge-reveal-main", move |_event| {
         let handle = reveal_handle.clone();
         let _ = reveal_handle.run_on_main_thread(move || {
-            if let Some(window) = handle.get_webview_window("main") {
-                if let Err(error) = window.show() {
-                    eprintln!("bridge: could not show the main window ({error})");
-                }
-                if let Err(error) = window.unminimize() {
-                    eprintln!("bridge: could not unminimize the main window ({error})");
-                }
-                if let Err(error) = window.set_focus() {
-                    eprintln!("bridge: could not set focus the main window ({error})");
-                }
-            }
+            main_window::reveal(&handle);
         });
     });
     let handle = app.handle().clone();
@@ -5748,9 +5755,8 @@ pub fn run() -> i32 {
         }
     }
     // A launch the webview has not collected yet (a first start with flags).
-    let pending_launch: Arc<std::sync::Mutex<Option<launch::Launch>>> =
-        Arc::new(std::sync::Mutex::new(initial_launch.filter(|launch| !matches!(launch, launch::Launch::Omarchy { .. }))));
-    let setup_pending_launch = pending_launch.clone();
+    let launches = Arc::new(launch::Inbox::new(initial_launch.filter(|launch| !matches!(launch, launch::Launch::Omarchy { .. }))));
+    let (setup_launches, second_launch) = (launches.clone(), launches.clone());
     let packaged_smoke = packaged_smoke_requested(std::env::var_os(PACKAGED_SMOKE_ENV).as_deref());
     let host: Arc<std::sync::OnceLock<HostMode>> = Arc::new(std::sync::OnceLock::new());
     let setup_slot = host.clone();
@@ -6022,6 +6028,8 @@ pub fn run() -> i32 {
             share_theme,
             browse_theme_list,
             take_listed_theme,
+            take_linked_theme,
+            read_listed_picture,
             publish_theme,
             list_my_listed_themes,
             list_waiting_themes,
@@ -6268,6 +6276,7 @@ pub fn run() -> i32 {
             list_workspace_files,
             list_workspace_tree,
             read_workspace_file,
+            read_image_file,
             write_workspace_file,
             compact_session,
             search_session_entries,
@@ -6343,7 +6352,7 @@ pub fn run() -> i32 {
             github_open_pull_request
         ]);
     let application = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| {
             // A second launch hands its argv over here and exits.
             let launch = launch::parse(args.get(1..).unwrap_or_default());
             if let Some(launch::Launch::Omarchy { action: launch::OmarchyAction::Retint, .. }) = launch {
@@ -6355,18 +6364,8 @@ pub fn run() -> i32 {
                 deliver_launch(app, launch::Launch::Quick);
                 return;
             }
-            if let Some(window) = app.get_webview_window("main") {
-                if let Err(error) = window.show() {
-                    eprintln!("bridge: could not show the main window ({error})");
-                }
-                if let Err(error) = window.unminimize() {
-                    eprintln!("bridge: could not unminimize the main window ({error})");
-                }
-                if let Err(error) = window.set_focus() {
-                    eprintln!("bridge: could not set focus the main window ({error})");
-                }
-            }
-            if let Some(launch) = launch {
+            main_window::reveal(app);
+            if let Some(launch) = launch.and_then(|launch| second_launch.arrive(launch)) {
                 deliver_launch(app, launch);
             }
         }))
@@ -6382,10 +6381,9 @@ pub fn run() -> i32 {
             // The webview asks once it is listening; hand over a launch
             // request this copy was started with.
             let request_handle = app.handle().clone();
-            let pending = setup_pending_launch.clone();
+            let waiting = setup_launches.clone();
             let _ = app.listen(launch::LAUNCH_REQUEST_EVENT, move |_| {
-                let taken = pending.lock().ok().and_then(|mut slot| slot.take());
-                if let Some(launch) = taken {
+                for launch in waiting.collect() {
                     deliver_launch(&request_handle, launch);
                 }
             });
@@ -6526,6 +6524,17 @@ pub fn run() -> i32 {
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { has_visible_windows, .. } = &event {
             main_window::handle_reopen(app, *has_visible_windows);
+        }
+        // A `bridge://` link opened in a browser or another app. It can come
+        // before the window is there, when it is what started Bridge.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            for launch in urls.iter().filter_map(|url| launch::from_link(url.as_str())) {
+                main_window::reveal(app);
+                if let Some(launch) = launches.arrive(launch) {
+                    deliver_launch(app, launch);
+                }
+            }
         }
         // An in-process database recovery is never cut off by a quit: the
         // quit is held off and carried out once the recovery has ended.

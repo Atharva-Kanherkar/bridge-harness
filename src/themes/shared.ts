@@ -8,7 +8,8 @@ import { themeText } from "./file";
 import { themeIdFromName } from "./open";
 import { RESERVED_THEME_IDS } from "./roles";
 
-export const MAX_SHARED_THEME_BYTES = 64 * 1024;
+/** Room for 64 KB of CSS, which JSON writes longer, and all the colors. */
+export const MAX_SHARED_THEME_BYTES = 192 * 1024;
 /** Shared themes carry no id. This one only stands in for it. */
 const NO_ID = "shared";
 

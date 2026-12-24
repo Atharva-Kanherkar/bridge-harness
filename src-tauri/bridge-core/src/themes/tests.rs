@@ -129,9 +129,9 @@ fn save_and_reopen(lane: u64, batches: usize) {
 fn a_bad_theme_is_refused_by_name_and_nothing_is_written() {
     let db = memory();
     let mut theme = night("night");
-    theme["css"] = "body{}".into();
+    theme["css"] = "a{background:url(x)}".into();
     let message = refused(save(&db, 0, &theme, false));
-    assert_eq!(message, "This theme was not accepted. css: custom CSS is not supported");
+    assert_eq!(message, "This theme was not accepted. css: CSS cannot load anything, so url() is not allowed");
     assert_eq!(read(&db), ThemeLibrary::default());
 }
 
@@ -446,27 +446,55 @@ fn a_pack_sets_aside_a_damaged_theme_it_writes_over() {
     assert_eq!((count(&db, DAMAGED), ids(&db)), (1, vec!["a".to_owned()]));
 }
 
+fn keep_apart(db: &Connection, id: &str, css: &str) {
+    db.execute("INSERT OR REPLACE INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES(?1,?2,?3,'2026-12-23T00:00:00Z','2026-12-23T00:00:00Z')", params![CSS_APART, id, json!(css).to_string()]).unwrap();
+}
+
+/// Before 1.137 Bridge said the CSS of a theme stays on this Mac, and kept it in a record of its own.
 #[test]
-fn local_css_stays_on_this_mac_and_is_cleaned_up_with_its_theme() {
+fn css_kept_on_this_mac_is_worn_and_stays_here_until_it_changes() {
     let db = memory();
-    let css = ".u-vibrancy-sidebar { opacity: 0.9; }";
-    apply(save_with_css(&db, 0, &night("mine"), false, Some(css)));
-    let lib = read(&db);
-    assert_eq!(lib.local_css.get("mine").map(String::as_str), Some(css));
-    // Never leaves this Mac in shared fields.
-    let shared = share::fields(&lib.themes[0]).unwrap();
-    assert!(shared.get("css").is_none() && shared.get("localCss").is_none());
+    let css = ".chat-markdown { color: red; }";
+    apply(save(&db, 0, &night("mine"), false));
+    keep_apart(&db, "mine", css);
+    let seen = |id: &str| {
+        let library = read(&db);
+        let theme = library.themes.into_iter().find(|theme| theme.id == id).unwrap();
+        (theme.css, library.css_kept_here.contains(&id.to_owned()), outgoing(&db, id).unwrap().unwrap().css)
+    };
+    let here = (Some(css.to_owned()), true, None);
+    assert_eq!(seen("mine"), here);
+    // Another change of the theme, and a copy of it, keep the promise.
+    let mut whole = serde_json::to_value(&read(&db).themes[0]).unwrap();
+    whole["name"] = "Renamed".into();
+    apply(save(&db, 1, &whole, true));
+    whole["id"] = "copy".into();
+    apply(save(&db, 2, &whole, false));
+    assert_eq!((seen("mine"), seen("copy")), (here.clone(), here));
+    // Changed CSS is new, and goes where the theme goes.
+    let changed = format!("{css} a {{ color: blue; }}");
+    whole["css"] = changed.clone().into();
+    apply(save(&db, 3, &whole, true));
+    assert_eq!(seen("copy"), (Some(changed.clone()), false, Some(changed)));
+    // A theme saved without CSS has none, and a removed one leaves none.
+    apply(save(&db, 4, &night("mine"), true));
+    assert_eq!((seen("mine"), count(&db, CSS_APART)), ((None, false, None), 0));
+    // One the check refuses is left out, and the theme stays.
+    keep_apart(&db, "mine", "a{background:url(x)}");
+    assert_eq!(seen("mine"), (None, false, None));
+    apply(remove(&db, 5, "mine"));
+    assert_eq!(count(&db, CSS_APART), 0);
+}
 
-    // Over 64 KB is refused.
-    let huge = "a".repeat(MAX_LOCAL_CSS_BYTES + 1);
-    assert!(refused(save_with_css(&db, 1, &night("mine"), true, Some(&huge))).contains("64 KB"));
-
-    // Blank clears it; removing the theme deletes it too.
-    apply(save_with_css(&db, 1, &night("mine"), true, Some("   ")));
-    assert!(!read(&db).local_css.contains_key("mine"));
-    apply(save_with_css(&db, 2, &night("mine"), true, Some(css)));
-    assert_eq!(read(&db).local_css.get("mine").map(String::as_str), Some(css));
-    apply(remove(&db, 3, "mine"));
-    assert!(read(&db).local_css.is_empty());
-    assert_eq!(count(&db, LOCAL_CSS), 0);
+#[test]
+fn css_kept_on_this_mac_goes_out_once_the_person_says_so() {
+    let db = memory();
+    let css = ".chat-markdown { color: red; }";
+    apply(save(&db, 0, &night("mine"), false));
+    assert!(!let_css_out(&db, "mine").unwrap() && !let_css_out(&db, "gone").unwrap());
+    keep_apart(&db, "mine", css);
+    assert!(let_css_out(&db, "mine").unwrap());
+    let library = read(&db);
+    assert_eq!((library.state.revision, library.css_kept_here.len(), count(&db, CSS_APART)), (2, 0, 0));
+    assert_eq!((outgoing(&db, "mine").unwrap(), library.themes[0].css.as_deref()), (Some(library.themes[0].clone()), Some(css)));
 }

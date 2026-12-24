@@ -352,6 +352,13 @@
       "resultSchema": "write-workspace-file-result.json"
     },
     {
+      "command": "read_image_file",
+      "domain": "workspaces",
+      "method": "workspaces/read_image_file",
+      "paramsSchema": "read-image-file-params.json",
+      "resultSchema": "read-image-file-result.json"
+    },
+    {
       "command": "refresh_workspace",
       "domain": "workspaces",
       "method": "workspaces/refresh_workspace",
@@ -993,7 +1000,7 @@
       "domain": "config",
       "method": "config/share_theme",
       "paramsSchema": "share-theme-params.json",
-      "resultSchema": "artifact.json"
+      "resultSchema": "shared-theme-page.json"
     },
     {
       "command": "browse_theme_list",
@@ -1008,6 +1015,20 @@
       "method": "config/take_listed_theme",
       "paramsSchema": "take-listed-theme-params.json",
       "resultSchema": "theme-file.json"
+    },
+    {
+      "command": "take_linked_theme",
+      "domain": "config",
+      "method": "config/take_linked_theme",
+      "paramsSchema": "take-linked-theme-params.json",
+      "resultSchema": "theme-file.json"
+    },
+    {
+      "command": "read_listed_picture",
+      "domain": "config",
+      "method": "config/read_listed_picture",
+      "paramsSchema": "read-listed-picture-params.json",
+      "resultSchema": "artifact-image.json"
     },
     {
       "command": "publish_theme",
@@ -4057,7 +4078,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 137
+    "minor": 140
   },
   "reserved": {
     "cancel": "$/cancel",

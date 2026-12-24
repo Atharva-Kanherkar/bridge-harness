@@ -95,6 +95,7 @@ export function ComposerFrame({
         )}
         <form
           ref={formRef}
+          data-slot="composer-host"
           className={cn(
             "@container/composer relative flex flex-col rounded-composer",
             // Resting surface: its own fill a step above the canvas, no blur,

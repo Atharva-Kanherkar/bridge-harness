@@ -281,6 +281,7 @@ it("gives the public link its card image when it turns on, and a failed upload s
   vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockRejectedValue(new Error("Bridge Cloud is unreachable."));
+  vi.spyOn(bridgeApi, "readNotePage").mockResolvedValue({ markdown: "Ship it." } as never);
   const artifact = published();
   await open(artifact);
   await click("Anyone with the link can view");

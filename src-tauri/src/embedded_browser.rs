@@ -149,6 +149,14 @@ fn artifact_app_link(url: &tauri::Url) -> bool {
         && url.path().strip_prefix("/art_").is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
 }
 
+/// **Add to Bridge** pressed on the page of a shared theme that is open in a
+/// tab. A browser asks before it opens Bridge and a tab does not, so a link
+/// counts only on a shared page: any other site could add themes unasked.
+fn theme_launch(url: &tauri::Url, page: Option<&str>, pages: Option<&str>) -> Option<crate::launch::Launch> {
+    let page = tauri::Url::parse(page?).ok()?;
+    (page.origin().ascii_serialization() == pages?).then(|| crate::launch::from_link(url.as_str())).flatten()
+}
+
 fn allowed_url(url: &tauri::Url) -> bool {
     ((matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
         || url.as_str() == "about:blank")
@@ -276,12 +284,23 @@ async fn create(caller: Webview, session_id: String, tab_id: String, url: String
             .initialization_script(PAGE_SCRIPT)
             .on_navigation({
                 let app = app.clone();
+                let asked = state.clone();
                 move |url| {
                     if artifact_app_link(url) {
                         // The tab stays put either way; a closed main window
                         // has no Notes to open the link in.
                         if let Err(error) = app.emit_to("main", OPEN_ARTIFACT_EVENT, url.as_str()) {
                             eprintln!("bridge: could not hand a shared page link to Notes: {error}");
+                        }
+                        return false;
+                    }
+                    if url.scheme() == "bridge" {
+                        let page = asked.lock().ok().and_then(|state| state.committed_url.clone());
+                        let pages = bridge_core::cloud_sync::Config::resolve().and_then(|config| config.pages_origin());
+                        if let Some(launch) = theme_launch(url, page.as_deref(), pages.as_deref()) {
+                            if let Err(error) = app.emit_to("main", crate::launch::LAUNCH_EVENT, launch) {
+                                eprintln!("bridge: could not hand on a theme link: {error}");
+                            }
                         }
                         return false;
                     }
@@ -864,6 +883,18 @@ mod tests {
         // Everything else stays as it was: web pages load, Bridge links do not.
         assert!(allowed_url(&url("https://example.com/")));
         assert!(!allowed_url(&url("bridge://a/art_0123456789abcdefABCDEFgh")));
+    }
+
+    #[test]
+    fn a_tab_adds_a_theme_only_from_a_shared_page() {
+        let link = tauri::Url::parse("bridge://theme/a/art_0123456789abcdefABCDEFgh").unwrap();
+        let pages = Some("https://pages.example");
+        assert!(theme_launch(&link, Some("https://pages.example/a/art_0123456789abcdefABCDEFgh"), pages).is_some());
+        for page in [Some("https://evil.example/"), Some("https://pages.example.evil.example/"), Some("about:blank"), None] {
+            assert!(theme_launch(&link, page, pages).is_none(), "{page:?}");
+        }
+        assert!(theme_launch(&link, Some("https://pages.example/"), None).is_none());
+        assert!(!allowed_url(&link));
     }
 
     #[test]

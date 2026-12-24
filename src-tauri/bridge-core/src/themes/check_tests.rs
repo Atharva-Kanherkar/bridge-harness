@@ -49,7 +49,7 @@ fn every_shared_example_gets_its_verdict_and_the_field_at_fault() {
 
 #[test]
 fn a_good_theme_comes_back_as_given_less_the_fields_bridge_does_not_know() {
-    const KNOWN: &[&str] = &["version", "id", "name", "appearance", "canvas", "accent", "colors", "variants", "collection", "syntax", "source", "picture"];
+    const KNOWN: &[&str] = &["version", "id", "name", "appearance", "canvas", "accent", "colors", "variants", "collection", "syntax", "source", "picture", "css"];
     for case in cases().into_iter().filter(|case| case["ok"] == true && !["good-collection-extra-field", "good-picture-extra-field"].iter().any(|id| case["id"] == *id)) {
         let theme = check_text(&text_of(&case)).unwrap();
         let mut given: Value = serde_json::from_str(case["text"].as_str().unwrap()).unwrap();
@@ -82,6 +82,7 @@ fn the_rules_are_the_shared_ones() {
         ("maxSyntaxTokenLength", MAX_SYNTAX_TOKEN),
         ("maxSceneLength", MAX_SCENE),
         ("maxBlur", MAX_BLUR as usize),
+        ("maxCssBytes", MAX_CSS_BYTES),
         ("maxPublisherLength", MAX_PUBLISHER),
         ("maxLicenseLength", MAX_LICENSE),
         ("maxCopyrightLength", MAX_COPYRIGHT),
@@ -91,9 +92,10 @@ fn the_rules_are_the_shared_ones() {
         assert_eq!(rules[name], limit, "{name}");
     }
     assert_eq!(rules["builtInIds"], serde_json::json!(BUILT_IN_IDS));
+    assert_eq!(rules["sceneIds"], serde_json::json!(SCENE_IDS));
     assert_eq!(rules["reservedIds"], serde_json::json!(RESERVED_IDS));
     assert_eq!(rules["colorRoles"], serde_json::json!(COLOR_ROLES));
-    assert!(BUILT_IN_IDS.iter().all(|id| RESERVED_IDS.contains(id)), "a saved theme cannot pass for a built-in one");
+    assert!(BUILT_IN_IDS.iter().chain(SCENE_IDS).all(|id| RESERVED_IDS.contains(id)), "a saved theme cannot pass for a built-in one");
 }
 
 // The generator below is the one in `src/themes/check.test.ts`, line for line.
@@ -115,7 +117,7 @@ impl Random {
 }
 
 const BAD_MEMBERS: &[&str] = &[
-    r#""version":2"#, r#""css":"a{}""#, r#""id":"Night""#, r#""id":"grove""#, r#""name":"""#, r#""name":"a\u202eb""#, r#""appearance":"dim""#, r#""colors":{}"#,
+    r#""version":2"#, r#""css":"a{b:url(x)}""#, r#""id":"Night""#, r#""id":"grove""#, r#""name":"""#, r#""name":"a\u202eb""#, r#""appearance":"dim""#, r#""colors":{}"#,
     r#""colors":{"canvas":"red"}"#, r##""colors":{"shadow":"#000000"}"##, r##""canvas":"#FFF""##, r#""variants":[]"#, r#""collection":{"id":"p"}"#, r#""syntax":{"dark":{"K":{}}}"#,
     r#""source":{"url":"http://a.b"}"#, r#""more":1e999"#, r#""more":"\ud800""#, r#""more":"#,
 ];

@@ -183,6 +183,7 @@ fn started(db: &Connection, base: Option<&str>, appearance: ThemeAppearance) -> 
     let id = match base {
         Some("current") => match chosen {
             Some(id) => id,
+            None if appearance == ThemeAppearance::Dark => check::SCENE_IDS[0].to_owned(),
             None => return Ok(Content { name: "My Bridge".into(), ..empty }),
         },
         Some(id) => id.to_owned(),
@@ -419,7 +420,7 @@ fn read(db: &Connection, args: &Value) -> Result<Value, ToolError> {
     }
     let mode = crate::app_preferences::read(db).map_err(internal)?.values.theme.unwrap_or(ThemePreference::System);
     let themes: Vec<Value> = all().map(|theme| json!({"id": theme.id, "name": theme.name})).collect();
-    Ok(json!({"mode": mode, "light": library.state.light, "dark": library.state.dark, "themes": themes, "note": "light and dark name the theme chosen for each mode; null is Bridge's own look."}))
+    Ok(json!({"mode": mode, "light": library.state.light, "dark": library.state.dark, "themes": themes, "note": format!("light and dark name the theme chosen for each mode; null is the default: Bridge's own look for light, {} for dark.", check::SCENE_IDS[0])}))
 }
 
 /// Run one theme tool. Only a chat the person talks to may: a worker reports to

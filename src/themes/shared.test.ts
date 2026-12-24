@@ -4,6 +4,7 @@ import { splitBundlePieces } from "../artifactBundle";
 import type { ThemeFile } from "../protocol/generated/protocol";
 import { BUILT_IN_THEMES } from "./active";
 import { checkTheme, THEME_LIMITS } from "./check";
+import { MAX_THEME_CSS_BYTES } from "./css";
 import { themeText } from "./file";
 import { randomThemes } from "./measure";
 import { addedBefore, copyOfShared, isSameShared, MAX_SHARED_THEME_BYTES, openSharedTheme } from "./shared";
@@ -62,11 +63,13 @@ describe("a theme on a shared page", () => {
     expect(refused).toBeGreaterThan(3000);
   });
 
-  it("F7: is at most 64 KB", () => {
+  it("F7: is at most 192 KB, which holds all the CSS a theme may have", () => {
     const text = JSON.stringify({ version: 1, name: "Big", appearance: "dark", colors: { text: "#ffffff" } });
     const padded = (bytes: number) => text + " ".repeat(bytes - text.length);
     expect(openSharedTheme(padded(MAX_SHARED_THEME_BYTES))?.name).toBe("Big");
     expect(openSharedTheme(padded(MAX_SHARED_THEME_BYTES + 1))).toBeNull();
+    const css = 'a{}\n""\n\n'.repeat(MAX_THEME_CSS_BYTES / 8);
+    expect(openSharedTheme(JSON.stringify({ version: 1, name: "Big", appearance: "dark", colors: { text: "#ffffff" }, css }))?.css).toBe(css);
     // Counted in bytes, not in letters.
     expect(openSharedTheme(text.replace("Big", "Big\",\"more\":\"" + "夜".repeat(MAX_SHARED_THEME_BYTES / 3)))).toBeNull();
     for (const theme of BUILT_IN_THEMES) expect(pageOf(theme).length).toBeLessThan(10_000);

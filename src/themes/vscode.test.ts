@@ -337,7 +337,7 @@ describe("a theme file someone already has", () => {
 
   it("knows a VS Code theme by its token colors, or by a color name with a dot", () => {
     const id = (file: object) => { try { return openAnyThemeFile(JSON.stringify(file)); } catch (error) { return String(error); } };
-    expect(id({ name: "A", colors: { "editor.background": "#101010" } })).toMatchObject({ theme: { id: "a", name: "A" }, leftOutCss: false });
+    expect(id({ name: "A", colors: { "editor.background": "#101010" } })).toMatchObject({ theme: { id: "a", name: "A" }, leftOutCss: null });
     expect(id({ version: 2, tokenColors: [colored("comment")], colors: { "editor.background": "#101010" } })).toMatchObject({ theme: { syntax: { dark: { comment: { color: "#aa0000" } } } } });
     // Bridge's own version wins, whatever else is in the file.
     expect(id({ version: 1, tokenColors: [], colors: { "editor.background": "#101010" } })).not.toHaveProperty("theme.name", "VS Code theme");

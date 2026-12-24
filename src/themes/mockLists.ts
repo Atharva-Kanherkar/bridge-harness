@@ -1,6 +1,6 @@
 // The lists of themes without a cloud, for `bun run dev` and component tests.
 // The same answers as the server for what the screens do; nothing is kept.
-import type { ActOnListedThemeParams, BrowseThemeListParams, PublishThemeParams, TakeListedThemeParams, ThemeFile, ThemeListing, ThemeListings, ThemeListPage, WaitingThemes } from "../protocol/generated/protocol";
+import type { ActOnListedThemeParams, BrowseThemeListParams, ArtifactImage, PublishThemeParams, ReadListedPictureParams, TakeListedThemeParams, ThemeFile, ThemeListing, ThemeListings, ThemeListPage, WaitingThemes } from "../protocol/generated/protocol";
 import { halfOf } from "./tokens";
 
 const PAGE = 24;
@@ -64,7 +64,7 @@ export function createMockLists(decides: (list: string) => boolean) {
       return structuredClone(found.live);
     },
     publish(theme: ThemeFile, { listId, listingId, named }: PublishThemeParams): ThemeListing {
-      if (theme.picture && !theme.picture.id.startsWith("scene:")) throw new Error("This theme has a picture of your own, so it cannot go on a list. Share it with a link instead.");
+      if (!listId && ((theme.picture && !theme.picture.id.startsWith("scene:")) || theme.css)) throw new Error("Themes with a picture or CSS of your own cannot go on the public list. Share it with a link or with your team instead.");
       const file: ThemeFile = { ...structuredClone(theme), id: "shared" };
       const list = listId ?? null;
       if (entries.some(each => each.id !== listingId && each.live && each.gone !== "withdrawn" && each.list === list && JSON.stringify(each.live.colors) === JSON.stringify(file.colors))) throw new Error("A theme with exactly these colors is on this list already.");
@@ -76,6 +76,10 @@ export function createMockLists(decides: (list: string) => boolean) {
       if (!list || decides(list)) Object.assign(known, { live: file, waiting: null });
       else known.waiting = file;
       return listingOf(known);
+    },
+    /** Without a cloud there is nobody else whose picture this could be. */
+    picture({ picture }: ReadListedPictureParams): ArtifactImage {
+      throw new Error(`The picture ${picture} is not on its list any more.`);
     },
     mine: (): ThemeListings => ({ listings: entries.filter(each => each.mine).map(listingOf).reverse() }),
     waiting: (listId: string): WaitingThemes => ({ themes: entries.filter(each => each.list === listId && each.waiting && !each.gone).map(each => ({ listingId: each.id, hash: hashOf(each.waiting!), theme: structuredClone(each.waiting!), isUpdate: !!each.live, authorName: each.mine ? "You" : "Sam" })) }),

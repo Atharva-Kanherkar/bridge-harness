@@ -1337,9 +1337,19 @@ describe("AgentConversation", () => {
 
   it("warns when a chat was continued mid-turn", () => {
     const midTurn = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} continuationFidelity="projected_mid_turn"/>);
+    expect(midTurn, "a theme's CSS leaves it alone").toMatch(/<div data-own-look="" role="alert"[^>]*>Continuation fidelity degraded/);
     expect(midTurn).toContain("Continuation fidelity degraded");
     expect(midTurn).toContain('role="alert"');
   });
+
+  it("dresses a message on its way out like a sent one", () => {
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} pendingMessages={[{ text: "on its way", after: 0 }]} />);
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    const text = [...host.querySelectorAll("*")].find(each => !each.children.length && each.textContent === "on its way")!;
+    expect(text.closest("[data-own-look]")).toBeNull();
+  });
+
   it("reveals fork and rewind actions on hover for an entry-bearing message", async () => {
     const onForkSession = vi.fn();
     const onRewindEntry = vi.fn();

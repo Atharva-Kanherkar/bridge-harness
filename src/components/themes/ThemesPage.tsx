@@ -7,12 +7,11 @@ import { errorMessage, friendlyError } from "../../errors";
 import { useOmarchyTheme } from "../../omarchy";
 import type { ThemeAppearance } from "../../protocol/generated/protocol";
 import { useThemePreference } from "../../theme";
-import { BUILT_IN_THEMES, SCENE_THEMES, useThemesState } from "../../themes/active";
+import { BUILT_IN_THEMES, SCENE_THEMES, useThemesState, wornTheme } from "../../themes/active";
 import { themeEditor } from "../../themes/editor";
 import { listsOf, PUBLIC_LIST, type ThemeList } from "../../themes/lists";
 import { colorsOf, keepPicture, newPicture, PICTURE_TYPES, PictureRefused } from "../../themes/ownPicture";
 import { themes } from "../../themes/store";
-import { halfOf } from "../../themes/tokens";
 import { AppTabs } from "@/components/ui/app-tabs";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupInput } from "@/components/ui/input-group";
@@ -33,7 +32,6 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "yours", label: "Yours" },
 ];
 const HALVES: { value: ThemeAppearance; label: string }[] = [{ value: "light", label: "Light" }, { value: "dark", label: "Dark" }];
-const OWN = { light: "Paper", dark: "Graphite" };
 const [EVERYONE] = listsOf([]);
 
 /** What a described look says to the agent. */
@@ -103,16 +101,16 @@ const heading = "mb-3 text-meta font-medium text-foreground/65";
 function Explore({ half }: { half: ThemeAppearance }) {
   const { library, choice } = useThemesState(themes);
   const [problem, setProblem] = useState("");
-  const ours = [...SCENE_THEMES, ...BUILT_IN_THEMES].filter(theme => halfOf(theme, half));
-  // A chosen theme that is gone shows Bridge's own look, so that is what is on.
-  const known = ours.some(({ id }) => id === choice[half]) || library?.themes.some(({ id }) => id === choice[half]);
+  const worn = wornTheme(library, choice, half);
+  // Dark mode offers the scenes. Whoever still wears another theme of Bridge's there sees it too.
+  const ours = half === "light" ? BUILT_IN_THEMES : [...SCENE_THEMES, ...BUILT_IN_THEMES.filter(theme => theme === worn)];
   return <div className="space-y-8">
     <section aria-label="By Bridge">
       <h3 className={heading}>By Bridge</h3>
       {problem && <p role="alert" className="mb-3 text-meta text-destructive">{problem}</p>}
       <ul aria-label="Themes by Bridge" className={TILES}>
-        <ThemeTile card="own" theme={null} name={OWN[half]} half={half} worn={!known} onKeep={shown => wear(shown, null)} onProblem={setProblem} />
-        {ours.map(theme => <ThemeTile key={theme.id} card={theme.id} theme={theme} name={theme.name} half={half} worn={choice[half] === theme.id} onKeep={shown => wear(shown, theme.id)} onProblem={setProblem} />)}
+        {half === "light" && <ThemeTile card="own" theme={null} name="Paper" half={half} worn={!worn} onKeep={shown => wear(shown, null)} onProblem={setProblem} />}
+        {ours.map(theme => <ThemeTile key={theme.id} card={theme.id} theme={theme} name={theme.name} half={half} worn={theme === worn} onKeep={shown => wear(shown, theme.id)} onProblem={setProblem} />)}
       </ul>
     </section>
     <section aria-label="By people">

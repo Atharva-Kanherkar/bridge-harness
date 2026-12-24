@@ -4,6 +4,11 @@
   "additionalProperties": false,
   "description": "Puts a saved theme on a list: up at once on the public one, and after an admin approved it on a team's or organization's.",
   "properties": {
+    "includeCss": {
+      "default": false,
+      "description": "Let CSS that was kept on this Mac (`cssKeptHere`) go with the theme from now on.",
+      "type": "boolean"
+    },
     "listId": {
       "default": null,
       "type": [

@@ -448,9 +448,10 @@ Functional behaviour:
 - Cloud `GET /v1/artifacts?filter=mine|shared_with_me&cursor=&limit=`:
   - `mine` is every live artifact whose owner gives the caller `owner`
     (their own, a team they administer, an organization they administer),
-    published or not; `shared_with_me` is every live, published artifact the
-    caller reaches through a grant that still counts under policy, minus
-    `mine`;
+    or that the caller made in a space they still belong to, published or
+    not; `shared_with_me` is every live, published artifact in a team or
+    organization the caller belongs to, or that they reach through a grant
+    that still counts under policy, minus `mine`;
   - newest `updated_at` first, ties by id; `limit` 1 to 200, default 50,
     and at most 50 rows per page (each row's view costs about six D1
     queries, and a Worker may run 1000); a page can come back short with a
@@ -517,7 +518,9 @@ Functional behaviour:
 Unit and integration tests:
 
 - `cloud/test/artifact-list.test.ts`: `mine` and `shared_with_me` for person,
-  team and organization grants, a policy-suspended grant, a takedown, a
+  team and organization grants, a team or organization page with no grant (its
+  maker, a teammate, an admin, another team, someone who left), a
+  policy-suspended grant, a takedown, a
   delete, an unpublished artifact, pagination across ties, bad params, and
   the per-row view hiding grants from non-owners.
 - `cloud/test/artifact-resolve.test.ts`: every refusal is the same `404`; a

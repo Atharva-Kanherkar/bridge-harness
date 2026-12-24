@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine;
 use rusqlite::params;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -589,6 +590,24 @@ fn actors_cross_without_their_session() {
 fn asset_refs_reads_only_image_names() {
     let refs = asset_refs("![x](assets/0123456789abcdef.png) assets/0123456789abcdef.exe assets/xyz.png assets/fedcba9876543210.svg");
     assert_eq!(refs.into_iter().collect::<Vec<_>>(), vec![("0123456789abcdef".to_owned(), "png".to_owned()), ("fedcba9876543210".to_owned(), "svg".to_owned())]);
+}
+
+/// The CSS of a shared theme is somebody's text: a name in it asks for no image of this Mac's.
+#[test]
+fn asset_refs_takes_from_a_shared_theme_only_its_picture() {
+    let theme = |picture: &str| format!("```bridge-theme\n{}\n```", json!({ "picture": { "id": picture }, "css": "/* assets/aaaaaaaaaaaaaaaa.png */", "name": "assets/bbbbbbbbbbbbbbbb.png" }));
+    let names = |body: &str| asset_refs(body).into_iter().map(|(hash, ext)| format!("{hash}.{ext}")).collect::<Vec<_>>();
+    let own = theme("assets/0123456789abcdef.jpg");
+    assert_eq!(names(&own), ["0123456789abcdef.jpg"]);
+    assert_eq!(names(&own.replace('\n', "\r\n")), ["0123456789abcdef.jpg"]);
+    assert_eq!(names(&own.replace("bridge-theme", "Bridge-Theme")), ["0123456789abcdef.jpg"]);
+    assert_eq!(names(&own.trim_end_matches('`').replace("```", "~~~")), ["0123456789abcdef.jpg"], "a block that never ends");
+    for other in ["scene:ridge", "x assets/cccccccccccccccc.png", "assets/cccccccccccccccc.svg"] {
+        assert!(names(&theme(other)).is_empty(), "{other}");
+    }
+    assert!(names("```bridge-theme\nassets/dddddddddddddddd.png {\n```").is_empty());
+    let around = format!("![a](assets/1111111111111111.png)\n\n{own}\n\n![b](assets/2222222222222222.png)\n```bridge-themes\nassets/3333333333333333.png\n```");
+    assert_eq!(names(&around), ["0123456789abcdef.jpg", "1111111111111111.png", "2222222222222222.png", "3333333333333333.png"]);
 }
 
 #[test]
