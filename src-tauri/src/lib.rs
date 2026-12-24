@@ -5418,6 +5418,7 @@ fn select_host(
     create_window()?;
     if let Some(window) = app.get_webview_window("main") {
         let window = window.as_ref().window();
+        window_chrome::install_titlebar_toolbar(&window);
         window_chrome::apply_wallpaper_tint(&window);
         window_chrome::sync_fullscreen_chrome(&window);
     }

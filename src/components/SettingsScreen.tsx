@@ -266,7 +266,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
     />
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background picture:bg-transparent">
     {/* Continue the draggable title strip across the page column. */}
-    <div data-tauri-drag-region="deep" aria-hidden="true" className="hidden h-11 shrink-0 md:block" />
+    <div data-tauri-drag-region="deep" aria-hidden="true" className="hidden h-11 shrink-0 md:block traffic:h-13" />
     {/* The page starts right under the title strip, so a notice brings its own space below. */}
     <div className="shrink-0 md:has-data-[slot=alert]:mb-5 md:has-data-[slot=notice]:mb-5"><NoticeSlot /></div>
     <div ref={contentRef} className="@container/settings-pane relative min-h-0 min-w-0 flex-1 overflow-y-auto">
