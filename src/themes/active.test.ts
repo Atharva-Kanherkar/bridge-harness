@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { currentAppearance, onAppearance } from "../appearance";
 import type { ThemeFile } from "../protocol/generated/protocol";
 import { applySkin, applyTheme, followThemeAcrossWindows } from "../theme";
+import { pictureUrl } from "./pictures";
 import { allThemes, BUILT_IN_THEMES, createThemes, onPainted, paint, paintedFor, paintedGround, paintFromStorage, painting, PALETTE_STORAGE_KEY, readPainted, SCENE_THEMES, sheetOf, type ThemeChoice, type ThemesApi } from "./active";
 import { createMockThemes } from "./mockThemes";
 import { colorsOnPage, random } from "./measure";
@@ -186,11 +187,15 @@ describe("the theme on the page", () => {
     } finally { setItem.mockRestore(); }
   });
 
-  it("gives a theme that is gone, or has no such half, Bridge's own look", () => {
-    expect(paintedFor(null, { light: null, dark: null })).toBeNull();
-    expect(paintedFor(null, { dark: "gone" })).toBeNull();
+  it("wears Monochrome in dark and Paper in light where no theme is chosen, or it is gone, or has no such half", () => {
+    const byDefault = paintedFor(null, {})!;
+    expect(byDefault).toEqual(paintedFor(null, { dark: "scene-monochrome" }));
+    expect([Object.keys(byDefault.grounds), byDefault.pictures?.dark?.id]).toEqual([["dark"], "scene:monochrome"]);
+    expect(paintedFor(null, { light: null, dark: null })).toEqual(byDefault);
+    expect(paintedFor(null, { light: "gone", dark: "gone" })).toEqual(byDefault);
+    expect(paintedFor(null, { dark: "scene-ridge" })).toEqual(byDefault);
     const library = { state: { revision: 1 }, themes: [mine], damaged: [] };
-    expect(paintedFor(library, { light: "mine" })).toBeNull();
+    expect(paintedFor(library, { light: "mine" })).toEqual(byDefault);
     expect(paintedFor(library, { dark: "mine" })!.grounds).toEqual({ dark: "#101820" });
   });
 
@@ -275,7 +280,16 @@ describe("the first frame", () => {
     const stop = createThemes(core().api).start();
     await settled();
     stop();
-    expect([colorsOnPage(), root.dataset.palette, localStorage.getItem(PALETTE_STORAGE_KEY)]).toEqual([null, undefined, null]);
+    const byDefault = paintedFor(null, {})!;
+    expect([colorsOnPage(), root.dataset.palette, readPainted()?.key]).toEqual([byDefault.values, byDefault.key, byDefault.key]);
+  });
+
+  it("wears the default from the first start on, before the core answers", () => {
+    start();
+    const { api } = core();
+    api.listThemes.mockReturnValue(new Promise(() => {}));
+    createThemes(api).start()();
+    expect(root.dataset.palette).toBe(paintedFor(null, {})!.key);
   });
 });
 
@@ -348,17 +362,18 @@ describe("following the core", () => {
     expect(app.state().choice.dark).toBe("grove");
   });
 
-  it("goes back to Bridge's own look from any theme, twenty times of twenty, before the core answers", async () => {
+  it("goes back to the default from any theme, twenty times of twenty, before the core answers", async () => {
     const { themes, api } = core();
     themes.save({ expectedRevision: 0, theme: mine });
     const app = createThemes(api);
+    const byDefault = paintedFor(null, {})!;
     await app.refresh();
     for (let round = 0; round < 20; round += 1) {
       await app.pick("dark", ["grove", "ocean", "ember", "iris", "mine"][round % 5]);
       await app.pick("light", ["iris", "ember"][round % 2]);
       expect(root.dataset.palette).toBeDefined();
       const done = app.useDefault();
-      expect([root.dataset.palette, colorsOnPage()]).toEqual([undefined, null]);
+      expect([root.dataset.palette, colorsOnPage()]).toEqual([byDefault.key, byDefault.values]);
       await done;
       const { light, dark } = themes.list().state;
       expect([light, dark]).toEqual([undefined, undefined]);
@@ -368,7 +383,7 @@ describe("following the core", () => {
     api.listThemes.mockRejectedValue(new Error("away"));
     const cold = createThemes(api);
     await expect(cold.useDefault()).rejects.toThrow("away");
-    expect(root.dataset.palette).toBeUndefined();
+    expect(root.dataset.palette).toBe(byDefault.key);
   });
 
   it("does not guess the other half before the core has answered", async () => {
@@ -456,7 +471,7 @@ describe("following the core", () => {
     expect(api.listThemes).toHaveBeenCalledTimes(3);
   });
 
-  it("deletes one theme and keeps the rest, and whatever wore it goes back to Bridge's own look", async () => {
+  it("deletes one theme and keeps the rest, and whatever wore it goes back to the default", async () => {
     const { api, themes } = core();
     themes.save({ expectedRevision: 0, theme: mine });
     themes.save({ expectedRevision: 1, theme: { ...mine, id: "other", name: "Other" } });
@@ -469,7 +484,7 @@ describe("following the core", () => {
     await app.remove("mine");
     expect(api.removeTheme).toHaveBeenCalledWith({ expectedRevision: 3, themeId: "mine" });
     expect(app.state().library!.themes.map(({ id }) => id)).toEqual(["other"]);
-    expect([app.state().choice.dark ?? null, root.dataset.palette]).toEqual([null, undefined]);
+    expect([app.state().choice.dark ?? null, root.dataset.palette]).toEqual([null, paintedFor(null, {})!.key]);
     expect(api.listThemes).not.toHaveBeenCalled();
   });
 
@@ -560,11 +575,14 @@ describe("the other windows", () => {
     expect([root.dataset.palette, colorsOnPage()]).toEqual([ocean.key, ocean.values]);
     localStorage.removeItem(PALETTE_STORAGE_KEY);
     said();
-    expect([root.dataset.palette, colorsOnPage()]).toEqual([undefined, null]);
+    const byDefault = paintedFor(null, {})!;
+    expect([root.dataset.palette, colorsOnPage()]).toEqual([byDefault.key, byDefault.values]);
     stop();
   });
 
-  it("have the same four themes the core knows", () => {
-    expect(palettes.builtIn.map(theme => theme.id)).toEqual(JSON.parse(readFileSync("testing/fixtures/themes/rules.json", "utf8")).builtInIds);
+  it("have the same themes the core knows, and every scene has its picture", async () => {
+    const { builtInIds, sceneIds } = JSON.parse(readFileSync("testing/fixtures/themes/rules.json", "utf8"));
+    expect([palettes.builtIn, palettes.scenes].map(themes => themes.map(({ id }) => id))).toEqual([builtInIds, sceneIds]);
+    for (const { picture } of SCENE_THEMES) expect([await pictureUrl(picture!.id), await pictureUrl(picture!.id, true)]).toEqual([expect.any(String), expect.any(String)]);
   });
 });

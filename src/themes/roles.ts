@@ -1,10 +1,11 @@
 // Adapted from T3 Code, packages/shared/src/themePalettes.ts at
 // 39bff0816bc46d55cc957d49cfb7530c5088e094 (MIT, see THIRD_PARTY_NOTICES.md).
 
-/** Ids a saved theme cannot take: T3's list, so a file means the same in both, and Bridge's own scenes. */
+/** Ids a saved theme cannot take: T3's list, so a file means the same in both, and Bridge's own scenes, the ones it no longer ships included. */
 export const RESERVED_THEME_IDS: ReadonlySet<string> = new Set([
   "system", "light", "dark", "t3-chat", "grove", "ocean", "ember", "iris", "t3-chat-dark", "t3-grove", "t3-ocean", "t3-ember", "t3-iris",
   "scene-ridge", "scene-first-light", "scene-dune", "scene-silk",
+  "scene-monochrome", "scene-blue", "scene-purple", "scene-pink", "scene-red", "scene-orange",
 ]);
 
 export const THEME_COLOR_ROLES = [

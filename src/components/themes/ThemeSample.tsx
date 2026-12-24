@@ -3,6 +3,7 @@
 // nothing of either. Every color comes out of paletteFrom, which only makes hex
 // colors out of a checked theme; no text of a shared theme becomes a style.
 import type { CSSProperties } from "react";
+import { ChevronRight } from "lucide-react";
 import type { ThemeAppearance, ThemeFile } from "../../protocol/generated/protocol";
 import { paletteFrom } from "../../themes/active";
 import { halvesOf } from "../../themes/draft";
@@ -42,6 +43,15 @@ function Half({ theme, half, picture }: { theme: ThemeFile; half: ThemeAppearanc
 /** `picture`: the address of the theme's picture, for whoever has it. */
 export function ThemeSample({ theme, picture }: { theme: ThemeFile; picture?: string | null }) {
   return <div className="flex flex-wrap gap-3">{halvesOf(theme).map(half => <Half key={half} theme={theme} half={half} picture={picture} />)}</div>;
+}
+
+/** The CSS a theme brings, to read before it is added or approved. */
+export function ThemeCss({ theme }: { theme: ThemeFile }) {
+  if (!theme.css) return null;
+  return <details data-theme-css-text="" className="group/css text-meta text-muted-foreground">
+    <summary className="flex cursor-default list-none items-center gap-1 marker:hidden"><ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open/css:rotate-90" />It has CSS of its own, for the look of the chat and the sidebar</summary>
+    <pre className="m-0 mt-2 max-h-48 overflow-auto rounded-app bg-code p-2.5 font-mono text-caption whitespace-pre-wrap text-code-ink">{theme.css}</pre>
+  </details>;
 }
 
 /** Who made a theme and under which terms, as its file says. `onOpen` opens the link where a plain link would not. */

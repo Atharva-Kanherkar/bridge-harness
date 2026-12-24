@@ -59,6 +59,13 @@
           },
           "type": "object"
         },
+        "css": {
+          "description": "CSS for the chat and the sidebar, at most 64 KB. It names no file and no address, and the app leaves out what is not a look.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -304,19 +311,19 @@
     }
   },
   "properties": {
+    "cssKeptHere": {
+      "description": "Ids of themes whose CSS was saved when CSS stayed on this Mac. It is in `themes` like any other, and goes into no link, list or file until the person says so.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "damaged": {
       "description": "Ids of stored themes this version cannot read. They are kept, not used.",
       "items": {
         "type": "string"
       },
       "type": "array"
-    },
-    "localCss": {
-      "additionalProperties": {
-        "type": "string"
-      },
-      "description": "Custom CSS stored on this Mac only, by theme id. Never shared or exported.",
-      "type": "object"
     },
     "state": {
       "$ref": "#/definitions/ThemeState"

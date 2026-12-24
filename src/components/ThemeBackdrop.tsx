@@ -4,7 +4,8 @@
 // contrast and while it loads, nothing about the window is different.
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { useAppearance, useDarkTheme } from "../appearance";
-import { onPicture, paintedLocalCss, paintedPicture } from "../themes/active";
+import { onPicture, paintedCss, paintedPicture } from "../themes/active";
+import { cssOnPage } from "../themes/wornCss";
 import { pixelsBehind } from "../themes/ownPicture";
 import { usePicture } from "../themes/pictures";
 import { shadeImage, type Pixels } from "../themes/shade";
@@ -32,31 +33,55 @@ function usePixels(url: string | null): Pixels | null | undefined {
   return found && found.url === url ? found.pixels : undefined;
 }
 
-const LOCAL_CSS_ID = "bridge-theme-local-css";
+const CSS_ID = "bridge-theme-css";
+
+/** `url` as CSS can name it. A picture of the person's own can come as megabytes of text, which is too much for a variable. */
+async function cssAddress(url: string): Promise<string> {
+  return url.startsWith("data:") ? URL.createObjectURL(await (await fetch(url)).blob()) : url;
+}
 
 export function ThemeBackdrop() {
   const half = useDarkTheme() ? "dark" : "light";
   const worn = useSyncExternalStore(onPicture, () => paintedPicture(half), () => null);
-  const localCss = useSyncExternalStore(onPicture, () => paintedLocalCss(half), () => null);
+  const wornCss = useSyncExternalStore(onPicture, () => paintedCss(half), () => null);
   const plain = useSyncExternalStore(onPlain, wantsPlain, () => false);
   const omarchy = useAppearance().includes(" omarchy ");
   const picture = plain || omarchy ? null : worn;
-  const activeCss = omarchy ? null : localCss;
+  const css = plain || omarchy ? null : wornCss;
   const url = usePicture(picture?.id);
   const pixels = usePixels(url);
   const shown = picture && url && pixels !== undefined ? picture : null;
 
   useLayoutEffect(() => {
-    const existing = document.getElementById(LOCAL_CSS_ID);
-    if (!activeCss) {
-      existing?.remove();
-      return;
-    }
-    const style = existing ?? Object.assign(document.createElement("style"), { id: LOCAL_CSS_ID });
-    if (!existing) document.head.append(style);
-    if (style.textContent !== activeCss) style.textContent = activeCss;
-    return () => { style.remove(); };
-  }, [activeCss]);
+    if (!css) return;
+    const { dataset } = document.documentElement;
+    const style = Object.assign(document.createElement("style"), { id: CSS_ID, textContent: cssOnPage(css).text });
+    document.head.append(style);
+    dataset.themeCss = "";
+    return () => {
+      style.remove();
+      delete dataset.themeCss;
+    };
+  }, [css]);
+
+  // The theme's CSS can lay the picture where it wants, by the name T3 Code gives it.
+  const forCss = css && shown ? url : null;
+  useEffect(() => {
+    if (!forCss) return;
+    const { style } = document.documentElement;
+    let current = true;
+    let address = "";
+    void cssAddress(forCss).then(made => {
+      address = made;
+      if (current) style.setProperty("--theme-background-image", `url("${made}")`);
+      else if (made !== forCss) URL.revokeObjectURL(made);
+    }, () => {});
+    return () => {
+      current = false;
+      style.removeProperty("--theme-background-image");
+      if (address && address !== forCss) URL.revokeObjectURL(address);
+    };
+  }, [forCss]);
 
   useLayoutEffect(() => {
     if (!shown || pixels === undefined) return;

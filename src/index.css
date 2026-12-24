@@ -5,6 +5,9 @@
 @custom-variant dark (&:is(.dark *));
 /* A theme with a picture is worn, and the picture is there (ThemeBackdrop.tsx). */
 @custom-variant picture (html[data-picture] &);
+/* The macOS buttons are on the frame. AppKit centres them in a 52px title bar,
+   so every row at the top of the window is that tall (`traffic:h-13`). */
+@custom-variant traffic (html[data-tauri]:not([data-native-fullscreen]) &);
 @custom-variant reduced-transparency (@media (prefers-reduced-transparency: reduce));
 
 /* ── Graphite & Paper ───────────────────────────────────────────────────────
@@ -747,7 +750,7 @@ html[data-flush-window] {
     --radius-window-control: 10px;
 }
 
-/* Traffic-light inset (`pl-24`) is only real in a windowed Tauri frame.
+/* Traffic-light inset (`pl-20`) is only real in a windowed Tauri frame.
    Vite, and native macOS fullscreen (lights auto-hide), sit the panel on
    the left edge. Unlayered so this beats the utility. */
 html:not([data-tauri]) .u-traffic-inset,
@@ -1022,6 +1025,29 @@ html[data-native-fullscreen] .u-traffic-inset {
   }
   html.dark[data-tauri][data-skin="vibrancy"] .u-vibrancy-canvas {
     background-color: color-mix(in srgb, var(--color-background) var(--veil-canvas, 82%), transparent);
+  }
+
+  /* The CSS of a theme is worn (src/themes/wornCss.ts). It never selects these, and
+     what it gives to the chat around them stops here, so a card that asks for
+     something reads as Bridge made it, above whatever the theme draws. */
+  html[data-theme-css] [data-own-look] {
+    position: relative;
+    z-index: 1;
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    font-weight: 400;
+    font-style: normal;
+    font-variant: normal;
+    font-feature-settings: normal;
+    font-variation-settings: normal;
+    font-kerning: auto;
+    letter-spacing: normal;
+    text-shadow: none;
+    fill: initial;
+    stroke: initial;
+    accent-color: auto;
+    caret-color: auto;
+    scrollbar-color: auto;
   }
 
   /* A picture behind the window (ThemeBackdrop.tsx). Text lies on a shade that

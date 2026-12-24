@@ -14,13 +14,13 @@ import { useThemesState } from "../../themes/active";
 import { halvesOf } from "../../themes/draft";
 import { addShared } from "../../themes/addShared";
 import { addedBefore, isSameShared, openSharedTheme } from "../../themes/shared";
-import { isOwnPicture } from "../../themes/pictures";
+import { pictureFrom } from "../../themes/pictures";
 import { themes } from "../../themes/store";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "../Markdown";
 import { isAssetPath, uploadAsset } from "../notes/editor/assets";
 import { ThemeLook } from "./ThemeLook";
-import { ThemeCredit } from "./ThemeSample";
+import { ThemeCredit, ThemeCss } from "./ThemeSample";
 
 const themesOn = (pieces: readonly BundlePiece[]): ThemeFile[] => pieces.flatMap(piece => {
   if (piece.kind === "toggle") return themesOn(piece.pieces);
@@ -31,15 +31,21 @@ const themesOn = (pieces: readonly BundlePiece[]): ThemeFile[] => pieces.flatMap
 /** The page a theme is read from. Without one it is on a page kept on this Mac, which shows every change as it comes. */
 interface Published {
   artifactId?: string;
+  /** The images the page has. */
+  images?: ArtifactReading["images"];
   /** The page is not what is on screen any more: read it again. */
   onChanged?: () => void;
 }
 
-/** The page's picture, kept on this Mac too: the copy stays whole when the page is gone. */
-async function bringPicture(artifactId: string, images: ArtifactReading["images"], id: string): Promise<string> {
+async function readPicture(artifactId: string, images: ArtifactReading["images"] | undefined, id: string) {
   const image = images?.find(({ shortHash }) => id.startsWith(`assets/${shortHash}.`));
   if (!image) throw new Error("The picture of this theme is not on its page any more, so it can't be added.");
-  const { data, mime } = await bridgeApi.readArtifactImage(artifactId, image.sha256);
+  return bridgeApi.readArtifactImage(artifactId, image.sha256);
+}
+
+/** The page's picture, kept on this Mac too: the copy stays whole when the page is gone. */
+async function bringPicture(artifactId: string, images: ArtifactReading["images"], id: string): Promise<string> {
+  const { data, mime } = await readPicture(artifactId, images, id);
   const bytes = Uint8Array.from(atob(data), character => character.charCodeAt(0));
   return uploadAsset(new File([bytes], "picture", { type: mime }));
 }
@@ -59,7 +65,7 @@ async function add(shown: ThemeFile, artifactId?: string): Promise<boolean> {
   return true;
 }
 
-function SharedTheme({ theme, artifactId, onChanged }: { theme: ThemeFile } & Published) {
+function SharedTheme({ theme, artifactId, onChanged }: { theme: ThemeFile } & Omit<Published, "images">) {
   const { library, choice } = useThemesState(themes);
   const omarchy = useAppearance().includes(" omarchy ");
   const [adding, setAdding] = useState(false);
@@ -86,7 +92,7 @@ function SharedTheme({ theme, artifactId, onChanged }: { theme: ThemeFile } & Pu
   return <section aria-label={`Theme ${theme.name}`} data-shared-theme={worn ? "worn" : mine ? "added" : "new"} className="flex flex-col gap-3 rounded-card border border-border bg-card p-4 font-sans text-foreground">
     <ThemeLook theme={theme} />
     <ThemeCredit theme={theme} onOpen={url => void openExternalUrl(url)} />
-    {artifactId && isOwnPicture(theme.picture) && <p className="m-0 text-meta text-muted-foreground">It comes with a picture, which you see once you add it.</p>}
+    <ThemeCss theme={theme} />
     {omarchy && <p className="m-0 text-meta text-muted-foreground">Bridge follows your Omarchy theme now, so its own themes do not show.</p>}
     {problem && <p role="alert" className="m-0 text-meta text-destructive">{problem}</p>}
     <div className="flex flex-wrap items-center gap-3">
@@ -99,7 +105,11 @@ function SharedTheme({ theme, artifactId, onChanged }: { theme: ThemeFile } & Pu
 }
 
 /** A theme block of a page: the theme, or its code when it is not one Bridge accepts. */
-export function SharedThemeBlock({ body, ...page }: { body: string } & Published) {
-  const theme = useMemo(() => openSharedTheme(body), [body]);
-  return theme ? <SharedTheme theme={theme} {...page} /> : <Markdown text={themeCode(body)} />;
+export function SharedThemeBlock({ body, images, artifactId, onChanged }: { body: string } & Published) {
+  const theme = useMemo(() => {
+    const opened = openSharedTheme(body);
+    if (opened && artifactId) pictureFrom(opened, id => readPicture(artifactId, images, id));
+    return opened;
+  }, [body, artifactId, images]);
+  return theme ? <SharedTheme theme={theme} artifactId={artifactId} onChanged={onChanged} /> : <Markdown text={themeCode(body)} />;
 }

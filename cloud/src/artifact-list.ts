@@ -28,24 +28,39 @@ function replica(env: Pick<Env, "DB">): D1Database {
 
 const AFTER = "(?2 IS NULL OR a.updated_at < ?2 OR (a.updated_at = ?2 AND a.id < ?3))";
 
-/** Artifacts whose owner the person may administer: theirs, a team they lead, anything in an organization they run. */
-const MINE = `
-  SELECT a.id, a.updated_at FROM artifacts a
-  WHERE a.deleted_at IS NULL AND a.owner_id IN (
+/** Spaces the person belongs to, in any role. */
+const SPACES = `
+    SELECT o.id FROM owners o JOIN memberships m ON m.owner_id = o.id AND m.person_id = ?1
+    WHERE o.deleted_at IS NULL`;
+
+/** Spaces the person administers: their own, a team they lead, any team or the space of an organization they run. */
+const ADMINISTERED = `
     SELECT o.id FROM owners o JOIN memberships m ON m.owner_id = o.id AND m.person_id = ?1
     WHERE o.deleted_at IS NULL AND (o.kind = 'person' OR (o.kind = 'team' AND m.role = 'team_admin'))
     UNION
     SELECT o.id FROM owners o
     JOIN owners org ON org.kind = 'org' AND org.org_id = o.org_id AND org.deleted_at IS NULL
     JOIN memberships m ON m.owner_id = org.id AND m.person_id = ?1 AND m.role IN ('org_owner', 'org_admin')
-    WHERE o.deleted_at IS NULL AND o.kind IN ('team', 'org')
-  ) AND ${AFTER}
+    WHERE o.deleted_at IS NULL AND o.kind IN ('team', 'org')`;
+
+/** Artifacts in a space the person administers, and those they made in a space they belong to. */
+const MINE = `
+  SELECT a.id, a.updated_at FROM artifacts a
+  WHERE a.deleted_at IS NULL AND a.owner_id IN (${SPACES} UNION ${ADMINISTERED})
+    AND (a.created_by = ?1 OR a.owner_id IN (${ADMINISTERED})) AND ${AFTER}
   ORDER BY a.updated_at DESC, a.id DESC LIMIT ?4`;
 
-/** Published artifacts with a grant naming the person, a team of theirs or their organization. */
+/**
+ * Published artifacts in a team or organization the person belongs to, or with
+ * a grant naming them, a team of theirs or their organization. `MINE` is left
+ * out here, not only by `listed`: an admin's own pages would otherwise fill
+ * list pages that then come back empty.
+ */
 const SHARED = `
   SELECT a.id, a.updated_at FROM artifacts a
   WHERE a.deleted_at IS NULL AND a.current_version IS NOT NULL AND a.takedown_at IS NULL AND a.id IN (
+    SELECT s.id FROM artifacts s WHERE s.deleted_at IS NULL AND s.owner_id IN (${SPACES})
+    UNION
     SELECT artifact_id FROM artifact_grants WHERE principal_kind = 'person' AND principal_id = ?1
     UNION
     SELECT g.artifact_id FROM memberships m
@@ -57,13 +72,15 @@ const SHARED = `
     JOIN owners o ON o.id = m.owner_id AND o.kind = 'org' AND o.deleted_at IS NULL
     JOIN artifact_grants g ON g.principal_kind = 'organization' AND g.principal_id = o.org_id
     WHERE m.person_id = ?1
-  ) AND ${AFTER}
+  ) AND a.owner_id NOT IN (${ADMINISTERED})
+    AND NOT (a.created_by = ?1 AND a.owner_id IN (${SPACES})) AND ${AFTER}
   ORDER BY a.updated_at DESC, a.id DESC LIMIT ?4`;
 
 /**
  * GET /v1/artifacts?filter=mine|shared_with_me&cursor=&limit=. `mine` is
- * every live artifact the caller owns or administers, published or not;
- * `shared_with_me` is every live, published artifact reached through a grant
+ * every live artifact the caller owns or administers, or made in a space they
+ * belong to, published or not; `shared_with_me` is every live, published
+ * artifact in a team or organization of theirs, or reached through a grant
  * that still counts, minus `mine`. A page can come back short, with a
  * `next_cursor`, when candidates fail the access check.
  */
@@ -86,7 +103,7 @@ export async function listArtifactsHandler(ctx: Context): Promise<Response> {
   const artifacts: Record<string, unknown>[] = [];
   for (const candidate of page) {
     const access = await accessOf(ctx.env, person, candidate.id);
-    if (!access || access.role === null || !listed(filter, access)) continue;
+    if (!access || access.role === null || !listed(filter, person, access)) continue;
     artifacts.push(await artifactView(ctx.env, { ...access, role: access.role }, { now: ctx.now }));
   }
   const last = page.at(-1);
@@ -94,8 +111,9 @@ export async function listArtifactsHandler(ctx: Context): Promise<Response> {
   return json(200, { artifacts, next_cursor: nextCursor });
 }
 
-function listed(filter: Filter, access: NonNullable<Awaited<ReturnType<typeof accessOf>>>): boolean {
-  const mine = access.inherited === "owner";
+function listed(filter: Filter, personId: string, access: NonNullable<Awaited<ReturnType<typeof accessOf>>>): boolean {
+  // Whoever made a page keeps it here only while they are still in its space.
+  const mine = access.inherited === "owner" || (access.inherited !== null && access.artifact.created_by === personId);
   if (filter === "mine") return mine;
   return !mine && access.artifact.current_version !== null && access.artifact.takedown_at === null;
 }

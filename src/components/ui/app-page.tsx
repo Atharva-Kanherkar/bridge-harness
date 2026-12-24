@@ -36,7 +36,7 @@ export function NoticeSlot({ host, floating = false }: { host?: HTMLElement; flo
   const target = host ?? chrome?.noticeHost;
   const slot = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => { if (target) slot.current?.append(target); }, [target]);
-  return <div ref={slot} data-slot="notice-slot" className={floating ? "pointer-events-none fixed right-3 top-12 z-30 flex max-h-[calc(100dvh-4rem)] flex-col items-end gap-2 overflow-hidden sm:right-[18px]" : "contents"} />;
+  return <div ref={slot} data-slot="notice-slot" className={floating ? "pointer-events-none fixed right-3 top-12 traffic:top-14 z-30 flex max-h-[calc(100dvh-4rem)] flex-col items-end gap-2 overflow-hidden sm:right-[18px]" : "contents"} />;
 }
 
 /** A section inside a page: its name, a count, and what acts on the section. */

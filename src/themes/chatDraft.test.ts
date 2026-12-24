@@ -28,12 +28,12 @@ describe("a theme a chat drafts", () => {
 
   it("has the scene the chat drew, and else the picture it started from", () => {
     const picture = { id: "assets/0123456789abcdef.webp", dim: 0, blur: 0, solid: 86, x: 50, y: 50 };
-    const ridge = SCENE_THEMES.find(({ id }) => id === "scene-ridge")!;
+    const blue = SCENE_THEMES.find(({ id }) => id === "scene-blue")!;
     expect(drawDraft(draft()).theme.picture).toBeUndefined();
     expect(drawDraft(draft({ picture })).theme.picture).toEqual(picture);
-    expect(drawDraft(draft({ builtIn: "scene-ridge", steps: [step({ accent: "#d9a066" })] })).theme.picture).toEqual(ridge.picture);
-    const only = drawDraft(draft({ builtIn: "scene-ridge", steps: [], picture })).theme;
-    expect([only.picture, completeColors(only, "dark")]).toEqual([picture, completeColors(ridge, "dark")]);
+    expect(drawDraft(draft({ builtIn: "scene-blue", steps: [step({ accent: "#d9a066" })] })).theme.picture).toEqual(blue.picture);
+    const only = drawDraft(draft({ builtIn: "scene-blue", steps: [], picture })).theme;
+    expect([only.picture, completeColors(only, "dark")]).toEqual([picture, completeColors(blue, "dark")]);
   });
 
   it("goes a visible step darker or lighter from the color it has", () => {

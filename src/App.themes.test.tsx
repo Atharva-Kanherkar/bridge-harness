@@ -68,7 +68,7 @@ describe("choosing a theme", () => {
     expect(document.querySelector("[data-trial-bar]")?.textContent).toContain("Trying Grove");
     expect((await bridgeApi.listThemes()).state.light).toBeUndefined();
     await click("Put back");
-    expect([page.dataset.palette, document.querySelector("[data-trial-bar]")]).toEqual([undefined, null]);
+    expect([page.dataset.palette, document.querySelector("[data-trial-bar]")]).toEqual([paintedFor(null, {})!.key, null]);
 
     act(() => tile("Try on: Grove").click());
     // It stays on while the person looks around.
@@ -81,14 +81,14 @@ describe("choosing a theme", () => {
     expect(tile("On now: Grove")).toBeTruthy();
   });
 
-  it("goes back to Bridge's own look from the native menu, also while a dialog is open", async () => {
+  it("goes back to the default from the native menu, also while a dialog is open", async () => {
     await openThemes();
     act(() => tile("Try on: Iris").click());
     await click("Keep it");
     await press({ key: "k", metaKey: true });
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     act(() => menu("default-theme"));
-    expect(page.dataset.palette).toBeUndefined();
+    expect(page.dataset.palette).toBe(paintedFor(null, {})!.key);
     await settle();
     const { light, dark } = (await bridgeApi.listThemes()).state;
     expect([light, dark]).toEqual([undefined, undefined]);

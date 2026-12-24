@@ -247,6 +247,7 @@ async function drain(env: Env, now: number, report: GcReport): Promise<void> {
              SELECT 1 FROM artifacts a
              WHERE a.id = substr(q.r2_key, 11, instr(substr(q.r2_key, 11), '/') - 1) AND a.deleted_at IS NULL
                AND q.r2_key = 'artifacts/' || a.id || '/og/' || a.og_image_hash || '.png')
+           WHEN q.r2_key LIKE 'themes/%' THEN EXISTS (SELECT 1 FROM theme_pictures p WHERE p.r2_key = q.r2_key)
            WHEN q.kind = 'asset' THEN EXISTS (
              SELECT 1 FROM owner_assets o
              WHERE o.owner_id = substr(q.r2_key, 8, instr(substr(q.r2_key, 8), '/') - 1)
@@ -307,7 +308,8 @@ async function backOff(db: D1Database, rows: QueueRow[], error: string, now: num
 async function drift(env: Env, now: number, report: GcReport): Promise<void> {
   const db = primary(env);
   const live = "(SELECT count(*) FROM artifacts a WHERE a.owner_id = u.owner_id AND a.deleted_at IS NULL)";
-  const bytes = "(SELECT coalesce(sum(o.size_bytes), 0) FROM owner_assets o WHERE o.owner_id = u.owner_id AND o.status = 'committed')";
+  const bytes = `((SELECT coalesce(sum(o.size_bytes), 0) FROM owner_assets o WHERE o.owner_id = u.owner_id AND o.status = 'committed')
+    + (SELECT coalesce(sum(p.size_bytes), 0) FROM theme_pictures p WHERE p.list_id = u.owner_id))`;
   const oldest = "SELECT owner_id FROM owner_usage ORDER BY updated_at, owner_id LIMIT ?1";
   const [counted] = await db.batch([
     db.prepare(`SELECT count(*) AS n FROM owner_usage u WHERE u.owner_id IN (${oldest}) AND (u.artifact_count <> ${live} OR u.asset_bytes <> ${bytes})`).bind(GC_LIMITS.drift),

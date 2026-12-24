@@ -94,7 +94,16 @@ for (const field of ["canvas", "accent", "variants", "collection", "syntax", "so
   }
 }
 for (const [id, version] of Object.entries({ zero: 0, two: 2, half: 1.5, text: "1", minus: -1 })) bad(`version-${id}`, "version", { ...base(), version });
-for (const [id, css] of Object.entries({ rules: "body{display:none}", empty: "", null: null })) bad(`css-${id}`, "css", { ...base(), css });
+for (const [id, css] of Object.entries({
+  empty: "", null: null, number: 1, list: ["a{}"], url: "a{background:url(https://example.com/x)}", "url-in-capitals": "a{background:URL(x)}", import: "@import 'x.css';", "import-in-capitals": "@IMPORT 'x.css';",
+  src: "a{background:src('x')}", image: "a{background:image('x')}", "image-set": "a{background:-webkit-image-set('x' 1x)}", "cross-fade": "a{background:cross-fade(red, blue)}", "url-in-a-comment": "/* url( */",
+  "spelled-another-way": "a{background:\\75 rl(x)}", "spelled-with-a-letter": "a{background:u\\rl(x)}", "backslash-at-the-end": "a{}\\", "backslash-before-a-new-line": "a{content:'\\\n'}",
+  "two-backslashes-before-a-letter": "a{content:'\\\\a'}", "two-backslashes-before-a-new-line": "a{content:'\\\\\n'}", "two-backslashes-at-the-end": "a{}\\\\",
+})) bad(`css-${id}`, "css", { ...base(), css });
+for (const [id, css] of Object.entries({
+  rules: "body{display:none}", spaces: " \n", "escaped-sign": ".hover\\:shadow-lg\\/50{color:red}", "escaped-accent": ".\\é{color:red}", variable: ":root{--mine:#fff} a{color:var(--mine)}", "end-of-a-style": "</style><script>alert(1)</script>",
+  words: ".curl{} .images{} /* importing sources */", japanese: "/* 夜 */ .chat-markdown{color:red}",
+})) good(`css-${id}`, { ...base(), css });
 for (const id of ["Night", "night sky", "night_sky", "-night", "nïght", "night/../sky", "night.sky", "night\n", ...rules.reservedIds]) bad(`id-is-${JSON.stringify(id).slice(1, -1)}`, "id", { ...base(), id });
 for (const [id, name] of Object.entries({
   space: " ", "space-first": " Night", "space-last": "Night ", "wide-space-last": "Night\u3000", newline: "Night\nSky", tab: "Night\tSky", zero: "Night\u0000", delete: "Night\u007f", "next-line": "Night\u0085Sky",
@@ -164,6 +173,8 @@ const link = length => `https://example.com/${"u".repeat(length - "https://examp
 limit("url-length", "source.url", { ...base(), source: { url: link(rules.maxUrlLength) } }, { ...base(), source: { url: link(rules.maxUrlLength + 1) } });
 limit("depth", "file", nested(rules.maxDepth - 1), nested(rules.maxDepth));
 limit("file-size", "file", base(), base(), [{ padTo: rules.maxFileBytes }, { padTo: rules.maxFileBytes + 1 }]);
+limit("css-size", "css", { ...base(), css: "a".repeat(rules.maxCssBytes) }, { ...base(), css: "a".repeat(rules.maxCssBytes + 1) });
+limit("css-size-in-bytes", "css", { ...base(), css: "夜".repeat(Math.floor(rules.maxCssBytes / 3)) }, { ...base(), css: "夜".repeat(Math.ceil(rules.maxCssBytes / 3)) });
 limit("colors", "colors", { ...base(), colors: { text: "#ffffff" } }, { ...base(), colors: {} });
 
 const ids = new Set(cases.map(item => item.id));

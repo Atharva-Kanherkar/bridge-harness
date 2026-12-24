@@ -10,7 +10,7 @@ import { TileWindow } from "../settings/WindowPreview";
 import { groundOf, previewColors } from "./previewColors";
 
 export interface TileProps {
-  /** Null is Bridge's own look. */
+  /** Null is Paper, Bridge's own light look. */
   theme: ThemeFile | null;
   name: string;
   /** Who made it. */

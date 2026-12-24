@@ -1996,6 +1996,13 @@ pub fn read_workspace_file(
     workspace_files::read_file(Path::new(&root), path)
 }
 
+/// A file the person picked, as an image attachment if it is an image.
+pub fn read_image_file(path: &str) -> Result<wire::ReadImageFileResult, BridgeError> {
+    let image = workspace_files::read_image(Path::new(path))?
+        .map(|(media_type, base64_data)| wire::TurnImage { media_type, base64_data });
+    Ok(wire::ReadImageFileResult { image })
+}
+
 fn with_workspace_lock<T>(
     core: &BridgeCore,
     workspace_id: &str,
@@ -12737,7 +12744,7 @@ pub fn list_themes(core: &Arc<BridgeCore>) -> Result<wire::ThemeLibrary, BridgeE
     Ok(crate::themes::library(&db)?.unwrap_or_default())
 }
 pub fn save_theme(core: &Arc<BridgeCore>, params: &wire::SaveThemeParams) -> Result<wire::ThemeWriteResult, BridgeError> {
-    write_themes(core, |db| crate::themes::save_with_css(db, params.expected_revision, &params.theme, params.replace, params.local_css.as_deref()))
+    write_themes(core, |db| crate::themes::save(db, params.expected_revision, &params.theme, params.replace))
 }
 pub fn remove_theme(core: &Arc<BridgeCore>, params: &wire::RemoveThemeParams) -> Result<wire::ThemeWriteResult, BridgeError> {
     write_themes(core, |db| crate::themes::remove(db, params.expected_revision, &params.theme_id))
@@ -12758,7 +12765,7 @@ pub fn download_open_vsx_pack(params: &wire::DownloadOpenVsxPackParams) -> Resul
 pub fn get_theme_draft(core: &Arc<BridgeCore>, params: &wire::GetThemeDraftParams) -> Result<wire::ThemeDraft, BridgeError> {
     core.with_read(|db| crate::themes::draft::get(db, params))
 }
-pub fn share_theme(core: &Arc<BridgeCore>, params: &wire::ShareThemeParams) -> crate::artifacts::Result<wire::Artifact> {
+pub fn share_theme(core: &Arc<BridgeCore>, params: &wire::ShareThemeParams) -> crate::artifacts::Result<wire::SharedThemePage> {
     crate::themes::share::share(core, params)
 }
 pub fn browse_theme_list(core: &Arc<BridgeCore>, params: &wire::BrowseThemeListParams) -> crate::artifacts::Result<wire::ThemeListPage> {
@@ -12766,6 +12773,12 @@ pub fn browse_theme_list(core: &Arc<BridgeCore>, params: &wire::BrowseThemeListP
 }
 pub fn take_listed_theme(core: &Arc<BridgeCore>, params: &wire::TakeListedThemeParams) -> crate::artifacts::Result<wire::ThemeFile> {
     crate::themes::lists::take(core, params)
+}
+pub fn take_linked_theme(core: &Arc<BridgeCore>, params: &wire::TakeLinkedThemeParams) -> crate::artifacts::Result<wire::ThemeFile> {
+    crate::themes::link::take(core, params)
+}
+pub fn read_listed_picture(core: &Arc<BridgeCore>, params: &wire::ReadListedPictureParams) -> crate::artifacts::Result<wire::ArtifactImage> {
+    crate::themes::lists::read_picture(core, params)
 }
 pub fn publish_theme(core: &Arc<BridgeCore>, params: &wire::PublishThemeParams) -> crate::artifacts::Result<wire::ThemeListing> {
     crate::themes::lists::publish(core, params)

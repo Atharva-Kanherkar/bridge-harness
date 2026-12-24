@@ -14,7 +14,9 @@ import { harnessLabel, slashCommandsForHarness, slashOwnershipBadge } from "../u
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { usePolledSessionForest } from "../forest";
-import { applyFileMention as insertFileMention, fileMentionQuery } from "../fileMentions";
+import { appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery } from "../fileMentions";
+import { canPickFiles } from "../pathPicker";
+import { pickAttachments } from "../pickAttachments";
 import { useChatChangedFiles } from "../chatChangedFiles";
 import { FileMentionMenu, SIDE_CHAT_MENTION_TRIGGERS } from "./FileMentionMenu";
 import { useComposerSuggestion } from "../useComposerSuggestion";
@@ -248,6 +250,16 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
     inputRef.current?.focus();
   };
 
+  const pickDraftFiles = async () => {
+    setComposerError(undefined);
+    try {
+      const { images, paths } = await pickAttachments();
+      setAttachments(current => [...current, ...images]);
+      setDraft(current => appendFileMentions(current, paths));
+    } catch (error) { setComposerError(friendlyError(error, "Couldn't attach that file.")); }
+    inputRef.current?.focus();
+  };
+
   const [caretRequest, requestCaret, clearCaretRequest] = useCaretRequest();
 
   function applySlash(command: SlashCommand) {
@@ -392,6 +404,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
             onKeyDown={onComposerKeyDown}
             onPaste={handlePaste}
             onAttachFiles={attachFiles}
+            onPickFiles={canPickFiles() ? () => void pickDraftFiles() : undefined}
             attachments={attachments}
             onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
             autocomplete={mentionOpen ? {

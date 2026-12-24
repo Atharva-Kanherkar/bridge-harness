@@ -12,6 +12,7 @@ import { parseDeviceHeader } from "./validate";
 import { workosApiBase } from "./workos-base";
 import { rateLimit } from "./rate-limit";
 import { countThemes } from "./theme-lists";
+import { sweepThemePictures } from "./theme-pictures";
 
 export { CompanionHub } from "./companion-hub";
 export { OrgTelemetry } from "./org-telemetry";
@@ -159,10 +160,11 @@ export default {
     return response;
   },
 
-  /** The hourly cron: wake this hour's organizations' telemetry stores (#1436), collect artifacts (A11), and count the themes people added. */
+  /** The hourly cron: wake this hour's organizations' telemetry stores (#1436), collect artifacts (A11), count the themes people added, and take away the pictures no theme uses. */
   async scheduled(controller, env, ctx): Promise<void> {
     ctx.waitUntil(wakeTelemetryStores(env, controller.scheduledTime));
     ctx.waitUntil(runArtifactGc(env, controller.scheduledTime));
     ctx.waitUntil(countThemes(env, controller.scheduledTime));
+    ctx.waitUntil(sweepThemePictures(env, controller.scheduledTime));
   },
 } satisfies ExportedHandler<Env>;

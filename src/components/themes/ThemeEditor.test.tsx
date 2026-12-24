@@ -8,6 +8,7 @@ import { applyTheme } from "../../theme";
 import { themeEditor } from "../../themes/editor";
 import * as ownPicture from "../../themes/ownPicture";
 import { colorsOnPage } from "../../themes/measure";
+import { paintedFor } from "../../themes/active";
 import { themes } from "../../themes/store";
 import { ThemeEditorHost } from "./ThemeEditorHost";
 import { ThemesPage } from "./ThemesPage";
@@ -151,7 +152,7 @@ describe("making a theme", () => {
     await click("Close the theme editor", panel()!);
     await click("Discard", panel()!);
     expect(panel()).toBeNull();
-    expect(document.documentElement.dataset.palette).toBeUndefined();
+    expect(document.documentElement.dataset.palette).toBe(paintedFor(null, {})!.key);
   });
 
   it("moves by its header, stays in reach, and gets out of the way", async () => {
@@ -264,6 +265,21 @@ describe("your themes", () => {
     expect(alerts().join()).toContain("The disk is full.");
   });
 
+  it("exports a theme without CSS that stays on this Mac, and says so", async () => {
+    const [theme] = themes.state().library!.themes;
+    await act(async () => { await themes.save({ ...theme, css: ".chat-markdown { color: red }" }, theme); });
+    const list = bridgeApi.listThemes;
+    let kept = ["rosewood"];
+    vi.spyOn(bridgeApi, "listThemes").mockImplementation(async () => ({ ...await list(), cssKeptHere: kept }));
+    const save = vi.spyOn(pageExport, "saveExportFile").mockResolvedValue({ saved: true, path: null });
+    const file = async () => { await act(async () => { await themes.refresh(); }); await more("Export as a file"); return save.mock.lastCall![2]; };
+    expect(await file()).not.toContain("chat-markdown");
+    expect(document.body.textContent).toContain("The file of Rosewood is without its CSS, which stays on this Mac.");
+    kept = [];
+    expect(await file()).toContain("chat-markdown");
+    expect(document.body.textContent).not.toContain("is without its CSS");
+  });
+
   it("deletes after asking, and says when the theme is in use", async () => {
     await more("Delete");
     const ask = document.querySelector('[role="alertdialog"]')!;
@@ -274,7 +290,7 @@ describe("your themes", () => {
     await more("Delete");
     await click("Delete", document.querySelector('[role="alertdialog"]')!);
     expect(themes.state().library!.themes).toHaveLength(0);
-    expect(document.documentElement.dataset.palette).toBeUndefined();
+    expect(document.documentElement.dataset.palette).toBe(paintedFor(null, {})!.key);
   });
 
   it("says when a theme could not be deleted", async () => {
@@ -286,10 +302,21 @@ describe("your themes", () => {
 });
 
 describe("opening a file", () => {
-  it("shows the theme, says that custom CSS was left out, and keeps nothing yet", async () => {
-    await openFile(JSON.stringify({ version: 1, name: "Rose", appearance: "dark", colors: { canvas: "#201018" }, css: "body{}" }));
+  it("starts the CSS field anew for each theme that is opened", async () => {
+    const field = () => panel()!.querySelector("textarea[aria-label='Custom CSS']");
+    const file = (name: string, css?: string) => JSON.stringify({ version: 1, name, appearance: "dark", colors: { canvas: "#201018" }, css });
+    await openFile(file("Rose", ".chat-markdown { color: red }"));
+    expect(field()).not.toBeNull();
+    await openFile(file("Plain"));
+    expect(field(), "a theme without CSS starts closed").toBeNull();
+    await openFile(file("Moss", ".chat-markdown { color: green }"));
+    expect((field() as HTMLTextAreaElement).value).toBe(".chat-markdown { color: green }");
+  });
+
+  it("shows the theme, says why its CSS was left out, and keeps nothing yet", async () => {
+    await openFile(JSON.stringify({ version: 1, name: "Rose", appearance: "dark", colors: { canvas: "#201018" }, css: "a{background:url(x)}" }));
     await opened();
-    expect(panel()!.textContent).toContain("This file has custom CSS. Bridge does not use it, so it was left out.");
+    expect(panel()!.textContent).toContain("The CSS of this file was left out: CSS cannot load anything, so url() is not allowed.");
     expect(colorsOnPage()!["--dark-background"]).toBe("#201018");
     expect(themes.state().library!.themes).toHaveLength(0);
   });

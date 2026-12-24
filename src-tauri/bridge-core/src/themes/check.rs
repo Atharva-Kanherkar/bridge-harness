@@ -25,18 +25,22 @@ const MAX_URL: usize = 2048;
 const MAX_DEPTH: usize = 64;
 const MAX_SCENE: usize = 32;
 const MAX_BLUR: u32 = 40;
+const MAX_CSS_BYTES: usize = 64 * 1024;
+/// Whatever could name a file or an address in CSS.
+const LOADS: [&str; 6] = ["@import", "url(", "src(", "image(", "image-set(", "cross-fade("];
 
 /// The themes that ship with Bridge. Each has light and dark colors.
 pub const BUILT_IN_IDS: &[&str] = &["grove", "ocean", "ember", "iris"];
 
 /// The themes that ship with Bridge and have a picture. They are for dark mode only.
-pub const SCENE_IDS: &[&str] = &["scene-ridge", "scene-first-light", "scene-dune", "scene-silk"];
+/// The first is what dark mode wears until a theme is chosen.
+pub const SCENE_IDS: &[&str] = &["scene-monochrome", "scene-blue", "scene-purple", "scene-pink", "scene-red", "scene-orange"];
 
 /// Ids a saved theme cannot take: T3's list, so a file means the same in both,
-/// and the scenes.
+/// and the scenes, the ones Bridge no longer ships included.
 pub(super) const RESERVED_IDS: &[&str] = &[
     "system", "light", "dark", "t3-chat", "grove", "ocean", "ember", "iris", "t3-chat-dark", "t3-grove", "t3-ocean", "t3-ember", "t3-iris", "scene-ridge", "scene-first-light",
-    "scene-dune", "scene-silk",
+    "scene-dune", "scene-silk", "scene-monochrome", "scene-blue", "scene-purple", "scene-pink", "scene-red", "scene-orange",
 ];
 
 const COLOR_ROLES: &[&str] = &[
@@ -149,9 +153,6 @@ pub fn check(value: &Value) -> Result<ThemeFile, ThemeFault> {
     if file.get("version").and_then(Value::as_f64) != Some(f64::from(VERSION)) {
         return fault("version", "only version 1 theme files are supported");
     }
-    if file.contains_key("css") {
-        return fault("css", "custom CSS is not supported");
-    }
     let id = match file.get("id") {
         Some(Value::String(id)) if is_id(id) => id.clone(),
         _ => return fault("id", "use 1 to 48 lowercase letters, numbers and hyphens, starting with a letter or number"),
@@ -192,7 +193,30 @@ pub fn check(value: &Value) -> Result<ThemeFile, ThemeFault> {
         Some(value) => Some(source(value)?),
     };
     let picture = file.get("picture").map(picture).transpose()?;
-    Ok(ThemeFile { version: VERSION, id, name, appearance, canvas, accent, colors, variants, collection, syntax, source, picture })
+    let css = file.get("css").map(css).transpose()?;
+    Ok(ThemeFile { version: VERSION, id, name, appearance, canvas, accent, colors, variants, collection, syntax, source, picture, css })
+}
+
+/// CSS that loads nothing. Which of it is a look, and where it reaches, is
+/// decided where it is drawn (`src/themes/wornCss.ts`).
+fn css(value: &Value) -> Result<String, ThemeFault> {
+    let Some(css) = value.as_str().filter(|css| !css.is_empty()) else { return fault("css", "this must be text") };
+    if css.len() > MAX_CSS_BYTES {
+        return fault("css", "use 64 KB of CSS or less");
+    }
+    // A letter or a digit after a backslash can spell one of the words below another way.
+    // Each backslash is looked at by itself, as `cssFault` does: a second one is no excuse for what follows it.
+    let mut signs = css.chars();
+    while let Some(sign) = signs.next() {
+        if sign == '\\' && signs.clone().next().is_none_or(|next| next.is_ascii_alphanumeric() || matches!(next, '\n' | '\r' | '\x0c')) {
+            return fault("css", "a backslash can only stand before a sign such as : or /");
+        }
+    }
+    let text = css.to_ascii_lowercase();
+    match LOADS.iter().find(|word| text.contains(**word)) {
+        Some(word) => fault("css", format!("CSS cannot load anything, so {} is not allowed", word.replace('(', "()"))),
+        None => Ok(css.to_owned()),
+    }
 }
 
 fn is_id(id: &str) -> bool {
@@ -210,7 +234,7 @@ fn is_collection_id(id: &str) -> bool {
 /// A scene that ships with Bridge or a picture stored beside the notes: never
 /// an address, so a theme from somebody else cannot make Bridge load one. A
 /// scene this version does not have is left out where it is drawn.
-fn is_picture(id: &str) -> bool {
+pub(super) fn is_picture(id: &str) -> bool {
     if let Some(scene) = id.strip_prefix("scene:") {
         return !scene.is_empty() && scene.len() <= MAX_SCENE && scene.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
     }
