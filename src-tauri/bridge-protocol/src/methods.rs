@@ -94,6 +94,7 @@ methods![
     (ListWorkspaceTree, "workspaces", "list_workspace_tree"),
     (ReadWorkspaceFile, "workspaces", "read_workspace_file"),
     (WriteWorkspaceFile, "workspaces", "write_workspace_file"),
+    (ReadImageFile, "workspaces", "read_image_file"),
     (RefreshWorkspace, "workspaces", "refresh_workspace"),
     (RefreshWorkspaceStats, "workspaces", "refresh_workspace_stats"),
     (ListWorkspaceBranches, "workspaces", "list_workspace_branches"),

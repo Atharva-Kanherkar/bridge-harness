@@ -125,6 +125,7 @@ import type {
   ManagedAgentOperationResult,
   ManagedAgentStatus,
   ListWorkspaceBranchesResult,
+  ReadImageFileResult,
   ReadWorkspaceFileResult,
   DispatchAgentShortcutResult,
   SubmitInputResult,
@@ -6082,6 +6083,8 @@ export const bridgeApi = {
   // of rejecting — the one way a mock can behave unlike the daemon.
   readWorkspaceFile: async (workspaceId: string, path: string): Promise<ReadWorkspaceFileResult> =>
     hasBackend() ? call("workspaces/read_workspace_file", { workspaceId, path }) : mockReadFile(path),
+  readImageFile: async (path: string): Promise<ReadImageFileResult> =>
+    hasBackend() ? call("workspaces/read_image_file", { path }) : {},
   writeWorkspaceFile: async (workspaceId: string, path: string, content: string, baseSha256: string | null): Promise<WriteWorkspaceFileResult> =>
     hasBackend() ? call("workspaces/write_workspace_file", { workspaceId, path, content, baseSha256 }) : mockWriteFile(path, content, baseSha256),
   onTerminal: async (handler: (chunk: TerminalChunk) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalChunk>("session-output", handler) : () => undefined,

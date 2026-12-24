@@ -362,6 +362,10 @@ pub fn dispatch(
             let p: wire::ReadWorkspaceFileParams = decode(method, params)?;
             reply(api::read_workspace_file(core, &p.workspace_id, &p.path))
         }
+        MethodName::ReadImageFile => {
+            let p: wire::ReadImageFileParams = decode(method, params)?;
+            reply(api::read_image_file(&p.path))
+        }
         MethodName::WriteWorkspaceFile => {
             let p: wire::WriteWorkspaceFileParams = decode(method, params)?;
             reply(api::write_workspace_file(

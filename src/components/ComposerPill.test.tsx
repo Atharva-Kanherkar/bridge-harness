@@ -101,6 +101,19 @@ describe("ComposerPill", () => {
     expect(attach()).toBeNull();
   });
 
+  // Contract: testing/feat-composer-attach-files.md.
+  it("goes straight to the owner's file dialog when the surface has one", () => {
+    const onPickFiles = vi.fn();
+    const onChange = vi.fn();
+    render({ value: "explain this", onAttachFiles: () => {}, onPickFiles, onChange });
+    expect(attach()).toBeNull();
+    const chooseImages = vi.spyOn(container.querySelector<HTMLInputElement>('input[type="file"]')!, "click");
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Attach files"]')!.click());
+    expect(onPickFiles).toHaveBeenCalledTimes(1);
+    expect(chooseImages).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("locks attaching only while the composer itself is locked", () => {
     render({ onAttachFiles: () => {} });
     expect(attach()!.disabled).toBe(false);

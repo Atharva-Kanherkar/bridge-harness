@@ -92,6 +92,22 @@ pub struct ReadWorkspaceFileParams {
     pub path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadImageFileParams {
+    /// Absolute path of a file the person picked.
+    pub path: String,
+}
+
+/// The picked file as an image, when its bytes say it is one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadImageFileResult {
+    /// Absent for a file that is not a PNG, JPEG, GIF or WebP, or is over 20 MB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<super::TurnImage>,
+}
+
 /// One workspace file opened in the editor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

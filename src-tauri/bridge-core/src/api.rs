@@ -1996,6 +1996,13 @@ pub fn read_workspace_file(
     workspace_files::read_file(Path::new(&root), path)
 }
 
+/// A file the person picked, as an image attachment if it is an image.
+pub fn read_image_file(path: &str) -> Result<wire::ReadImageFileResult, BridgeError> {
+    let image = workspace_files::read_image(Path::new(path))?
+        .map(|(media_type, base64_data)| wire::TurnImage { media_type, base64_data });
+    Ok(wire::ReadImageFileResult { image })
+}
+
 fn with_workspace_lock<T>(
     core: &BridgeCore,
     workspace_id: &str,

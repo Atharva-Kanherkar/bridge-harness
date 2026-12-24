@@ -4293,6 +4293,12 @@ async fn read_workspace_file(
     .await
 }
 
+/// Read a picked file as an image attachment, if it is an image.
+#[tauri::command]
+async fn read_image_file(path: String) -> Result<wire::ReadImageFileResult, BridgeError> {
+    blocking("Picked file read", move || api::read_image_file(&path)).await
+}
+
 /// Write one workspace file. Fails rather than clobbering when the bytes on
 /// disk are no longer the ones the editor read — an agent may share this tree.
 #[tauri::command]
@@ -6269,6 +6275,7 @@ pub fn run() -> i32 {
             list_workspace_files,
             list_workspace_tree,
             read_workspace_file,
+            read_image_file,
             write_workspace_file,
             compact_session,
             search_session_entries,

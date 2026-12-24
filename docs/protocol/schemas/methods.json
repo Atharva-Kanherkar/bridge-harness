@@ -352,6 +352,13 @@
       "resultSchema": "write-workspace-file-result.json"
     },
     {
+      "command": "read_image_file",
+      "domain": "workspaces",
+      "method": "workspaces/read_image_file",
+      "paramsSchema": "read-image-file-params.json",
+      "resultSchema": "read-image-file-result.json"
+    },
+    {
       "command": "refresh_workspace",
       "domain": "workspaces",
       "method": "workspaces/refresh_workspace",
@@ -4071,7 +4078,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 138
+    "minor": 139
   },
   "reserved": {
     "cancel": "$/cancel",
