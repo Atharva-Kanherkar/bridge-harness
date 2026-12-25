@@ -54,3 +54,38 @@ Added while testing on real chats, where a certain answer was wrong too often:
 | Automatic joins that are wrong | none on cases labelled null, and at least 95% right overall |
 | Chats that belong somewhere and are joined or asked about | at least 80% |
 | Questions asked about chats that belong nowhere | at most 10% |
+
+## Added in review
+
+Remembered answers hold on every path:
+
+24. A chat separated from any chat on a trail never joins it on its own: not by link, not by the sweep that follows forks, not by a plan made before the answer. A worker still follows the chat it works for.
+25. A question is not asked when its answer is already known: the chat was taken off that trail, or was separated from a chat on it. "No" to a question that moved to a trail is also kept for the chat it was first about, and Ungroup keeps what was taken off the trail before.
+26. A chat refused by a trail can still start one with a chat it shares something else with, such as its own fork.
+
+What a model is shown and trusted with:
+
+27. A chat is read only by its own harness. When that harness cannot run a hidden turn, links are all it gets. It never goes to another one instead.
+28. A prompt names only chats of its own project that are still listed. A trail that also holds another project's chats shows none of their titles, pull requests or issues. A trail in a workspace without a project belongs to that workspace, never to Home.
+29. A quote counts when it is whole words from what the chat or trail says and at least one of them says something. Bridge's own field names are not quotes.
+30. Nothing is sent after grouping is turned off, not even the second turn of a read under way. What was already spent is still counted.
+31. A proposal that could not be carried out is not checked: an archived trail, a remembered no, a chat that found a place meanwhile.
+
+Carrying answers out:
+
+32. The order of the answers does not matter. A chat that continues another new chat follows it to where that one goes.
+33. Two chats that name each other move only when both are sure. A chat with an open question is not moved by another chat's answer.
+34. One batch is written whole or not at all, and a batch that cannot be written still counts as a try.
+35. Pull requests and issues that come with a chat the model placed are read from GitHub and watched like any other.
+
+Links and memory:
+
+36. Numbers that name nothing in the repository do not take a link's meaning away. Records that are real still make a list when there are more than three.
+37. First messages are kept only for chats a pass still looks at.
+
+Sidebar:
+
+38. While searching or filtering, every section and trail starts open. Going to a chat opens the section and the trail it is in.
+39. A trail's count is the number of chats it opens to.
+40. A pinned chat still shows its question.
+41. Grouping runs only while this sidebar shows trails. A question whose answer could not be saved comes back. Ungrouping the open trail leads to the list of trails.

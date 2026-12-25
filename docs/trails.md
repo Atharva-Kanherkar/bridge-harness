@@ -96,18 +96,22 @@ flowchart LR
 to it, the pull requests and issues its first message names, and the chat it
 was forked from. Later messages do not count: the first says what a chat is
 about. A first message naming more than three is a list, and gives no key. A
-bare `#123` counts only when the project's own repository is known to have it.
+bare `#123` counts only when the project's own repository is known to have it,
+so the frames of a backtrace do not make a list.
 Chats from the last 30 days that share a key become one trail; one that shares
 a key with a single open trail joins it; one that shares keys with several
 joins none. Workers, internal passes, archived and incognito chats are never
 touched.
 
 **By reading** (`trails::place`). A chat no link explains is read once, by the
-small model its own harness names chats with, in a turn with no tools. It is
-shown up to 8 new chats beside the project's 25 newest trails and 30 loose
-chats: titles, first requests, pull request titles. It proposes; the core
-decides. A proposal must name something that was shown and quote both sides.
-One quote missing makes a sure answer unsure; neither real drops it.
+small model its own harness names chats with, in a turn with no tools. A chat
+on a harness that cannot run such a turn is never read; links are all it gets.
+The model is shown up to 8 new chats beside the project's 25 newest trails and
+30 loose chats: titles, first requests, pull request titles. It proposes; the
+core decides. A proposal must name something that was shown and quote both
+sides in whole words that say something. One quote missing makes a sure answer
+unsure; neither real drops it. A batch is carried out in one transaction, in
+an order where a chat that continues another new chat follows it.
 
 A second turn then checks each proposal. It sees only the two sides, but in
 full and with their dates, and is told to look for the reason it is wrong. A
@@ -118,12 +122,14 @@ dropped. No readable verdict: nothing moves and the chat is read again later.
 
 At most 200 chats a day are read, and a failed read is tried three times.
 Because a match can be on another harness, a chat's title, first request and
-first reply may be read by the provider of a different chat in the same
-project.
+first reply may be shown to the provider of a different chat in the same
+project, as something the new chat could belong to. Another project's titles
+are never shown, also when a trail holds chats of both.
 
 **Remembered.** Taking a chat off a trail, Undo on a notice, No to a question
 and Ungroup (`trails/dissolve_trail`) each record that those records do not
-belong together, and neither step above puts them back.
+belong together. Neither step above puts them back, nor does the sweep that
+follows forks. A worker is not separated from the chat it works for.
 
 **Announced.** A trail just made is one notice, a chat that joined is one, each
 with Undo. Chats from before it was turned on are grouped without notices.
