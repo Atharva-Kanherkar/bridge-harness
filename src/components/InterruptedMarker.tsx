@@ -81,7 +81,6 @@ export function InterruptedMarker({ onContinueNow, onContinue, review, onReview 
         {(reviewable || onContinueNow || onContinue) && <div className="flex flex-wrap items-center gap-2 pt-1">
           {reviewable && <Button
             variant="outline"
-            size="sm"
             onClick={() => onReview()}
             tooltip={review.scope === "chat"
               ? "Every file this chat changed, not only the turn that was cut off."
@@ -91,7 +90,6 @@ export function InterruptedMarker({ onContinueNow, onContinue, review, onReview 
           </Button>}
           {onContinueNow && <Button
             variant="outline"
-            size="sm"
             loading={sending}
             disabled={sending}
             onClick={continueNow}
@@ -101,7 +99,6 @@ export function InterruptedMarker({ onContinueNow, onContinue, review, onReview 
           </Button>}
           {onContinue && <Button
             variant="outline"
-            size="sm"
             disabled={sending}
             onClick={() => onContinue()}
             tooltip="Puts a note in the message box. Nothing is sent until you send it."

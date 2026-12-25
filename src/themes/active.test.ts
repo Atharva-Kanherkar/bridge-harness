@@ -50,10 +50,10 @@ beforeEach(() => {
 });
 
 describe("the theme on the page", () => {
-  it("draws both halves from one sheet, above every look and never under Omarchy", () => {
+  it("draws both halves from one sheet, above every rule and never under Omarchy", () => {
     paint(paintedFor(null, { light: "grove", dark: "ocean" }));
     const scope = (half: string, mode: string) => `html[data-painted~="${half}"]:not([data-skin="omarchy"])${mode}`;
-    for (const each of [scope("light", ":not(.dark)"), scope("dark", ".dark")]) expect(sheet()).toContain(`${each},${each} [data-look]{`);
+    for (const each of [scope("light", ":not(.dark)"), scope("dark", ".dark")]) expect(sheet()).toContain(`${each}{`);
     expect(root.dataset.painted).toBe("light dark");
     expect(colorsOnPage()).toMatchObject({ "--dark-background": "#17212b" });
     paint(null);
@@ -85,7 +85,7 @@ describe("the theme on the page", () => {
   });
 
   it("writes the sheet to the letter", () => {
-    const [light, dark] = [["light", ":not(.dark)"], ["dark", ".dark"]].map(([half, mode]) => `html[data-painted~="${half}"]:not([data-skin="omarchy"])${mode},html[data-painted~="${half}"]:not([data-skin="omarchy"])${mode} [data-look]`);
+    const [light, dark] = [["light", ":not(.dark)"], ["dark", ".dark"]].map(([half, mode]) => `html[data-painted~="${half}"]:not([data-skin="omarchy"])${mode}`);
     const fades = (half: string) => FADE_NAMES.map(name => `;--${name}:var(--${half}-${name})`).join("");
     expect(sheetOf({ variables: { background: "#aaaaaa", ring: "#111111" }, moreContrast: { border: "#222222", input: "#333333" }, moved: {} })).toBe(
       `${light}{--background:var(--light-background);--ring:var(--light-ring)${fades("light")}}\n`

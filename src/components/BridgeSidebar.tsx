@@ -479,8 +479,8 @@ function ChatRowMenu({
       >
         <Button
           ref={menu.triggerRef}
-          variant="quiet"
-          size="icon-xs"
+          variant="ghost"
+          size="icon"
           onClick={event => { event.stopPropagation(); menu.toggle(); }}
           tooltip={`Chat actions for ${name}`}
           aria-label={`Chat actions for ${name}`}
@@ -622,7 +622,7 @@ function SectionLabel({ children, action, icon: Icon = Folder }: { children: Rea
 
 function RailIconButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
   return (
-    <Button variant="quiet" size="icon-xs" onClick={onClick} tooltip={label} aria-label={label}>
+    <Button variant="ghost" size="icon" onClick={onClick} tooltip={label} aria-label={label}>
       {children}
     </Button>
   );
@@ -1620,8 +1620,8 @@ export function BridgeSidebar({
                 {row}
                 <span className="absolute right-1 top-1 flex opacity-0 transition-opacity has-focus-visible:opacity-100 group-hover/pin:opacity-100">
                   <Button
-                    variant="quiet"
-                    size="icon-2xs"
+                    variant="ghost"
+                    size="icon-compact"
                     onClick={() => onUnpinApp(app.key)}
                     tooltip={`Unpin ${app.name}`}
                     aria-label={`Unpin ${app.name}`}
@@ -1789,8 +1789,8 @@ export function BridgeSidebar({
 
         {benchPicks && <div role="group" aria-label="Chats for a benchmark" className="mt-1 flex shrink-0 items-center gap-1.5 border-t border-sidebar-border pt-2 pb-1 pl-2">
           <span role="status" className="min-w-0 flex-1 truncate text-meta text-muted-foreground tabular-nums">{benchPicks.size} picked</span>
-          <Button variant="ghost" size="xs" onClick={() => setBenchPicks(null)}>Cancel</Button>
-          <Button size="xs" disabled={benchPicks.size === 0} onClick={() => { onBenchmarkChats?.([...benchPicks]); setBenchPicks(null); }}>Benchmark</Button>
+          <Button variant="ghost" size="compact" onClick={() => setBenchPicks(null)}>Cancel</Button>
+          <Button size="compact" disabled={benchPicks.size === 0} onClick={() => { onBenchmarkChats?.([...benchPicks]); setBenchPicks(null); }}>Benchmark</Button>
         </div>}
         {/* A rail pinned to the bottom: the account's settings entry and the
             usage dot. */}

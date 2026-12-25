@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import type { ContextWindowsResult } from "../protocol/generated/protocol";
 import { ContextLensDialog } from "./ContextLensDialog";
-import { LookProvider } from "@/components/ui/look";
 
 // jsdom has no Web Animations API; Base UI's dialog asks for running
 // animations when it closes.
@@ -64,7 +63,7 @@ const tabs = () => [...document.body.querySelectorAll<HTMLButtonElement>('[role=
 
 async function mount(props: Partial<Parameters<typeof ContextLensDialog>[0]> = {}) {
   await act(async () => {
-    root.render(<LookProvider look="chat"><ContextLensDialog open sessionId="chat" onClose={() => {}} {...props} /></LookProvider>);
+    root.render(<ContextLensDialog open sessionId="chat" onClose={() => {}} {...props} />);
   });
   await act(async () => { await Promise.resolve(); });
 }
@@ -165,10 +164,10 @@ describe("ContextLensDialog", () => {
     expect(button).not.toBeNull();
     expect(button.dataset.slot).toBe("button");
     // Primary once the window is under pressure, quiet otherwise.
-    expect(button.className).toContain("bg-primary");
+    expect(button.className).toContain("bg-foreground text-background");
     await act(async () => tabs()[1].click());
     const calm = dialog()!.querySelector<HTMLButtonElement>('[aria-label="Context pressure"] button[aria-label^="Compact"]')!;
-    expect(calm.className).not.toContain("bg-primary");
+    expect(calm.className).not.toContain("bg-foreground text-background");
   });
 
   it("stops polling and says so when the daemon lacks the method", async () => {

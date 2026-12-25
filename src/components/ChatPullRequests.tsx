@@ -279,7 +279,7 @@ export function AttachPullRequest({ onAttach, variant = "inline" }: { onAttach: 
     } finally { setBusy(false); }
   };
   if (!open) {
-    return <Button variant={variant === "empty" ? "dashed" : "quiet"} size="2xs" onClick={() => setOpen(true)} className="self-start">
+    return <Button variant={variant === "empty" ? "outline" : "ghost"} size="compact" onClick={() => setOpen(true)} className="self-start">
       <Plus aria-hidden="true" /> Attach a pull request
     </Button>;
   }
@@ -299,10 +299,10 @@ export function AttachPullRequest({ onAttach, variant = "inline" }: { onAttach: 
         aria-describedby={error ? `${inputId}-error` : undefined}
         disabled={busy}
       />
-      <Button variant="default" size="xs" type="submit" disabled={busy || !value.trim()} loading={busy}>
+      <Button variant="default" type="submit" disabled={busy || !value.trim()} loading={busy}>
         Attach
       </Button>
-      <Button variant="quiet" size="xs" onClick={() => { setOpen(false); setError(undefined); }}>Cancel</Button>
+      <Button variant="ghost" onClick={() => { setOpen(false); setError(undefined); }}>Cancel</Button>
     </div>
     {error && <p id={`${inputId}-error`} role="alert" className="px-1 text-caption text-destructive">{error}</p>}
   </form>;

@@ -3,7 +3,6 @@ import { CircleDot, FileText, GitPullRequest, ListChecks, MessagesSquare, Send, 
 import type { TrailEventKind, TrailState } from "@/protocol/generated/protocol";
 import { TRAIL_STAGES, TRAIL_STATE_LABEL, stageLabel } from "@/trails";
 import { clsx as cn } from "clsx";
-import { useLook } from "@/components/ui/look";
 
 export const KIND_LABEL: Record<TrailEventKind, string> = {
   issue: "Issue",
@@ -31,24 +30,16 @@ export const STAGE_ICON: readonly LucideIcon[] = [FileText, MessagesSquare, GitP
 /** Ink for an event's tone; `plain` stays quiet. */
 export const TONE_INK = { plain: "text-muted-foreground", success: "text-success", warning: "text-warning", danger: "text-destructive" } as const;
 
-/** Four segments: Plan, Chats, Pull request, Shipped. The reached ones fill;
- * when the trail needs the person, the current segment turns amber. */
-export function StageBar({ stage, state, className }: { stage: number; state: TrailState; className?: string }) {
-  // On the Trails screen the group says what needs the person, so the bar only
-  // counts. In chat, where it stands alone, it keeps its colours.
-  const app = useLook() === "app";
+/** Four segments: Plan, Chats, Pull request, Shipped. The reached ones fill. */
+export function StageBar({ stage, className }: { stage: number; className?: string }) {
   return (
     <span className={cn("flex items-center gap-1", className)} role="img" aria-label={`Stage: ${stageLabel(stage)}`}>
       {TRAIL_STAGES.map((name, index) => {
         const reached = index < stage;
-        const current = index === stage - 1;
         return (
           <span
             key={name}
-            className={app ? cn("h-1 w-5 rounded-full", reached ? "bg-foreground/80" : "bg-foreground/12") : cn(
-              "h-1.5 w-5 rounded-full",
-              current && state === "needsYou" ? "bg-warning" : state === "shipped" && reached ? "bg-success" : reached ? "bg-foreground/60" : "bg-muted",
-            )}
+            className={cn("h-1 w-5 rounded-full", reached ? "bg-foreground/80" : "bg-foreground/12")}
           />
         );
       })}

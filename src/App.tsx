@@ -217,8 +217,6 @@ import { useThemePreference } from "./theme";
 import { startAppPreferenceSync } from "./appPreferences";
 import { themes } from "./themes/store";
 import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
-import { pinsClassicLook, windowLook } from "./classicLook";
-import { LookProvider, WindowLook } from "@/components/ui/look";
 import { NoticeSlot } from "@/components/ui/app-page";
 import { AppScreenLoading, WorkScreenLoading } from "./components/AppScreen";
 import { NoticeTray, useNoticeHost } from "./components/NoticeTray";
@@ -3323,8 +3321,8 @@ function AppContent() {
         tag="storage"
         placeholder="Ask about your storage…"
         headerActions={<Button
-          variant="quiet"
-          size="icon-xs"
+          variant="ghost"
+          size="icon"
           onClick={() => setStorageChatId(null)}
           disabled={storageWorking}
           tooltip="New chat"
@@ -4991,7 +4989,7 @@ function AppContent() {
   const machineMenu = <div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu /></div>;
   if (!health || !modelSetup || !stateLoaded) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div>{machineMenu}</div>
-    : <WindowLook look="chat">{startupBanner}<AppShellSkeleton />{machineMenu}</WindowLook>;
+    : <>{startupBanner}<AppShellSkeleton />{machineMenu}</>;
   const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || visibleSessions.length > 0;
   if (shouldShowAgentOnboarding(modelSetup, agentOnboardingComplete, hasExistingBridgeData)) return <div className="relative h-[100dvh] overflow-hidden bg-background"><ModelSetupWizard
     adapters={health.adapters}
@@ -5252,12 +5250,12 @@ function AppContent() {
   // Chrome is not text: a double click on empty canvas or a label selects
   // nothing. Content opts back in with `select-text`, and editing surfaces stay
   // selectable through the base layer in index.css.
-  return <AppNavigationContext.Provider value={appNavigation}><WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
+  return <AppNavigationContext.Provider value={appNavigation}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     <ThemeBackdrop />
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView || (appView && !missionSidebarShown && !(missionView && navOpen)) ? "hidden" : "contents"}>{sidebar}</div>
-    <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} data-open-canvas={settingsView || appView ? undefined : ""} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <div data-open-canvas={settingsView || appView ? undefined : ""} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!isSessionChrome && !settingsView && !appView && <AppTitleBar
       flush
       hideBrand
@@ -5409,7 +5407,6 @@ function AppContent() {
           recallOpen={recallOpen}
           actions={hasRepo && workspace && review ? <Button
             variant="outline"
-            size="xs"
             onClick={() => dispatchDock({ type: "open-pane", pane: "changes" })}
             aria-label={review.scope === "chat"
               ? `Review this chat's changes in ${review.files} ${review.files === 1 ? "file" : "files"}`
@@ -5618,8 +5615,8 @@ function AppContent() {
                     <ListChecks size={12} aria-hidden="true" />
                     <span>{`Revising plan v${autoRevisionTarget.revision} : send changes in the composer`}</span>
                     <Button
-                      variant="quiet"
-                      size="icon-xs"
+                      variant="ghost"
+                      size="icon"
                       onClick={() => setAutoRevisionTarget(null)}
                       aria-label="Cancel plan revision"
                     >
@@ -5633,7 +5630,7 @@ function AppContent() {
                 {session.kind === "harness_subagent" ? <div data-own-look="" className="mx-auto flex max-w-conversation items-center gap-3 px-4 py-3 text-meta text-muted-foreground sm:px-6">
                   <span className="flex-1">Started by {harnessLabel(session.harness)} in its parent chat. Runs with that chat’s permissions. Not a Bridge worker.</span>
                   {/* A child waiting on an approval has no turn of its own to interrupt. */}
-                  {(turnActive || session.status === "waiting") && <Button variant="outline" size="xs" onClick={() => void stopWorker(session.id).catch(value => setError(errorMessage(value)))}>Stop subagent</Button>}
+                  {(turnActive || session.status === "waiting") && <Button variant="outline" onClick={() => void stopWorker(session.id).catch(value => setError(errorMessage(value)))}>Stop subagent</Button>}
                 </div> : isWorkerView ? <div className="mx-auto max-w-conversation px-4 sm:px-6">
                   <div className="u-glass-soft flex items-center gap-2.5 rounded-card px-4 py-2.5 text-meta text-muted-foreground"><Bot size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>This is a background worker. It takes its objective from its orchestrator. Steer it here to amend that objective.</span></div>
                   <SteerComposer sessionId={session.id} steerable={!!workerSteerable} onSteer={steerWorker} className="pt-2" trailing={contextRing}/>
@@ -6127,8 +6124,7 @@ function AppContent() {
       onClose={() => { if (!forkBusy) { setForkDraft(null); setForkError(null); } }}
     />
     <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-    {/* The launcher is an app surface wherever it opens, over a chat too. */}
-    <LookProvider look="app"><AppLauncher
+    <AppLauncher
       open={launcherOpen}
       onClose={() => setLauncherOpen(false)}
       apps={launcherApps}
@@ -6145,7 +6141,7 @@ function AppContent() {
       onRunCommand={(id, index) => commandRef.current(id, index)}
       dockPanes={dockPanes}
       numberedChats={launcherNumberedChats}
-    /></LookProvider>
+    />
     {session && <ContextLensDialog open={contextLensFor === session.id} sessionId={session.id} refreshKey={session.contextPercent} onClose={() => setContextLensFor(null)} onCompact={async id => { await bridgeApi.submitInput(id, "/compact"); }} />}
     {devCapture.enabled && devCapture.activeCapture && (
       <DevCaptureOverlay
@@ -6194,7 +6190,7 @@ function AppContent() {
     <PathPrompt />
     <ThemeEditorHost />
     <TrialBar />
-  </div></WindowLook></AppNavigationContext.Provider>;
+  </div></AppNavigationContext.Provider>;
 }
 
 function PanelLoading({ label }: { label: string }) {
@@ -6554,11 +6550,11 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
     {!incognito && <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>}
     {modeToggle && <span id={sessionModeHintId} className="sr-only">{sessionModeDescription(sessionKind)}</span>}
     {incognito ? null : workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">
-      <Button variant="outline" size="sm" onClick={onNewWorkspace}><Plus size={13} aria-hidden="true" />Add project</Button>
+      <Button variant="outline" onClick={onNewWorkspace}><Plus size={13} aria-hidden="true" />Add project</Button>
     </div> : <section aria-label="Choose a project" className="mt-10">
       <div className="mb-1 flex items-center justify-between pl-2.5">
         <h2 className="text-caption font-medium text-faint">Projects</h2>
-        <Button variant="quiet" size="xs" onClick={onNewWorkspace}><Plus size={12} aria-hidden="true" />Add project</Button>
+        <Button variant="ghost" onClick={onNewWorkspace}><Plus size={12} aria-hidden="true" />Add project</Button>
       </div>
       <ul className="flex flex-col">{workspaces.slice(0, 4).map(item => {
         const selected = workspace?.id === item.id;

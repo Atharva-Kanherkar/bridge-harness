@@ -96,7 +96,7 @@ function SteerBox({ sessionId, steerable, starting = false, onSteer, label = "St
         />
         {/* Quiet until there is something to send: a disabled primary button
             is a bright block in the dark theme. */}
-        <Button type="submit" size="xs" variant={draft.trim() || busy ? "default" : "ghost"} loading={busy} disabled={!draft.trim()} className="shrink-0">
+        <Button type="submit" variant={draft.trim() || busy ? "default" : "ghost"} loading={busy} disabled={!draft.trim()} className="shrink-0">
           <Navigation size={12} aria-hidden="true"/>
           Steer
         </Button>

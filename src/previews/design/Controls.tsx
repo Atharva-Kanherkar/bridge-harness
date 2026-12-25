@@ -2,7 +2,7 @@ import { useState, type ComponentProps } from "react";
 import { ArrowUp, FolderGit2, Paperclip, Copy, HelpCircle, Plus, Search, SlidersHorizontal } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button, type standardButton } from "@/components/ui/button";
+import { Button, type ButtonProps } from "@/components/ui/button";
 import { ComposerCaretPreview, ComposerField, ComposerFrame } from "@/components/ui/composer";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -26,7 +26,7 @@ function examples<T extends string>(labels: Record<T, string>) {
   return Object.entries(labels) as [T, string][];
 }
 
-const actions = examples<ReturnType<typeof standardButton>["variant"]>({
+const actions = examples<NonNullable<ButtonProps["variant"]>>({
   default: "Main action", outline: "Alternative", secondary: "Row action", ghost: "Quiet action",
   destructive: "Confirm removal", "destructive-ghost": "Offer removal", link: "Within text",
 });
