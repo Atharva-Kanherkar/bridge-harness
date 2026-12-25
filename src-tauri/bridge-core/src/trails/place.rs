@@ -48,8 +48,6 @@ const REPLY_CHARS: usize = 300;
 /// The second turn sees more of a request, and this many chats of a trail.
 const CHECK_REQUEST_CHARS: usize = 900;
 const CHECK_CHATS: usize = 3;
-/// A shorter quote shows nothing.
-const MIN_QUOTE_CHARS: usize = 3;
 
 /// What an alias in the prompt stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +59,8 @@ enum Target {
 #[derive(Debug, Clone)]
 struct Piece {
     target: Target,
-    /// Its words as the model saw them, ready for comparing quotes.
+    /// What it says, one value a line, ready for comparing quotes. The field
+    /// names in front of the values are the prompt's words, not its own.
     text: String,
 }
 
@@ -90,6 +89,36 @@ fn comparable(text: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+const FIELDS: [&str; 5] = ["title", "request", "reply", "conversation", "change"];
+
+/// What the `field: value` lines of a piece say, without the field names.
+fn values(lines: &str) -> String {
+    lines.lines().filter_map(|line| line.split_once(": ")).map(|(_, value)| comparable(value)).collect::<Vec<_>>().join("\n")
+}
+
+/// Languages written without spaces have no word edge to look for.
+fn unspaced(letter: char) -> bool {
+    matches!(letter, '\u{0e00}'..='\u{0eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
+}
+
+/// Whether `text` (from [`values`]) really says `quote`: whole words of it,
+/// and at least one that says something. "the" is in every chat.
+fn quotes(text: &str, quote: &str) -> bool {
+    let quote = comparable(quote);
+    // A model may copy the field name along with its value.
+    let quote = FIELDS.iter().find_map(|field| quote.strip_prefix(field)?.strip_prefix(':')).unwrap_or(&quote);
+    let quote = quote.trim_matches(|letter: char| letter.is_whitespace() || ".,;:!?\"'`()[]\u{2026}".contains(letter));
+    if !session_titles::grounded(quote, quote) {
+        return false;
+    }
+    let one_word = |left: Option<char>, right: Option<char>| {
+        left.zip(right).is_some_and(|(left, right)| left.is_alphanumeric() && right.is_alphanumeric() && !unspaced(left) && !unspaced(right))
+    };
+    text.match_indices(quote).any(|(at, _)| {
+        !one_word(text[..at].chars().next_back(), quote.chars().next()) && !one_word(quote.chars().next_back(), text[at + quote.len()..].chars().next())
+    })
 }
 
 /// Whether a chat has said enough to be read, and has not been already.
@@ -158,7 +187,7 @@ pub fn next_batch(db: &Connection, subjects: &mut Subjects, now: DateTime<Utc>, 
         shown += 1;
         let alias = format!("t{shown}");
         prompt.push_str(&format!("<piece id=\"{alias}\">\n{lines}</piece>\n"));
-        pieces.insert(alias, Piece { target: Target::Trail(trail.id), text: comparable(&lines) });
+        pieces.insert(alias, Piece { target: Target::Trail(trail.id), text: values(&lines) });
     }
     prompt.push_str("</work>\n<loose>\n");
     let others = loose.iter().enumerate().filter(|(index, (chat, _))| !chosen.contains(index) && chat.project == project);
@@ -166,7 +195,7 @@ pub fn next_batch(db: &Connection, subjects: &mut Subjects, now: DateTime<Utc>, 
         let alias = format!("l{}", number + 1);
         let lines = format!("title: {}\nrequest: {}\n", inert(&chat.title), inert(&title_jobs::clip(said, LOOSE_REQUEST_CHARS)));
         prompt.push_str(&format!("<conversation id=\"{alias}\">\n{lines}</conversation>\n"));
-        pieces.insert(alias, Piece { target: Target::Chat(chat.id.clone()), text: comparable(&lines) });
+        pieces.insert(alias, Piece { target: Target::Chat(chat.id.clone()), text: values(&lines) });
     }
     prompt.push_str("</loose>\n<new>\n");
     let candidates = pieces.len();
@@ -178,7 +207,7 @@ pub fn next_batch(db: &Connection, subjects: &mut Subjects, now: DateTime<Utc>, 
             lines.push_str(&format!("reply: {}\n", inert(&title_jobs::clip(&reply, REPLY_CHARS))));
         }
         prompt.push_str(&format!("<conversation id=\"{alias}\">\n{lines}</conversation>\n"));
-        pieces.insert(alias, Piece { target: Target::Chat(chat.id.clone()), text: comparable(&lines) });
+        pieces.insert(alias, Piece { target: Target::Chat(chat.id.clone()), text: values(&lines) });
     }
     prompt.push_str("</new>");
     let chats: Vec<String> = new.iter().map(|&index| loose[index].0.id.clone()).collect();
@@ -289,10 +318,7 @@ fn decide(batch: &Batch, reply: &str) -> Option<Vec<Decision>> {
         let named = proposed.with.as_deref().filter(|with| *with != proposed.chat).and_then(|with| batch.pieces.get(with));
         let mut decision = Decision { chat: chat.clone(), with: None, sure: false, title: None };
         if let Some(piece) = named {
-            let quoted = |quote: &Option<String>, text: &str| {
-                let quote = comparable(quote.as_deref().unwrap_or_default());
-                quote.chars().count() >= MIN_QUOTE_CHARS && text.contains(&quote)
-            };
+            let quoted = |quote: &Option<String>, text: &str| quote.as_deref().is_some_and(|quote| quotes(text, quote));
             let (here, there) = (quoted(&proposed.here, &own.text), quoted(&proposed.there, &piece.text));
             // Neither quote real is a made-up match, not an unsure one.
             if here || there {
@@ -665,11 +691,24 @@ mod tests {
     }
 
     #[test]
+    fn a_quote_is_whole_words_that_say_something() {
+        let text = values("title: Docs dark mode\nrequest: The code blocks in PR #12 aren't dark. \u{30ed}\u{30b0}\u{30a4}\u{30f3}\u{753b}\u{9762}\u{306e}\u{5237}\u{65b0}\nconversation: Request: a night theme\n");
+        for said in ["docs dark mode", "Title: Docs dark mode", "\"code blocks\"", "code blocks\u{2026}", "#12", "PR #12", "aren\u{2019}t dark.", "\u{30ed}\u{30b0}\u{30a4}\u{30f3}\u{753b}\u{9762}", "request: a night theme"] {
+            assert!(quotes(&text, said), "{said}");
+        }
+        for not in ["title:", "title", "request:", "conversation", "conversation:", "the", "in", "The", "", "...", "ocs dark", "dark mod", "#1", "mode the code", "a night theme park"] {
+            assert!(!quotes(&text, not), "{not}");
+        }
+    }
+
+    #[test]
     fn answers_about_things_never_shown_are_dropped() {
         for placement in [
             json!({"chat":"n1","with":"t9","sure":true,"here":"docs dark mode","there":"Docs dark mode"}),
             json!({"chat":"n1","with":"n1","sure":true,"here":"docs dark mode","there":"docs dark mode"}),
             json!({"chat":"n1","with":"t1","sure":true,"here":"made up","there":"also made up"}),
+            json!({"chat":"n1","with":"t1","sure":true,"here":"title:","there":"title:"}),
+            json!({"chat":"n1","with":"t1","sure":true,"here":"the","there":"conversation"}),
             json!({"chat":"n1","with":"t1","sure":true}),
             json!({"chat":"n1","with":null}),
         ] {
@@ -683,7 +722,7 @@ mod tests {
 
     #[test]
     fn two_loose_chats_become_a_trail_named_only_in_words_they_used() {
-        for (title, expected) in [("Docs dark mode", "Docs dark mode"), ("Quarterly revenue plan", "Dark mode for the docs")] {
+        for (title, expected) in [("Docs dark mode", "Docs dark mode"), ("Quarterly revenue plan", "Dark mode for the docs"), ("Title of the reply", "Dark mode for the docs")] {
             let db = database();
             on(&db);
             chat_saying(&db, "a", "Dark mode for the docs", 23, "add a dark theme to the docs site");
