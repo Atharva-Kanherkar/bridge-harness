@@ -1013,45 +1013,76 @@ pub(crate) fn sidecar_entry() -> Result<PathBuf, BridgeError> {
 /// `{ "rateLimits": { ... } }` snapshot shaped like the Codex payload so the UI
 /// can render both providers uniformly, or None when nothing parses.
 pub fn read_usage_snapshot(cwd: &str) -> Option<Value> {
+    read_usage_from(&binary::resolve("claude")?, cwd, USAGE_CHECK_TIMEOUT)
+}
+
+/// Longer than a slow sign-in with many connectors needs, so only a process
+/// that will never answer reaches it.
+const USAGE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn read_usage_from(binary: &Path, cwd: &str, timeout: std::time::Duration) -> Option<Value> {
     // Headless `/usage` only includes the "% used" windows once its network fetch
     // resolves, which is racy. Retry a few times; the frontend keeps the last good
-    // snapshot, so returning None just means "no fresh windows this poll".
+    // snapshot, so returning None just means "no fresh windows this poll". A probe
+    // that hung or was stopped by shutdown would only do the same again.
     for attempt in 0..3 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(1200));
         }
-        if let Some(snapshot) = read_usage_once(cwd) {
-            return Some(snapshot);
+        match read_usage_once(binary, cwd, timeout) {
+            Ok(Some(snapshot)) => return Some(snapshot),
+            Ok(None) => {}
+            Err(reason) => {
+                eprintln!("bridge: the Claude usage check was given up: {reason}");
+                return None;
+            }
         }
     }
     None
 }
 
-fn read_usage_once(cwd: &str) -> Option<Value> {
-    let binary = binary::resolve("claude")?;
-    let output = Command::new(binary)
+fn read_usage_once(binary: &Path, cwd: &str, timeout: std::time::Duration) -> Result<Option<Value>, String> {
+    let mut command = Command::new(binary);
+    command
         .args(["-p", "/usage", "--output-format", "json"])
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+        .stderr(Stdio::null());
+    let stdout = crate::provider_usage::probe_output(&mut command, timeout)?;
+    let Some(parsed) = parse_json_object(&stdout) else { return Ok(None) };
+    if parsed["is_error"] == true {
+        return Ok(None);
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed = parse_json_object(&stdout)?;
-    let text = parsed.get("result").and_then(Value::as_str)?;
+    let Some(text) = parsed["result"].as_str() else { return Ok(None) };
     let rate_limits = parse_usage_text(text);
-    if rate_limits
-        .as_object()
-        .map(|map| map.is_empty())
-        .unwrap_or(true)
-    {
-        return None;
+    let empty = rate_limits.as_object().is_none_or(|map| map.is_empty());
+    Ok((!empty).then(|| json!({ "rateLimits": rate_limits })))
+}
+
+/// Lets one usage check run at a time. Its answer goes to every listener, so a
+/// second request during a check has nothing to add.
+#[derive(Default)]
+struct UsageCheckGate(std::sync::atomic::AtomicBool);
+
+pub(crate) struct UsageCheck<'a>(&'a UsageCheckGate);
+
+impl UsageCheckGate {
+    fn enter(&self) -> Option<UsageCheck<'_>> {
+        (!self.0.swap(true, Ordering::SeqCst)).then_some(UsageCheck(self))
     }
-    Some(json!({ "rateLimits": rate_limits }))
+}
+
+impl Drop for UsageCheck<'_> {
+    fn drop(&mut self) {
+        self.0 .0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A turn to check Claude's usage, or None while another check is running.
+pub(crate) fn begin_usage_check() -> Option<UsageCheck<'static>> {
+    static GATE: UsageCheckGate = UsageCheckGate(std::sync::atomic::AtomicBool::new(false));
+    GATE.enter()
 }
 
 /// Best-effort extraction of the single JSON object printed by `--output-format json`.
@@ -1928,6 +1959,60 @@ mod tests {
             observation.provenance,
             ContextObservationProvenance::Unavailable { .. }
         )));
+    }
+
+    #[cfg(unix)]
+    fn fake_claude(directory: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = directory.join("claude");
+        std::fs::write(&path, format!("#!/bin/sh\necho $$ >> \"$(dirname \"$0\")/pids\"\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    fn started(directory: &Path) -> Vec<i32> {
+        let pids = std::fs::read_to_string(directory.join("pids")).unwrap();
+        pids.lines().map(|pid| pid.parse().unwrap()).collect()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_usage_check_that_never_answers_is_stopped_and_not_repeated() {
+        let directory = tempfile::tempdir().unwrap();
+        let claude = fake_claude(directory.path(), "sleep 60 &\necho $! >> \"$(dirname \"$0\")/pids\"\nwait");
+        let cwd = directory.path().to_string_lossy();
+        assert!(read_usage_from(&claude, &cwd, std::time::Duration::from_secs(2)).is_none());
+        let pids = started(directory.path());
+        assert_eq!(pids.len(), 2, "one check and the child it started: {pids:?}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while pids.iter().any(|pid| unsafe { libc::kill(*pid, 0) } == 0) {
+            assert!(std::time::Instant::now() < deadline, "a process outlived its check: {pids:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_usage_check_without_windows_is_asked_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let claude = fake_claude(
+            directory.path(),
+            r#"if [ "$(wc -l < "$(dirname "$0")/pids")" -lt 2 ]; then echo '{"result":"Loading"}'; else echo '{"result":"Current session: 38% used"}'; fi"#,
+        );
+        let cwd = directory.path().to_string_lossy();
+        let usage = read_usage_from(&claude, &cwd, std::time::Duration::from_secs(20)).unwrap();
+        assert_eq!(usage["rateLimits"]["1_session"]["usedPercent"], 38);
+        assert_eq!(started(directory.path()).len(), 2);
+    }
+
+    #[test]
+    fn only_one_usage_check_runs_at_a_time() {
+        let gate = UsageCheckGate::default();
+        let first = gate.enter().expect("nothing is running");
+        assert!(gate.enter().is_none(), "a second check must wait for the first");
+        drop(first);
+        assert!(gate.enter().is_some(), "a finished check lets the next one run");
     }
 
     #[test]

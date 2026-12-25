@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authModeFromText, classifyErrorKind, describeError, errorMessage, friendlyError, isDaemonLinkDown, isDaemonUnreachable, providerFromText, upstreamFromText, usageResetHint } from "./errors";
+import { authModeFromText, citesAccountLimits, classifyErrorKind, describeError, errorMessage, friendlyError, isDaemonLinkDown, isDaemonUnreachable, providerFromText, upstreamFromText, usageResetHint } from "./errors";
 import type { UsageSnapshot } from "./usage";
 
 const snapshot = (usedPercent: number, resetsInSeconds?: number, label = "Weekly"): UsageSnapshot => ({
@@ -111,6 +111,15 @@ describe("authModeFromText", () => {
     expect(authModeFromText("You are not logged in. Run /login.")).toBe("subscription");
     expect(authModeFromText("session has expired, please sign in")).toBe("subscription");
     expect(authModeFromText("403 Forbidden")).toBe("unknown");
+  });
+});
+
+describe("citesAccountLimits", () => {
+  it("is true only for the messages that read the account's windows", () => {
+    expect(citesAccountLimits("You've hit your usage limit")).toBe(true);
+    expect(citesAccountLimits("429 rate_limit_error: too many requests")).toBe(true);
+    expect(citesAccountLimits("500 internal server error")).toBe(false);
+    expect(citesAccountLimits(undefined)).toBe(false);
   });
 });
 

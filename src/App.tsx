@@ -241,11 +241,12 @@ import { installZoom, nudgeZoom, ownsZoom, resetZoom } from "./zoom";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
-import { describeError, errorMessage, friendlyError, unavailableHarnessText } from "./errors";
+import { citesAccountLimits, describeError, errorMessage, friendlyError, unavailableHarnessText } from "./errors";
 import { isCodexVersionError } from "./codexUpdate";
 import { useCodexUpdate } from "./useCodexUpdate";
 import { CodexUpdateDialog } from "./components/CodexUpdateDialog";
 import { useShallowStableArray, useStableCallback } from "./useStableProps";
+import { startAccountUsagePoll } from "./accountUsagePoll";
 import { createCoalescedRefresh, startSerialPoll, subscribeWindowWake } from "./polling";
 import { withWorkspace } from "./workspaceStats";
 import { reviewBadge, useChatChanges } from "./chatChanges";
@@ -2677,14 +2678,22 @@ function AppContent() {
   // Poll real subscription usage for every provider, independent of the chat on screen.
   useEffect(() => {
     if (backendMode() === "mock") return;
-    return startSerialPoll(() => Promise.all([
-      bridgeApi.refreshAccountUsage().catch(() => undefined),
+    return startSerialPoll(async () => {
       // Preserve the main window's usage updates on every platform, including
       // when the native menu or its provider is disabled. Hidden windows leave
       // collection cadence to the menu's own saved preferences.
-      document.visibilityState === "hidden" ? Promise.resolve() : bridgeApi.refreshUsageOverview().catch(() => undefined),
-    ]).then(() => undefined), 30_000);
+      if (document.visibilityState !== "hidden") await bridgeApi.refreshUsageOverview();
+    }, 30_000);
   }, [adaptersReady]);
+  useEffect(() => {
+    if (backendMode() === "mock") return;
+    return startAccountUsagePoll(() => bridgeApi.refreshAccountUsage());
+  }, [adaptersReady]);
+  // A message about a limit cites the account's windows, so read them now.
+  const limitError = citesAccountLimits(error);
+  useEffect(() => {
+    if (limitError) void bridgeApi.refreshAccountUsage().catch(() => undefined);
+  }, [limitError]);
 
   // Drop an optimistic message once its real user turn arrives from the
   // backend. Judged per row in the row's own session and re-run on the global
