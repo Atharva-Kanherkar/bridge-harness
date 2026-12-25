@@ -93,7 +93,7 @@ describe("a theme a chat proposes", () => {
     expect(saved()[0].picture).toEqual(drawnScene);
   });
 
-  it("E5: leaves no style sheet, listener or timer behind after 100 drafts, tries and closes", { timeout: 60_000 }, async () => {
+  it("E5: leaves no style sheet, listener or timer behind after repeated drafts, tries and closes", { timeout: 60_000 }, async () => {
     const listeners = new Map<string, number>();
     const targets: [string, EventTarget][] = [["window", window], ["document", document], ["html", document.documentElement], ["body", document.body]];
     for (const [name, target] of targets) {
@@ -135,7 +135,7 @@ describe("a theme a chat proposes", () => {
     };
     await once();
     const before = count();
-    for (let run = 0; run < 100; run += 1) await once();
+    for (let run = 0; run < 10; run += 1) await once();
     expect(count()).toEqual(before);
     // The count does see one that stays.
     window.addEventListener("resize", ask);

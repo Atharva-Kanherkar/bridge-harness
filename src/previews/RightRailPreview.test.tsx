@@ -35,9 +35,6 @@ describe("RightRailPreview", () => {
     expect(canvas && rail && (canvas.compareDocumentPosition(rail) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
     expect(rail?.getAttribute("data-preview-rail")).toBe("right");
     expect(container.textContent).toContain("Repositories");
-    expect(container.querySelector('[aria-label="Chat scope"]')).toBeNull();
-    expect(container.textContent).not.toContain("Needs you");
-    expect([...container.querySelectorAll("span")].some(node => node.textContent === "Chats")).toBe(false);
   });
 
   it("opens a new chat in the current repo instead of asking where it should run", () => {

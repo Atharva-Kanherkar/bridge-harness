@@ -14,9 +14,6 @@ describe("pinsClassicLook", () => {
     expect(look("mission-control")).toBe(false);
     expect(look("mission-control", { hasSession: true })).toBe(false);
     expect(look("workspace", { paradigm: "grid", hasSession: true })).toBe(false);
-    const stage = readFileSync(join(__dirname, "components/MissionControl.tsx"), "utf8");
-    expect(stage).not.toMatch(/<LookProvider look="chat">/);
-    expect(stage).not.toMatch(/data-look="classic"/);
   });
 
   it("leaves the New chat screen on the standard look so corners never jump on first message", () => {

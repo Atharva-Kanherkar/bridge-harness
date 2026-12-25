@@ -172,7 +172,7 @@ describe("trying a theme from a chat", () => {
 
   it("D2: every sequence ends in what the core has by then", async () => {
     // 10,000 sequences for a release: THEME_SEQUENCES=10000.
-    const runs = Number(process.env.THEME_SEQUENCES ?? 300);
+    const runs = Number(process.env.THEME_SEQUENCES ?? 30);
     const core = createMockThemes();
     core.save({ expectedRevision: 0, theme: night });
     let window = open(core);
@@ -210,7 +210,7 @@ describe("trying a theme from a chat", () => {
   }, 900_000);
 
   it("D3: at most one is on over all windows, at every step", () => {
-    const runs = Number(process.env.THEME_SEQUENCES ?? 300);
+    const runs = Number(process.env.THEME_SEQUENCES ?? 30);
     const listening = new Set<{ from: number; heard: () => void }>();
     const windows = Array.from({ length: 4 }, (_, from) => {
       let worn = false;

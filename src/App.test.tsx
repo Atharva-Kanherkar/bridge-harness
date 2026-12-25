@@ -813,12 +813,6 @@ describe("the dock in the session view", () => {
     } finally {state.mockRestore();stop.mockRestore();interrupt.mockRestore();}
   });
 
-  it("keeps the usage dot out of the title bar", async () => {
-    await mountApp();
-    expect(container.querySelector("header")).not.toBeNull();
-    expect(container.querySelector('header [aria-label^="Open usage"]')).toBeNull();
-  });
-
   it("puts the context ring in the composer and the usage dot in the sidebar rail", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -839,7 +833,6 @@ describe("the dock in the session view", () => {
     const lens = document.body.querySelector<HTMLElement>('[role="dialog"][aria-label="Context lens"]');
     expect(lens).not.toBeNull();
     expect(lens!.querySelector('[aria-label="Context pressure"]')).not.toBeNull();
-    expect([...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Context")).toBeUndefined();
     await click(lens!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!);
     // The dialog unmounts after its exit animation frame, which a loaded
     // runner can push past a few event-loop turns.

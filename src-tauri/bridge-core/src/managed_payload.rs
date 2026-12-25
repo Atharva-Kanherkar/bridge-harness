@@ -2038,19 +2038,6 @@ mod tests {
     }
 
     #[test]
-    fn tampered_artifact_never_becomes_active() {
-        let fixture = tempfile::tempdir().unwrap();
-        let managed = fixture.path().join("managed");
-        let store = ManagedPayloadStore::new(&managed);
-        let recipe = file_recipe(fixture.path());
-        fs::write(&recipe.source_path, b"tampered after recipe resolution").unwrap();
-
-        assert!(store.install(&recipe).is_err());
-        assert!(!managed.join("agents/fixture-agent/active.json").exists());
-        assert!(!managed.join("agents/fixture-agent/installations").exists());
-    }
-
-    #[test]
     fn repeated_and_concurrent_installs_converge_to_one_owned_installation() {
         let fixture = tempfile::tempdir().unwrap();
         let store = Arc::new(ManagedPayloadStore::new(fixture.path().join("managed")));

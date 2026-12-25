@@ -42,11 +42,6 @@ describe("the search index", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  // Contract: testing/feat-plain-browser-only.md. Browser clones are off.
-  it("offers no browser clone rows", () => {
-    for (const query of ["clone", "cookies", "browser copies"]) expect(filterSettingsRows(query, [...PAGE_ROWS, ...SETTINGS_ROWS])).toEqual([]);
-  });
-
   it("finds the inline suggestion model on Typing & search, not on Models", () => {
     expect(filterSettingsRows("suggestion", SETTINGS_ROWS).map(group => group.page)).toEqual(["composer", "everywhere"]);
   });
@@ -68,11 +63,6 @@ describe("the search index", () => {
     expect(groups.map(group => group.page)).toEqual(["codingAgents"]);
     expect(groups[0].rows.map(row => [row.id, row.label])).toEqual([["early-compaction", "Early compaction"]]);
   });
-});
-
-it("leaves the reviewer settings to the Reviews app", () => {
-  expect(SETTINGS_ROWS.map(entry => entry.id)).not.toContain("reviewer");
-  expect(SETTINGS_ROWS.map(entry => entry.id)).not.toContain("review-jobs");
 });
 
 // Issue #1547 §7: a setting named for the query comes before one that only

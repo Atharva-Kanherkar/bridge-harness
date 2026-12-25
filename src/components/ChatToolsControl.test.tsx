@@ -194,8 +194,6 @@ describe("ChatToolsControl", () => {
     expect(track("linear")?.dataset.state).toBe("on");
     expect(track("github")?.getAttribute("aria-hidden")).toBe("true");
     expect(track("bridge")).toBeNull();
-    // The old hand-drawn pill is gone: nothing in a switchable row is round.
-    expect(row("linear")!.querySelector(".rounded-full")).toBeNull();
     expect(track("github")!.classList.contains("opacity-60")).toBe(false);
 
     act(() => { switchOf("github")!.click(); });

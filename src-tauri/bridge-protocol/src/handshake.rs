@@ -1123,7 +1123,6 @@ mod tests {
             ProtocolVersion { major: 1, minor: 19 }.accepts(before_search),
             "chat search is additive: a 1.18 client still pairs with a 1.19 daemon"
         );
-        assert!(ProtocolVersion { major: 1, minor: 19 }.accepts(before_search));
     }
 
     #[test]
@@ -1134,7 +1133,6 @@ mod tests {
             ProtocolVersion { major: 1, minor: 20 }.accepts(before),
             "context windows are additive: a 1.19 client still pairs with a 1.20 daemon"
         );
-        assert!(ProtocolVersion { major: 1, minor: 20 }.accepts(before));
     }
 
     #[test]

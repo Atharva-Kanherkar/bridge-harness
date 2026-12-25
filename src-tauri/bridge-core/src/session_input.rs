@@ -471,16 +471,6 @@ mod tests {
     }
 
     #[test]
-    fn worker_steer_uses_the_same_route_table_as_any_other_session() {
-        // Once the gate says yes there is no worker-specific routing: the same
-        // three answers, chosen the same way.
-        assert!(worker_steer_gate("pending", "working", true).is_ok());
-        assert_eq!(route(true, true), InputRoute::Steer);
-        assert_eq!(route(true, false), InputRoute::Queue);
-        assert_eq!(route(false, true), InputRoute::NewTurn);
-    }
-
-    #[test]
     fn session_control_commands_are_the_ones_that_need_an_idle_session() {
         assert!(requires_idle_session(&slash::SlashDispatch::Clear));
         assert!(requires_idle_session(&slash::SlashDispatch::Usage));

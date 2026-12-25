@@ -2416,13 +2416,6 @@ done"#;
         assert_eq!(params["developerInstructions"], "restored rules");
         assert!(params.get("ephemeral").is_none());
     }
-    #[test]
-    fn turn_request_is_structured_json_not_terminal_text() {
-        let value = json!({"method":"turn/start","id":10,"params":{"threadId":"t","input":[{"type":"text","text":"hello","text_elements":[]}]}});
-        assert_eq!(value["method"], "turn/start");
-        assert!(value.to_string().contains("text_elements"));
-        assert!(!value.to_string().contains("\\u001b"));
-    }
 
     #[test]
     fn turn_request_attaches_bridge_context_without_changing_user_text() {

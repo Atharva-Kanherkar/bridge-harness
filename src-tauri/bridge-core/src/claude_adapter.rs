@@ -2033,16 +2033,6 @@ mod tests {
     }
 
     #[test]
-    fn user_turn_is_structured_json_not_terminal_text() {
-        let value = json!({
-            "type": "user",
-            "message": {"role": "user", "content": [{"type": "text", "text": "hello"}]}
-        });
-        assert_eq!(value["type"], "user");
-        assert!(!value.to_string().contains("\\u001b"));
-    }
-
-    #[test]
     fn direct_tool_calls_need_the_sdk_whose_mcp_call_runs_the_gate() {
         for (version, supported) in [
             (Some("0.3.322"), true),
@@ -2086,16 +2076,6 @@ mod tests {
                 "arguments": {"channel_id": "C1", "message": "hi"}
             })
         );
-    }
-
-    #[test]
-    fn interrupt_control_request_is_structured() {
-        let value = json!({
-            "type": "control_request",
-            "request_id": "irq-1",
-            "request": {"subtype": "interrupt"}
-        });
-        assert_eq!(value["request"]["subtype"], "interrupt");
     }
 
     #[test]

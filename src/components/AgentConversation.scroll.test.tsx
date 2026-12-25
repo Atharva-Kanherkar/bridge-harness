@@ -417,7 +417,9 @@ describe("AgentConversation scroll placement", () => {
       await show({ session, forestEntries: entries, activeLeafId: entries[entries.length - 1].id, pendingMessages: [{ text: "One more thing", attachments: [] }] }, 41);
       expect(el.scrollTop).toBe(bottom());
       // The button fades out before it leaves the page.
-      await act(async () => { await vi.waitFor(() => expect(jumpButton()).toBeNull(), { timeout: 5000 }); });
+      // Each frame gets its own act: updates queue until act ends, so one act around the whole wait never sees it go.
+      for (let frame = 0; frame < 100 && jumpButton(); frame++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+      expect(jumpButton()).toBeNull();
     });
 
     describe("when the layout changes on its own", () => {

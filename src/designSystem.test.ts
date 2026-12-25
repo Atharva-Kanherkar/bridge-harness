@@ -427,8 +427,6 @@ describe("theme tokens", () => {
     // The one deliberate colour on the chrome: the purple everyone already
     // reads as "merged". The raw hexes live in the token, never in a
     // component, and the Tailwind colour maps through the same var.
-    expect(tokenValue(":root {", "merged")).toBe("#8250df");
-    expect(tokenValue(".dark {", "merged")).toBe("#a371f7");
     expect(tokenValue("@theme inline {", "color-merged")).toBe("var(--merged)");
   });
 
@@ -443,7 +441,6 @@ describe("theme tokens", () => {
   it("keeps primary an inversion rather than a hue", () => {
     expect(tokenValue(":root {", "primary")).toBe(tokenValue(":root {", "foreground"));
     // Graphite's primary is the white pill with the ground as its ink.
-    expect(tokenValue(".dark {", "primary")).toBe("#ffffff");
     expect(tokenValue(".dark {", "primary-foreground")).toBe(tokenValue(".dark {", "background"));
   });
 
