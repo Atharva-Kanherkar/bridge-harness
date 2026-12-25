@@ -93,7 +93,7 @@ export function FirstRunGuide({ progress, plainFolder, worktree, showAddProject,
     : step === "task"
       ? worktree === undefined ? "Write it below, then send."
         : worktree ? "It runs in its own worktree, a separate checkout of your repository, so its edits go there instead of your own checkout."
-          : "Work mode is set to Work on branch, so this chat runs in your own checkout."
+          : "Isolated worktree is off, so this chat runs in your own checkout."
       : chatInWorktree ? "Your first chat runs in its own worktree, a separate checkout of your repository."
         : "Your first chat runs in your own checkout.";
 
