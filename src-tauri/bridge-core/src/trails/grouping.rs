@@ -576,12 +576,15 @@ pub fn form(db: &Connection, ids: &[String], title: Option<&str>, by: TrailAdded
         None => title_for(db, &refs)?,
     };
     let workspace = free.iter().find_map(|chat| chat.workspace_id.as_deref());
-    let transaction = db.unchecked_transaction()?;
-    let trail = store::create(&transaction, &title, workspace, now)?;
+    // A read batch is already one transaction.
+    let transaction = if db.is_autocommit() { Some(db.unchecked_transaction()?) } else { None };
+    let trail = store::create(db, &title, workspace, now)?;
     for chat in &free {
-        store::add_member(&transaction, &trail.id, &session(&chat.id), by, now)?;
+        store::add_member(db, &trail.id, &session(&chat.id), by, now)?;
     }
-    transaction.commit()?;
+    if let Some(transaction) = transaction {
+        transaction.commit()?;
+    }
     Ok(free.iter().map(|chat| announced(&trail, chat, true)).collect())
 }
 

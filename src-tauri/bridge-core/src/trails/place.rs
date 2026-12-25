@@ -348,67 +348,77 @@ fn record(db: &Connection, batch: &Batch, chat: &str, outcome: &str, cost: &Gene
     Ok(())
 }
 
+/// Where a match leads.
+enum Place {
+    /// The open trail it is, or that the matched chat has found since.
+    On(String),
+    /// Still a chat on no trail.
+    Beside(String),
+}
+
+/// Where a match leads now, or None when that is gone or the person has said
+/// no to it.
+fn place_of(db: &Connection, apart: &Apart, chat: &str, with: &Target) -> Result<Option<Place>, BridgeError> {
+    let trail = match with {
+        Target::Trail(trail) => trail.clone(),
+        Target::Chat(other) => {
+            if apart.holds(other, chat) || grouping::chat(db, other)?.is_none() {
+                return Ok(None);
+            }
+            match store::trail_of(db, &grouping::session(other))? {
+                Some(trail) => trail,
+                None => return Ok(Some(Place::Beside(other.clone()))),
+            }
+        }
+    };
+    let open = store::get(db, &trail)?.is_some_and(|trail| trail.archived_at.is_none());
+    Ok((open && !grouping::kept_off(db, apart, &trail, &grouping::session(chat))?).then_some(Place::On(trail)))
+}
+
 /// Carry one decision out, checking again what the read may have outlived.
 fn settle_one(db: &Connection, apart: &Apart, decision: &Decision, now: &str, added: &mut Vec<TrailMemberAdded>) -> Result<&'static str, BridgeError> {
-    let member = grouping::session(&decision.chat);
-    if store::trail_of(db, &member)?.is_some() {
+    let Some(own) = grouping::chat(db, &decision.chat)? else { return Ok("none") };
+    if store::trail_of(db, &grouping::session(&own.id))?.is_some() {
         return Ok("joined");
     }
     let Some(with) = &decision.with else { return Ok("none") };
-    let trail = match with {
-        Target::Trail(trail) => Some(trail.clone()),
-        Target::Chat(other) => store::trail_of(db, &grouping::session(other))?,
-    };
-    if let Some(trail) = &trail {
-        let open = store::get(db, trail)?.is_some_and(|trail| trail.archived_at.is_none());
-        let refused = store::is_dismissed(db, trail, &member)?
-            || store::members(db, trail)?.iter().any(|other| other.kind == TrailMemberKind::Session && apart.holds(&other.reference, &decision.chat));
-        if !open || refused {
-            return Ok("none");
+    let (trail, other, title) = match place_of(db, apart, &own.id, with)? {
+        None => return Ok("none"),
+        Some(Place::On(trail)) => {
+            if decision.sure {
+                let joined = grouping::join(db, &own.id, &trail, TrailAddedBy::Auto, now)?;
+                let outcome = if joined.is_some() { "joined" } else { "none" };
+                added.extend(joined);
+                return Ok(outcome);
+            }
+            let title = store::require(db, &trail)?.title;
+            (Some(trail), None, title)
         }
-        if decision.sure {
-            let joined = grouping::join(db, &decision.chat, trail, TrailAddedBy::Auto, now)?;
-            let outcome = if joined.is_some() { "joined" } else { "none" };
-            added.extend(joined);
-            return Ok(outcome);
+        Some(Place::Beside(other)) => {
+            let waiting = grouping::suggestions(db)?.into_iter().find(|asked| asked.session_id == other);
+            // The same question from the other side is one question.
+            if waiting.as_ref().is_some_and(|asked| asked.with_session_id.as_deref() == Some(own.id.as_str())) {
+                return Ok("asked");
+            }
+            // The other chat would move too, so it must not be one the person
+            // is being asked about.
+            if decision.sure && waiting.is_none() {
+                let made = grouping::form(db, &[other, own.id], decision.title.as_deref(), TrailAddedBy::Auto, now)?;
+                let outcome = if made.is_empty() { "none" } else { "joined" };
+                added.extend(made);
+                return Ok(outcome);
+            }
+            let title = match (&decision.title, grouping::chat(db, &other)?) {
+                (Some(title), _) => title.clone(),
+                (None, Some(beside)) => grouping::title_for(db, &[&beside, &own])?,
+                (None, None) => return Ok("none"),
+            };
+            (None, Some(other), title)
         }
-    } else if let Target::Chat(other) = with {
-        if apart.holds(other, &decision.chat) {
-            return Ok("none");
-        }
-        if decision.sure {
-            let made = grouping::form(db, &[other.clone(), decision.chat.clone()], decision.title.as_deref(), TrailAddedBy::Auto, now)?;
-            let outcome = if made.is_empty() { "none" } else { "joined" };
-            added.extend(made);
-            return Ok(outcome);
-        }
-        // The same question from the other side is one question.
-        let asked: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM trail_suggestions WHERE session_id=?1 AND with_session_id=?2)",
-            params![other, decision.chat],
-            |row| row.get(0),
-        )?;
-        if asked {
-            return Ok("asked");
-        }
-    }
-    let other = match with {
-        Target::Chat(other) if trail.is_none() => Some(other.as_str()),
-        _ => None,
-    };
-    let title = match (&trail, other, &decision.title) {
-        (Some(trail), _, _) => store::require(db, trail)?.title,
-        (None, _, Some(title)) => title.clone(),
-        (None, Some(other), None) => {
-            let pair = [grouping::chat(db, other)?, grouping::chat(db, &decision.chat)?];
-            let [Some(other), Some(own)] = &pair else { return Ok("none") };
-            grouping::title_for(db, &[other, own])?
-        }
-        (None, None, None) => return Ok("none"),
     };
     db.execute(
         "INSERT OR REPLACE INTO trail_suggestions(session_id,trail_id,with_session_id,title,created_at) VALUES(?1,?2,?3,?4,?5)",
-        params![decision.chat, trail, other, title, now],
+        params![own.id, trail, other, title, now],
     )?;
     Ok("asked")
 }
@@ -554,11 +564,13 @@ fn confirm(read: &mut Read, check: &Check, reply: Result<Generation, String>) {
     let mut unread: HashSet<usize> = HashSet::new();
     for (number, proposals) in check.pairs.iter().enumerate() {
         let alias = format!("p{}", number + 1);
+        // One pair moves both chats, so both answers have to be sure of it.
+        let sure = proposals.iter().all(|&index| read.decisions[index].sure);
         let verdict = answered.iter().find(|checked| checked.pair == alias).map(|checked| checked.verdict.trim().to_lowercase());
         for &index in proposals {
             let decision = &mut read.decisions[index];
             match verdict.as_deref() {
-                Some("same") => {}
+                Some("same") => decision.sure = sure,
                 Some("unclear") => decision.sure = false,
                 Some("different") => decision.with = None,
                 _ => {
@@ -574,26 +586,61 @@ fn confirm(read: &mut Read, check: &Check, reply: Result<Generation, String>) {
     });
 }
 
-/// Carry the decisions out. Every chat in the batch gets a row, so none is
-/// read twice for one answer.
-pub fn settle(db: &Connection, batch: &Batch, read: &Read, now: &str) -> Result<Settled, BridgeError> {
+/// The decisions in the order to carry them out: one that names another new
+/// chat waits until that chat has its own place, so it follows it there. Chats
+/// that wait for each other go in the order they were read.
+fn in_order(decisions: &[Decision]) -> Vec<&Decision> {
+    let mut left: Vec<&Decision> = decisions.iter().collect();
+    let mut out = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let ready = left.iter().position(|decision| match &decision.with {
+            Some(Target::Chat(other)) => !left.iter().any(|waiting| waiting.chat == *other),
+            Some(Target::Trail(_)) | None => true,
+        });
+        out.push(left.remove(ready.unwrap_or(0)));
+    }
+    out
+}
+
+fn carry_out(db: &Connection, batch: &Batch, read: &Read, now: &str) -> Result<Settled, BridgeError> {
     let mut out = Settled::default();
-    // A person may have switched it off while the model was reading.
-    if !grouping::setting(db)?.enabled {
-        return Ok(out);
-    }
     let apart = Apart::read(db)?;
-    let mut settled: HashSet<&str> = HashSet::new();
-    for decision in &read.decisions {
-        let outcome = settle_one(db, &apart, decision, now, &mut out.added)?;
-        out.asked += usize::from(outcome == "asked");
-        record(db, batch, &decision.chat, outcome, &read.cost, now)?;
-        settled.insert(&decision.chat);
+    let mut outcomes: HashMap<&str, &str> = HashMap::new();
+    for decision in in_order(&read.decisions) {
+        outcomes.insert(&decision.chat, settle_one(db, &apart, decision, now, &mut out.added)?);
     }
-    for chat in batch.chats.iter().filter(|chat| !settled.contains(chat.as_str())) {
-        record(db, batch, chat, if batch.alone { "none" } else { "failed" }, &read.cost, now)?;
+    // Written last: a later decision may have moved a chat an earlier one left.
+    let unread = if batch.alone { "none" } else { "failed" };
+    for chat in &batch.chats {
+        let placed = store::trail_of(db, &grouping::session(chat))?.is_some();
+        let outcome = if placed { "joined" } else { outcomes.get(chat.as_str()).copied().unwrap_or(unread) };
+        record(db, batch, chat, outcome, &read.cost, now)?;
+        out.asked += usize::from(db.query_row("SELECT EXISTS(SELECT 1 FROM trail_suggestions WHERE session_id=?1)", params![chat], |row| row.get::<_, bool>(0))?);
     }
     Ok(out)
+}
+
+/// Carry the decisions out, all of them or none. Every chat in the batch gets
+/// a row either way, so none is read again and again for one answer.
+pub fn settle(db: &Connection, batch: &Batch, read: &Read, now: &str) -> Result<Settled, BridgeError> {
+    // A person may have switched it off while the model was reading.
+    if !grouping::setting(db)?.enabled {
+        return Ok(Settled::default());
+    }
+    let transaction = db.unchecked_transaction()?;
+    match carry_out(&transaction, batch, read, now) {
+        Ok(settled) => {
+            transaction.commit()?;
+            Ok(settled)
+        }
+        Err(error) => {
+            transaction.rollback()?;
+            for chat in &batch.chats {
+                record(db, batch, chat, "failed", &read.cost, now)?;
+            }
+            Err(error)
+        }
+    }
 }
 
 /// Runs one tool-less turn: harness, model, instructions, prompt.
@@ -748,6 +795,121 @@ mod tests {
             {"chat":"n2","with":"n1","here":"Dark mode for the docs","there":"docs dark mode"},
         ]));
         assert_eq!(grouping::suggestions(&db).unwrap().len(), 1);
+    }
+
+    /// Three new chats read in one batch, and where each `(chat, with, sure)`
+    /// ends up. `with` is a chat, or a trail's alias.
+    fn together(db: &Connection, answers: &[(&str, &str, bool)]) -> Settled {
+        for id in ["a", "b", "c"] {
+            chat_saying(db, id, &format!("Dark mode {id}"), 24, "docs dark mode");
+        }
+        let due = batch(db).unwrap();
+        let alias = |chat: &str| due.chats.iter().position(|other| other == chat).map_or_else(|| chat.to_owned(), |at| format!("n{}", at + 1));
+        let placements: Vec<Value> = answers
+            .iter()
+            .map(|(chat, with, sure)| json!({"chat":alias(chat),"with":alias(with),"sure":sure,"here":"dark mode","there":"dark mode"}))
+            .collect();
+        settle(db, &due, &read_reply(&due, reply(json!(placements))), "2026-12-25T12:00:00Z").unwrap()
+    }
+
+    fn on_trail(db: &Connection, chat: &str) -> Option<String> {
+        store::trail_of(db, &grouping::session(chat)).unwrap()
+    }
+
+    #[test]
+    fn a_chat_follows_another_new_chat_to_where_that_one_goes() {
+        for answers in [[("a", "b", true), ("b", "c", true), ("c", "t1", true)], [("c", "b", true), ("b", "a", true), ("a", "t1", true)]] {
+            let db = database();
+            let id = dark_mode(&db);
+            db.execute("DELETE FROM sessions WHERE id='new'", []).unwrap();
+            let settled = together(&db, &answers);
+            assert_eq!(settled.added.len(), 3);
+            for chat in ["a", "b", "c"] {
+                assert_eq!((on_trail(&db, chat), outcome(&db, chat)), (Some(id.clone()), "joined".to_owned()));
+            }
+            assert_eq!(store::list(&db, true).unwrap().len(), 1, "no second trail");
+        }
+    }
+
+    #[test]
+    fn a_chat_with_an_open_question_is_not_moved_by_another_answer() {
+        let db = database();
+        let id = dark_mode(&db);
+        db.execute("DELETE FROM sessions WHERE id='new'", []).unwrap();
+        let settled = together(&db, &[("a", "b", true), ("b", "t1", false), ("c", "t1", true)]);
+        assert_eq!((settled.added.len(), settled.asked), (1, 2));
+        assert_eq!((on_trail(&db, "a"), on_trail(&db, "b"), on_trail(&db, "c")), (None, None, Some(id)));
+        assert_eq!((outcome(&db, "a").as_str(), outcome(&db, "b").as_str()), ("asked", "asked"));
+    }
+
+    #[test]
+    fn an_outcome_says_where_the_chat_ended_up() {
+        let db = database();
+        on(&db);
+        let settled = together(&db, &[("a", "b", true), ("b", "nothing", true)]);
+        assert_eq!((settled.added.len(), settled.asked), (2, 0));
+        assert_eq!((outcome(&db, "a").as_str(), outcome(&db, "b").as_str()), ("joined", "joined"));
+        assert_eq!(outcome(&db, "c"), "failed", "no answer, so it is read again");
+    }
+
+    #[test]
+    fn two_chats_move_together_only_when_both_are_sure() {
+        for (first, second) in [(true, false), (false, true)] {
+            let db = database();
+            on(&db);
+            for id in ["a", "b"] {
+                chat_saying(&db, id, &format!("Dark mode {id}"), 24, "docs dark mode");
+            }
+            let due = batch(&db).unwrap();
+            let mut read = read_reply(&due, reply(json!([
+                {"chat":"n1","with":"n2","sure":first,"here":"dark mode","there":"dark mode"},
+                {"chat":"n2","with":"n1","sure":second,"here":"dark mode","there":"dark mode"},
+            ])));
+            let check = check_of(&db, &mut Subjects::default(), &mut read).unwrap().unwrap();
+            confirm(&mut read, &check, Ok(Generation { text: r#"{"checks":[{"pair":"p1","verdict":"same"}]}"#.into(), ..Generation::default() }));
+            let settled = settle(&db, &due, &read, "2026-12-25T12:00:00Z").unwrap();
+            assert_eq!((settled.added.len(), settled.asked, grouping::suggestions(&db).unwrap().len()), (0, 1, 1));
+            assert_eq!((outcome(&db, "a").as_str(), outcome(&db, "b").as_str()), ("asked", "asked"));
+        }
+    }
+
+    #[test]
+    fn a_chat_deleted_or_archived_while_it_was_read_stops_nothing() {
+        for gone in ["DELETE FROM sessions WHERE id='old'", "UPDATE sessions SET archived_at='t' WHERE id='old'", "DELETE FROM sessions WHERE id='new'", "UPDATE sessions SET archived_at='t' WHERE id='new'"] {
+            let db = database();
+            on(&db);
+            chat_saying(&db, "old", "Dark mode for the docs", 14, "add a dark theme to the docs site");
+            chat_saying(&db, "new", "White code blocks", 24, "still white in docs dark mode");
+            chat_saying(&db, "other", "Rename settings", 23, "rename the settings page");
+            let due = batch(&db).unwrap();
+            assert_eq!(due.chats, ["new", "other"]);
+            db.execute(gone, []).unwrap();
+            let read = read_reply(&due, reply(json!([
+                {"chat":"n1","with":"l1","sure":false,"here":"docs dark mode","there":"Dark mode for the docs","title":"Docs dark mode"},
+                {"chat":"n2","with":null},
+            ])));
+            let settled = settle(&db, &due, &read, "2026-12-25T12:00:00Z").unwrap();
+            assert_eq!((settled.added.len(), settled.asked), (0, 0), "{gone}");
+            assert_eq!(outcome(&db, "other"), "none", "{gone}");
+        }
+    }
+
+    #[test]
+    fn a_batch_that_cannot_be_written_changes_nothing_and_counts_as_a_try() {
+        let db = database();
+        let id = dark_mode(&db);
+        chat_saying(&db, "second", "Dark footer", 23, "the footer is not dark yet");
+        let due = batch(&db).unwrap();
+        db.execute_batch("CREATE TRIGGER full BEFORE INSERT ON trail_suggestions BEGIN SELECT RAISE(ABORT,'disk full'); END").unwrap();
+        let read = read_reply(&due, reply(json!([
+            {"chat":"n1","with":"t1","sure":true,"here":"docs dark mode","there":"Docs dark mode"},
+            {"chat":"n2","with":"t1","sure":false,"here":"dark footer","there":"Docs dark mode"},
+        ])));
+        assert!(settle(&db, &due, &read, "2026-12-25T12:00:00Z").is_err());
+        assert_eq!(on_trail(&db, "new"), None, "half a batch is not kept");
+        assert_eq!(store::members(&db, &id).unwrap().len(), 1);
+        assert_eq!((outcome(&db, "new").as_str(), outcome(&db, "second").as_str()), ("failed", "failed"));
+        assert!(batch(&db).is_none(), "it rests before the next try");
     }
 
     #[test]
