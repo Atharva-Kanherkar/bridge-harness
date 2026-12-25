@@ -17,6 +17,7 @@ import { normalizeAccount } from "../providerAccounts";
 import type { ChatToolItem, ChatTools, ChatToolSelection, ChatToolsDraft } from "../types";
 import { RowButton } from "@/components/ui/row";
 import { SwitchTrack } from "@/components/ui/switch";
+import { useLatest } from "../useLatest";
 
 /**
  * The connectors and skills a chat starts with, beside the access control.
@@ -26,10 +27,28 @@ import { SwitchTrack } from "@/components/ui/switch";
  * busy chat refuses and keeps its old choice. A draft has no chat yet, so its
  * choice stays with the caller and travels inside the create of the chat.
  */
-export type ChatToolsControlProps = { disabled?: boolean } & (
+export type ChatToolsControlProps = { disabled?: boolean; host?: ChatToolsHost } & (
   | { sessionId: string; harness: string; account?: string | null; draft?: undefined }
   | { draft: ChatToolsDraft; choice: ChatToolSelection | null; onChoiceChange: (choice: ChatToolSelection | null) => void; sessionId?: undefined }
 );
+
+/** What the tools say about themselves on the trigger of the control that hosts them. */
+export type ChatToolsSummary = {
+  /** Short words for a choice that differs from all on, such as "3 tools off". Null at all on. */
+  change: string | null;
+  /** The row's own words in the host's panel. */
+  status: string;
+  loading: boolean;
+};
+
+/** Another control draws the trigger and opens the panel: the Options menu. */
+export type ChatToolsHost = {
+  trigger: RefObject<HTMLButtonElement>;
+  /** Each new value opens the panel. */
+  openRequest: number;
+  /** Null when this chat has no tools to list. */
+  onSummary: (summary: ChatToolsSummary | null) => void;
+};
 
 type Notice = { tone: "saved" | "refusal" | "error"; text: string };
 /** A server and a skill can share a name, so a row is its kind and its id. */
@@ -42,8 +61,8 @@ const describeTarget = (harness: string, account: string | null) =>
   `${HARNESS_LABEL[harness] ?? harness} (${account ? `account ${account}` : "own login"})`;
 
 export function ChatToolsControl(props: ChatToolsControlProps) {
-  const { disabled } = props;
-  const menu = useMenuPanel<HTMLButtonElement>({ width: 376, height: 480, beside: true });
+  const { disabled, host } = props;
+  const menu = useMenuPanel<HTMLButtonElement>({ width: 376, height: 480, beside: true, anchorTo: host?.trigger });
   const sessionId = props.sessionId;
   const draftHarness = props.draft?.harness;
   const draftAccount = props.draft?.account ?? null;
@@ -151,7 +170,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
   const unitless = !!data && data.items.length === 0 && data.sources.length === 0;
   // A harness with no units lists nothing and reads nothing. The create refuses a draft
   // choice for another target, so that choice stays in view until the person clears it.
-  if (unitless && !draftTarget) return null;
+  const hidden = unitless && !draftTarget;
 
   const account = data ? normalizeAccount(data.harness, data.account) : null;
   const own = !!data && fits(saved, data.harness, account);
@@ -239,6 +258,13 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
 
   const loading = !data && !loadError;
   const chipLabel = loading ? "Tools: loading" : choiceNotApplied ? "Tools: not applied" : offCount ? `Tools: ${offCount} left out` : "Tools: all on";
+  const summaryChange = loading ? null : choiceNotApplied ? "Tools not applied" : offCount ? `${offCount} ${offCount === 1 ? "tool" : "tools"} off` : null;
+  const status = loading ? "Loading" : choiceNotApplied ? "Not applied" : offCount ? `${offCount} off` : loadError ? "Couldn't load" : "All on";
+  const onSummary = host?.onSummary;
+  useEffect(() => {
+    onSummary?.(hidden ? null : { change: summaryChange, status, loading });
+  }, [onSummary, hidden, summaryChange, status, loading]);
+  useEffect(() => () => onSummary?.(null), [onSummary]);
   const toggle = () => {
     if (!menu.open) {
       setNotice(null);
@@ -249,9 +275,18 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
     }
     menu.toggle();
   };
+  const toggleRef = useLatest(toggle);
+  const openRequest = host?.openRequest ?? 0;
+  const handledRequest = useRef(openRequest);
+  useEffect(() => {
+    if (openRequest === handledRequest.current) return;
+    handledRequest.current = openRequest;
+    if (!menu.open) toggleRef.current();
+  }, [openRequest, toggleRef, menu.open]);
+  if (hidden) return null;
 
   return <>
-    <Button
+    {!host && <Button
       ref={menu.triggerRef}
       variant="ghost"
       disabled={disabled}
@@ -271,7 +306,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
         ? <span className="whitespace-nowrap text-warning">not applied</span>
         : offCount > 0 && <span className="whitespace-nowrap rounded-full bg-accent px-1.5 tabular-nums text-foreground">{offCount} off</span>}
       <ChevronDown size={14} className={cn("shrink-0 transition-transform @max-md/composer:hidden", menu.open && "rotate-180")} aria-hidden="true" />
-    </Button>
+    </Button>}
     {/* A long list keeps its height, so the search field stays in place while the results change. */}
     <MenuPanel controller={menu} label="Tools of this chat" className={cn("@container flex flex-col", long && "h-120")}>
       <div className="shrink-0 px-2 pb-1.5 pt-1">

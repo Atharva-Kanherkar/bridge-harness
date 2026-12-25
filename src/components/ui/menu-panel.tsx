@@ -50,12 +50,15 @@ export type MenuPanelController<T extends HTMLElement> = {
 /** `gap` is the space between the trigger and the panel: 6px for a chat
  *  menu, 11px for an app toolbar's, which drops past the toolbar's hairline.
  *  `beside` is for a tall panel: it opens to the side of the trigger that has
- *  room, never covers the trigger, and stays with it through a resize. */
-export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, beside = false }: { width: number; height: number; gap?: number; beside?: boolean }): MenuPanelController<T> {
+ *  room, never covers the trigger, and stays with it through a resize.
+ *  `anchorTo` anchors the panel to a button that another control draws, for a
+ *  panel opened from inside another menu. */
+export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, beside = false, anchorTo }: { width: number; height: number; gap?: number; beside?: boolean; anchorTo?: RefObject<T> }): MenuPanelController<T> {
   const [open, setOpen] = useState(false);
   const [openSeq, setOpenSeq] = useState(0);
   const [anchor, setAnchor] = useState<MenuAnchor>({ left: 0, top: 0 });
-  const triggerRef = useRef<T>(null);
+  const ownTrigger = useRef<T>(null);
+  const triggerRef = anchorTo ?? ownTrigger;
   const panelRef = useRef<HTMLDivElement>(null);
   const origin = useRef<HTMLElement | null>(null);
   const openedFrom = useRef<HTMLElement | null>(null);
@@ -68,10 +71,10 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
       const target = origin.current?.isConnected ? origin.current : triggerRef.current;
       if (target?.isConnected) target.focus();
     });
-  }, []);
+  }, [triggerRef]);
   const isOrigin = useCallback(
     (element: Element | null) => element !== null && (element === triggerRef.current || element === origin.current || element === openedFrom.current),
-    [],
+    [triggerRef],
   );
 
   const openAt = useCallback((point: { x: number; y: number }, returnFocus?: HTMLElement | null) => {
@@ -102,7 +105,7 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
       }
       return true;
     });
-  }, [width, height, gap, beside]);
+  }, [width, height, gap, beside, triggerRef]);
 
   // A resized window, sidebar or dock resizes something around the trigger.
   useEffect(() => {
@@ -122,7 +125,7 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
       observer.disconnect();
       window.removeEventListener("resize", place);
     };
-  }, [open, beside, width, height, gap, close]);
+  }, [open, beside, width, height, gap, close, triggerRef]);
 
   useEffect(() => {
     if (!open) return;
@@ -152,7 +155,7 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", close);
     };
-  }, [open, beside, close, restoreFocus]);
+  }, [open, beside, close, restoreFocus, triggerRef]);
 
   return { open, openSeq, anchor, triggerRef, panelRef, width, height, toggle, openAt, close, restoreFocus, isOrigin };
 }

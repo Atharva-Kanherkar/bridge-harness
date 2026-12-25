@@ -23,6 +23,7 @@ import type { VoiceDraftSegments, VoiceView, VoiceState } from "@/voiceDictation
 import type { VoiceMeter } from "@/voiceMeter";
 import type { VoiceRecoveryAction } from "@/protocol/generated/protocol";
 import { shellCommand } from "@/transcript/shellRun";
+import { chordLabel } from "../keymap";
 
 /// The model slot of a chat drawn without the model picker (an imported chat):
 /// the harness's name as plain text. It truncates like the picker's chip, so a
@@ -122,17 +123,14 @@ export type ComposerPillProps = {
   /// Called once `caretRequest` has been applied so the owner clears it and
   /// remounts do not replay a stale focus/selection command.
   onCaretRequestApplied?: () => void;
-  /// Optional control immediately after the attachment button.
+  /// Opens the right side of the controls row: the chat's context ring.
   leading?: ReactNode;
   trailing?: ReactNode;
-  /// The model chip (ChatModelControl) that leads the controls row, below the
-  /// input. Restyle target 2a: the chip sits at the composer's leading edge with
-  /// the access control beside it, rather than riding the far-right `trailing`
-  /// slot. Optional so surfaces that keep the model picker on the right still work.
+  /// The model chip (ChatModelControl), on the right ahead of the microphone.
+  /// Its name is the part of the row that gives way in a narrow composer.
   modelControl?: ReactNode;
-  /// The chat's controls after `modelControl`, behind a hairline divider:
-  /// tools and chat options. The access mode lives in the model picker's
-  /// footer and only joins this row for a chat drawn without the picker.
+  /// The chat's controls after the attach button, on the left: Options, and the
+  /// access mode for a chat drawn without the model picker.
   accessControl?: ReactNode;
   /// The context strip, a row just below the composer frame. The hero leaves
   /// more room above it, since the new-chat row carries the boxed mode toggle.
@@ -348,6 +346,9 @@ export function ComposerPill(props: ComposerPillProps) {
     textareaRef.current?.focus({ preventScroll: true });
   }, [voiceBusy]);
   const submitLabel = shellActive ? "Run" : steerable ? ACTIVE_ACTION_LABEL[activeAction] : "Send";
+  const submitTip = shellActive ? "Run (↵)"
+    : steerable ? `${submitLabel} (↵). ${activeActionNote ?? (activeAction === "queue" ? "Held until the current step finishes" : "Send guidance into the live turn")}`
+    : "Send (↵). New line (⇧↵)";
 
   const fieldOverlay = showVoiceOverlay ? (
     <DictatedWords segments={voiceSegments} spoken={smoothDictation.text} />
@@ -539,23 +540,15 @@ export function ComposerPill(props: ComposerPillProps) {
         <VoiceStatus state={voiceState} startingPhase={voiceStartingPhase} meter={voiceMeter} error={voiceError} notice={voiceNotice} />
 
         <div className={cn("flex min-h-8 items-center gap-2", isInline ? "shrink-0" : "justify-between")}>
-          {/* Leading edge of the controls row: the model chip, then the chat's
-              controls behind a hairline divider. It is the side that gives way
-              in a narrow composer: the model name truncates so attach, mic and
-              Send never wrap to a row of their own. Truncating alone cannot
-              make room once the name is gone, so the row's labels also collapse
-              by the composer's width (42rem, 32rem, 28rem, 24rem;
-              testing/fix-composer-zoom-overlap-1565.md) and the controls never
+          {/* Attach and Options on the left; the context, the model, the
+              microphone, Stop and Send on the right. The model name is the
+              part that gives way in a narrow composer, so the actions never
+              wrap to a row of their own, and the row's labels collapse by the
+              composer's width (42rem, 32rem, 28rem, 24rem;
+              testing/fix-composer-zoom-overlap-1565.md) so the controls never
               paint over each other (#1565). scripts/check-composer-row.mjs
               measures it in a browser. */}
-          {(!isInline || modelControl || accessControl) && <div className={cn("flex min-w-0 items-center gap-1.5", !isInline && "flex-1")}>
-            {modelControl && <div className="flex min-w-0">{modelControl}</div>}
-            {modelControl && accessControl ? <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border" /> : null}
-            {accessControl && <div className="flex shrink-0 items-center gap-1.5">{accessControl}</div>}
-          </div>}
-
-          <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
-            {trailing}
+          {(!isInline || onAttachFiles || accessControl) && <div className="flex min-w-0 shrink items-center gap-1">
             {onAttachFiles && <>
               <input ref={attachmentInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="hidden" aria-label="Choose images" onChange={event => {
                 const files = Array.from(event.currentTarget.files ?? []);
@@ -564,7 +557,13 @@ export function ComposerPill(props: ComposerPillProps) {
               }} />
               <Button variant="ghost" size="icon" disabled={locked || voiceBusy} aria-label={onPickFiles ? "Attach files" : "Attach images"} tooltip={onPickFiles ? "Attach files" : "Attach images"} onClick={onPickFiles ?? (() => attachmentInput.current?.click())}><Paperclip aria-hidden="true" /></Button>
             </>}
+            {accessControl && <div className="flex min-w-0 items-center gap-1">{accessControl}</div>}
+          </div>}
+
+          <div className="ml-auto flex min-w-0 items-center justify-end gap-1">
+            {trailing}
             {leading}
+            {modelControl && <div className="flex min-w-0">{modelControl}</div>}
             {onVoiceStart && onVoiceStop && <VoiceControls state={voiceState} available={voiceAvailable} disabled={locked}
               unavailableReason={voiceUnavailableReason} providerLabel={voiceProviderLabel} error={voiceError} recovery={voiceRecovery}
               onStart={onVoiceStart} onStop={onVoiceStop} onCancel={onVoiceCancel} onRetry={onVoiceRetry} onSetup={onVoiceSetup} onPrewarm={onVoicePrewarm} />}
@@ -577,7 +576,7 @@ export function ComposerPill(props: ComposerPillProps) {
                 size="icon"
                 onClick={onStop}
                 disabled={stopping}
-                tooltip={!working && agentsWorking ? "Stop the agents this chat started" : undefined}
+                tooltip={!working && agentsWorking ? "Stop the agents this chat started" : `Stop (${chordLabel("interrupt-turn")})`}
                 loading={stopping}
                 aria-label={stopping ? "Stopping" : "Stop"}
               >
@@ -591,7 +590,7 @@ export function ComposerPill(props: ComposerPillProps) {
                 size={steerable || shellActive ? "default" : "icon"}
                 disabled={!canSend}
                 aria-label={submitLabel}
-                tooltip={shellActive ? undefined : working ? activeActionNote ?? (activeAction === "queue" ? "Held until the current step finishes" : "Send guidance into the live turn") : undefined}
+                tooltip={submitTip}
               >
                 {(steerable || shellActive) && <span>{submitLabel}</span>}
                 <ArrowUp strokeWidth={2.5} aria-hidden="true" />
