@@ -186,41 +186,56 @@ pub fn next_batch(db: &Connection, subjects: &mut Subjects, now: DateTime<Utc>, 
 }
 
 /// A trail as the model reads it: its title, its chats, its pull requests and
-/// issues. None when it belongs to another project or says nothing.
+/// issues. None when it belongs to another project. Links reach across
+/// projects, so a trail can hold chats of two: this one is then told nothing
+/// of the other but the trail's name.
 fn trail_lines(db: &Connection, trail: &store::TrailRow, project: Option<&str>) -> Result<Option<String>, BridgeError> {
-    let project_of = "SELECT COALESCE(w.project_id,s.workspace_id), COALESCE(NULLIF(trim(s.title),''),s.label), COALESCE(s.incognito,0)
-                      FROM sessions s LEFT JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?1";
+    let project_of = "SELECT COALESCE(w.project_id,s.workspace_id) FROM sessions s LEFT JOIN workspaces w ON w.id=s.workspace_id
+                      WHERE s.id=?1 AND COALESCE(s.incognito,0)=0";
+    let members = store::members(db, &trail.id)?;
     let (mut conversations, mut changes) = (Vec::new(), Vec::new());
-    let mut ours = false;
-    for member in store::members(db, &trail.id)? {
-        match member.kind {
-            TrailMemberKind::Session => {
-                let found: Option<(Option<String>, String, bool)> =
-                    db.query_row(project_of, params![member.reference], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
-                if let Some((of, title, false)) = found {
-                    ours |= of.as_deref() == project;
-                    conversations.push(title);
-                }
-            }
-            TrailMemberKind::PullRequest => {
-                changes.extend(
-                    db.query_row("SELECT title FROM session_pull_requests WHERE url=?1 ORDER BY fetched_at DESC LIMIT 1", params![member.reference], |row| row.get::<_, String>(0))
-                        .optional()?,
-                );
-            }
-            TrailMemberKind::Issue => changes.extend(super::issues::get(db, &member.reference)?.map(|issue| issue.title)),
-            TrailMemberKind::Note | TrailMemberKind::Outgoing => {}
+    let (mut ours, mut theirs) = (false, false);
+    for member in members.iter().filter(|member| member.kind == TrailMemberKind::Session) {
+        let of: Option<Option<String>> = db.query_row(project_of, params![member.reference], |row| row.get(0)).optional()?;
+        let Some(of) = of else { continue };
+        if of.as_deref() != project {
+            theirs = true;
+            continue;
         }
+        ours = true;
+        // An archived chat or a worker still says whose trail it is, no more.
+        conversations.extend(grouping::chat(db, &member.reference)?.map(|chat| chat.title));
     }
-    if conversations.is_empty() {
-        let of: Option<String> = match &trail.workspace_id {
-            Some(workspace) => db.query_row("SELECT project_id FROM workspaces WHERE id=?1", params![workspace], |row| row.get(0)).optional()?.flatten(),
-            None => None,
+    if !ours && !theirs {
+        // No chat says whose it is, so its own workspace does.
+        ours = match &trail.workspace_id {
+            Some(workspace) => db
+                .query_row("SELECT COALESCE(project_id,id) FROM workspaces WHERE id=?1", params![workspace], |row| row.get::<_, String>(0))
+                .optional()?
+                .is_some_and(|of| Some(of.as_str()) == project),
+            None => project.is_none(),
         };
-        ours = of.as_deref() == project;
     }
     if !ours {
         return Ok(None);
+    }
+    for member in &members {
+        match member.kind {
+            TrailMemberKind::PullRequest => {
+                changes.extend(
+                    db.query_row(
+                        "SELECT p.title FROM session_pull_requests p LEFT JOIN workspaces w ON w.id=p.workspace_id
+                         WHERE p.url=?1 AND (?2 OR COALESCE(w.project_id,p.workspace_id) IS ?3) ORDER BY p.fetched_at DESC LIMIT 1",
+                        params![member.reference, !theirs, project],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?,
+                );
+            }
+            // An issue does not say which of the two projects it is from.
+            TrailMemberKind::Issue if !theirs => changes.extend(super::issues::get(db, &member.reference)?.map(|issue| issue.title)),
+            TrailMemberKind::Issue | TrailMemberKind::Session | TrailMemberKind::Note | TrailMemberKind::Outgoing => {}
+        }
     }
     let mut lines = format!("title: {}\n", inert(&trail.title));
     for (label, mut titles) in [("conversation", conversations), ("change", changes)] {
@@ -758,6 +773,42 @@ mod tests {
         let settled = settle(&db, &due, &Read::default(), "2026-12-25T12:00:00Z").unwrap();
         assert!(settled.added.is_empty());
         assert_eq!(outcome(&db, "new"), "none");
+    }
+
+    #[test]
+    fn a_trail_of_two_projects_shows_each_only_its_own() {
+        let db = database();
+        let id = dark_mode(&db);
+        db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('alone',NULL,'c','W','main','/alone','idle','now')", []).unwrap();
+        for (chat, title, change) in [("theirs", "Secret merger", "workspace_id='w'"), ("shelved", "Shelved plan", "archived_at='t'"), ("helper", "Worker run", "parent_session_id='old'")] {
+            chat_saying(&db, chat, title, 10, "unrelated words");
+            db.execute(&format!("UPDATE sessions SET {change} WHERE id='{chat}'"), []).unwrap();
+        }
+        attach_pr(&db, "theirs", "https://github.com/o/r/pull/12", "t", None);
+        let pull = bridge_protocol::messages::TrailMemberRef { kind: TrailMemberKind::PullRequest, reference: "https://github.com/o/r/pull/12".into() };
+        store::add_member(&db, &id, &pull, TrailAddedBy::Auto, "t").unwrap();
+        for chat in ["shelved", "helper"] {
+            store::add_member(&db, &id, &grouping::session(chat), TrailAddedBy::Person, "t").unwrap();
+        }
+        let row = store::require(&db, &id).unwrap();
+        assert_eq!(trail_lines(&db, &row, None).unwrap().unwrap(), "title: Docs dark mode\nconversation: Dark mode for the docs\nchange: Archive a chat\n");
+        store::add_member(&db, &id, &grouping::session("theirs"), TrailAddedBy::Person, "t").unwrap();
+        assert_eq!(trail_lines(&db, &row, None).unwrap().unwrap(), "title: Docs dark mode\nconversation: Dark mode for the docs\n");
+        assert_eq!(trail_lines(&db, &row, Some("p")).unwrap().unwrap(), "title: Docs dark mode\nconversation: Secret merger\nchange: Archive a chat\n");
+        assert_eq!(trail_lines(&db, &row, Some("alone")).unwrap(), None);
+    }
+
+    #[test]
+    fn a_trail_without_chats_belongs_to_its_workspace() {
+        let db = database();
+        on(&db);
+        db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('alone',NULL,'c','W','main','/alone','idle','now')", []).unwrap();
+        for (workspace, whose) in [(Some("w"), Some(Some("p"))), (Some("alone"), Some(Some("alone"))), (None, Some(None)), (Some("deleted"), None)] {
+            let row = store::create(&db, "Planned", workspace, "t").unwrap();
+            for project in [None, Some("p"), Some("alone"), Some("deleted")] {
+                assert_eq!(trail_lines(&db, &row, project).unwrap().is_some(), whose == Some(project), "{workspace:?} read from {project:?}");
+            }
+        }
     }
 
     #[test]
