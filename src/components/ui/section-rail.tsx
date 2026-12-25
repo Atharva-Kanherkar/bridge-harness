@@ -63,7 +63,7 @@ export function SectionRail<T extends string>({ label, groups, value, onChange }
         label: item.count ? `${item.label} (${item.count})` : item.label,
       })))} />
     </div>
-    <div className="-ml-3 hidden max-h-[calc(100dvh-6rem)] overflow-y-auto @min-[760px]/main:block">
+    <div className="-ml-3 hidden max-h-[calc(100dvh-6rem)] overflow-x-hidden overflow-y-auto @min-[760px]/main:block">
       <div ref={list} className="relative">
         <span aria-hidden="true" className={cn("pointer-events-none absolute inset-x-0 top-0 rounded-app bg-foreground/8", mark ? "opacity-100" : "opacity-0", placed && "transition-[translate,height,opacity] duration-(--duration-slow) ease-out-bridge")}
           style={mark ? { height: mark.height, translate: `0 ${mark.top}px` } : undefined} />

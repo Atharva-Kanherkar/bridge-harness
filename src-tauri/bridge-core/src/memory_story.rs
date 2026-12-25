@@ -48,13 +48,16 @@ fn chat(db: &Connection, session_id: &str, at: &str) -> Result<Option<wire::Memo
         .map(|title| wire::MemoryStoryChat { session_id: session_id.to_string(), title, at: at.to_string() }))
 }
 
-/// The chats that memories and rules a person can still see came from.
+/// The chats that memories and rules a person can still see came from, each
+/// with when it taught the first of them. Every edit writes a new record, so
+/// the first one keeps a chat in its place when one of its memories is edited.
 pub fn sources(db: &Connection) -> Result<wire::MemorySources, BridgeError> {
     let mut statement = db.prepare(&format!(
-        "SELECT s.id, {TITLE}, max(m.created_at) AS at
+        "SELECT s.id, {TITLE}, min(m.created_at) AS at
          FROM memory_records m JOIN sessions s ON s.id = m.source_session_id
-         WHERE m.status IN ('active','proposed','paused','expired') AND s.incognito=0
+         WHERE s.incognito=0
          GROUP BY s.id
+         HAVING sum(m.status IN ('active','proposed','paused','expired')) > 0
          ORDER BY at DESC, s.id DESC",
     ))?;
     let chats = statement
@@ -220,6 +223,24 @@ mod tests {
         memory(&db, "m4", "Hidden", "active", Some("i1"), None, None);
         let found = sources(&db).unwrap();
         assert_eq!(found.chats.iter().map(|chat| chat.title.as_str()).collect::<Vec<_>>(), ["First"]);
+    }
+
+    #[test]
+    fn a_chat_keeps_its_place_when_one_of_its_memories_is_edited() {
+        let (_dir, db) = open();
+        session(&db, "s1", "Older", None, false);
+        session(&db, "s2", "Newer", None, false);
+        for (id, chat, status, at) in [
+            ("m1", "s1", "superseded", "2026-12-01T09:00:00+00:00"),
+            ("m2", "s2", "active", "2026-12-02T09:00:00+00:00"),
+            ("m3", "s1", "active", "2026-12-03T09:00:00+00:00"),
+        ] {
+            memory(&db, id, id, status, Some(chat), None, None);
+            db.execute("UPDATE memory_records SET created_at=?2 WHERE id=?1", params![id, at]).unwrap();
+        }
+        let found = sources(&db).unwrap();
+        assert_eq!(found.chats.iter().map(|chat| chat.title.as_str()).collect::<Vec<_>>(), ["Newer", "Older"]);
+        assert_eq!(found.chats[1].at, "2026-12-01T09:00:00+00:00");
     }
 
     #[test]

@@ -21,7 +21,9 @@ export function Reveal({ open, id, children }: { open: boolean; id?: string; chi
   const node = useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = useState(open);
   const [shown, setShown] = useState(open);
+  const [settled, setSettled] = useState(open);
   if (open && !mounted) setMounted(true);
+  if (!open && settled) setSettled(false);
 
   useLayoutEffect(() => {
     const element = node.current;
@@ -30,10 +32,10 @@ export function Reveal({ open, id, children }: { open: boolean; id?: string; chi
     if (open) element.getBoundingClientRect();
     // oxlint-disable-next-line react/set-state-in-effect -- the open height needs a closed one laid out first
     setShown(open);
-    if (open) return;
+    const finish = () => (open ? setSettled(true) : setMounted(false));
     const wait = longestTransition(element);
-    if (wait === 0) return setMounted(false);
-    const timer = window.setTimeout(() => setMounted(false), wait + 40);
+    if (wait === 0) return finish();
+    const timer = window.setTimeout(finish, wait + 40);
     return () => window.clearTimeout(timer);
   }, [open, mounted]);
 
@@ -43,8 +45,8 @@ export function Reveal({ open, id, children }: { open: boolean; id?: string; chi
       "grid transition-[grid-template-rows,opacity] duration-(--duration-slow) ease-out-bridge",
       open && shown ? "grid-rows-[1fr] opacity-100" : "pointer-events-none grid-rows-[0fr] opacity-0",
     )}>
-    {/* The inset keeps focus rings at the edges from being clipped. */}
-    <div className="-mx-1 min-h-0 overflow-hidden px-1">{children}</div>
+    {/* It clips only while it moves; the inset leaves room for a row's hover fill. */}
+    <div className={cn("-mx-3 min-h-0 min-w-0 px-3", open && shown && settled ? "overflow-visible" : "overflow-hidden")}>{children}</div>
   </div>;
 }
 

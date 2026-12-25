@@ -188,7 +188,7 @@ export function TabExamples() {
 
 const tones = examples<NonNullable<RowButtonProps["tone"]>>({
   default: "Open item", muted: "Secondary action", selection: "Search result", nav: "Sidebar",
-  rail: "Settings", tab: "Vertical tab", strip: "Tab strip", choice: "Option",
+  rail: "Settings", section: "App section", tab: "Vertical tab", strip: "Tab strip", choice: "Option",
   tile: "Preview", surface: "Card", destructive: "Remove", plain: "Disclosure",
 });
 

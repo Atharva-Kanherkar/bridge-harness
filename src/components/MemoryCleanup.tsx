@@ -1,10 +1,12 @@
 import { useState } from "react";
-import { Brush } from "lucide-react";
+import { Brush, ChevronDown } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { DisclosureRow, Reveal } from "@/components/ui/disclosure";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { MemoryCleanupSuggestion } from "../types";
+import { rowTitle } from "./memory/model";
 
 /** Mirrors `MAX_MEMORY_REVIEW_BATCH`: the most ids one clean-up may decide. */
 const CLEANUP_BATCH = 200;
@@ -54,18 +56,15 @@ export function MemoryCleanup({ found, onError }: { found: MemoryCleanupSuggesti
         <span>Agent messages saved as your words, or repeats. New chats still read them. You can restore anything you clear from Retired.</span>
       </AlertDescription>
       <AlertAction>
-        <Button variant="ghost" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? "Hide" : "Show"}</Button>
-        <Button loading={pending === "all"} disabled={pending !== null} onClick={() => void decide("all", suggestions.map(entry => entry.record.id), [])}>Clear {count}</Button>
+        <Button variant="ghost" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? "Hide" : "Show"}<ChevronDown aria-hidden="true" className="-me-0.5 text-foreground/60 transition-[rotate] duration-150 ease-out-bridge in-aria-expanded:rotate-180" /></Button>
+        <Button variant="outline" loading={pending === "all"} disabled={pending !== null} onClick={() => void decide("all", suggestions.map(entry => entry.record.id), [])}>Clear {count}</Button>
       </AlertAction>
     </Alert>
-    {open && <ul aria-label="Suggested to clear" className="mt-2 divide-y divide-foreground/8 border-b border-foreground/8">
-      {suggestions.map(({ record, reason }) => <li key={record.id} className="flex items-center gap-4 py-3">
-        <div className="min-w-0 flex-1">
-          <p className="line-clamp-2 break-words text-ui text-foreground">{record.body}</p>
-          <p className="mt-1 text-meta text-muted-foreground">{REASON[reason] ?? reason}</p>
-        </div>
-        <Button variant="ghost" aria-label={`Keep: ${record.body.slice(0, 80)}`} loading={pending === record.id} disabled={pending !== null} onClick={() => void decide(record.id, [], [record.id])}>Keep</Button>
-      </li>)}
-    </ul>}
+    <Reveal open={open}>
+      <div role="group" aria-label="Suggested to clear" className="pt-2">
+        {suggestions.map(({ record, reason }) => <DisclosureRow key={record.id} title={rowTitle(record.body).title} meta={REASON[reason] ?? reason}
+          end={<Button variant="ghost" size="compact" aria-label={`Keep: ${record.body.slice(0, 80)}`} loading={pending === record.id} disabled={pending !== null} onClick={() => void decide(record.id, [], [record.id])}>Keep</Button>} />)}
+      </div>
+    </Reveal>
   </section>;
 }

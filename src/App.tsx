@@ -1051,6 +1051,7 @@ function AppContent() {
   // and default selection disagreeing about what exists is how a briefing run ends up
   // on a grid nobody can focus.
   const visibleSessions = useMemo(() => state.sessions.filter(s => !isHiddenSession(s)), [state.sessions]);
+  const visibleSessionIds = useMemo(() => new Set(visibleSessions.map(s => s.id)), [visibleSessions]);
   // What is still unread: the sidebar dots and the dock badge. Keyed on the
   // visible session ids too, because archiving a chat changes the count without
   // moving the ledger, while background runs must not re-trigger unread polls.
@@ -5235,6 +5236,8 @@ function AppContent() {
         initialBody={memoryDraft}
         adapters={adapters}
         chats={learnableChats(state.sessions)}
+        canOpenChat={sessionId => visibleSessionIds.has(sessionId)}
+        onOpenChat={openSession}
         onClose={() => {
           setMemoryDraft(null);
           if (navPlaces.index > 0) goBack();
