@@ -140,6 +140,7 @@ fn default_budget() -> wire::WorkBriefLimits {
 
 fn portable_schedule_workflow(name: &str) -> wire::WorkflowDefinition {
     wire::WorkflowDefinition {
+        chain: None,
         name: name.into(),
         project_id: None,
         steps: vec![wire::WorkflowStep {
@@ -170,6 +171,7 @@ fn portable_schedule_workflow(name: &str) -> wire::WorkflowDefinition {
 
 fn portable_manual_workflow(name: &str, instructions: &str) -> wire::WorkflowDefinition {
     wire::WorkflowDefinition {
+        chain: None,
         name: name.into(),
         project_id: None,
         steps: vec![wire::WorkflowStep {
@@ -923,6 +925,7 @@ fn unknown_future_fields_on_pulled_workflow_are_ignored() {
 fn multi_step_and_event_trigger_workflows_round_trip_cleanly() {
     let (cloud, a, b) = two_macs();
     let def = wire::WorkflowDefinition {
+        chain: None,
         name: "PR review digest".into(),
         project_id: None,
         steps: vec![

@@ -163,7 +163,8 @@ pub(crate) fn paused(db: &Connection) -> Result<bool, BridgeError> {
 
 const SELECT_RUN: &str = "SELECT id, workflow_id, revision_id, trigger_kind, missed_slots, dry_run, status,
         failure_code, summary, session_id, quota_unknown, cost_microusd, tokens, unread, scheduled_for,
-        started_at, finished_at, created_at, trigger_event
+        started_at, finished_at, created_at, trigger_event,
+        chain_from_run_id, chain_depth, chain_run_id, chain_note
      FROM workflow_runs";
 
 fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<wire::WorkflowRun> {
@@ -189,6 +190,7 @@ fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<wire::WorkflowRun> {
         event: None,
         event_count: 0,
         steps: Vec::new(),
+        chain: chain_of_row(row)?,
     })
     .map(|mut run| {
         let events = carried_events(row.get::<_, Option<String>>(18).ok().flatten().as_deref());
@@ -196,6 +198,18 @@ fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<wire::WorkflowRun> {
         run.event = events.into_iter().next();
         run
     })
+}
+
+/// A run's place in a chain, present only when it has one: what started it, or
+/// what it started, or why nothing did.
+fn chain_of_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<wire::WorkflowRunChain>> {
+    let chain = wire::WorkflowRunChain {
+        from_run_id: row.get(19)?,
+        depth: row.get(20)?,
+        started_run_id: row.get(21)?,
+        note: row.get(22)?,
+    };
+    Ok((chain != wire::WorkflowRunChain::default()).then_some(chain))
 }
 
 /// The events a run carries, from its `trigger_event` column. Unreadable is none.
@@ -280,6 +294,16 @@ pub struct Occasion {
     /// The events this occasion carries into its run (event triggers, or a
     /// dry run tried on a past event).
     pub events: Vec<wire::WorkflowEventSample>,
+    /// The finished run this occasion is the successor of.
+    pub chain: Option<ChainStart>,
+}
+
+/// The upstream run a chained occasion follows, and how far along the chain
+/// its own run would be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainStart {
+    pub from_run_id: String,
+    pub depth: i64,
 }
 
 impl Occasion {
@@ -290,13 +314,21 @@ impl Occasion {
             scheduled_for: None,
             missed_slots: 0,
             events: Vec::new(),
+            chain: None,
         }
     }
 
     /// One event. Its key is the event's own, so it runs once.
     pub fn event(workflow_id: &str, events: Vec<wire::WorkflowEventSample>) -> Self {
         let key = events.first().map(|event| event.key.clone()).unwrap_or_default();
-        Self { kind: wire::WorkflowTriggerKind::Event, key: format!("event:{workflow_id}:{key}"), scheduled_for: None, missed_slots: 0, events }
+        Self {
+            kind: wire::WorkflowTriggerKind::Event,
+            key: format!("event:{workflow_id}:{key}"),
+            scheduled_for: None,
+            missed_slots: 0,
+            events,
+            chain: None,
+        }
     }
 
     /// The events collected for one slot of a batch schedule.
@@ -307,13 +339,35 @@ impl Occasion {
             scheduled_for: Some(slot),
             missed_slots: 0,
             events,
+            chain: None,
         }
     }
 
     /// A schedule slot. Schedule and catch-up share one key per slot, so a slot
     /// is never run twice under two names.
     pub fn slot(workflow_id: &str, slot: DateTime<Utc>, kind: wire::WorkflowTriggerKind, missed_slots: i64) -> Self {
-        Self { kind, key: format!("schedule:{workflow_id}:{}", stamp(slot)), scheduled_for: Some(slot), missed_slots, events: Vec::new() }
+        Self {
+            kind,
+            key: format!("schedule:{workflow_id}:{}", stamp(slot)),
+            scheduled_for: Some(slot),
+            missed_slots,
+            events: Vec::new(),
+            chain: None,
+        }
+    }
+
+    /// The successor of a finished run. Its key is that run's id, so one
+    /// finished run starts its successor once however often the chain pass
+    /// offers it.
+    pub fn chained(workflow_id: &str, from_run_id: &str, depth: i64) -> Self {
+        Self {
+            kind: wire::WorkflowTriggerKind::Chain,
+            key: format!("chain:{workflow_id}:{from_run_id}"),
+            scheduled_for: None,
+            missed_slots: 0,
+            events: Vec::new(),
+            chain: Some(ChainStart { from_run_id: from_run_id.to_owned(), depth }),
+        }
     }
 }
 
@@ -392,10 +446,22 @@ fn claim_in(
         return Ok(ClaimOutcome::Refused("Workflows are paused".into()));
     }
 
+    // The chain's run-time cap. A loop is already refused when it is saved;
+    // this bounds what a chain that still forms one can start and spend.
+    if let Some(chain) = &occasion.chain {
+        if chain.depth > crate::workflow_chain::MAX_DEPTH {
+            return Ok(ClaimOutcome::Refused(format!(
+                "{} was not started: the chain is already {} workflows long",
+                workflow.definition.name.trim(),
+                crate::workflow_chain::MAX_DEPTH
+            )));
+        }
+    }
+
     if let Some(active) = active_run(db, workflow_id)? {
-        // Run now gets the active run back; an event waits for it to finish.
-        // Only a schedule slot is recorded as skipped.
-        if manual || occasion.kind == wire::WorkflowTriggerKind::Event {
+        // Run now gets the active run back; an event or chain waits for it to
+        // finish. Only a schedule slot is recorded as skipped.
+        if manual || matches!(occasion.kind, wire::WorkflowTriggerKind::Event | wire::WorkflowTriggerKind::Chain) {
             return Ok(ClaimOutcome::Overlap { active, skipped: None });
         }
         let id = Uuid::new_v4().to_string();
@@ -425,8 +491,9 @@ fn claim_in(
         .map_err(|error| BridgeError::Invalid(error.to_string()))?;
     db.execute(
         "INSERT INTO workflow_runs(id,workflow_id,revision_id,trigger_kind,occasion,idempotency_key,missed_slots,
-            dry_run,status,lease_owner,lease_expires_at,scheduled_for,created_at,trigger_event)
-         VALUES(?1,?2,?3,?4,?5,?5,?6,?7,'queued',?8,?9,?10,?11,?12)",
+            dry_run,status,lease_owner,lease_expires_at,scheduled_for,created_at,trigger_event,
+            chain_from_run_id,chain_depth)
+         VALUES(?1,?2,?3,?4,?5,?5,?6,?7,'queued',?8,?9,?10,?11,?12,?13,?14)",
         params![
             id,
             workflow_id,
@@ -440,6 +507,8 @@ fn claim_in(
             occasion.scheduled_for.map(stamp),
             stamp(now),
             events,
+            occasion.chain.as_ref().map(|chain| chain.from_run_id.as_str()),
+            occasion.chain.as_ref().map_or(0, |chain| chain.depth),
         ],
     )?;
     // Only an event occasion delivers its events. A dry run tried on a past
@@ -977,6 +1046,11 @@ fn tick_with_provider_snapshots(
         // the runner actually starts a session.
         claimed.extend(unpark_waiting(&db, now)?);
         claimed.extend(unpark_queued(&db, now)?);
+        // A run that ended on its own thread already advanced its chain. This
+        // catches what a restart, a reclaimed lease or a busy successor left.
+        let (chained, chain_changed) = crate::workflow_chain::start_due(&db, now)?;
+        changed_runs.extend(chain_changed);
+        claimed.extend(chained);
         let mut occasions = due_occasions(&db, now)?;
         occasions.extend(crate::workflow_events::due_occasions(&db, now)?);
         for (workflow_id, occasion) in occasions {

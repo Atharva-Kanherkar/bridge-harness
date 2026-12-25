@@ -649,6 +649,7 @@ mod tests {
     fn run_fixture() -> bridge_protocol::messages::WorkflowRun {
         use bridge_protocol::messages as wire;
         wire::WorkflowRun {
+            chain: None,
             id: "run-1".into(),
             workflow_id: "w1".into(),
             revision_id: "r1".into(),

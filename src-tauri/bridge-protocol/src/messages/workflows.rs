@@ -177,6 +177,29 @@ pub enum WorkflowStepAction {
     OrgInsight { org_id: String, scope: OrgInsightScope },
 }
 
+/// When a finished run starts its successor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowChainWhen {
+    /// Only after a run that succeeded.
+    #[default]
+    Succeeded,
+    /// After a run that failed or ended without its result block too. A run
+    /// nobody cancelled and that was not skipped.
+    Finished,
+}
+
+/// The workflow a finished run starts next.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowChain {
+    /// The successor's id. It runs on its own approved revision with its own
+    /// grants; nothing is inherited from the workflow that started it.
+    pub workflow_id: String,
+    #[serde(default)]
+    pub when: WorkflowChainWhen,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowNotify {
@@ -195,6 +218,9 @@ pub struct WorkflowDefinition {
     pub project_id: Option<String>,
     pub steps: Vec<WorkflowStep>,
     pub trigger: WorkflowTrigger,
+    /// The workflow a finished run of this one starts next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<WorkflowChain>,
     #[serde(default)]
     pub grants: Vec<WorkflowGrant>,
     /// Exact `mcp__<server>__<tool>` identities that never ask.
@@ -373,6 +399,8 @@ pub enum WorkflowTriggerKind {
     CatchUp,
     /// One event, or a batch of them.
     Event,
+    /// A finished run of the workflow before it in a chain.
+    Chain,
 }
 
 /// Where a run is. The first four are active: at most one per workflow.
@@ -430,6 +458,27 @@ pub struct WorkflowRun {
     /// The steps that started, in order. Steps not listed have not started.
     #[serde(default)]
     pub steps: Vec<WorkflowRunStep>,
+    /// How this run took part in a chain, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<WorkflowRunChain>,
+}
+
+/// A run's place in a chain: what started it, and what it started.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowRunChain {
+    /// The run that started this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_run_id: Option<String>,
+    /// How many chained starts led here. 0 for a run nothing chained to.
+    #[serde(default)]
+    pub depth: i64,
+    /// The successor run this one started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_run_id: Option<String>,
+    /// Why this run's successor did not start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// One started step of a run.
@@ -815,6 +864,38 @@ mod tests {
         assert!(serde_json::from_value::<WriteWorkflowSettingsParams>(json!({ "settings": { "paused": false, "quotaReservePercent": 25, "x": 1 } })).is_err());
         assert_eq!(serde_json::to_value(WorkflowRunStatus::WaitingApproval).unwrap(), json!("waiting_approval"));
         assert_eq!(serde_json::to_value(WorkflowTriggerKind::CatchUp).unwrap(), json!("catch_up"));
+        assert_eq!(serde_json::to_value(WorkflowTriggerKind::Chain).unwrap(), json!("chain"));
+    }
+
+    #[test]
+    fn workflow_chain_round_trips_and_refuses_unknown_fields() {
+        let mut value = definition();
+        value["chain"] = json!({ "workflowId": "wf-next" });
+        let parsed: WorkflowDefinition = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            parsed.chain,
+            Some(WorkflowChain { workflow_id: "wf-next".into(), when: WorkflowChainWhen::Succeeded })
+        );
+        let serialized = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(serialized["chain"], json!({ "workflowId": "wf-next", "when": "succeeded" }));
+
+        let finished: WorkflowChain = serde_json::from_value(json!({ "workflowId": "wf-next", "when": "finished" })).unwrap();
+        assert_eq!(finished.when, WorkflowChainWhen::Finished);
+        assert!(serde_json::from_value::<WorkflowChain>(json!({ "workflowId": "wf-next", "extra": true })).is_err());
+
+        let run = json!({
+            "id": "r2", "workflowId": "wf-next", "revisionId": "v2", "triggerKind": "chain", "missedSlots": 0, "dryRun": false,
+            "status": "queued", "failureCode": null, "summary": null, "sessionId": null, "quotaUnknown": false,
+            "costMicrousd": null, "tokens": null, "unread": true, "scheduledFor": null, "startedAt": null,
+            "finishedAt": null, "createdAt": "now",
+            "chain": { "fromRunId": "r1", "depth": 1 }
+        });
+        let parsed_run: WorkflowRun = serde_json::from_value(run).unwrap();
+        assert_eq!(parsed_run.trigger_kind, WorkflowTriggerKind::Chain);
+        assert_eq!(
+            parsed_run.chain,
+            Some(WorkflowRunChain { from_run_id: Some("r1".into()), depth: 1, started_run_id: None, note: None })
+        );
     }
 
     #[test]

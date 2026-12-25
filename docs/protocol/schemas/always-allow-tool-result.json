@@ -267,6 +267,47 @@
       ],
       "type": "object"
     },
+    "WorkflowChain": {
+      "additionalProperties": false,
+      "description": "The workflow a finished run starts next.",
+      "properties": {
+        "when": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/WorkflowChainWhen"
+            }
+          ],
+          "default": "succeeded"
+        },
+        "workflowId": {
+          "description": "The successor's id. It runs on its own approved revision with its own grants; nothing is inherited from the workflow that started it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workflowId"
+      ],
+      "type": "object"
+    },
+    "WorkflowChainWhen": {
+      "description": "When a finished run starts its successor.",
+      "oneOf": [
+        {
+          "description": "Only after a run that succeeded.",
+          "enum": [
+            "succeeded"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "After a run that failed or ended without its result block too. A run nobody cancelled and that was not skipped.",
+          "enum": [
+            "finished"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "WorkflowDefinition": {
       "additionalProperties": false,
       "description": "Everything a person edits. Stored whole on every revision.",
@@ -281,6 +322,17 @@
         },
         "budget": {
           "$ref": "#/definitions/WorkBriefLimits"
+        },
+        "chain": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WorkflowChain"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The workflow a finished run of this one starts next."
         },
         "expectedResult": {
           "default": "",
