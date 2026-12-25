@@ -11930,6 +11930,13 @@ fn prepare_worker_result_delivery(
             .and_then(|evidence| evidence.get("adoptionState"))
             .and_then(serde_json::Value::as_str)
             == Some(worker_adoption::STATE_PENDING);
+        let adopts_itself = awaits_adoption && {
+            let db = state.db.lock().unwrap();
+            worker_adoption::binding(&db, &child_session_id)
+                .ok()
+                .flatten()
+                .is_some_and(|binding| worker_adoption::adopts_without_asking(&db, &binding))
+        };
             // The real cause, classified from evidence, travels with the result.
         // "The subagent failed" with no reason is what left the orchestrator
         // guessing and the user watching a stall.
@@ -11994,6 +12001,7 @@ fn prepare_worker_result_delivery(
             "The worker failed. Its prompt proposal is still reviewable in the worker conversation. The referenced SQLite worker.result entry is the canonical failed task result."
         } else { match (partial_revision, awaits_adoption) {
             (true, _) => "Treat this as routing metadata. The referenced SQLite worker.result entry is canonical. This worker handed off before finishing: route suggestedRole for suggestedTask next. Its revision is partial, so no completion gate was opened over it and it is NOT a verification target. Do not claim the task is done, and do not substitute verification for the requested follow-up.",
+            (false, true) if adopts_itself => "Treat this as routing metadata. The referenced SQLite worker.result entry is canonical. These changes exist ONLY in the worker's own worktree for now. If completion is verifying or changes_requested, route the next required verification sequentially. Once it is verified and your turn has ended, Bridge merges them into this chat's worktree by itself: do not merge them yourself and do not ask the person to adopt them. Do not claim the task is done before that.",
             (false, true) => "Treat this as routing metadata. The referenced SQLite worker.result entry is canonical. These changes exist ONLY in the worker's own worktree — the user's task checkout is unchanged until they are adopted. Do not claim the task is done; report that the change is waiting to be adopted or discarded.",
             (false, false) => "Treat this as routing metadata. The referenced SQLite worker.result entry is canonical. If completion is verifying or changes_requested, route the next required verification sequentially; do not claim the task is done."
         } }
@@ -12702,7 +12710,61 @@ pub fn start_completion_check_maintenance(core: Arc<BridgeCore>) {
     });
 }
 
+/// Merge what [`worker_adoption::ready_to_adopt`] allows, through the same call
+/// a click makes, and say so in the parent chat.
+pub(crate) fn adopt_verified_workers(core: &Arc<BridgeCore>) {
+    let ready = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        worker_adoption::ready_to_adopt(&db)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|binding| (worker_adoption::verified_stamp(&db, &binding.session_id), binding))
+            .collect::<Vec<_>>()
+    };
+    for (stamp, binding) in ready {
+        let adopted = stamp
+            .and_then(|stamp| worker_adoption::holds_what_was_verified(&binding, &stamp))
+            .and_then(|()| crate::api::adopt_worker_worktree(core, &binding.session_id));
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let notice = match adopted {
+            Ok(_) => agent::NormalizedEvent {
+                kind: "workspace.worker_adopted".into(),
+                item_id: Some(format!("worker-adopted-{}", binding.session_id)),
+                role: Some("system".into()),
+                status: Some("completed".into()),
+                title: Some("Worker changes added".into()),
+                text: Some(format!(
+                    "Their checks passed, so Bridge merged them into this chat's worktree: {}.",
+                    named_paths(&binding.changed_paths)
+                )),
+                data: serde_json::json!({"childSessionId": binding.session_id, "changedPaths": binding.changed_paths}),
+            },
+            Err(error) => {
+                if let Err(error) = worker_adoption::leave_to_person(&db, &binding.session_id, &error.to_string()) {
+                    eprintln!("could not record that worker {} waits for a person: {error}", binding.session_id);
+                }
+                continue;
+            }
+        };
+        let stored = store::session_event(&db, &binding.parent_session_id, &notice, &serde_json::json!({"adoption": true}));
+        drop(db);
+        if let Ok(stored) = stored {
+            core.events.publish(CoreEvent::Agent(stored));
+        }
+    }
+}
+
+/// "a.rs, b.rs and 3 more".
+fn named_paths(paths: &[String]) -> String {
+    const NAMED: usize = 3;
+    match paths.len().checked_sub(NAMED) {
+        Some(more) if more > 0 => format!("{} and {more} more", paths[..NAMED].join(", ")),
+        _ => paths.join(", "),
+    }
+}
+
 fn run_due_completion_checks(core: &Arc<BridgeCore>) {
+    adopt_verified_workers(core);
     let state = core.clone();
     let candidates: Vec<String> = {
         let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
