@@ -667,10 +667,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// settings, and `windows` on `sessions/submit_input`, the text of a window
 /// attached with both Option keys. Additive: a 1.142 client still pairs and
 /// sends no windows; a 1.142 daemon refuses a 1.143 client.
+///
+/// **1.144 connects a Slack bot**: `slack/slack_status`, `slack/connect_slack`,
+/// `slack/disconnect_slack`, `slack/slack_directory`, `slack/set_slack_channel`,
+/// `slack/set_slack_person` and `slack/set_slack_team_key`. Additive: a 1.143 client still pairs and never
+/// calls them; a 1.143 daemon refuses a 1.144 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: APPSHOTS_MINOR,
+    minor: SLACK_BOT_MINOR,
 };
+
+/// The minor that added the Slack bot's connection.
+pub const SLACK_BOT_MINOR: u32 = 144;
 
 /// The minor that added attaching another app's window to a chat.
 pub const APPSHOTS_MINOR: u32 = 143;
@@ -2509,5 +2517,17 @@ mod tests {
         assert_eq!(APPSHOTS_MINOR, CARET_MINOR + 1);
         assert!(appshots.accepts(before), "a 1.142 client sends no windows");
         assert!(!before.accepts(appshots), "a 1.142 daemon would refuse a turn with windows");
+    }
+
+    #[test]
+    fn the_slack_bot_is_additive_over_1_143() {
+        let before = ProtocolVersion { major: 1, minor: APPSHOTS_MINOR };
+        let slack = ProtocolVersion { major: 1, minor: SLACK_BOT_MINOR };
+        assert_eq!(SLACK_BOT_MINOR, APPSHOTS_MINOR + 1);
+        assert!(slack.accepts(before), "a 1.143 client never calls the Slack methods");
+        assert!(!before.accepts(slack), "a 1.144 client calls slack/slack_status");
+        for method in ["slack/slack_status", "slack/connect_slack", "slack/disconnect_slack", "slack/slack_directory", "slack/set_slack_channel", "slack/set_slack_person", "slack/set_slack_team_key"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }

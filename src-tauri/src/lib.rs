@@ -2095,6 +2095,41 @@ async fn send_companion_test(state: State<'_, Arc<BridgeCore>>) -> Result<bridge
     blocking("Send a test to iPhone", move || api::send_companion_test(&core)).await
 }
 #[tauri::command]
+async fn slack_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Read the Slack connection", move || api::slack_status(&core)).await
+}
+#[tauri::command]
+async fn connect_slack(app_token: String, bot_token: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Connect Slack", move || api::connect_slack(&core, &bridge_protocol::messages::ConnectSlackParams { app_token, bot_token })).await
+}
+#[tauri::command]
+async fn disconnect_slack(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Disconnect Slack", move || api::disconnect_slack(&core)).await
+}
+#[tauri::command]
+async fn slack_directory(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackDirectory, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Read the Slack channels and people", move || api::slack_directory(&core)).await
+}
+#[tauri::command]
+async fn set_slack_channel(channel_id: String, project_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Set the Slack channel's project", move || api::set_slack_channel(&core, &bridge_protocol::messages::SetSlackChannelParams { channel_id, project_id })).await
+}
+#[tauri::command]
+async fn set_slack_person(person_id: String, allowed: bool, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Set who may ask in Slack", move || api::set_slack_person(&core, &bridge_protocol::messages::SetSlackPersonParams { person_id, allowed })).await
+}
+#[tauri::command]
+async fn set_slack_team_key(key: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Save the Claude API key for Slack", move || api::set_slack_team_key(&core, &bridge_protocol::messages::SetSlackTeamKeyParams { key })).await
+}
+#[tauri::command]
 async fn phone_link_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
     let core = state.inner().clone();
     blocking("Read the phone link", move || api::phone_link_status(&core)).await
@@ -5784,6 +5819,7 @@ fn start_embedded(
     bridge_core::cloud_sync::start_cloud_sync(core.clone());
     bridge_core::team_telemetry::start_team_telemetry(core.clone());
     bridge_core::companion::start_companion_relay(core.clone());
+    bridge_core::slack_bot::start_slack_bot(core.clone());
     bridge_core::notes::live::start_note_maintenance(core.clone());
     live_turn::start_queued_input_maintenance(core.clone());
     live_turn::start_worktree_maintenance(core.clone());
@@ -6066,6 +6102,13 @@ pub fn run() -> i32 {
             begin_companion_pairing,
             remove_companion,
             save_companion_settings,
+            slack_status,
+            connect_slack,
+            disconnect_slack,
+            slack_directory,
+            set_slack_channel,
+            set_slack_person,
+            set_slack_team_key,
             send_companion_test,
             phone_link_status,
             save_phone_link_settings,

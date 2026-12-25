@@ -149,6 +149,7 @@ impl Access {
                 .chain(crate::outgoing_tools::WRITE_TOOLS.iter())
                 .chain(std::iter::once(&NOTIFY_USER))
                 .chain(crate::settings_tools::TOOLS.iter())
+                .chain(crate::slack_bot::tools::CHAT_TOOLS.iter())
                 .chain(crate::themes::draft::TOOLS.iter())
                 // Another chat's history is the person's to share with the
                 // chat they are talking to, not with a worker it spawned.
@@ -671,6 +672,9 @@ fn tool_listing(db: &rusqlite::Connection, access: Access, apps: bool, harness: 
     if !crate::device_tools::allowed(db) {
         tools.retain(|name| !name.starts_with(crate::device_tools::PREFIX));
     }
+    if !crate::slack_bot::tools::offered_to_chats(db) {
+        tools.retain(|name| !crate::slack_bot::tools::CHAT_TOOLS.contains(name));
+    }
     let tools = crate::apps::filter_tools(db, tools)?;
     // The locked apps `apps_open` can open, for its description.
     let personal_apps = if tools.contains(&"apps_open") { crate::apps::open::listing(db)? } else { Vec::new() };
@@ -702,6 +706,9 @@ pub(crate) fn chat_tools_listing(core: &BridgeCore, session_id: &str) -> String 
 /// may use apps.
 fn row_listing(core: &BridgeCore, session_id: &str, access: Access, harness: &str) -> Result<Value, crate::BridgeError> {
     let db = core.try_db()?;
+    if let Some(tools) = crate::slack_bot::tools::listing(&db, session_id) {
+        return Ok(json!({"access": "read", "tools": tools, "personalApps": []}));
+    }
     if access == Access::ReadOnly && !crate::device_tools::worker_writes(&db, session_id) {
         return Ok(json!({"access": "read", "tools": [], "personalApps": []}));
     }
@@ -747,6 +754,18 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
             Err(error) => reply(500, json!({"error": error.to_string()})),
         };
     }
+    // A Slack chat has its own list and nothing else: not the organization, not
+    // a write, and the owner's notes, memory and chats only in their own
+    // direct messages.
+    let slack = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::slack_bot::chats::is_slack_session(&db, session_id).then(|| crate::slack_bot::chats::role(&db, session_id))
+    };
+    let slack = match slack {
+        None => None,
+        Some(Ok(crate::slack_bot::chats::Role::Question(link))) if crate::slack_bot::chats::tools(&link).contains(&tool) => Some(link),
+        Some(_) => return reply(403, json!({"error": "This Slack conversation cannot use that tool."})),
+    };
     // A worker gets this route for the device tools alone: never the person's
     // notes, memory, settings, chats or organization.
     if access == Access::ReadOnly && !tool.starts_with(crate::device_tools::PREFIX) { return reply(403, json!({"error": "A worker uses only the device tools here."})); }
@@ -771,6 +790,13 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
             Err(_) => return reply(400, json!({"error": "the request body must be a JSON object"})),
         }
     };
+    if slack.is_some() || (access == Access::Write && crate::slack_bot::tools::CHAT_TOOLS.contains(&tool)) {
+        match crate::slack_bot::tools::run(core, session_id, slack.as_ref(), tool, &args) {
+            Some(Ok(result)) => return reply(200, result),
+            Some(Err(error)) => return reply(error.status, error_body(&error)),
+            None => {}
+        }
+    }
     if tool == NOTIFY_USER {
         let (status, value) = notify_user(&core, access, session_id, &args);
         return reply(status, value);

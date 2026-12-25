@@ -27,6 +27,8 @@ import type { UnavailableKind } from "./protocol/generated/protocol";
 import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus, CloudOwners, MyPlaybooks, Playbook, PlaybookDrafts, ProposePlaybookParams, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult, ShareTasteRuleResult, SyncDevices, SyncStatus, DraftOrgPlaybookParams, UsageDraftOrgPlaybookResult } from "./protocol/generated/protocol";
 import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
 import type { CompanionList, CompanionPairing, CompanionSettings, CompanionTestResult } from "./protocol/generated/protocol";
+import type { ConnectSlackParams, SetSlackChannelParams, SetSlackPersonParams, SetSlackTeamKeyParams, SlackDirectory, SlackStatus } from "./protocol/generated/protocol";
+import { mockConnectSlack, mockDisconnectSlack, mockSetSlackChannel, mockSetSlackPerson, mockSetSlackTeamKey, mockSlackDirectory, mockSlackStatus } from "./slackMock";
 import { mockBeginCompanionPairing, mockListCompanions, mockRemoveCompanion, mockSaveCompanionSettings, mockSendCompanionTest } from "./companionMock";
 import type { PhoneLinkSettings, PhoneLinkStatus, PhoneOffer } from "./protocol/generated/protocol";
 import { mockCancelPhoneOffer, mockCreatePhoneOffer, mockPhoneLinkStatus, mockRenamePhoneDevice, mockResetPhoneLink, mockRevokePhoneDevice, mockSavePhoneLinkSettings } from "./phoneLinkMock";
@@ -2842,6 +2844,15 @@ export const bridgeApi = {
   resolvePlaybookDraft: async (params: ResolvePlaybookDraftParams): Promise<ResolvePlaybookDraftResult> => hasBackend() ? call("sync/resolve_playbook_draft", params) : mockResolvePlaybookDraft(params),
   /** An admin's agent drafts one rule for a team from its last 28 days (#1440): minutes, one or two hidden turns. */
   draftOrgPlaybook: async (params: DraftOrgPlaybookParams): Promise<UsageDraftOrgPlaybookResult> => hasBackend() ? call("usage/draft_org_playbook", params) : mockDraftOrgPlaybook(params),
+  /** The Slack bot's connection on this Mac. No answer carries a token. */
+  slackStatus: async (): Promise<SlackStatus> => hasBackend() ? call("slack/slack_status") : mockSlackStatus(),
+  connectSlack: async (params: ConnectSlackParams): Promise<SlackStatus> => hasBackend() ? call("slack/connect_slack", params) : mockConnectSlack(params, () => stateListeners.forEach(changed => changed())),
+  disconnectSlack: async (): Promise<SlackStatus> => hasBackend() ? call("slack/disconnect_slack") : mockDisconnectSlack(),
+  /** The channels and people to pick from. Asks Slack, so it can fail offline. */
+  slackDirectory: async (): Promise<SlackDirectory> => hasBackend() ? call("slack/slack_directory") : mockSlackDirectory(),
+  setSlackChannel: async (params: SetSlackChannelParams): Promise<SlackStatus> => hasBackend() ? call("slack/set_slack_channel", params) : mockSetSlackChannel(params),
+  setSlackPerson: async (params: SetSlackPersonParams): Promise<SlackStatus> => hasBackend() ? call("slack/set_slack_person", params) : mockSetSlackPerson(params),
+  setSlackTeamKey: async (params: SetSlackTeamKeyParams): Promise<SlackStatus> => hasBackend() ? call("slack/set_slack_team_key", params) : mockSetSlackTeamKey(params),
   /** The person's paired iPhones and this Mac's forwarding switches. Asks Bridge Cloud; signed out it answers at once. */
   listCompanions: async (): Promise<CompanionList> => hasBackend() ? call("companion/list_companions") : mockListCompanions(),
   /** A single-use pairing link (valid ten minutes) and its QR code. */

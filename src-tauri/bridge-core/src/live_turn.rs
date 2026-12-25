@@ -215,6 +215,9 @@ fn launch_context_parts(
     session_id: &str,
     capability_summary: Option<&str>,
 ) -> (String, Option<String>) {
+    if crate::slack_bot::chats::is_slack_session(&state.db.lock().unwrap(), session_id) {
+        return (String::new(), None);
+    }
     let mut capabilities = state.credential_broker.instructions(session_id);
     if let Some(summary) = capability_summary.map(str::trim).filter(|value| !value.is_empty()) {
         capabilities.push_str("\n\n");
@@ -1246,6 +1249,9 @@ fn launch_account(
     adapter_id: &str,
 ) -> Result<Option<crate::provider_accounts::AccountLaunch>, BridgeError> {
     use rusqlite::OptionalExtension;
+    if let Some(team) = crate::slack_bot::chats::launch_account(core, session_id)? {
+        return Ok(Some(team));
+    }
     let id: Option<String> = core
         .db
         .lock()
@@ -2139,9 +2145,10 @@ fn derive_chat_launch(
     // A workflow run carries its own authority, compiled from the revision it
     // runs, never the chat defaults: a run with no built-in tools starts under
     // a briefing-mode policy, a worktree run under the Isolated write mode.
-    let is_workflow = row.kind == crate::workflow_run::WORKFLOW_SESSION_KIND;
+    let is_slack = row.kind == crate::slack_bot::chats::SLACK_SESSION_KIND;
+    let is_workflow = is_slack || row.kind == crate::workflow_run::WORKFLOW_SESSION_KIND;
     let workflow_policy = if is_workflow {
-        crate::workflow_run::policy_for_session(&state.db.lock().unwrap(), session_id)?
+        crate::slack_bot::chats::policy_for_session(&state.db.lock().unwrap(), &row.kind, session_id)?
     } else {
         None
     };
@@ -2161,7 +2168,7 @@ fn derive_chat_launch(
         ),
         None => {
             let root_write_mode = if is_workflow {
-                crate::workflow_run::write_mode_for_session(&state.db.lock().unwrap(), session_id)?
+                crate::slack_bot::chats::write_mode_for_session(&state.db.lock().unwrap(), &row.kind, session_id)?
             } else {
                 let mode =
                     crate::chat_defaults::root_write_mode(&state.db.lock().unwrap(), session_id)?;
@@ -2186,6 +2193,8 @@ fn derive_chat_launch(
     };
     timing.mark("resolve");
     let (configured_prompt, prompt_stack) = chat_prompt_stack(state, adapter_id, is_orchestrator)?;
+    // The person's own prompt can hold personal facts, and others read these answers.
+    let configured_prompt = if is_slack { Default::default() } else { configured_prompt };
     let has_prior_history = has_stored_history(state, session_id)?;
     let auto_section = crate::auto_run::session_prompt_section(&state.db.lock().unwrap(), session_id);
     // Compiled without restoration context first, on purpose: the hot check and
@@ -8470,7 +8479,7 @@ fn should_auto_approve_permission(db: &Connection, session_id: &str, event: &age
     // Chat Full access never reaches a workflow run: its writes are outward
     // effects, decided by `workflow_run::permission_decision` or a person.
     let base_allowed = event.kind == "permission.requested"
-        && !crate::workflow_run::is_workflow_session(db, session_id)
+        && !crate::slack_bot::chats::is_unattended(db, session_id)
         && !matches!(event.data.get("approvalType")
             .or_else(|| event.data.pointer("/data/approvalType"))
             .and_then(serde_json::Value::as_str),
@@ -8510,7 +8519,7 @@ fn has_full_access(db: &Connection, session_id: &str) -> bool {
 fn should_auto_answer_question(db: &Connection, session_id: &str, event: &agent::NormalizedEvent) -> bool {
     event.kind == "question.requested"
         && crate::api::websearch_consent_allow_label(&event.data).is_some()
-        && !crate::workflow_run::is_workflow_session(db, session_id)
+        && !crate::slack_bot::chats::is_unattended(db, session_id)
         && has_full_access(db, session_id)
 }
 
@@ -13854,12 +13863,13 @@ pub(crate) fn submit_recovery_turn(
 /// A person may read a workflow run, not steer it: a follow-up turn would run
 /// with the workflow's grants and no review. "Continue in chat" forks it.
 fn refuse_user_turn_to_workflow(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
-    if crate::workflow_run::is_workflow_session(&core.db.lock().unwrap(), session_id) {
+    let db = core.db.lock().unwrap();
+    if crate::workflow_run::is_workflow_session(&db, session_id) {
         return Err(BridgeError::Invalid(
             "A workflow run is read-only. Use Continue in chat to keep going in a normal chat.".into(),
         ));
     }
-    Ok(())
+    crate::slack_bot::chats::refuse_turn_to_job(&db, session_id)
 }
 
 /// The workflow runner's own turn into the session it created.
@@ -16155,7 +16165,7 @@ pub fn stop_session(
         if has_process
             && meaningful
             && !matches!(status.as_str(), "working" | "waiting" | "checkpointing")
-            && !crate::workflow_run::is_workflow_session(&db, &session_id)
+            && !crate::slack_bot::chats::is_unattended(&db, &session_id)
         {
             let tokens = compaction_controller::active_token_estimate(&db, &session_id)?;
             compaction_controller::CompactionController::begin(

@@ -3124,6 +3124,55 @@
       "resultSchema": "companion-test-result.json"
     },
     {
+      "command": "slack_status",
+      "domain": "slack",
+      "method": "slack/slack_status",
+      "paramsSchema": null,
+      "resultSchema": "slack-status.json"
+    },
+    {
+      "command": "connect_slack",
+      "domain": "slack",
+      "method": "slack/connect_slack",
+      "paramsSchema": "connect-slack-params.json",
+      "resultSchema": "slack-status.json"
+    },
+    {
+      "command": "disconnect_slack",
+      "domain": "slack",
+      "method": "slack/disconnect_slack",
+      "paramsSchema": null,
+      "resultSchema": "slack-status.json"
+    },
+    {
+      "command": "slack_directory",
+      "domain": "slack",
+      "method": "slack/slack_directory",
+      "paramsSchema": null,
+      "resultSchema": "slack-directory.json"
+    },
+    {
+      "command": "set_slack_channel",
+      "domain": "slack",
+      "method": "slack/set_slack_channel",
+      "paramsSchema": "set-slack-channel-params.json",
+      "resultSchema": "slack-status.json"
+    },
+    {
+      "command": "set_slack_person",
+      "domain": "slack",
+      "method": "slack/set_slack_person",
+      "paramsSchema": "set-slack-person-params.json",
+      "resultSchema": "slack-status.json"
+    },
+    {
+      "command": "set_slack_team_key",
+      "domain": "slack",
+      "method": "slack/set_slack_team_key",
+      "paramsSchema": "set-slack-team-key-params.json",
+      "resultSchema": "slack-status.json"
+    },
+    {
       "command": "phone_link_status",
       "domain": "phone",
       "method": "phone/phone_link_status",
@@ -4085,7 +4134,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 143
+    "minor": 144
   },
   "reserved": {
     "cancel": "$/cancel",

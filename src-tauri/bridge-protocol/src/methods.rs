@@ -533,6 +533,15 @@ methods![
     (RemoveCompanion, "companion", "remove_companion"),
     (SaveCompanionSettings, "companion", "save_companion_settings"),
     (SendCompanionTest, "companion", "send_companion_test"),
+    // slack: the person's own Slack app, connected from this Mac. The tokens
+    // go in once and never come back out.
+    (SlackStatus, "slack", "slack_status"),
+    (ConnectSlack, "slack", "connect_slack"),
+    (DisconnectSlack, "slack", "disconnect_slack"),
+    (SlackDirectory, "slack", "slack_directory"),
+    (SetSlackChannel, "slack", "set_slack_channel"),
+    (SetSlackPerson, "slack", "set_slack_person"),
+    (SetSlackTeamKey, "slack", "set_slack_team_key"),
     // phone: the Bridge phone app on the local network. Managed from the
     // Mac only: none of these is on the phone's own allowlist.
     (PhoneLinkStatus, "phone", "phone_link_status"),

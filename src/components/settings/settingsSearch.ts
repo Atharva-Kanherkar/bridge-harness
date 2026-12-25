@@ -83,6 +83,8 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "iphone", id: "iphone-limits", label: "Agent limits on the Dynamic Island", description: "Claude, Codex and other limits as a Live Activity on your iPhone" },
   { page: "iphone", id: "iphone-notifications", label: "Notifications on iPhone", description: "Which notices this Mac sends to your iPhone" },
 
+  { page: "slack", id: "slack-connect", label: "Connect Slack", description: "Ask Bridge from Slack, and choose the channels and teammates it answers" },
+
   { page: "chatDefaults", id: "default-target", label: "Agent or chat mode", description: "Which agent a new chat starts with" },
   { page: "chatDefaults", id: "default-model", label: "Default model", description: "The model a new chat starts on" },
   { page: "chatDefaults", id: "default-effort", label: "Default thinking effort", description: "Thinking effort for new chats" },
