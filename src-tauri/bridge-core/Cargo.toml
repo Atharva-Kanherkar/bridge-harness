@@ -45,7 +45,9 @@ agent-client-protocol = { version = "=2.0.0", features = ["unstable_auth_methods
 futures = "0.3"
 async-io = "2"
 async-process = "2"
-sha2 = "0.10"
+# On ARM the processor's SHA-256 instructions are used only with `asm`. Every
+# launch hashes the managed agents, hundreds of megabytes.
+sha2 = { version = "0.10", features = ["asm"] }
 # The iPhone pairing QR code, as a module matrix. No image features.
 qrcode = { version = "0.15", default-features = false }
 # Signature verification for Bridge Verified catalog snapshots. Verification
