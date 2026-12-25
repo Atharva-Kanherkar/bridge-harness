@@ -822,6 +822,11 @@ mod tests {
         settle(db, &due, &read_reply(&due, reply(json!(placements))), "2026-12-25T12:00:00Z").unwrap()
     }
 
+    fn delete(db: &Connection, chat: &str) {
+        db.execute("DELETE FROM session_entries WHERE session_id=?1", params![chat]).unwrap();
+        db.execute("DELETE FROM sessions WHERE id=?1", params![chat]).unwrap();
+    }
+
     fn on_trail(db: &Connection, chat: &str) -> Option<String> {
         store::trail_of(db, &grouping::session(chat)).unwrap()
     }
@@ -831,7 +836,7 @@ mod tests {
         for answers in [[("a", "b", true), ("b", "c", true), ("c", "t1", true)], [("c", "b", true), ("b", "a", true), ("a", "t1", true)]] {
             let db = database();
             let id = dark_mode(&db);
-            db.execute("DELETE FROM sessions WHERE id='new'", []).unwrap();
+            delete(&db, "new");
             let settled = together(&db, &answers);
             assert_eq!(settled.added.len(), 3);
             for chat in ["a", "b", "c"] {
@@ -845,7 +850,7 @@ mod tests {
     fn a_chat_with_an_open_question_is_not_moved_by_another_answer() {
         let db = database();
         let id = dark_mode(&db);
-        db.execute("DELETE FROM sessions WHERE id='new'", []).unwrap();
+        delete(&db, "new");
         let settled = together(&db, &[("a", "b", true), ("b", "t1", false), ("c", "t1", true)]);
         assert_eq!((settled.added.len(), settled.asked), (1, 2));
         assert_eq!((on_trail(&db, "a"), on_trail(&db, "b"), on_trail(&db, "c")), (None, None, Some(id)));
@@ -885,7 +890,7 @@ mod tests {
 
     #[test]
     fn a_chat_deleted_or_archived_while_it_was_read_stops_nothing() {
-        for gone in ["DELETE FROM sessions WHERE id='old'", "UPDATE sessions SET archived_at='t' WHERE id='old'", "DELETE FROM sessions WHERE id='new'", "UPDATE sessions SET archived_at='t' WHERE id='new'"] {
+        for (gone, deleted) in [("old", true), ("old", false), ("new", true), ("new", false)] {
             let db = database();
             on(&db);
             chat_saying(&db, "old", "Dark mode for the docs", 14, "add a dark theme to the docs site");
@@ -893,7 +898,11 @@ mod tests {
             chat_saying(&db, "other", "Rename settings", 23, "rename the settings page");
             let due = batch(&db).unwrap();
             assert_eq!(due.chats, ["new", "other"]);
-            db.execute(gone, []).unwrap();
+            if deleted {
+                delete(&db, gone);
+            } else {
+                db.execute("UPDATE sessions SET archived_at='t' WHERE id=?1", params![gone]).unwrap();
+            }
             let read = read_reply(&due, reply(json!([
                 {"chat":"n1","with":"l1","sure":false,"here":"docs dark mode","there":"Dark mode for the docs","title":"Docs dark mode"},
                 {"chat":"n2","with":null},
