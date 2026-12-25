@@ -40,7 +40,10 @@ running answer has Slack's Stop button. A press arrives as
 teammate stops only a teammate's answer, and only the owner stops a job. Slack
 ends the stream itself, so an answer that goes on, because the person may not
 stop it, arrives whole in the same message at the end. Bridge then tells Slack
-the agent is ready again (`agents.sessions.setStatus`).
+the agent is ready again (`agents.sessions.setStatus`). The agent view and the
+Stop button work on Slack's Free plan. Adding `agent_view` and the
+`agent_session_stopped` event to an installed app takes effect when the manifest
+is saved; only a new scope needs the app installed again.
 
 The answer appears in the question's thread while the agent writes it
 (`slack_bot::reply`, Slack's `chat.startStream`, `chat.appendStream` and
