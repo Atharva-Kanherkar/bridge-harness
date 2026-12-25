@@ -2105,6 +2105,27 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     return () => observer.disconnect();
   }, [place, follow, holdView, sessionKey]);
 
+  // A commit can make the rows shorter and then as tall as before. WebKit cuts
+  // the offset to the shorter end in between, and nothing else tells: no size
+  // changed, and the scroll event that follows looks like the reader's. This
+  // runs right after the commit and before that event. Only while following: a
+  // reader's own scroll can be here before its event too. A wheel turned up has
+  // ended the following by then, and a jump goes further than one screen.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(() => {
+      if (!pinned.current || trackedFor.current !== sessionKey || !landed.current) return;
+      const cut = lastTop.current - el.scrollTop;
+      if (cut <= 1 || cut > el.clientHeight) return;
+      const last = lastBox.current;
+      if (el.clientWidth !== last.width || el.clientHeight !== last.height || el.scrollHeight !== last.content) return;
+      placedTop.current = scrollInstantly(el, lastTop.current);
+    });
+    observer.observe(el.firstElementChild ?? el, { childList: true, characterData: true, subtree: true });
+    return () => observer.disconnect();
+  }, [sessionKey]);
+
   // A wheel turned up stops following at once, before the scroll it makes
   // reaches the page: a line streaming in between would undo it. And a click
   // is where the reader opens things, by mouse or keyboard. While a turn runs
