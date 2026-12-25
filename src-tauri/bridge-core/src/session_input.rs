@@ -313,7 +313,7 @@ pub fn release(db: &Connection, id: &str) -> Result<(), BridgeError> {
 /// Sessions holding waiting input. The maintenance sweep uses this to find work
 /// after a reconnect, when no turn-completion event is coming.
 pub fn sessions_with_queued_input(db: &Connection) -> Result<Vec<String>, BridgeError> {
-    let mut statement = db.prepare(
+    let mut statement = db.prepare_cached(
         "SELECT DISTINCT session_id FROM queued_session_input WHERE state=?1 ORDER BY session_id",
     )?;
     let rows = statement

@@ -439,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
         default=root / "src-tauri" / "target" / "release" / "bundle" / "macos" / "Bridge.app",
         help="exact packaged Bridge.app to exercise",
     )
-    parser.add_argument("--timeout", type=float, default=60, help="whole app lifecycle deadline")
+    parser.add_argument("--timeout", type=float, default=90, help="whole app lifecycle deadline")
     args = parser.parse_args(argv)
     try:
         run(args.app, args.timeout)

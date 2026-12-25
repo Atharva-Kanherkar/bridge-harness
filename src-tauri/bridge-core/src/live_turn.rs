@@ -7,6 +7,7 @@
 //! typed publish on the core event bus. Hosts call these from their blocking
 //! pools; nothing here assumes an async runtime.
 
+use crate::cached_sql::CachedSql;
 use crate::events::CoreEvent;
 use crate::model::*;
 use crate::runtime::BridgeCore;
@@ -219,6 +220,10 @@ fn launch_context_parts(
     if let Some(summary) = capability_summary.map(str::trim).filter(|value| !value.is_empty()) {
         capabilities.push_str("\n\n");
         capabilities.push_str(summary);
+    }
+    if !OFFER_BROWSER_CLONES {
+        capabilities.push_str("\n\n");
+        capabilities.push_str(PLAIN_BROWSER_CONTEXT);
     }
     if worker_prompt_proposal_capability(&state.db.lock().unwrap(), session_id) {
         capabilities.push_str("\n\n");
@@ -4067,6 +4072,7 @@ fn handle_agent_value_timed(
     // forwarded `/compact` wrote. The release's side effects run after the
     // database guard is dropped, because draining takes the lock itself.
     let mut native_compaction_released = false;
+    let mut thread_compacted = false;
     // The early compaction receipt reads only the values above and below.
     let mut native_boundary: Option<crate::early_compaction::Boundary> = None;
     let early_receipt: Option<crate::early_compaction::Receipt>;
@@ -4482,6 +4488,7 @@ fn handle_agent_value_timed(
                 // status instead.
                 agent::NATIVE_COMPACTION_KIND => {
                     native_compaction_released |= release_native_compaction(&db, session_id);
+                    thread_compacted = true;
                     // A Claude compaction runs under a synthetic turn id,
                     // and its readings carry no turn id at all.
                     native_boundary = Some(crate::early_compaction::Boundary {
@@ -5330,6 +5337,11 @@ fn handle_agent_value_timed(
         crate::early_compaction::accept(core, receipt, Utc::now());
     }
 
+    // Before the queue drains, so the first turn after the boundary carries it.
+    if thread_compacted {
+        state.session_context.lock().unwrap_or_else(std::sync::PoisonError::into_inner).compacted(session_id);
+    }
+
     // A released compaction owes what a turn's end owes. The status change
     // alone leaves the composer busy and leaves anything the user typed while
     // the compaction ran sitting in the queue: that input was queued *because*
@@ -5779,7 +5791,7 @@ pub(crate) fn prompt_mutation_outcome_reason(status: &str) -> &'static str {
 fn recover_prompt_mutation_feedback(core: &Arc<BridgeCore>) {
     let missing = {
         let db = core.db.lock().unwrap();
-        db.prepare(
+        db.prepare_cached(
             "SELECT p.id,p.actor_session_id,p.status FROM prompt_mutation_proposals p
              JOIN sessions s ON s.id=p.actor_session_id
              WHERE p.status!='pending' AND s.status NOT IN ('stopped','failed','completed','cancelled')
@@ -8782,7 +8794,7 @@ fn expire_worker_approvals(core: &Arc<BridgeCore>) {
     let state = core.clone();
     let expired: Vec<(String, String, i64)> = {
         let db = state.db.lock().unwrap();
-        let Ok(mut statement) = db.prepare(
+        let Ok(mut statement) = db.prepare_cached(
             "SELECT r.session_id,s.label,r.waiting_since FROM worker_runtime r
              JOIN sessions s ON s.id=r.session_id
              WHERE r.lifecycle_state='waiting' AND r.result_status='pending'
@@ -10151,7 +10163,7 @@ fn schedule_quota_resume(core: &Arc<BridgeCore>, child_session_id: &str) -> Opti
 fn resume_quota_blocked_workers(core: &Arc<BridgeCore>) {
     let due: Vec<String> = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        db.prepare(
+        db.prepare_cached(
             "SELECT e.entity_id FROM events e
              WHERE e.kind=?1 AND json_extract(e.body,'$.dueAt')<=?2
                AND NOT EXISTS(SELECT 1 FROM events d WHERE d.kind=?3 AND d.entity_id=e.entity_id AND d.id>e.id)
@@ -11837,7 +11849,7 @@ fn report_to_parent_with_artifacts(
 pub(crate) fn prepare_pending_worker_results(core: &Arc<BridgeCore>) {
     let pending = {
         let db = core.db.lock().unwrap();
-        db.prepare("SELECT id,payload FROM durable_outbox WHERE destination='parent' AND event_type='worker.result' AND status='pending' AND next_attempt_at<=?1 ORDER BY created_at,id LIMIT 16")
+        db.prepare_cached("SELECT id,payload FROM durable_outbox WHERE destination='parent' AND event_type='worker.result' AND status='pending' AND next_attempt_at<=?1 ORDER BY created_at,id LIMIT 16")
             .and_then(|mut statement| statement.query_map(params![Utc::now().to_rfc3339()], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?.collect::<Result<Vec<_>, _>>())
@@ -11919,6 +11931,13 @@ fn prepare_worker_result_delivery(
             .and_then(|evidence| evidence.get("adoptionState"))
             .and_then(serde_json::Value::as_str)
             == Some(worker_adoption::STATE_PENDING);
+        let adopts_itself = awaits_adoption && {
+            let db = state.db.lock().unwrap();
+            worker_adoption::binding(&db, &child_session_id)
+                .ok()
+                .flatten()
+                .is_some_and(|binding| worker_adoption::adopts_without_asking(&db, &binding))
+        };
             // The real cause, classified from evidence, travels with the result.
         // "The subagent failed" with no reason is what left the orchestrator
         // guessing and the user watching a stall.
@@ -11983,6 +12002,7 @@ fn prepare_worker_result_delivery(
             "The worker failed. Its prompt proposal is still reviewable in the worker conversation. The referenced SQLite worker.result entry is the canonical failed task result."
         } else { match (partial_revision, awaits_adoption) {
             (true, _) => "Treat this as routing metadata. The referenced SQLite worker.result entry is canonical. This worker handed off before finishing: route suggestedRole for suggestedTask next. Its revision is partial, so no completion gate was opened over it and it is NOT a verification target. Do not claim the task is done, and do not substitute verification for the requested follow-up.",
+            (false, true) if adopts_itself => "Treat this as routing metadata. The referenced SQLite worker.result entry is canonical. These changes exist ONLY in the worker's own worktree for now. If completion is verifying or changes_requested, route the next required verification sequentially. Once it is verified and your turn has ended, Bridge merges them into this chat's worktree by itself: do not merge them yourself and do not ask the person to adopt them. Do not claim the task is done before that.",
             (false, true) => "Treat this as routing metadata. The referenced SQLite worker.result entry is canonical. These changes exist ONLY in the worker's own worktree — the user's task checkout is unchanged until they are adopted. Do not claim the task is done; report that the change is waiting to be adopted or discarded.",
             (false, false) => "Treat this as routing metadata. The referenced SQLite worker.result entry is canonical. If completion is verifying or changes_requested, route the next required verification sequentially; do not claim the task is done."
         } }
@@ -12235,7 +12255,7 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
     }
     let timed_out = {
         let db = state.db.lock().unwrap();
-        let mut statement = match db.prepare(
+        let mut statement = match db.prepare_cached(
             "SELECT session_id FROM worker_runtime WHERE lifecycle_state='checkpointing' ORDER BY session_id",
         ) {
             Ok(statement) => statement,
@@ -12274,7 +12294,7 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
     }
     let shutdown_timeouts = {
         let db = state.db.lock().unwrap();
-        let mut statement = match db.prepare(
+        let mut statement = match db.prepare_cached(
             "SELECT id FROM sessions WHERE status='checkpointing' AND parent_session_id IS NULL ORDER BY id",
         ) {
             Ok(statement) => statement,
@@ -12320,7 +12340,7 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
         if worker_pool::WorkerPool::maintain_queue(&db, Utc::now()).is_err() {
             return;
         }
-        let mut statement = match db.prepare(
+        let mut statement = match db.prepare_cached(
             "SELECT workspace_id FROM worker_queue WHERE queue_status='queued' GROUP BY workspace_id ORDER BY MIN(sequence),workspace_id",
         ) {
             Ok(statement) => statement,
@@ -12691,7 +12711,61 @@ pub fn start_completion_check_maintenance(core: Arc<BridgeCore>) {
     });
 }
 
+/// Merge what [`worker_adoption::ready_to_adopt`] allows, through the same call
+/// a click makes, and say so in the parent chat.
+pub(crate) fn adopt_verified_workers(core: &Arc<BridgeCore>) {
+    let ready = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        worker_adoption::ready_to_adopt(&db)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|binding| (worker_adoption::verified_stamp(&db, &binding.session_id), binding))
+            .collect::<Vec<_>>()
+    };
+    for (stamp, binding) in ready {
+        let adopted = stamp
+            .and_then(|stamp| worker_adoption::holds_what_was_verified(&binding, &stamp))
+            .and_then(|()| crate::api::adopt_worker_worktree(core, &binding.session_id));
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let notice = match adopted {
+            Ok(_) => agent::NormalizedEvent {
+                kind: "workspace.worker_adopted".into(),
+                item_id: Some(format!("worker-adopted-{}", binding.session_id)),
+                role: Some("system".into()),
+                status: Some("completed".into()),
+                title: Some("Worker changes added".into()),
+                text: Some(format!(
+                    "Their checks passed, so Bridge merged them into this chat's worktree: {}.",
+                    named_paths(&binding.changed_paths)
+                )),
+                data: serde_json::json!({"childSessionId": binding.session_id, "changedPaths": binding.changed_paths}),
+            },
+            Err(error) => {
+                if let Err(error) = worker_adoption::leave_to_person(&db, &binding.session_id, &error.to_string()) {
+                    eprintln!("could not record that worker {} waits for a person: {error}", binding.session_id);
+                }
+                continue;
+            }
+        };
+        let stored = store::session_event(&db, &binding.parent_session_id, &notice, &serde_json::json!({"adoption": true}));
+        drop(db);
+        if let Ok(stored) = stored {
+            core.events.publish(CoreEvent::Agent(stored));
+        }
+    }
+}
+
+/// "a.rs, b.rs and 3 more".
+fn named_paths(paths: &[String]) -> String {
+    const NAMED: usize = 3;
+    match paths.len().checked_sub(NAMED) {
+        Some(more) if more > 0 => format!("{} and {more} more", paths[..NAMED].join(", ")),
+        _ => paths.join(", "),
+    }
+}
+
 fn run_due_completion_checks(core: &Arc<BridgeCore>) {
+    adopt_verified_workers(core);
     let state = core.clone();
     let candidates: Vec<String> = {
         let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -12751,7 +12825,7 @@ fn dispatch_reverification_checks(core: &Arc<BridgeCore>) {
     use rusqlite::OptionalExtension;
     let candidate: Option<(String, String, String, String, String)> = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        db.query_row(
+        db.cached_row(
             "SELECT a.id,a.session_id,r.check_id,p.plan,c.acceptance_criteria FROM eval_attempts a
              JOIN eval_plans p ON p.id=a.plan_id JOIN completion_contracts c ON c.id=p.contract_id JOIN eval_check_runs r ON r.attempt_id=a.id
              WHERE a.status IN ('verifying','changes_requested')
@@ -12974,9 +13048,13 @@ fn prune_telemetry_pass(core: &BridgeCore, convert: bool) {
 pub fn start_history_snapshot_maintenance(core: Arc<BridgeCore>) {
     let mut first_pass = true;
     thread::spawn(move || loop {
-        // The one-time rebuild of an old telemetry file waits for the second
-        // pass, so it never competes with startup.
+        // The one-time rebuild of an old telemetry file and the removal of an
+        // old cache wait for the second pass, so they never compete with
+        // startup.
         prune_telemetry_pass(&core, !first_pass);
+        if let (false, Some(data_dir)) = (first_pass, core.database_path.parent()) {
+            crate::claude_adapter::remove_shared_node_cache(data_dir);
+        }
         first_pass = false;
         // Every pass, the boot one included, is gated on the newest snapshot's
         // age, so a development restart loop does not export once per restart
@@ -13544,16 +13622,14 @@ fn send_prepared_input(
         .credential_broker
         .turn_context(session_id, &prepared.outbound);
     let browser_context = supports_context.then(|| state.browser_bridge.capability_context(session_id, runtime.process_id())).flatten();
-    // Signed-in browser clones are switched off (`OFFER_BROWSER_CLONES`): the
-    // agent is told an ordinary, not signed in browser is the only one, and no
-    // clone tool is minted. With the switch on there are two clone
+    // Signed-in browser clones are switched off (`OFFER_BROWSER_CLONES`): no
+    // clone tool is minted, and the launch context says which browser there is
+    // (`launch_context_parts`). With the switch on there are two clone
     // capabilities: the "ask for a clone" one is offered every turn, and the
     // drive tool is added only once a clone exists (after the person approved),
     // the same way the attached tab works.
     #[cfg(target_os = "macos")]
-    let clone_context: Option<String> = if !supports_context {
-        None
-    } else if OFFER_BROWSER_CLONES {
+    let clone_context: Option<String> = if supports_context && OFFER_BROWSER_CLONES {
         let request = state
             .browser_clone_orchestrator
             .request_capability_context(session_id, runtime.process_id());
@@ -13565,10 +13641,10 @@ fn send_prepared_input(
             (request, drive) => request.or(drive),
         }
     } else {
-        Some(PLAIN_BROWSER_CONTEXT.to_owned())
+        None
     };
     #[cfg(not(target_os = "macos"))]
-    let clone_context: Option<String> = supports_context.then(|| PLAIN_BROWSER_CONTEXT.to_owned());
+    let clone_context: Option<String> = None;
     let application_context = [credential_context, browser_context, clone_context, rule_reminder.as_ref().map(|owed| owed.text.clone())]
         .into_iter()
         .flatten()
@@ -17788,8 +17864,8 @@ mod submit_input_tests {
         assert!(!drive.exists());
     }
 
-    /// Clones are switched off: a turn tells the agent about the ordinary
-    /// browser only, and mints no clone request tool.
+    /// Clones are switched off: no turn repeats what the launch context says
+    /// about the ordinary browser, and no clone request tool is minted.
     #[test]
     fn turn_offers_only_the_plain_browser() {
         let (_fixture, mut core, _managed_root) = core_with_chat("ready");
@@ -17809,12 +17885,32 @@ mod submit_input_tests {
         core.adapters.lock().unwrap().insert("chat".into(), runtime);
         for message in ["Test my local app in a browser", "Now sign in to my account"] {
             submit_input(&core, "chat".into(), message.into()).unwrap();
-            let contexts = handles.contexts.lock().unwrap().last().unwrap().clone();
-            assert_eq!(contexts.iter().filter(|text| text.contains(PLAIN_BROWSER_CONTEXT)).count(), 1, "every turn carries the plain browser note once");
+            let contexts = handles.contexts.lock().unwrap().last().cloned().unwrap_or_default();
+            assert!(!contexts.iter().any(|text| text.contains(PLAIN_BROWSER_CONTEXT)), "a turn does not repeat the note");
             assert!(!contexts.iter().any(|text| text.contains("clone-request-") || text.contains("clone-browser-") || text.contains("Request a Bridge browser clone")));
             assert!(!directory.join("clone-request-chat").exists(), "no clone request tool is minted");
             handle_agent_value(&core, "chat", &Arc::new(Mutex::new(Some("turn-1".into()))), &codex_turn_completed());
         }
+    }
+
+    /// The launch context sits in the thread's history, which a compaction
+    /// replaces with a summary: the next turn has to carry it again.
+    #[test]
+    fn a_native_compaction_owes_the_launch_context_again() {
+        let (_fixture, core, _managed_root) = core_with_chat("ready");
+        let context = crate::session_context::build("What this chat can do", None).unwrap();
+        {
+            let mut ledger = core.session_context.lock().unwrap();
+            ledger.arm("chat", "thread-a", Some(context.clone()));
+            ledger.record_delivered("chat", context.digest());
+            assert!(ledger.pending("chat").is_none());
+        }
+        let boundary = serde_json::json!({
+            "type": "system", "subtype": "compact_boundary", "session_id": "thread-a", "uuid": "u1",
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 90_000}
+        });
+        handle_agent_value(&core, "chat", &Arc::new(Mutex::new(None)), &boundary);
+        assert_eq!(core.session_context.lock().unwrap().pending("chat"), Some(context));
     }
 
     #[test]

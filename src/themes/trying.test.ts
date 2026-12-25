@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThemeAppearance, ThemeFile } from "../protocol/generated/protocol";
 import { applyTheme } from "../theme";
 import { BUILT_IN_THEMES, createThemes, paint, paintedFor, type ThemesApi } from "./active";
@@ -38,6 +38,9 @@ function expectStored({ core, themes }: ReturnType<typeof open>, dark = true) {
   const painted = paintedFor(themes.state().library, { light, dark: atNight });
   expect([colorsOnPage(), page.dataset.palette ?? null, page.classList.contains("dark")]).toEqual([painted?.values ?? null, painted?.key ?? null, dark]);
 }
+
+// The last colors settle a moment after the last test, and need the page then.
+afterAll(() => vi.waitFor(() => expect(page.dataset.still).toBeUndefined()));
 
 beforeEach(() => {
   vi.stubGlobal("matchMedia", (media: string) => ({ matches: true, media, addEventListener() {}, removeEventListener() {} }));

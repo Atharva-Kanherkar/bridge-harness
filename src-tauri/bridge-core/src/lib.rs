@@ -83,6 +83,7 @@ pub(crate) mod test_exec;
 #[cfg(target_os = "macos")]
 pub mod clone_orchestrator;
 pub mod builtin_compatibility;
+mod cached_sql;
 pub mod capability_projection;
 pub mod chat_changes;
 pub mod chat_search;
@@ -114,6 +115,7 @@ pub mod context_breakdown;
 pub mod context_inventory;
 pub mod context_windows;
 pub mod entry_tokens;
+pub mod folder_trust;
 pub mod credential_broker;
 pub mod credential_policy;
 pub mod cursor_adapter;

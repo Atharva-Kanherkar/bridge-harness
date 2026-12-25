@@ -12743,6 +12743,7 @@ pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreference
 }
 pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPreferencesParams) -> Result<wire::AppPreferences, BridgeError> {
     let (record, changed) = crate::app_preferences::save(&core.db.lock().unwrap(), &params.values)?;
+    crate::folder_trust::remember(params.values.folder_trust.as_ref());
     // An agent turned off stops its warm process now, not at its idle
     // timeout: the person said no to what that process leaves behind.
     for (harness, _) in params.values.warm_start.iter().flatten().filter(|(_, on)| !**on) {
@@ -12753,6 +12754,9 @@ pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPrefer
         crate::cloud_sync::notify_local_change(core);
     }
     Ok(record)
+}
+pub fn get_folder_trust(core: &Arc<BridgeCore>, params: &wire::GetFolderTrustParams) -> Result<wire::FolderTrust, BridgeError> {
+    core.with_read(|db| crate::folder_trust::for_new_chat(db, &params.workspace_id, params.account.as_deref()))
 }
 pub fn list_themes(core: &Arc<BridgeCore>) -> Result<wire::ThemeLibrary, BridgeError> {
     if let Some(library) = core.with_read(crate::themes::library)? {

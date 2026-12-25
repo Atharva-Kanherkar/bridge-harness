@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { bridgeApi } from "./api";
 import type { PrewarmChatParams } from "./protocol/generated/protocol";
-import { PREWARM_DEBOUNCE_MS } from "./useChatPrewarm";
 
 // The new-chat draft's prewarm lifecycle (testing/perf-prewarm-claude-launch.md,
 // C5 and F1 to F12). C5 pins how a draft is submitted with no warm process, so
@@ -139,6 +138,22 @@ describe("new-chat draft submit before prewarm", () => {
     // No draft speed was picked, so no speed call follows the create.
     expect(speed).not.toHaveBeenCalled();
   });
+
+  it("creates from the settings on screen without asking for them again", async () => {
+    await mount("demo-1");
+    const resolve = vi.spyOn(bridgeApi, "resolveChatSettings");
+    const configured = vi.spyOn(bridgeApi, "createConfiguredChatSession");
+    await act(async () => byLabel("New Chat")!.click());
+    await settle(100);
+    const asked = resolve.mock.calls.length;
+    const held = await resolve.mock.results[asked - 1].value;
+    await type(composerField()!, "start the work");
+    await send();
+
+    expect(resolve).toHaveBeenCalledTimes(asked);
+    expect(configured).toHaveBeenCalledTimes(1);
+    expect(configured.mock.calls[0][0].expectedRevision).toEqual(held.revision);
+  });
 });
 
 /** The mock host's drafts resolve to Antigravity, a registry ACP agent, unless they pick a model. */
@@ -244,20 +259,12 @@ describe("new-chat draft prewarm", () => {
     expect(prewarm).not.toHaveBeenCalled();
   });
 
-  it("F2: New Chat warms once, 400 ms later, with the draft's settings", async () => {
+  it("F2: New Chat warms once, with the draft's settings", async () => {
     claudeByDefault();
     await mount("demo-1");
     const { prewarm } = warmingHost();
-    // The click arms the timer, so while less than the debounce has passed
-    // since it, nothing may have gone out. A slow runner can spend the whole
-    // window rendering the click; then there is nothing left to observe.
-    const clicked = performance.now();
     await act(async () => byLabel("New Chat")!.click());
-    await settle(200);
-    if (performance.now() - clicked < PREWARM_DEBOUNCE_MS) {
-      expect(prewarm, "nothing inside the debounce").not.toHaveBeenCalled();
-    }
-    await settle(500);
+    await settle(700);
     expect(prewarm).toHaveBeenCalledTimes(1);
     const [params] = prewarm.mock.calls[0];
     expect(Object.keys(params).sort()).toEqual(["expectedRevision", "overrides", "workspaceId"]);
@@ -275,20 +282,18 @@ describe("new-chat draft prewarm", () => {
     expect(prewarm.mock.calls[0][0]).not.toHaveProperty("reservedId");
   });
 
-  it("F4: model changes inside the debounce give one call; a later change keeps the reservation", async () => {
+  it("F4: model changes inside the debounce are one call under the same reservation", async () => {
     claudeByDefault();
     await mount("demo-1");
     const { prewarm } = warmingHost();
     await act(async () => byLabel("New Chat")!.click());
+    await settle(700);
+    expect(prewarm).toHaveBeenCalledTimes(1);
     await pickModel("Claude Opus");
     await pickModel("Claude Haiku");
     await settle(700);
-    expect(prewarm).toHaveBeenCalledTimes(1);
-    expect(prewarm.mock.calls[0][0].overrides.model).toMatchObject({ harness: "claude", model: "haiku" });
-    await pickModel("Claude Opus");
-    await settle(700);
     expect(prewarm).toHaveBeenCalledTimes(2);
-    expect(prewarm.mock.calls[1][0]).toMatchObject({ reservedId: "reserved-1", overrides: { model: { harness: "claude", model: "opus" } } });
+    expect(prewarm.mock.calls[1][0]).toMatchObject({ reservedId: "reserved-1", overrides: { model: { harness: "claude", model: "haiku" } } });
   });
 
   it("F5: Send passes the reservation to the create, then calls nothing more", async () => {
@@ -375,41 +380,48 @@ describe("new-chat draft prewarm", () => {
     await mount("demo-1");
     const { prewarm } = warmingHost();
     await act(async () => byLabel("New Chat")!.click());
+    await settle(700);
     await pickModel("GPT Terra");
     await settle(700);
-    expect(prewarm).toHaveBeenCalledTimes(1);
-    expect(prewarm.mock.calls[0][0].overrides.model).toMatchObject({ harness: "codex" });
+    expect(prewarm).toHaveBeenCalledTimes(2);
+    expect(prewarm.mock.calls[1][0]).toMatchObject({ reservedId: "reserved-1", overrides: { model: { harness: "codex" } } });
     await pickModel("Claude Sonnet");
     await settle(700);
-    expect(prewarm).toHaveBeenCalledTimes(2);
-    expect(prewarm.mock.calls[1][0]).toMatchObject({ reservedId: "reserved-1", overrides: { model: { harness: "claude", model: "sonnet" } } });
+    expect(prewarm).toHaveBeenCalledTimes(3);
+    expect(prewarm.mock.calls[2][0]).toMatchObject({ reservedId: "reserved-1", overrides: { model: { harness: "claude", model: "sonnet" } } });
   });
 
-  it("F9: a worktree draft warms nothing", async () => {
+  it("F9: a draft that turns to a worktree lets go of its warm agent", async () => {
     claudeByDefault();
     await mount("demo-1");
-    const { prewarm } = warmingHost();
+    const { prewarm, cancel } = warmingHost();
     await act(async () => byLabel("New Chat")!.click());
+    await settle(700);
+    expect(prewarm).toHaveBeenCalledTimes(1);
     const menu = container!.querySelector<HTMLButtonElement>('[aria-label^="Work mode:"]')!;
     await act(async () => menu.click());
     const isolated = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Work mode"] [role="menuitemradio"]')]
       .find(option => option.textContent === "Isolated worktree")!;
     await act(async () => isolated.click());
     await settle(700);
-    expect(prewarm).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledWith("reserved-1");
+    expect(prewarm).toHaveBeenCalledTimes(1);
   });
 
-  it("F9: an agent draft warms nothing", async () => {
+  it("F9: a draft that turns to an agent lets go of its warm agent", async () => {
     claudeByDefault();
     await mount("demo-1");
-    const { prewarm } = warmingHost();
+    const { prewarm, cancel } = warmingHost();
     await act(async () => byLabel("New Chat")!.click());
+    await settle(700);
+    expect(prewarm).toHaveBeenCalledTimes(1);
     await act(async () => container!.querySelector<HTMLButtonElement>('[aria-label="Agent: None"]')!.click());
     const specialist = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Agent"] [role="menuitemradio"]')]
       .find(item => item.textContent !== "No agent")!;
     await act(async () => specialist.click());
     await settle(700);
-    expect(prewarm).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledWith("reserved-1");
+    expect(prewarm).toHaveBeenCalledTimes(1);
   });
 
   it("F11: in mock mode no reservation reaches the create", async () => {

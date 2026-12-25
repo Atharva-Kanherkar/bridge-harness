@@ -164,6 +164,68 @@ pub fn resume(request: ResumeRequest<'_>) -> Result<StartedCodex, BridgeError> {
     )
 }
 
+/// Set once Codex refused to start with [`lookup::text_only`]: a Codex that
+/// does not know one of the settings ends at once.
+static TEXT_ONLY_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// `start` for a short text Bridge asks for itself, such as a chat title: the
+/// request carries the caller's instructions and nothing of Codex's own coding
+/// prompt, skills or agents, and next to none of its tools. Any trouble falls
+/// back to [`start`].
+pub fn start_completion(request: StartRequest<'_>) -> Result<StartedCodex, BridgeError> {
+    if request.read_only_sandbox.is_some() {
+        return start(request);
+    }
+    let mut launcher = Launcher::new(request)?;
+    match open_text_only(&mut launcher, &TEXT_ONLY_REFUSED) {
+        Some(opened) => started(opened, &request, ContextLifecyclePhase::Start, None, None),
+        None => start(request),
+    }
+}
+
+/// The thread of a text completion, or `None` when Codex would not open it.
+fn open_text_only(launcher: &mut Launcher<'_>, refused: &AtomicBool) -> Option<Opened> {
+    if refused.load(Ordering::Relaxed) {
+        return None;
+    }
+    let cwd = launcher.request.cwd;
+    // The first process only reports the config, which names the servers to
+    // turn off: each of them would start for a run that never calls it.
+    let mut first = launcher.spawn(None, false).ok()?;
+    handshake(&mut first, None).ok()?;
+    let (first, read, _) = request_within(first, &config_read_request(cwd), CONFIG_READ_ID, CONFIG_READ_WAIT).ok()?;
+    drop(first);
+    let servers = connectors_off::inventory(read.get("result").unwrap_or(&Value::Null)).ok()?.servers;
+
+    launcher.switches = lookup::text_only(&servers);
+    let mut spawned = launcher.spawn(None, false).ok()?;
+    let startup_messages = match handshake(&mut spawned, launcher.request.on_progress) {
+        Ok(messages) => messages,
+        Err(error) => {
+            refused.store(true, Ordering::Relaxed);
+            crate::diagnostics::record(&format!("bridge: Codex did not start for text only, using its normal start: {error}"));
+            return None;
+        }
+    };
+    let ready = Ready { spawned, startup_messages, skills_dropped: false, hooked: false };
+    ready.open(&thread_request("thread/start", completion_thread_params(&launcher.request))).ok()
+}
+
+/// The `thread/start` parameters of a text completion. `baseInstructions`
+/// takes the place of Codex's coding prompt.
+fn completion_thread_params(request: &StartRequest<'_>) -> Value {
+    const PLAIN: &str = "Answer the request with text only.";
+    let mut params = new_thread_params(request);
+    let instructions = request.instructions.map(str::trim).filter(|value| !value.is_empty()).unwrap_or(PLAIN);
+    if let Some(fields) = params.as_object_mut() {
+        fields.remove("developerInstructions");
+    }
+    params["baseInstructions"] = json!(instructions);
+    params["approvalPolicy"] = json!("never");
+    params["sandbox"] = json!("read-only");
+    params
+}
+
 /// `start` for an interactive chat, with the tool launch of the chat.
 pub fn start_chat(request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedCodex, BridgeError> {
     launch(request, None, false, tools)
@@ -368,6 +430,8 @@ struct Launcher<'a> {
     composition: IsolationComposition,
     bridge_server: Option<crate::mcp_apps::ServerLaunch>,
     commit_hook: Option<(crate::taste::commit_hook::CodexHook, crate::taste::commit_hook::RulesFile)>,
+    /// More root `-c` values, for a text completion ([`lookup::text_only`]).
+    switches: Vec<String>,
 }
 
 impl<'a> Launcher<'a> {
@@ -408,7 +472,7 @@ impl<'a> Launcher<'a> {
         let commit_hook = (interactive && read_only_sandbox.is_none())
             .then(|| crate::taste::commit_hook::CodexHook::for_chat(session_id))
             .flatten();
-        Ok(Self { request, binary, composition, bridge_server, commit_hook })
+        Ok(Self { request, binary, composition, bridge_server, commit_hook, switches: Vec::new() })
     }
 
     fn hook(&self) -> Option<&crate::taste::commit_hook::CodexHook> {
@@ -434,7 +498,8 @@ impl<'a> Launcher<'a> {
     fn command(&self, tools: Option<&ToolLaunch>, hooked: bool) -> Result<Command, BridgeError> {
         let StartRequest { cwd, read_only_sandbox, account, .. } = self.request;
         let commit_hook = self.commit_hook.as_ref().filter(|_| hooked);
-        let overrides = commit_hook.map(|(hook, _)| hook.overrides()).unwrap_or_default();
+        let mut overrides = commit_hook.map(|(hook, _)| hook.overrides()).unwrap_or_default();
+        overrides.extend_from_slice(&self.switches);
         let outer_sandbox = read_only_sandbox.filter(|_| self.composition.outer_bridge_sandbox);
         let mut command = app_server_command(&self.binary, cwd, outer_sandbox, self.bridge_server.as_ref(), tools, &overrides)?;
         if let Some((hook, file)) = commit_hook {
@@ -1950,6 +2015,78 @@ mod tests {
         }
     }
 
+    /// A Codex that logs its arguments and requests, reports one MCP server,
+    /// and ends at once on a text-only launch while `refuse` exists.
+    fn text_only_launcher<'a>(folder: &std::path::Path, request: StartRequest<'a>) -> Launcher<'a> {
+        let binary = folder.join("codex");
+        let log = folder.join("log");
+        let refuse = folder.join("refuse");
+        crate::test_exec::write_executable(
+            &binary,
+            format!(
+                r#"#!/bin/sh
+echo "args $*" >> '{log}'
+case "$*" in *agents.enabled=false*) [ -e '{refuse}' ] && exit 1;; esac
+while IFS= read -r line; do
+  echo "$line" >> '{log}'
+  case "$line" in
+    *'"method":"initialize"'*) echo '{{"id":1,"result":{{}}}}';;
+    *config/read*) echo '{{"id":4,"result":{{"config":{{"mcp_servers":{{"github":{{}}}}}}}}}}';;
+    *thread/start*) echo '{{"id":2,"result":{{"thread":{{"id":"titles"}}}}}}';;
+  esac
+done
+"#,
+                log = log.display(),
+                refuse = refuse.display(),
+            ),
+        )
+        .unwrap();
+        Launcher {
+            request,
+            binary,
+            composition: isolation_composition(cfg!(target_os = "macos"), false, false),
+            bridge_server: None,
+            commit_hook: None,
+            switches: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_text_completion_opens_with_the_servers_off_and_its_own_instructions() {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().to_string_lossy().into_owned();
+        let mut launcher = text_only_launcher(folder.path(), chat_request(&cwd));
+        let refused = AtomicBool::new(false);
+        let opened = open_text_only(&mut launcher, &refused).expect("the thread opens");
+        assert_eq!(opened.response["result"]["thread"]["id"], "titles");
+        drop(opened);
+        assert!(!refused.load(Ordering::Relaxed));
+        let log = std::fs::read_to_string(folder.path().join("log")).unwrap();
+        let launches: Vec<&str> = log.lines().filter(|line| line.starts_with("args ")).collect();
+        assert_eq!(launches.len(), 2, "{log}");
+        assert_eq!(launches[0], "args app-server --listen stdio://");
+        assert!(launches[1].contains("-c mcp_servers.github.enabled=false"), "{}", launches[1]);
+        let thread: Value = log.lines().find(|line| line.contains("thread/start")).map(|line| serde_json::from_str(line).unwrap()).unwrap();
+        assert_eq!(thread["params"]["baseInstructions"], "Be brief.");
+        assert_eq!(thread["params"]["sandbox"], "read-only");
+        assert_eq!(thread["params"]["approvalPolicy"], "never");
+        assert!(thread["params"].get("developerInstructions").is_none());
+    }
+
+    #[test]
+    fn a_codex_that_refuses_the_settings_is_asked_once() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("refuse"), "").unwrap();
+        let cwd = folder.path().to_string_lossy().into_owned();
+        let mut launcher = text_only_launcher(folder.path(), chat_request(&cwd));
+        let refused = AtomicBool::new(false);
+        assert!(open_text_only(&mut launcher, &refused).is_none());
+        assert!(refused.load(Ordering::Relaxed));
+        assert!(open_text_only(&mut launcher, &refused).is_none());
+        let log = std::fs::read_to_string(folder.path().join("log")).unwrap();
+        assert_eq!(log.lines().filter(|line| line.starts_with("args ")).count(), 2, "the second try starts nothing: {log}");
+    }
+
     #[test]
     fn a_warm_process_is_the_launch_of_the_same_request_and_of_no_other() {
         let folder = tempfile::tempdir().unwrap();
@@ -1960,6 +2097,7 @@ mod tests {
             composition: isolation_composition(true, false, false),
             bridge_server: None,
             commit_hook: None,
+            switches: Vec::new(),
         };
         let key = |request| launcher(request).fingerprint(None, false, "stamp").unwrap();
         let warm = key(request);

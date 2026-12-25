@@ -4,11 +4,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MachineMenu } from "./MachineMenu";
 import { LookProvider } from "@/components/ui/look";
-import { THIS_COMPUTER, addMachine, connectMachine, forgetMachine, readMachines, showThisComputer, type MachinesState } from "../machines";
+import { THIS_COMPUTER, addMachine, connectMachine, forgetMachine, readMachines, readSshHosts, showThisComputer, type MachinesState } from "../machines";
 
 vi.mock("../machines", async original => ({
   ...await original<typeof import("../machines")>(),
-  readMachines: vi.fn(), addMachine: vi.fn(), connectMachine: vi.fn(), forgetMachine: vi.fn(), showThisComputer: vi.fn(),
+  readMachines: vi.fn(), readSshHosts: vi.fn(), addMachine: vi.fn(), connectMachine: vi.fn(), forgetMachine: vi.fn(), showThisComputer: vi.fn(),
 }));
 
 const box = { id: "m1", name: "devbox", address: "me@devbox" };
@@ -36,6 +36,7 @@ const submit = () => act(async () => { document.querySelector("form")!.dispatchE
 
 beforeEach(() => {
   attempts = [];
+  vi.mocked(readSshHosts).mockResolvedValue([]);
   vi.mocked(connectMachine).mockImplementation((_machine, _replace, progress) => {
     const cancel = vi.fn();
     const done = new Promise<void>((_, fail) => attempts.push({ progress, fail, cancel }));
@@ -73,6 +74,36 @@ describe("MachineMenu", () => {
     expect(attempts[0].cancel).toHaveBeenCalled();
     await act(async () => attempts[0].fail("Connecting was stopped."));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("offers the hosts of the SSH config, filters them and fills in the picked one", async () => {
+    await mount(here);
+    vi.mocked(readSshHosts).mockResolvedValue([{ name: "fly", hostName: "app.fly.dev" }, { name: "gpu", hostName: null }]);
+    vi.mocked(addMachine).mockResolvedValue({ ...box, address: "fly" });
+    const names = () => [...document.querySelectorAll('[aria-labelledby="ssh-hosts"] button')].map(item => item.textContent);
+    await open();
+    await click(button("Add a machine"));
+    expect(names()).toEqual(["flyapp.fly.dev", "gpu"]);
+    await type("machine-address", "FLY.dev");
+    expect(names()).toEqual(["flyapp.fly.dev"]);
+    await click(button("flyapp.fly.dev"));
+    expect((document.getElementById("machine-address") as HTMLInputElement).value).toBe("fly");
+    expect(names()).toEqual(["flyapp.fly.dev", "gpu"]);
+    expect(connectMachine).not.toHaveBeenCalled();
+    await submit();
+    expect(addMachine).toHaveBeenCalledWith("fly", "");
+  });
+
+  it("still takes a typed address when the SSH config cannot be read", async () => {
+    await mount(here);
+    vi.mocked(readSshHosts).mockRejectedValue("Bridge could not find your home folder.");
+    vi.mocked(addMachine).mockResolvedValue(box);
+    await open();
+    await click(button("Add a machine"));
+    expect(document.body.textContent).toContain("Could not read your SSH config: Bridge could not find your home folder.");
+    await type("machine-address", "me@devbox");
+    await submit();
+    expect(addMachine).toHaveBeenCalledWith("me@devbox", "");
   });
 
   it("keeps a wrong address in the form with the reason", async () => {

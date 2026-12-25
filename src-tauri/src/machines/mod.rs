@@ -2,6 +2,7 @@
 //! computer, or one reached over SSH that runs its own Bridge server. This
 //! computer's server keeps running meanwhile, so its chats go on.
 
+mod hosts;
 mod link;
 mod ssh;
 mod store;
@@ -16,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::daemon_host::DaemonProxy;
 use crate::DaemonHostRuntime;
+use hosts::SshHost;
 use link::{Build, Link, LinkError, Source};
 use ssh::{Ssh, Target};
 use store::{Machine, Store};
@@ -137,6 +139,10 @@ impl Machines {
             Ok(store) => act(store),
             Err(error) => Err(error.clone()),
         }
+    }
+
+    fn new_hosts(&self, hosts: Vec<SshHost>) -> Result<Vec<SshHost>, String> {
+        self.with_store(|store| Ok(hosts.into_iter().filter(|host| !store.has(&host.name)).collect()))
     }
 
     /// Start an attempt, ending the one before it.
@@ -292,6 +298,17 @@ async fn machines_add(app: AppHandle, name: String, address: String) -> Result<M
     off_main(app, move |_, machines| machines.with_store(|store| store.add(&name, &address))).await
 }
 
+/// The hosts of this computer's SSH config that are not in the list yet.
+#[tauri::command]
+async fn machines_ssh_hosts(app: AppHandle) -> Result<Vec<SshHost>, String> {
+    off_main(app, |_, machines| {
+        let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("Bridge could not find your home folder.")?;
+        let config = Ssh::system().config.unwrap_or_else(|| home.join(".ssh/config"));
+        machines.new_hosts(hosts::read(&config, &home))
+    })
+    .await
+}
+
 /// Forget a machine. Its server and its work stay as they are.
 #[tauri::command]
 async fn machines_remove(app: AppHandle, id: String) -> Result<MachinesState, String> {
@@ -346,13 +363,21 @@ async fn machines_leave(app: AppHandle) -> Result<MachinesState, String> {
     .await
 }
 
-pub const COMMANDS: &[&str] = &["machines_state", "machines_add", "machines_remove", "machines_connect", "machines_cancel", "machines_leave"];
+pub const COMMANDS: &[&str] = &["machines_state", "machines_ssh_hosts", "machines_add", "machines_remove", "machines_connect", "machines_cancel", "machines_leave"];
 
 /// Answered by this process, never by a server: which server to ask is
 /// what these decide.
 pub fn commands(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
     let handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
-        Box::new(tauri::generate_handler![machines_state, machines_add, machines_remove, machines_connect, machines_cancel, machines_leave]);
+        Box::new(tauri::generate_handler![
+            machines_state,
+            machines_ssh_hosts,
+            machines_add,
+            machines_remove,
+            machines_connect,
+            machines_cancel,
+            machines_leave
+        ]);
     handler(invoke)
 }
 
@@ -438,6 +463,14 @@ mod tests {
         machines.remove(&id).unwrap();
         let state = machines.state().unwrap();
         assert!(state.active.is_none() && state.machines.is_empty());
+    }
+
+    #[test]
+    fn a_host_already_added_is_not_offered_again() {
+        let (_folder, machines, _) = machines();
+        machines.with_store(|store| store.add("My box", "ssh devbox")).unwrap();
+        let host = |name: &str| SshHost { name: name.into(), host_name: None };
+        assert_eq!(machines.new_hosts(vec![host("devbox"), host("spare")]).unwrap(), [host("spare")]);
     }
 
     #[test]

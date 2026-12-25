@@ -46,6 +46,10 @@ export type AppStateReader = () => Promise<BridgeState>;
  * plain read, used for good once the host turns out not to have the delta
  * method (a daemon from before it). `isMissingMethod` tells that rejection
  * apart from every other failure, which is passed on.
+ *
+ * One read runs at a time, so an older document never lands after a newer
+ * one. Calls made during a read share the read that follows it, which sees
+ * everything that happened before they were made.
  */
 export function createAppStateReader(
   readDelta: (since: string | undefined) => Promise<AppStateDelta>,
@@ -61,7 +65,7 @@ export function createAppStateReader(
     while (kept.size > KEPT) kept.delete(kept.keys().next().value as string);
     latest = revision;
   };
-  return async () => {
+  const readOnce = async (): Promise<BridgeState> => {
     if (unsupported) return readWhole();
     let delta: AppStateDelta;
     try {
@@ -81,5 +85,21 @@ export function createAppStateReader(
     const state = applyAppStateDelta(held, delta);
     remember(delta.revision, state);
     return state;
+  };
+  let running: Promise<BridgeState> | undefined;
+  let queued: Promise<BridgeState> | undefined;
+  const run = (): Promise<BridgeState> => {
+    queued = undefined;
+    const read = readOnce();
+    running = read;
+    const clear = () => { if (running === read) running = undefined; };
+    read.then(clear, clear);
+    return read;
+  };
+  return () => {
+    if (queued) return queued;
+    if (!running) return run();
+    queued = running.then(run, run);
+    return queued;
   };
 }
