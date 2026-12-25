@@ -292,12 +292,18 @@ impl Harnesses for Scripted {
 }
 
 /// Whether this machine can isolate a replay. CI images without Landlock
-/// cannot, and Bridge refuses to benchmark there.
+/// cannot, and Bridge refuses to benchmark there. A run that must not skip the
+/// tests that ask, such as the macOS CI job, sets `BRIDGE_REQUIRE_SANDBOX=1`.
 pub fn can_isolate() -> bool {
     let root = tempfile::tempdir().unwrap();
-    crate::worker_sandbox::ReadOnlySandbox::replay(&root.path().join("probe"), &[])
+    let isolated = crate::worker_sandbox::ReadOnlySandbox::replay(&root.path().join("probe"), &[])
         .and_then(|sandbox| crate::worker_sandbox::command(Path::new("/bin/sh"), Some(&sandbox)))
-        .is_ok_and(|mut command| command.args(["-c", "exit 0"]).status().is_ok_and(|status| status.success()))
+        .is_ok_and(|mut command| command.args(["-c", "exit 0"]).status().is_ok_and(|status| status.success()));
+    assert!(
+        isolated || std::env::var("BRIDGE_REQUIRE_SANDBOX").as_deref() != Ok("1"),
+        "BRIDGE_REQUIRE_SANDBOX=1, but the OS sandbox does not work here, so this test would pass without running"
+    );
+    isolated
 }
 
 /// A task that starts at `start` and was accepted as `reference`.

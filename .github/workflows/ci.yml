@@ -231,7 +231,11 @@ jobs:
           cache-on-failure: true
 
       # --no-fail-fast: a failing crate must not hide the crates after it.
+      # BRIDGE_REQUIRE_SANDBOX: the Bridge Bench tests skip themselves where the
+      # OS sandbox does not work. This job is the one that must run them.
       - name: cargo test (workspace)
+        env:
+          BRIDGE_REQUIRE_SANDBOX: '1'
         run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --no-fail-fast
 
   # A short run of the clone guard's scrubber fuzz target, from its seeds.
