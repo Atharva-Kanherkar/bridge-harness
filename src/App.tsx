@@ -5712,7 +5712,7 @@ function AppContent() {
                     voicePreview={voice.preview}
                     voiceDraftPreview={voice.draftPreview}
                     voiceSegments={voice.segments}
-                    voiceAudioLevel={voice.audioLevel}
+                    voiceMeter={voice.meter}
                     voiceStartingPhase={voice.startingPhase}
                     voiceNotice={voice.notice}
                     voiceError={voice.error}
@@ -6474,7 +6474,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       voicePreview={voice.preview}
       voiceDraftPreview={voice.draftPreview}
       voiceSegments={voice.segments}
-      voiceAudioLevel={voice.audioLevel}
+      voiceMeter={voice.meter}
       voiceStartingPhase={voice.startingPhase}
       voiceNotice={voice.notice}
       voiceError={voice.error}
