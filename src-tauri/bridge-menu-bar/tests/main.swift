@@ -812,6 +812,14 @@ do {
     check(rows.map(\.title) == ["Model & token breakdown", "Refresh usage", "Refresh interval", "Menu bar settings…", "Open Bridge", "Quit Bridge"], "Native rows keep their order")
     check(rows.map(\.keyEquivalent) == ["", "r", "", ",", "", "q"], "Native key equivalents are unchanged")
     check(rows.allSatisfy { $0.image != nil }, "Every native row has a symbol")
+    // The host sends a snapshot every 30 seconds. Nobody sees a closed card,
+    // so it is built once, when the menu opens.
+    let closed = owner.card.view
+    owner.update(fixture, visible: false)
+    check(owner.card.view === closed, "A closed card is not rebuilt by a snapshot")
+    owner.menuWillOpen(owner.menu)
+    check(owner.card.view !== closed, "Opening the menu builds the card from the last snapshot")
+    owner.menuDidClose(owner.menu)
     owner.destroy()
 }
 
