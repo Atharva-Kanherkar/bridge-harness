@@ -1,12 +1,15 @@
 name: CI
 
-# Strict gate: typecheck + build + all three test suites on every branch
-# push and every pull request. deploy-docs.yml stays manual-dispatch only,
-# deliberately — see the comment at the top of that file.
+# Strict gate: typecheck + build + all three test suites on every pull
+# request and every push to main. A push to a PR branch is covered by the
+# pull_request run; a push trigger on every branch ran the same SHA twice,
+# because the two runs sit in different concurrency groups and never cancel
+# each other. deploy-docs.yml stays manual-dispatch only, deliberately — see
+# the comment at the top of that file.
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
 
 # Nothing in this workflow writes back to the repository.
