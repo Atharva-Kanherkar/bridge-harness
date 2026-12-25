@@ -47,9 +47,14 @@ fn definition(name: &str, title: &str, description: &str, properties: Value, req
 }
 
 pub(crate) fn definitions() -> Vec<Value> {
-    let project = json!({ "type": "string", "description": "A project name from project_list. Leave it out when there is only one." });
-    let path = json!({ "type": "string", "description": "A file or folder path inside the project." });
-    let count = |maximum: usize| json!({ "type": "integer", "minimum": 1, "maximum": maximum });
+    [slack_definitions(), project_definitions(), work_definitions()].concat()
+}
+
+fn count(maximum: usize) -> Value {
+    json!({ "type": "integer", "minimum": 1, "maximum": maximum })
+}
+
+fn slack_definitions() -> Vec<Value> {
     vec![
         definition(
             "slack_thread",
@@ -87,6 +92,13 @@ pub(crate) fn definitions() -> Vec<Value> {
             &["channel"],
             true,
         ),
+    ]
+}
+
+fn project_definitions() -> Vec<Value> {
+    let project = json!({ "type": "string", "description": "A project name from project_list. Leave it out when there is only one." });
+    let path = json!({ "type": "string", "description": "A file or folder path inside the project." });
+    vec![
         definition("project_list", "List projects", "List the projects this conversation may read.", json!({}), &[], true),
         definition(
             "project_search",
@@ -129,6 +141,11 @@ pub(crate) fn definitions() -> Vec<Value> {
             &[],
             true,
         ),
+    ]
+}
+
+fn work_definitions() -> Vec<Value> {
+    vec![
         definition(
             "work_status",
             "See running work",
@@ -160,6 +177,24 @@ pub(crate) fn listing(db: &Connection, session_id: &str) -> Option<Vec<&'static 
         Ok(Role::Question(link)) => chats::tools(&link),
         _ => Vec::new(),
     })
+}
+
+/// The conversation `tool` is called from, or `None` for a chat that is not a
+/// Slack chat. A Slack chat has its own list and nothing else: not the
+/// organization, not a write, and the owner's notes, memory and chats only in
+/// their own direct messages.
+pub(crate) fn caller(core: &BridgeCore, session_id: &str, tool: &str) -> Result<Option<Link>, ToolError> {
+    let role = {
+        let db = core.db.lock().unwrap_or_else(PoisonError::into_inner);
+        if !chats::is_slack_session(&db, session_id) {
+            return Ok(None);
+        }
+        chats::role(&db, session_id)
+    };
+    match role {
+        Ok(Role::Question(link)) if chats::tools(&link).contains(&tool) => Ok(Some(link)),
+        _ => Err(refusal(403, "This Slack conversation cannot use that tool.")),
+    }
 }
 
 /// Whether the owner's normal chats may read public channels now.

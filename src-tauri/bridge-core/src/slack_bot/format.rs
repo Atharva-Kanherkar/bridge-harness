@@ -26,6 +26,7 @@ pub(super) fn messages(markdown: &str) -> Vec<String> {
 
 /// Name each web address as a link. Slack is told to look for none itself: it
 /// takes `main.rs:2` for one and breaks the code around it.
+#[expect(clippy::expect_used, reason = "the pattern is a literal, and a bad one fails its tests")]
 fn link(text: &str) -> String {
     static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"&lt;(https?://[^\s<>|&]+(?:&amp;[^\s<>|&]+)*)&gt;|(^|[\s(])(https?://[^\s<>|&]*(?:&amp;[^\s<>|&]+)*[^\s<>|&.,;:!?)\]'"*_~])"#).expect("a fixed pattern")
