@@ -520,6 +520,66 @@ pub fn pending_for_parent(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// The event a refused automatic adoption leaves. It is tried once: from then
+/// on the decision is the person's.
+const LEFT_TO_PERSON: &str = "worker.adoption_left_to_person";
+
+/// Workers whose changes Bridge may take in without asking: the parent chat
+/// has Full access, works in a linked worktree rather than the project's own
+/// folder, and is between turns, and every check of the changes passed. A
+/// waived check is not a passed one. **Reads the worktree's `.git` file**, no
+/// Git command.
+pub(crate) fn ready_to_adopt(db: &Connection) -> Result<Vec<WorkerRepositoryBinding>, BridgeError> {
+    let mut statement = db.prepare(&format!(
+        "{SELECT} a WHERE state=?1
+           AND EXISTS(SELECT 1 FROM sessions p WHERE p.id=a.parent_session_id AND p.active_turn_id IS NULL
+                      AND p.status IN ('ready','waiting','idle'))
+           AND NOT EXISTS(SELECT 1 FROM sessions w WHERE w.id=a.session_id AND w.active_turn_id IS NOT NULL)
+           AND 'verified'=(SELECT e.status FROM eval_attempts e WHERE e.worker_session_id=a.session_id
+                           ORDER BY e.started_at DESC,e.rowid DESC LIMIT 1)
+           AND NOT EXISTS(SELECT 1 FROM events e WHERE e.kind=?2 AND e.entity_id=a.session_id)
+         ORDER BY created_at,session_id"
+    ))?;
+    let bindings = statement
+        .query_map(params![STATE_PENDING, LEFT_TO_PERSON], map_binding)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(bindings.into_iter().filter(|binding| adopts_without_asking(db, binding)).collect())
+}
+
+/// Whether this worker's parent chat takes in verified changes by itself.
+pub(crate) fn adopts_without_asking(db: &Connection, binding: &WorkerRepositoryBinding) -> bool {
+    binding.is_isolated()
+        && git::linked_worktree_repo_root(Path::new(&binding.task_worktree_path)).is_some()
+        && crate::chat_defaults::effective_access(db, &binding.parent_session_id)
+            .is_ok_and(|access| access == bridge_protocol::messages::ChatAccess::Full)
+}
+
+/// The worker's checkout still holds exactly what its checks passed on. Runs
+/// Git, so it is asked with the database lock released, for a stamp read by
+/// [`verified_stamp`].
+pub(crate) fn holds_what_was_verified(
+    binding: &WorkerRepositoryBinding,
+    stamp: &(String, String),
+) -> Result<(), BridgeError> {
+    let current = crate::completion::measure_repository(Path::new(&binding.worktree_path))?.stamp;
+    if (&current.head, &current.dirty_digest) == (&stamp.0, &stamp.1) {
+        return Ok(());
+    }
+    Err(BridgeError::Invalid("the worker checkout changed after verification".into()))
+}
+
+/// The repository stamp a worker's latest checks ran on.
+pub(crate) fn verified_stamp(db: &Connection, session_id: &str) -> Result<(String, String), BridgeError> {
+    verified_attempt(db, session_id)?
+        .1
+        .ok_or_else(|| BridgeError::Invalid(format!("worker {session_id} was never verified")))
+}
+
+/// Record that a worker's changes wait for the person after all.
+pub(crate) fn leave_to_person(db: &Connection, session_id: &str, reason: &str) -> Result<(), BridgeError> {
+    store::event(db, "supervisor", LEFT_TO_PERSON, session_id, reason)
+}
+
 /// A validated adoption or discard, with the activity flags read while the
 /// database lock was held. Split out so the caller can run Git — `git merge`,
 /// `git worktree remove` — with no lock held.

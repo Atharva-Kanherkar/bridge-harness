@@ -947,6 +947,13 @@
       "resultSchema": "app-preferences.json"
     },
     {
+      "command": "get_folder_trust",
+      "domain": "config",
+      "method": "config/get_folder_trust",
+      "paramsSchema": "get-folder-trust-params.json",
+      "resultSchema": "folder-trust.json"
+    },
+    {
       "command": "list_themes",
       "domain": "config",
       "method": "config/list_themes",
@@ -4085,7 +4092,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 143
+    "minor": 144
   },
   "reserved": {
     "cancel": "$/cancel",

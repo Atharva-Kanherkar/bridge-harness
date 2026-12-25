@@ -28,11 +28,16 @@ import { Activity, Bot, Braces, Bug, Check, Clock3, FileCode2, FileDiff, FolderG
 import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
 import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
 import { WarmStartDialog } from "./components/WarmStartDialog";
+import { FolderTrustToast } from "./components/FolderTrustToast";
+import { useFolderTrust } from "./folderTrust";
 import { watchLinkCards } from "./linkCard";
 import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, isMissingMethod, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
 import { canPickFiles, pickPath } from "./pathPicker";
+import { shownMachine } from "./machines";
+import { PathPrompt } from "./components/PathPrompt";
+import { MachineMenu } from "./components/MachineMenu";
 import { pickAttachments } from "./pickAttachments";
 import { isTransportError } from "./webDaemon";
 import { useVoiceConfig } from "./useVoiceConfig";
@@ -54,7 +59,7 @@ import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoSandboxSetup, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
-import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
+import { appendContinuation, CONTINUATION_TEXT, continuesInComposer } from "./components/InterruptedMarker";
 import { BridgeSidebar } from "./components/BridgeSidebar";
 import { deriveSidebarSelection } from "./components/sidebarSelection";
 import { HealthWarnings } from "./components/HealthWarnings";
@@ -228,7 +233,7 @@ import { NotePageSkeleton } from "./components/notes/NotesSkeleton";
 import { blockFixMessage, fixChat, type NoteBlockFix } from "./blockFix";
 import { chatOfActor, pageOpenings, pageRequests, readChatPage, rememberChatPage, useChatPage } from "./chatPages";
 import { StorageCopilot, type StorageCopilotHost } from "./components/settings/StorageCopilot";
-import { repoCloneTarget, selectedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
+import { isGitAddress, repoCloneTarget, selectedFolder, typedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
 import { FLUSH_WINDOW_EVENT, isFlushWindowDocument, notifyLayoutFullscreen, setLayoutFullscreenDocument } from "./windowChrome";
 import { isTypingTarget, isWindowLevel, matchShortcut, type CommandId } from "./keymap";
 import { approvalTarget, type LaunchRequest } from "./launch";
@@ -238,11 +243,12 @@ import { installZoom, nudgeZoom, ownsZoom, resetZoom } from "./zoom";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
-import { describeError, errorMessage, friendlyError, unavailableHarnessText } from "./errors";
+import { citesAccountLimits, describeError, errorMessage, friendlyError, unavailableHarnessText } from "./errors";
 import { isCodexVersionError } from "./codexUpdate";
 import { useCodexUpdate } from "./useCodexUpdate";
 import { CodexUpdateDialog } from "./components/CodexUpdateDialog";
 import { useShallowStableArray, useStableCallback } from "./useStableProps";
+import { startAccountUsagePoll } from "./accountUsagePoll";
 import { createCoalescedRefresh, startSerialPoll, subscribeWindowWake } from "./polling";
 import { withWorkspace } from "./workspaceStats";
 import { reviewBadge, useChatChanges } from "./chatChanges";
@@ -2037,6 +2043,10 @@ function AppContent() {
   const askWarmStart = draftOpen && asksBeforeWarmStart(prewarmHarness) && warmStart.choices !== undefined
     && warmStart.choices[prewarmHarness] === undefined && !warmStartDismissed.has(prewarmHarness) ? prewarmHarness : undefined;
   const askWarmStartName = askWarmStart ? adapters.find(adapter => adapter.id === askWarmStart)?.label ?? registryAgentName(askWarmStart) ?? askWarmStart : "";
+  const folderTrust = useFolderTrust(
+    draftOpen && prewarmHarness === "claude" ? resolvedWelcomeWorkspaceId : null,
+    (prewarmOverrides.model ?? draftSettings.settings?.model)?.account,
+  );
   // Every settled resolution is what the next new chat should start on, and it
   // carries the catalog label the pill can show before discovery lands.
   const resolvedDraftHarness = draftSettings.settings?.model.harness as Harness | undefined;
@@ -2674,14 +2684,22 @@ function AppContent() {
   // Poll real subscription usage for every provider, independent of the chat on screen.
   useEffect(() => {
     if (backendMode() === "mock") return;
-    return startSerialPoll(() => Promise.all([
-      bridgeApi.refreshAccountUsage().catch(() => undefined),
+    return startSerialPoll(async () => {
       // Preserve the main window's usage updates on every platform, including
       // when the native menu or its provider is disabled. Hidden windows leave
       // collection cadence to the menu's own saved preferences.
-      document.visibilityState === "hidden" ? Promise.resolve() : bridgeApi.refreshUsageOverview().catch(() => undefined),
-    ]).then(() => undefined), 30_000);
+      if (document.visibilityState !== "hidden") await bridgeApi.refreshUsageOverview();
+    }, 30_000);
   }, [adaptersReady]);
+  useEffect(() => {
+    if (backendMode() === "mock") return;
+    return startAccountUsagePoll(() => bridgeApi.refreshAccountUsage());
+  }, [adaptersReady]);
+  // A message about a limit cites the account's windows, so read them now.
+  const limitError = citesAccountLimits(error);
+  useEffect(() => {
+    if (limitError) void bridgeApi.refreshAccountUsage().catch(() => undefined);
+  }, [limitError]);
 
   // Drop an optimistic message once its real user turn arrives from the
   // backend. Judged per row in the row's own session and re-run on the global
@@ -3061,7 +3079,8 @@ function AppContent() {
       try {
         const overrides = draft.overrides ?? {};
         const reviewed = draftSettings.settings?.workspaceId === draft.workspaceId ? draftSettings.settings : undefined;
-        const settings = await bridgeApi.resolveChatSettings({workspaceId:draft.workspaceId,overrides,expectedRevision:reviewed?.revision});
+        const settings = draftSettings.settingsFor(draft.workspaceId, overrides)
+          ?? await bridgeApi.resolveChatSettings({workspaceId:draft.workspaceId,overrides,expectedRevision:reviewed?.revision});
         markFlight(latency, "resolve_chat_settings");
         const agent = settings.target.kind === "agent" ? settings.target : undefined;
         const mention = configuredAgentMention(text, agentShortcutTargets);
@@ -3712,6 +3731,7 @@ function AppContent() {
   }
   async function connectNewWorkspaceFolder(value: string) {
     setBusy(true); setError(undefined);
+    let unconnected: string | undefined;
     try {
 
       const existing = workspaceForFolder(state.workspaces, value);
@@ -3742,7 +3762,9 @@ function AppContent() {
       const createdState = await bridgeApi.createWorkspace(workspaceTitleFromFolder(value));
       const created = createdState.workspaces.find(item => !state.workspaces.some(workspace => workspace.id === item.id));
       if (!created) throw new Error("Bridge could not create the selected project.");
+      unconnected = created.id;
       const next = await bridgeApi.connectWorkspaceFolder(created.id, value);
+      unconnected = undefined;
       setState(next);
       writeLastWorkspaceId(created.id);
       setWelcomeWorkspaceId(created.id);
@@ -3750,13 +3772,29 @@ function AppContent() {
       setSelectedSessionId(undefined);
       setView("workspace");
       setParadigm("single");
-    } catch (e) { setError(errorMessage(e)); }
+    } catch (e) {
+      setError(errorMessage(e));
+      // A folder that could not be opened leaves no project without one.
+      if (unconnected) await bridgeApi.archiveProject(unconnected).then(() => reload()).catch(() => undefined);
+    }
     finally { setBusy(false); }
   }
   /** `demoPath` is what mock mode's picker answers with; the real picker ignores it. */
   async function createWorkspaceFromFolder(demoPath = MOCK_DEMO_FOLDER) {
-    const value = selectedFolder(await pickPath({ directory: true, title: "Choose a project folder" }, demoPath));
-    if (value) await connectNewWorkspaceFolder(value);
+    const value = selectedFolder(await pickPath({ directory: true, title: "Choose a project folder", cloneable: true }, demoPath));
+    if (!value) return;
+    const machine = shownMachine();
+    if (!machine) return connectNewWorkspaceFolder(value);
+    const cloneTarget = repoCloneTarget(value);
+    if (!cloneTarget) {
+      if (!isGitAddress(value)) return connectNewWorkspaceFolder(typedFolder(value, health?.database));
+      setError(`Bridge can clone from GitHub only. Clone this repository on ${machine.name} yourself, then add its folder.`);
+      return;
+    }
+    setBusy(true); setError(undefined);
+    try { acceptOnboardedProject(await bridgeApi.cloneWorkspaceRepo(cloneTarget)); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
   }
   function acceptOnboardedProject(next: BridgeState) {
     const created = next.workspaces.find(item => !state.workspaces.some(workspace => workspace.id === item.id));
@@ -4206,6 +4244,7 @@ function AppContent() {
     const { text, attachments } = userPromptPayload(prompt);
     return sendPromptRef.current(text, attachments);
   }, []);
+  const continueCutOffChat = useCallback(() => sendPromptRef.current(CONTINUATION_TEXT, []), []);
   const editFailedTurn = useCallback((prompt: ConversationItem) => {
     const failed = userPromptPayload(prompt);
     // A failed reply comes back as its words and its target, not the raw quote.
@@ -4870,9 +4909,12 @@ function AppContent() {
     },
     onError: setError,
   });
+  // Until the sidebar is there: a machine that stopped answering must not be
+  // the only one this window can show.
+  const machineMenu = <div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu /></div>;
   if (!health || !modelSetup || !stateLoaded) return startupError
-    ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
-    : <WindowLook look="chat">{startupBanner}<AppShellSkeleton /></WindowLook>;
+    ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div>{machineMenu}</div>
+    : <WindowLook look="chat">{startupBanner}<AppShellSkeleton />{machineMenu}</WindowLook>;
   const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || visibleSessions.length > 0;
   if (shouldShowAgentOnboarding(modelSetup, agentOnboardingComplete, hasExistingBridgeData)) return <div className="relative h-[100dvh] overflow-hidden bg-background"><ModelSetupWizard
     adapters={health.adapters}
@@ -4881,7 +4923,7 @@ function AppContent() {
     onError={setError}
     notice={<DaemonConnectionBanner className="mb-4" />}
     onUpdateCodex={codexUpdate.start}
-  />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
+  />{machineMenu}{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
   // Only the New chat screen still uses the title bar: a chat has its session
   // toolbar, every app draws its own, and Settings has its rail.
   const chromeTitle = session ? chatName(session) : "New Chat";
@@ -5433,6 +5475,7 @@ function AppContent() {
                    onRetryAutoPlan={session.autoMode ? handleRetryAutoPlan : undefined}
                    onCancelAutoRun={session.autoMode ? handleCancelAutoRun : undefined}
                    onFollowUp={session.kind === "harness_subagent" ? undefined : followUpToComposer}
+                   onContinueNow={continuesInComposer(session) ? continueCutOffChat : undefined}
                    onContinue={continuesInComposer(session) ? continueToComposer : undefined}
                    onReply={session.kind === "harness_subagent" ? undefined : replyToComposer}
                    onRevealEntry={revealConversationEntry}
@@ -5901,6 +5944,12 @@ function AppContent() {
       }}
       onDismiss={key => setTrailToasts(current => current.filter(item => item.key !== key))}
     />
+    {folderTrust.question && <FolderTrustToast
+      key={folderTrust.question.folder}
+      question={folderTrust.question}
+      onAnswer={folderTrust.answer}
+      onDismiss={folderTrust.dismiss}
+    />}
     {linkedTheme && <LinkedThemeToast
       key={linkedTheme.theme.id}
       added={linkedTheme}
@@ -6059,6 +6108,7 @@ function AppContent() {
         onFileGithubIssue={devCapture.fileGithubIssue}
       />
     )}
+    <PathPrompt />
     <ThemeEditorHost />
     <TrialBar />
   </div></WindowLook></AppNavigationContext.Provider>;

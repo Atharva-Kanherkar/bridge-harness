@@ -273,6 +273,11 @@ export function usageHeadroomHint(snapshot: UsageSnapshot | null | undefined): s
   return `Its ${pressed.label} window is ${Math.round(pressed.usedPercent)}% used, so there is usage left.`;
 }
 
+/** Whether the message for this error cites the account's limits. */
+export function citesAccountLimits(raw: string | undefined | null): boolean {
+  return ["usage-limit", "rate-limit"].includes(classifyErrorKind((raw ?? "").trim()));
+}
+
 export interface DescribeOptions {
   /** Human provider label, e.g. "Claude". Falls back to sniffing the text. */
   provider?: string;

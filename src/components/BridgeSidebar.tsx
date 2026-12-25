@@ -29,6 +29,7 @@ import { toPublicAlias } from "../referenceChip";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
+import { MachineMenu } from "./MachineMenu";
 import { Tip } from "@/components/ui/tooltip";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { SidebarFilterMenu } from "./SidebarFilterMenu";
@@ -1705,7 +1706,9 @@ export function BridgeSidebar({
 
         {/* A rail pinned to the bottom: the account's settings entry and the
             usage dot. */}
-        <div className="mt-1 flex shrink-0 items-center gap-0.5 border-t border-sidebar-border pt-1.5">
+        <div className="mt-1 shrink-0 border-t border-sidebar-border pt-1.5">
+          <MachineMenu />
+          <div className="flex items-center gap-0.5">
           <RowButton tone="selection" shape="card" active={settingsActive} onClick={onOpenSettings} aria-label={`Open settings for ${accountName}`} aria-current={settingsActive ? "page" : undefined} className="flex-1">
             <Settings2 size={16} strokeWidth={1.6} className={cn(!settingsActive && "text-muted-foreground")} aria-hidden="true" />
             <span className={cn("truncate text-meta", !settingsActive && "text-muted-foreground")}>Settings</span>
@@ -1713,6 +1716,7 @@ export function BridgeSidebar({
           {/* The usage dot: a quick look at account quota, with the Usage app
               for the full screen. */}
           {railTrailing}
+          </div>
         </div>
       </div>
       </div>

@@ -492,8 +492,8 @@ pub const PARENT_WATCHDOG_DISABLE_ENV: &str = "BRIDGE_DISABLE_PARENT_WATCHDOG";
 /// Kills the wrapped child when the supervisor that spawned it dies. `Drop`
 /// never runs after SIGKILL, a crash, or an aborted test binary, and boot
 /// recovery only helps once something boots again — this monitor closes the
-/// window in between by polling its own parentage and tearing the child down
-/// the moment it is re-parented to init.
+/// window in between by tearing the child down the moment the supervisor's
+/// [`watchdog_script`] lifeline closes.
 // The wrapper is its own process-group leader (configure_process_group runs
 // on it), so `-$$` names the whole group: the child and anything it forked.
 // Killing only `$child` would leave forked helpers as the very PID-1 orphans
@@ -504,30 +504,85 @@ pub const PARENT_WATCHDOG_DISABLE_ENV: &str = "BRIDGE_DISABLE_PARENT_WATCHDOG";
 // builtin (the `/bin/sh` on Debian/Ubuntu, unlike bash on macOS) rejects
 // `-- -$$` with "Illegal number: -" and silently no-ops behind the
 // `2>/dev/null` redirect, so the group was never actually signaled on Linux.
+//
+// The watcher is killed with KILL: a TERM that lands before the subshell has
+// dropped the inherited trap is lost. A failed `exec` redirection would end the
+// shell, hence the test before it; `command exec` is no way around that, the
+// bash 3.2 of macOS spins forever when a script that used it exits.
 #[cfg(unix)]
 const PARENT_WATCHDOG_SCRIPT: &str = r#"cmd="$1"; shift
+if [ -p "/dev/fd/$bridge_lifeline" ]; then exec 4<"/dev/fd/$bridge_lifeline"; else bridge_lifeline=; fi
 # POSIX shells may attach /dev/null to an asynchronous command's stdin when
 # job control is unavailable. Save the real pipe before spawning: dash applies
 # that default before <&0, so duplicating fd 0 in the child just keeps /dev/null.
-# Close the extra descriptor in both processes after wiring the child's stdin.
+# Close the extra descriptors in both processes after wiring the child's stdin.
 exec 3<&0
-"$cmd" "$@" <&3 3<&- &
+"$cmd" "$@" <&3 3<&- 4<&- &
 child=$!
 exec 3<&-
 trap 'trap "" TERM INT; /bin/kill -TERM -- -$$ 2>/dev/null' TERM INT
+stop_group() {
+  trap '' TERM
+  /bin/kill -TERM -- -$$ 2>/dev/null
+  sleep 2
+  /bin/kill -KILL -- -$$ 2>/dev/null
+  exit 143
+}
+if [ -n "$bridge_lifeline" ]; then
+  # Nothing is ever written to the lifeline, so this read ends when the
+  # supervisor does.
+  { read -r _ <&4; stop_group; } </dev/null >/dev/null 2>&1 &
+  watcher=$!
+  exec 4<&-
+  while :; do
+    wait "$child"; status=$?
+    # A signal ends the wait early; then the child is still there.
+    kill -0 "$child" 2>/dev/null || break
+  done
+  kill -KILL "$watcher" 2>/dev/null
+  exit "$status"
+fi
 while kill -0 "$child" 2>/dev/null; do
   ppid=$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')
-  if [ -z "$ppid" ] || [ "$ppid" -le 1 ]; then
-    trap '' TERM
-    /bin/kill -TERM -- -$$ 2>/dev/null
-    sleep 2
-    /bin/kill -KILL -- -$$ 2>/dev/null
-    exit 143
-  fi
+  if [ -z "$ppid" ] || [ "$ppid" -le 1 ]; then stop_group; fi
   sleep 2 &
   wait $! 2>/dev/null
 done
 wait "$child""#;
+
+/// [`PARENT_WATCHDOG_SCRIPT`] holding on to this process: the script inherits
+/// the read end of a pipe whose write end only this process has, so the pipe
+/// closes when the process ends, however it ends. Without a pipe the script
+/// polls its parentage instead.
+#[cfg(unix)]
+fn watchdog_script() -> &'static str {
+    use std::os::fd::AsRawFd;
+    type Lifeline = (std::io::PipeReader, std::io::PipeWriter);
+    // A static is never dropped, so both ends stay open until the process ends.
+    static SCRIPT: std::sync::OnceLock<(String, Option<Lifeline>)> = std::sync::OnceLock::new();
+    let (script, _) = SCRIPT.get_or_init(|| match lifeline_pipe() {
+        Ok(lifeline) => (watchdog_script_on(lifeline.0.as_raw_fd()), Some(lifeline)),
+        Err(_) => (PARENT_WATCHDOG_SCRIPT.to_owned(), None),
+    });
+    script
+}
+
+#[cfg(unix)]
+fn watchdog_script_on(lifeline: std::os::fd::RawFd) -> String {
+    format!("bridge_lifeline={lifeline}\n{PARENT_WATCHDOG_SCRIPT}")
+}
+
+/// A pipe whose read end children inherit and whose write end they do not.
+#[cfg(unix)]
+fn lifeline_pipe() -> std::io::Result<(std::io::PipeReader, std::io::PipeWriter)> {
+    use std::os::fd::AsRawFd;
+    let (reader, writer) = std::io::pipe()?;
+    // SAFETY: `reader` owns the descriptor for the whole call.
+    if unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFD, 0) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((reader, writer))
+}
 
 /// A `Command` for `executable` wrapped in the parent-death watchdog. The
 /// wrapper shares the child's process group, so group termination and the
@@ -548,7 +603,7 @@ where
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
-        .arg(PARENT_WATCHDOG_SCRIPT)
+        .arg(watchdog_script())
         .arg("bridge-watchdog")
         .arg(executable);
     command.args(args);
@@ -581,7 +636,7 @@ pub fn supervised_acp_parts(executable: &Path, args: &[String]) -> (PathBuf, Vec
     }
     let mut wrapped = vec![
         "-c".to_owned(),
-        PARENT_WATCHDOG_SCRIPT.to_owned(),
+        watchdog_script().to_owned(),
         "bridge-watchdog".to_owned(),
         executable.to_string_lossy().into_owned(),
     ];
@@ -1497,6 +1552,19 @@ impl AdapterRegistry {
         self.lookup(id).map(|adapter| adapter.launch_descriptor())
     }
 
+    /// [`Self::launch_descriptor`] of every adapter, for choosing one to
+    /// launch on. No sign-in is read.
+    pub fn launch_descriptors(&self) -> Vec<AdapterDescriptor> {
+        let mut descriptors: Vec<_> = self
+            .adapters
+            .values()
+            .map(|adapter| adapter.launch_descriptor())
+            .chain(self.registry_snapshot().iter().map(|adapter| adapter.launch_descriptor()))
+            .collect();
+        descriptors.sort_by(|a, b| a.id.cmp(&b.id));
+        descriptors
+    }
+
     /// Every adapter's descriptor, by id. The adapters are asked side by side:
     /// one that waits for its harness's `--version` does not hold up the rest.
     pub fn descriptors(&self) -> Vec<AdapterDescriptor> {
@@ -1747,7 +1815,7 @@ impl AdapterRegistry {
             .ok_or_else(|| {
                 BridgeError::Invalid(format!("No structured adapter is registered for {id}"))
             })?
-            .descriptor();
+            .launch_descriptor();
         let selectable = descriptor
             .models
             .iter()
@@ -2535,6 +2603,10 @@ impl HarnessAdapter for CodexAdapter {
     }
     fn start_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
         codex_adapter::start_chat(request, tools).map(StartedAdapter::from)
+    }
+    fn start_completion(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        validate_start_compatibility(&self.descriptor(), &request)?;
+        codex_adapter::start_completion(request).map(StartedAdapter::from)
     }
     /// The process with no thread in it ([`codex_adapter::WarmCodex`]).
     fn prewarm_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
@@ -4482,6 +4554,58 @@ mod tests {
             assert!(write_result.is_ok(), "{} closed its input: {write_result:?}", shell.display());
             assert!(output.status.success(), "{}: {:?}", shell.display(), output);
             assert_eq!(output.stdout, input, "{} discarded the provider's stdin", shell.display());
+        }
+    }
+
+    /// The lifeline form of the script: input and exit status pass through, an
+    /// exit is reported at once, and closing the pipe takes the whole group
+    /// down even when it ignores TERM.
+    #[cfg(unix)]
+    #[test]
+    fn watchdog_on_a_lifeline_passes_the_exit_through_and_reaps_when_it_closes() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::time::Instant;
+
+        let mut shells = vec![PathBuf::from("/bin/sh")];
+        if let Ok(dash) = which::which("dash") {
+            shells.push(dash);
+        }
+        for shell in shells {
+            let (reader, writer) = lifeline_pipe().unwrap();
+            let script = watchdog_script_on(reader.as_raw_fd());
+            let wrap = |inner: &str| {
+                let mut command = Command::new(&shell);
+                command
+                    .args(["-c", &script, "bridge-watchdog", "/bin/sh", "-c", inner])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                configure_process_group(&mut command);
+                command.spawn().unwrap()
+            };
+
+            let mut child = wrap("cat; exit 7");
+            child.stdin.take().unwrap().write_all(b"one frame\n").unwrap();
+            let started = Instant::now();
+            let output = child.wait_with_output().unwrap();
+            assert_eq!(output.status.code(), Some(7), "{}: {output:?}", shell.display());
+            assert_eq!(output.stdout, b"one frame\n", "{}", shell.display());
+            assert_eq!(output.stderr, b"", "{}", shell.display());
+            assert!(started.elapsed() < Duration::from_secs(2), "the exit is reported without a poll");
+
+            let mut orphan = wrap("trap '' TERM; echo up; sleep 300 & sleep 300; sleep 300");
+            let mut up = [0; 3];
+            std::io::Read::read_exact(orphan.stdout.as_mut().unwrap(), &mut up).unwrap();
+            thread::sleep(Duration::from_millis(300));
+            assert!(orphan.try_wait().unwrap().is_none(), "nothing is reaped while the lifeline is open");
+            drop(writer);
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while process_group_is_running(orphan.id()) {
+                assert!(Instant::now() < deadline, "{} left the group running", shell.display());
+                thread::sleep(Duration::from_millis(50));
+            }
+            drop(orphan.wait());
         }
     }
 
