@@ -1,12 +1,13 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Archive, ChevronRight, Ungroup } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useResetOnChange } from "@/useResetOnChange";
 import { APP_GLYPHS } from "@/apps/registry";
 import { Button } from "@/components/ui/button";
 import { MoreMenu } from "@/components/ui/more-menu";
 import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
-import { FOLDED_AT_FIRST, questionText, type BoardLine, type BoardSection, type BoardTrail } from "@/trailBoard";
+import { FOLDED_AT_FIRST, questionText, type BoardItem, type BoardLine, type BoardSection, type BoardTrail } from "@/trailBoard";
 import type { Session } from "@/types";
 import { GroupLabel } from "../SidebarGroupLabel";
 import { GROUP_ROW_CAP } from "../sidebarChats";
@@ -101,28 +102,40 @@ function Question({ text, onAnswer }: { text: string; onAnswer: (accept: boolean
 }
 
 /** The chat list as pieces of work, what needs the person first. */
-export function SidebarTrailBoard({ sections, activeSessionId, chatTitle, actions, renderChat }: {
+export function SidebarTrailBoard({ sections, filtering, activeSessionId, chatTitle, actions, renderChat }: {
   sections: readonly BoardSection[];
+  /** The list is searched or filtered: everything found starts open. */
+  filtering: boolean;
   activeSessionId?: string;
   chatTitle: (id: string) => string | undefined;
   actions: TrailBoardActions;
   renderChat: (chat: Session, section: string, index: number, count: number, indented: boolean) => ReactNode;
 }) {
   // What the person folded or unfolded, over how each one starts.
-  const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [listFolds, setListFolds] = useState<ReadonlyMap<string, boolean>>(new Map());
+  // A search has folds of its own, forgotten when it ends.
+  const [searchFolds, setSearchFolds] = useState<ReadonlyMap<string, boolean>>(new Map());
+  useResetOnChange([filtering], () => setSearchFolds(new Map()));
+  const folds = filtering ? searchFolds : listFolds;
   const [inFull, setInFull] = useState<ReadonlySet<string>>(new Set());
-  const setOpen = useCallback((key: string, open: boolean) => setFolds(current => new Map(current).set(key, open)), []);
-  // Going to a chat unfolds its trail, which then stays as the person leaves it.
-  const activeTrail = sections.flatMap(section => section.items).find(item => item.kind === "trail" && item.chats.some(chat => chat.id === activeSessionId))?.key;
-  const [shownFor, setShownFor] = useState<string>();
-  if (activeTrail !== shownFor) {
-    setShownFor(activeTrail);
-    if (activeTrail) setOpen(activeTrail, true);
+  const setOpen = (key: string, open: boolean) => (filtering ? setSearchFolds : setListFolds)(current => new Map(current).set(key, open));
+  // Going to a chat unfolds its trail and the section that is in, which then
+  // stay as the person leaves them, also when the trail moves to another one.
+  const holds = (item: BoardItem) => item.kind === "chat" ? item.chat.id === activeSessionId : item.chats.some(chat => chat.id === activeSessionId);
+  const home = sections.find(section => section.items.some(holds));
+  const activeItem = home?.items.find(holds)?.key;
+  const [shownFor, setShownFor] = useState<{ chat?: string; item?: string }>({});
+  if (activeSessionId !== shownFor.chat || (activeItem && activeItem !== shownFor.item)) {
+    setShownFor({ chat: activeSessionId, item: activeItem });
+    if (home && activeItem) {
+      setListFolds(current => new Map(current).set(home.key, true).set(activeItem, true));
+      if (home.items.findIndex(holds) >= GROUP_ROW_CAP) setInFull(current => new Set(current).add(home.key));
+    }
   }
   return <>
     {sections.map(section => {
-      const holdsActive = section.items.some(item => item.kind === "chat" ? item.chat.id === activeSessionId : item.chats.some(chat => chat.id === activeSessionId));
-      const folded = !(folds.get(section.key) ?? !FOLDED_AT_FIRST.has(section.key));
+      const holdsActive = section.items.some(holds);
+      const folded = !(folds.get(section.key) ?? (filtering || !FOLDED_AT_FIRST.has(section.key)));
       const overCap = section.items.length > GROUP_ROW_CAP;
       const capped = overCap && !inFull.has(section.key);
       const items = folded ? [] : capped ? section.items.slice(0, GROUP_ROW_CAP) : section.items;
@@ -138,7 +151,7 @@ export function SidebarTrailBoard({ sections, activeSessionId, chatTitle, action
                 </div>
               );
             }
-            const open = folds.get(item.key) ?? item.asks;
+            const open = folds.get(item.key) ?? (filtering || item.asks);
             return <TrailRow
               key={item.key}
               item={item}

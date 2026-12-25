@@ -1704,7 +1704,7 @@ export function BridgeSidebar({
               renderChats={renderTreeChats}
             />
           ) : byTrail ? (
-            <SidebarTrailBoard sections={board} activeSessionId={activeSessionId} chatTitle={chatTitle} actions={boardActions} renderChat={renderChat} />
+            <SidebarTrailBoard sections={board} filtering={filtering} activeSessionId={activeSessionId} chatTitle={chatTitle} actions={boardActions} renderChat={renderChat} />
           ) : groups.map(group => {
             // Capped while searching too: a one-letter query matches nearly
             // every chat, and mounting all of them froze the field.

@@ -50,6 +50,14 @@ const click = (node: Element | null | undefined) => {
   if (!node) throw new Error("nothing to click");
   act(() => { node.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 };
+const search = (text: string) => {
+  if (!container.querySelector("input")) click(button("Search"));
+  const field = container.querySelector<HTMLInputElement>("input")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
 const button = (name: string, scope: ParentNode = document) => [...scope.querySelectorAll("button")].find(node => node.getAttribute("aria-label") === name || node.textContent?.trim() === name);
 const sections = () => [...container.querySelectorAll("[data-trail-section]")].map(node => node.getAttribute("data-trail-section"));
 const rows = (scope: ParentNode = container) => [...scope.querySelectorAll("[data-chat-row]")].map(node => node.getAttribute("data-chat-row"));
@@ -139,14 +147,37 @@ describe("BridgeSidebar grouped by trail", () => {
     mount({ pinnedChatIds: ["build"] });
     expect(rows()).toEqual(["build", "plan", "code"]);
     expect(rows(container.querySelector("[data-sidebar-pinned]")!)).toEqual(["build"]);
-    click(button("Search"));
-    const field = container.querySelector<HTMLInputElement>("input")!;
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "docs theme");
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    search("docs theme");
     expect(container.querySelector("[data-trail-row='t2']")).not.toBeNull();
     expect(container.querySelector("[data-trail-row='t1']")).toBeNull();
+  });
+
+  it("a search shows what it finds, also in a folded trail or section, and forgets its own folds", () => {
+    saveView("trail");
+    mount({ trails: [...trails, trail("t3", "Forgotten work", ["old"])] });
+    expect(rows()).not.toContain("old");
+    search("an old question");
+    expect(rows()).toEqual(["old"]);
+    click(button("Hide the chats of Forgotten work"));
+    expect(rows()).toEqual([]);
+    search("docs dark");
+    expect(rows()).toEqual(["docs"]);
+    search("");
+    expect(rows()).toEqual(["build", "plan", "code"]);
+    search("an old question");
+    expect(rows()).toEqual(["old"]);
+  });
+
+  it("going to a chat opens the folded section its trail is in, once", () => {
+    saveView("trail");
+    const more = { trails: [...trails, trail("t3", "Forgotten work", ["old"])] };
+    mount(more);
+    expect(container.querySelector("[data-trail-row='t3']")).toBeNull();
+    mount({ ...more, selection: { kind: "session", sessionId: "old" } });
+    expect(rows(container.querySelector("[data-trail-row='t3']")!)).toEqual(["old"]);
+    click(button("Quiet"));
+    mount({ ...more, selection: { kind: "session", sessionId: "old" } });
+    expect(container.querySelector("[data-trail-row='t3']")).toBeNull();
   });
 
   it("a trail's name opens its page, and its menu archives or ungroups it", () => {
