@@ -1347,7 +1347,7 @@ html[data-native-fullscreen] .u-traffic-inset {
   transition: -webkit-text-stroke-width var(--duration-base) var(--ease-out-bridge);
 }
 
-:is([aria-expanded="true"], [data-active="true"]) > .u-emphasis {
+:is([aria-expanded="true"], [aria-selected="true"], [data-active="true"]) > .u-emphasis {
   -webkit-text-stroke-width: 0.35px;
 }
 

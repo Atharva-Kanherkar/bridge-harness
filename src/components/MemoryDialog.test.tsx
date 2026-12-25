@@ -126,7 +126,7 @@ beforeEach(() => {
     records: store.filter(item => item.status === (status ?? "active")),
   }));
   vi.spyOn(bridgeApi, "memoryProjects").mockResolvedValue({ projects: [] });
-  vi.spyOn(bridgeApi, "memoryTopics").mockResolvedValue({ topics: [] });
+  vi.spyOn(bridgeApi, "memoryTopics").mockResolvedValue({ scopeKey: "account:local", topics: [], unsorted: [] });
   vi.spyOn(bridgeApi, "memoryCleanupSuggestions").mockResolvedValue({ scopeKey: "account:local", suggestions: [] });
   vi.spyOn(bridgeApi, "memorySources").mockImplementation(async () => ({ chats }));
   vi.spyOn(bridgeApi, "memoryStory").mockImplementation(async recordId => ({ recordId, chats: [], chatCount: 0, ...stories[recordId] }));

@@ -11,11 +11,11 @@ export type ChatNav = { canOpen: (sessionId: string) => boolean; open: (sessionI
 export const ChatNavContext = createContext<ChatNav>({ canOpen: () => false, open: () => {} });
 
 /** A chat's name: a link while the chat is still there, else its words. */
-export function ChatName({ chat }: { chat: Pick<MemoryStoryChat, "sessionId" | "title"> }) {
+export function ChatName({ chat, heading = false }: { chat: Pick<MemoryStoryChat, "sessionId" | "title">; heading?: boolean }) {
   const nav = useContext(ChatNavContext);
   return nav.canOpen(chat.sessionId)
-    ? <Button variant="link" size="inline" className="min-w-0 max-w-full shrink" onClick={() => nav.open(chat.sessionId)}><span className="truncate">{chat.title}</span></Button>
-    : <span className="min-w-0 truncate text-foreground/80">{chat.title}</span>;
+    ? <Button variant="link" size="inline" className="min-w-0 max-w-full shrink" onClick={() => nav.open(chat.sessionId)}><span className={cn("truncate", heading && "font-medium")}>{chat.title}</span></Button>
+    : <span className={cn("min-w-0 truncate", !heading && "text-foreground/80")}>{chat.title}</span>;
 }
 
 /** What happened to one memory or rule, in order, down a thin line. */

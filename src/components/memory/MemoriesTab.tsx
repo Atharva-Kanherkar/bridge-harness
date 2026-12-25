@@ -113,7 +113,7 @@ export function MemoriesTab({ memory, shelves, undo, section, onSection, query, 
     const shown = Math.max(chatsShown, opened + 1);
     return <>
       {chats.slice(0, shown).map((group, index) => <RowGroup key={group.key} index={index} name={group.title} note={group.at && day(group.at)} open={here(group.records).length > 0}
-        title={group.chat ? <ChatName chat={group.chat} /> : group.title}>
+        title={group.chat ? <ChatName heading chat={group.chat} /> : group.title}>
         {group.records.map(record => row(record, false))}
       </RowGroup>)}
       {chats.length > shown && <Button variant="ghost" className="-ml-3" onClick={() => setChatsShown(shown + CHAT_PAGE)}>Show {Math.min(CHAT_PAGE, chats.length - shown)} more</Button>}
