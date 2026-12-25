@@ -3,7 +3,7 @@
 // Only paths that no Rust code compiles in or reads may skip it, so the
 // list is short and anything unknown runs the Rust jobs.
 //
-// Usage: git diff --name-only BASE HEAD | node scripts/rust-changes.mjs
+// Usage: git diff --name-only --no-renames BASE HEAD | node scripts/rust-changes.mjs
 // Prints "true" or "false".
 
 import { readFileSync } from "node:fs";
@@ -12,6 +12,8 @@ import { fileURLToPath } from "node:url";
 // Rust compiles these in with include_str!, reads them in tests, or bundles
 // them into the packaged app.
 const READ_BY_RUST = [
+  "browser-extension/",
+  "browser-skills/",
   "docs/prompts/",
   "docs/protocol/",
   "docs/third-party/",

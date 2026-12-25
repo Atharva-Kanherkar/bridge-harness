@@ -140,6 +140,8 @@ jobs:
   # The Rust jobs below take the most runner time, and most of it on macOS.
   # A change to docs or Markdown that no Rust code reads skips them;
   # scripts/rust-changes.mjs holds the rule and its exceptions.
+  # --no-renames lists both ends of a move, so a file moved into docs/ still
+  # counts as gone from where Rust read it.
   rust-changes:
     name: Rust changes
     runs-on: ubuntu-latest
@@ -168,7 +170,7 @@ jobs:
           else
             base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
           fi
-          if [ -z "$base" ] || ! changed="$(git diff --name-only "$base" HEAD)"; then
+          if [ -z "$base" ] || ! changed="$(git diff --name-only --no-renames "$base" HEAD)"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "rust=$(printf '%s\n' "$changed" | node scripts/rust-changes.mjs)" >> "$GITHUB_OUTPUT"

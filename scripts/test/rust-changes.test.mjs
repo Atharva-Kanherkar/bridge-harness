@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { needsRust } from "../rust-changes.mjs";
@@ -25,6 +26,8 @@ test("Markdown and docs that Rust reads run the Rust jobs", () => {
   assert.equal(needsRust(["src-tauri/bridge-core/src/themes/scene-guide.md"]), true);
   assert.equal(needsRust(["docs/third-party/CodexBar-LICENSE.txt"]), true);
   assert.equal(needsRust(["integrations/omarchy/plugin/README.md"]), true);
+  assert.equal(needsRust(["browser-skills/README.md"]), true);
+  assert.equal(needsRust(["browser-extension/README.md"]), true);
   assert.equal(needsRust(["testing/fixtures/import/claude/auto-memory/MEMORY.md"]), true);
 });
 
@@ -39,4 +42,10 @@ test("the command line reads paths from stdin", () => {
   assert.equal(run("README.md\ndocs/web-client.md\n"), "false");
   assert.equal(run("README.md\nsrc-tauri/Cargo.toml\n"), "true");
   assert.equal(run(""), "true");
+});
+
+test("CI lists both ends of a move", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const job = workflow.slice(workflow.indexOf("  rust-changes:"), workflow.indexOf("  rust:\n"));
+  assert.match(job, /git diff --name-only --no-renames "\$base" HEAD/);
 });
