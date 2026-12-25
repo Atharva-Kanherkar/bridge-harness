@@ -1114,6 +1114,12 @@ impl BridgeCore {
                 Some(Arc::new(move || events.publish(CoreEvent::AdaptersChanged))),
             );
         }
+        // Read every harness's version now, off this thread, so the answers
+        // are cached by the time a client first asks for health.
+        {
+            let registry = adapter_registry.clone();
+            std::thread::spawn(move || registry.descriptors());
+        }
         let credential_broker = Arc::new(credential_broker::CredentialBroker::new()?);
         // Names and sites only; values stay in the Keychain until a call.
         credential_broker.load_saved(&connection)?;

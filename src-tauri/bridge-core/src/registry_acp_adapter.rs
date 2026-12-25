@@ -775,6 +775,10 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
         self
     }
 
+    fn id(&self) -> String {
+        self.receipt.agent_id.clone()
+    }
+
     fn prepare_setup(&self) -> Result<(), BridgeError> {
         run_setup(&self.receipt, &self.state).map_err(|reason| BridgeError::Invalid(reason.reason(&self.receipt.name)))
     }

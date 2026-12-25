@@ -1549,6 +1549,10 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
         self
     }
 
+    fn id(&self) -> String {
+        HARNESS_ID.into()
+    }
+
     fn prepare_setup(&self) -> Result<(), BridgeError> {
         let result = setup_and_record(&self.probe, &self.probing, locate());
         if let Some(notify) = &self.notify {
