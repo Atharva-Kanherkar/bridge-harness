@@ -21,9 +21,11 @@ use crate::server::{
     admit, handle_connection, overloaded_response, spawn_connection, Frame, FrameSink, FrameSource,
     Principal,
 };
+use crate::shutdown::Wait;
 use crate::{Daemon, DaemonState, StartupError, MAX_FRAME_BYTES};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,6 +37,11 @@ use tungstenite::{Error as WsError, Message, WebSocket};
 /// How often a blocked read or write wakes so shutdown and close flags are
 /// observed.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long a signed-in connection's read may hold the socket lock when
+/// nothing has arrived. Every send needs that lock; the waiting itself is done
+/// without it, in [`wait_for_message`].
+pub(crate) const READ_HOLD: Duration = Duration::from_millis(1);
 
 /// Tight bound for a best-effort WebSocket Close frame when tearing down an
 /// uncontended connection.
@@ -164,14 +171,14 @@ pub(crate) fn serve_remote(daemon: &Daemon, remote: RemoteListener) -> std::io::
                     // then enforced by `expect_handshake` against `deadline`.
                     socket.get_mut().read_deadline = None;
                     socket.get_mut().write_deadline = None;
-                    socket.get_ref().stream.set_read_timeout(Some(POLL_INTERVAL))?;
+                    socket.get_ref().stream.set_read_timeout(Some(READ_HOLD))?;
                     let link = Arc::new(WsLink {
                         socket: Mutex::new(socket),
                         control,
                         closed,
                         state: state.clone(),
                     });
-                    handle_connection(core, state, events, WsSource { link: link.clone(), deadline }, link, Principal::Token)
+                    handle_connection(core, state, events, WsSource { link: link.clone(), deadline, drained: false }, link, Principal::Token)
                 });
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
@@ -336,9 +343,15 @@ fn origin_verdict(
     }
 }
 
+/// Wait, without the socket lock, until the peer has sent something. False
+/// when nothing came within [`POLL_INTERVAL`] or the daemon is stopping.
+pub(crate) fn wait_for_message(state: &DaemonState, control: &TcpStream) -> std::io::Result<bool> {
+    Ok(state.shutting_down.wait_readable(control.as_fd(), Some(POLL_INTERVAL))? == Wait::Readable)
+}
+
 /// One `WebSocket` shared by the reader and the event forwarder. The reader
-/// holds the lock only for one short, timed read at a time, so writes interleave
-/// between polls. `control` and `closed` sit outside the mutex so `close()` can
+/// holds the lock only to take what has already arrived, so a write never waits
+/// for the peer to speak. `control` and `closed` sit outside the mutex so `close()` can
 /// interrupt a blocked write immediately without acquiring `socket`.
 struct WsLink {
     socket: Mutex<WebSocket<DeadlineStream>>,
@@ -350,6 +363,9 @@ struct WsLink {
 struct WsSource {
     link: Arc<WsLink>,
     deadline: Instant,
+    /// The last read found nothing more, so the next message is not already in
+    /// the WebSocket's own buffer and has to come from the network.
+    drained: bool,
 }
 
 impl FrameSource for WsSource {
@@ -361,6 +377,10 @@ impl FrameSource for WsSource {
         if self.link.closed.load(Ordering::SeqCst) {
             return Ok(Frame::Eof);
         }
+        if self.drained && !wait_for_message(&self.link.state, &self.link.control)? {
+            return Ok(Frame::Idle);
+        }
+        self.drained = false;
         let message = {
             let mut socket = self
                 .link
@@ -389,9 +409,7 @@ impl FrameSource for WsSource {
             Err(WsError::Io(error))
                 if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
             {
-                // Lock released: give a waiting writer the chance to take
-                // it before this reader polls again.
-                std::thread::sleep(Duration::from_millis(2));
+                self.drained = true;
                 Ok(Frame::Idle)
             }
             Err(WsError::Io(error)) => Err(error),

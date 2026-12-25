@@ -198,6 +198,31 @@ fn a_websocket_client_with_the_token_and_an_allowed_origin_drives_the_daemon() {
     running.stop();
 }
 
+/// The reader waits for the client outside the socket lock, so an event does
+/// not wait for that wait to end. Each event here would otherwise sit behind a
+/// 100 ms read.
+#[test]
+fn an_event_reaches_a_quiet_client_without_waiting_for_the_reader() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = Running::start(fixture.path());
+    let mut socket = connect(running.addr, Some(ALLOWED_ORIGIN)).expect("upgrade succeeds");
+    send(&mut socket, handshake_frame(&running.token));
+    recv(&mut socket);
+    let mut waits: Vec<Duration> = (0..21)
+        .map(|_| {
+            std::thread::sleep(Duration::from_millis(15));
+            let published = std::time::Instant::now();
+            running.daemon.core.events.publish(bridge_core::events::CoreEvent::StateChanged);
+            while recv(&mut socket)["method"] != json!("state-changed") {}
+            published.elapsed()
+        })
+        .collect();
+    waits.sort();
+    assert!(waits[10] < Duration::from_millis(20), "median wait {:?} of {waits:?}", waits[10]);
+    drop(socket);
+    running.stop();
+}
+
 #[test]
 fn the_handshake_gate_holds_over_websocket() {
     let fixture = tempfile::tempdir().unwrap();
