@@ -202,11 +202,15 @@ pub fn start(core: &Arc<BridgeCore>, params: &wire::StartBenchParams) -> Result<
     if params.budget_cents == 0 {
         return refuse("Set a budget above zero.");
     }
-    let mut tiers = params.tiers.clone().unwrap_or_else(|| BenchTier::ALL.to_vec());
+    let searches = core.with_read(crate::app_preferences::read)?.values.bench_proof == Some(true);
+    let mut tiers = params.tiers.clone().unwrap_or_else(|| BenchTier::ALL.iter().copied().filter(|tier| *tier != BenchTier::Proof || searches).collect());
     tiers.sort_unstable();
     tiers.dedup();
     if tiers.is_empty() {
         return refuse("Choose at least one way to grade.");
+    }
+    if tiers.contains(&BenchTier::Proof) && !searches {
+        return refuse("The search for a counterexample is experimental. Turn it on in Settings first.");
     }
     let plan = plan(core, &params.task_ids, &params.harness, &params.model, params.judge.as_ref())?;
     if crate::disk_space::volume(&std::env::temp_dir()).is_some_and(|volume| volume.free_bytes < MIN_FREE_BYTES) {
@@ -304,7 +308,7 @@ impl Driver<'_> {
             if let Err(error) = store::finish_result(&lock_db(self.core), &self.run.id, &task.id, &done) {
                 eprintln!("[bench] could not save a result: {error}");
             }
-            let phase = if matches!(done.verdict, Some(BenchVerdict::Resolved | BenchVerdict::Unresolved)) { BenchPhase::Done } else { BenchPhase::Failed };
+            let phase = if matches!(done.verdict, Some(BenchVerdict::Resolved | BenchVerdict::Unresolved | BenchVerdict::Counterexample)) { BenchPhase::Done } else { BenchPhase::Failed };
             self.publish(Some(&task.id), phase, done.verdict, done.tier);
             if let Some(stop) = stop {
                 status = stop;

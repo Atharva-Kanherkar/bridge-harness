@@ -17,7 +17,7 @@ import { harnessLabel } from "../../utils";
 import { formatUsd } from "../../usageReport";
 import type { AdapterDescriptor, Harness } from "../../types";
 import type { BenchResult, BenchRunDetail } from "../../protocol/generated/protocol";
-import { FAMILY_LABEL, isSettled, isTerminal, modelName, plural, RUN_STATUS_NOTE, seconds, STRONGEST_FIRST, successWords, TIER_LABEL, TIER_SHORT } from "../../bench";
+import { evidenceShort, FAMILY_LABEL, isSettled, isTerminal, modelName, plural, RUN_STATUS_NOTE, seconds, STRONGEST_FIRST, successWords, TIER_LABEL, TIER_SHORT } from "../../bench";
 import { OutcomeBar, ResultState, RunStatusBadge, Tile, Tiles, useNow } from "./parts";
 import { BenchShareDialog } from "./BenchShareDialog";
 import { useBenchRead } from "./useBenchRead";
@@ -84,7 +84,7 @@ export function BenchRunView({ runId, adapters, onBack, onOpenResult, onCompare,
         <SectionHeading title="What the resolved chats rest on" description="Tests and a review are evidence that the work does what was asked. They cannot prove it. Each chat counts once, under its strongest evidence." className="mb-2" />
         <ul className="text-ui text-foreground/70">
           {STRONGEST_FIRST.filter(tier => run.tiers.includes(tier)).map(tier => <li key={tier} data-evidence={tier} className="flex min-h-9 items-center gap-3 border-b border-foreground/8 py-1.5 last:border-0">
-            <span className="w-6 text-right font-medium text-foreground tabular-nums">{run.report.resolvedByTier.find(entry => entry.tier === tier)?.results ?? 0}</span>{tier === "checks" ? "Project checks alone" : TIER_LABEL[tier]}
+            <span className="w-6 text-right font-medium text-foreground tabular-nums">{run.report.resolvedByTier.find(entry => entry.tier === tier)?.results ?? 0}</span>{tier === "checks" ? "Project checks alone" : tier === "proof" ? TIER_SHORT.proof : TIER_LABEL[tier]}
             {tier === "checks" && <Badge variant="muted">Weak evidence</Badge>}
           </li>)}
         </ul>
@@ -121,10 +121,10 @@ function ResultRow({ result, ended, onOpen }: { result: BenchResult; ended: bool
   return <DataGridRow data-bench-task={result.task.taskId}>
     <DataGridCell ink="title">
       <DataGridOpen onOpen={onOpen}>{result.task.title}</DataGridOpen>
-      <p className="mt-0.5 text-meta font-normal text-foreground/65">{FAMILY_LABEL[result.task.family]}{result.tier && <span data-narrow-tier="" className="@min-[760px]/main:hidden"> · {TIER_SHORT[result.tier]}</span>}</p>
+      <p className="mt-0.5 text-meta font-normal text-foreground/65">{FAMILY_LABEL[result.task.family]}{result.tier && <span data-narrow-tier="" className="@min-[760px]/main:hidden"> · {evidenceShort(result)}</span>}</p>
     </DataGridCell>
     <DataGridCell><ResultState result={result} ended={ended} /></DataGridCell>
-    <DataGridCell className={WIDE}>{result.tier ? TIER_SHORT[result.tier] : "–"}</DataGridCell>
+    <DataGridCell className={WIDE}>{evidenceShort(result) ?? "–"}</DataGridCell>
     <DataGridCell end className={`${WIDE} mr-4`}>{settled ? result.correctiveTurns : "–"}</DataGridCell>
     <DataGridCell end className={`${WIDE} mr-4`}>{settled ? formatUsd(result.costMicrousd) : "–"}</DataGridCell>
     <DataGridCell end className={`${WIDE} mr-3`}>{settled ? seconds(result.wallMs) : "–"}</DataGridCell>

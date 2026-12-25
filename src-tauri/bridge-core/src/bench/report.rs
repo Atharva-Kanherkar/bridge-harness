@@ -9,7 +9,8 @@ pub fn summarize(results: &[BenchResult]) -> BenchReport {
     let count = |verdict: Option<BenchVerdict>| results.iter().filter(|result| result.verdict == verdict).count() as u32;
     let resolved = count(Some(BenchVerdict::Resolved));
     let unresolved = count(Some(BenchVerdict::Unresolved));
-    let graded = resolved + unresolved;
+    let counterexamples = count(Some(BenchVerdict::Counterexample));
+    let graded = resolved + unresolved + counterexamples;
     let cost: u64 = results.iter().map(|result| result.cost_microusd).sum();
     let wall: u64 = results.iter().filter(|result| result.verdict.is_some()).map(|result| result.wall_ms).sum();
     let finished = results.iter().filter(|result| result.verdict.is_some()).count() as u64;
@@ -17,6 +18,7 @@ pub fn summarize(results: &[BenchResult]) -> BenchReport {
         tasks: results.len() as u32,
         resolved,
         unresolved,
+        counterexamples,
         infra_errors: count(Some(BenchVerdict::InfraError)),
         pending: count(None),
         success_bps: (graded > 0).then(|| (u64::from(resolved) * 10_000 / u64::from(graded)) as u32),

@@ -667,13 +667,23 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// settings, and `windows` on `sessions/submit_input`, the text of a window
 /// attached with both Option keys. Additive: a 1.142 client still pairs and
 /// sends no windows; a 1.142 daemon refuses a 1.143 client.
+///
+/// **1.144 adds Bridge Bench's search for a counterexample**: the `proof` tier,
+/// the `counterexample` verdict and its count in a report, and `benchProof` in
+/// app preferences. Additive: a 1.143 client still pairs and never asks for the
+/// tier; a 1.143 daemon refuses a 1.144 client. The preference is off by
+/// default, so a 1.143 client meets the new words only after a newer one turned
+/// it on.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: APPSHOTS_MINOR,
+    minor: BENCH_PROOF_MINOR,
 };
 
 /// The minor that added attaching another app's window to a chat.
 pub const APPSHOTS_MINOR: u32 = 143;
+
+/// The minor that added the `proof` tier, `counterexample` and `benchProof`.
+pub const BENCH_PROOF_MINOR: u32 = 144;
 
 /// **1.142 adds `caret` to app preferences**: how the composer draws its
 /// caret.
@@ -2509,5 +2519,14 @@ mod tests {
         assert_eq!(APPSHOTS_MINOR, CARET_MINOR + 1);
         assert!(appshots.accepts(before), "a 1.142 client sends no windows");
         assert!(!before.accepts(appshots), "a 1.142 daemon would refuse a turn with windows");
+    }
+
+    #[test]
+    fn the_bench_search_is_additive_over_1_143() {
+        let before = ProtocolVersion { major: 1, minor: APPSHOTS_MINOR };
+        let search = ProtocolVersion { major: 1, minor: BENCH_PROOF_MINOR };
+        assert_eq!(BENCH_PROOF_MINOR, APPSHOTS_MINOR + 1);
+        assert!(search.accepts(before), "a 1.143 client never asks for the tier");
+        assert!(!before.accepts(search), "a 1.143 daemon would refuse the tier and the preference");
     }
 }

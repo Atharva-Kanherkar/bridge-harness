@@ -71,6 +71,7 @@ reachable on main by design.
 | Your agents | Name, Description, Instructions | SaveBar | same | OK |
 | Permissions | Let agents act without asking | `config/save_permission_policy` | `src-tauri/bridge-core/src/agent_config.rs:72` | OK |
 | Permissions | Suggested instruction changes per role | `workerPromptProposalRoles` | `src-tauri/bridge-core/src/agent_config.rs:381` | OK |
+| Models | Search for counterexamples | app prefs `benchProof` | `src-tauri/bridge-core/src/bench/runner.rs` | OK |
 | Permissions | Personal apps through OpenCode | app prefs `allowOpencodeAppCourier` | `src-tauri/bridge-core/src/apps/router.rs:59` | OK |
 | Permissions | API keys hub row | none | none | FIXED: API keys is a rail destination |
 | API keys | Add, Replace, Sites, Forget | Keychain via `secrets/*` | credential proxy | OK |

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  canBenchmark, compareRuns, decidingTier, estimateWords, incomparable, parseLimit, patchFiles, PHASE_LABEL, roughly, seconds, shareCard, shareText, successWords, suggestedLimitCents, VERDICT_LABEL,
+  canBenchmark, compareRuns, decidingTier, estimateWords, evidenceShort, incomparable, parseLimit, patchFiles, PHASE_LABEL, roughly, seconds, shareCard, shareText, successWords, suggestedLimitCents, TIER_LABEL, TIER_SHORT, VERDICT_LABEL,
 } from "./bench";
 import { mockBenchRun, resetMockBench } from "./benchMock";
 import type { BenchEstimate, BenchPhase, BenchResult, BenchRun, BenchRunDetail, BenchTier, BenchTierStatus, BenchVerdict } from "./protocol/generated/protocol";
@@ -129,7 +129,7 @@ describe("words", () => {
     const phases: BenchPhase[] = ["queued", "preparing", "replaying", "grading", "done", "failed"];
     expect(phases.map(phase => PHASE_LABEL[phase])).toEqual(["Waiting", "Making a copy", "Working", "Grading", "Done", "Failed"]);
     expect(VERDICT_LABEL.infra_error).toBe("No verdict");
-    expect(JSON.stringify([PHASE_LABEL, VERDICT_LABEL])).not.toMatch(/prov|verif/i);
+    expect(JSON.stringify([PHASE_LABEL, VERDICT_LABEL, Object.values(TIER_LABEL), Object.values(TIER_SHORT)])).not.toMatch(/prov|verif/i);
   });
 
   it("states a success rate with what it is out of", () => {
@@ -186,5 +186,28 @@ describe("patches by file", () => {
   it("is not fooled by a header inside a changed line", () => {
     const patch = "diff --git a/x b/x\n@@ -1 +1 @@\n+diff --git a/y b/y";
     expect([...patchFiles(patch).keys()]).toEqual(["x"]);
+  });
+});
+
+describe("a counterexample", () => {
+  const base = opus().run;
+  const report = { ...base.report, resolved: 3, unresolved: 0, counterexamples: 1, resolvedByTier: [{ tier: "proof" as const, results: 3 }] };
+
+  it("counts in the success rate, on the run, the card and a comparison", () => {
+    expect(successWords({ ...base, report })).toEqual({ rate: "75%", of: "3 of 4 chats" });
+    const card = shareCard({ ...base, report }, [], harness => harness);
+    expect(card.headline).toBe("3 of 4 resolved");
+    expect(card.facts).toContainEqual({ label: "Resolved, no counterexample found", value: "3" });
+    expect(incomparable(base, { ...base, report: { ...report, resolved: 0 } })).toBeNull();
+    const result = compareRuns([run("a", "k", [["counterexample", { proof: "failed" }]]), run("b", "k", [["resolved", { proof: "passed" }]])]);
+    expect(result.tasks[0].verdicts).toEqual(["unresolved", "resolved"]);
+  });
+
+  it("is decided by the search, and a row never says none was found", () => {
+    const found = { verdict: "counterexample" as const, tier: "proof" as const, tiers: [{ tier: "checks" as const, status: "passed" as const, summary: "" }, { tier: "proof" as const, status: "failed" as const, summary: "" }] };
+    expect(decidingTier(found)).toBe("proof");
+    expect(evidenceShort(found)).toBe("A failing test");
+    expect(evidenceShort({ verdict: "resolved", tier: "proof" })).toBe("No counterexample found");
+    expect(evidenceShort({ verdict: "infra_error", tier: null })).toBeNull();
   });
 });

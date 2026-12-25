@@ -43,6 +43,13 @@
             "reference_review"
           ],
           "type": "string"
+        },
+        {
+          "description": "A search for a counterexample: tests a model of another family wrote from the request, without seeing the accepted change. Passing means none was found, never that the replay is right.",
+          "enum": [
+            "proof"
+          ],
+          "type": "string"
         }
       ]
     }
@@ -87,7 +94,7 @@
     },
     "tiers": {
       "default": null,
-      "description": "Every tier when absent.",
+      "description": "When absent, every tier but `proof`, which is added only when the `benchProof` preference is on. Naming `proof` while it is off is refused.",
       "items": {
         "$ref": "#/definitions/BenchTier"
       },

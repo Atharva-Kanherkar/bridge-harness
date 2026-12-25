@@ -3,7 +3,7 @@
 // and what a shared card may carry.
 
 import type {
-  BenchEstimate, BenchExclusion, BenchFamily, BenchModel, BenchPhase, BenchResult, BenchRun, BenchRunDetail, BenchRunStatus, BenchTask, BenchTier, BenchTierStatus, BenchVerdict,
+  BenchEstimate, BenchExclusion, BenchFamily, BenchModel, BenchPhase, BenchReport, BenchResult, BenchRun, BenchRunDetail, BenchRunStatus, BenchTask, BenchTier, BenchTierStatus, BenchVerdict,
 } from "./protocol/generated/protocol";
 import type { AdapterDescriptor } from "./types";
 import { formatTokens, formatUsd } from "./usageReport";
@@ -41,6 +41,7 @@ export const PHASE_LABEL: Record<BenchPhase, string> = {
 export const VERDICT_LABEL: Record<BenchVerdict, string> = {
   resolved: "Resolved",
   unresolved: "Not resolved",
+  counterexample: "Counterexample found",
   infra_error: "No verdict",
 };
 
@@ -48,9 +49,10 @@ export const TIER_LABEL: Record<BenchTier, string> = {
   checks: "Project checks",
   hidden_tests: "Tests from the accepted change",
   reference_review: "Compared with the accepted change",
+  proof: "Search for a counterexample",
 };
 
-export const STRONGEST_FIRST = ["reference_review", "hidden_tests", "checks"] as const satisfies readonly BenchTier[];
+export const STRONGEST_FIRST = ["proof", "reference_review", "hidden_tests", "checks"] as const satisfies readonly BenchTier[];
 
 /** The tier a verdict comes from. `tier` on a result is the strongest one that
  *  ran, which on a failure can be one that passed: any failed tier fails it. */
@@ -64,12 +66,18 @@ export const TIER_SHORT: Record<BenchTier, string> = {
   checks: "Checks only",
   hidden_tests: "Hidden tests",
   reference_review: "Review",
+  proof: "No counterexample found",
 };
+
+/** What a row says a verdict rests on. */
+export const evidenceShort = ({ verdict, tier }: Pick<BenchResult, "verdict" | "tier">): string | null =>
+  !tier ? null : verdict === "counterexample" ? "A failing test" : TIER_SHORT[tier];
 
 export const TIER_MEANING: Record<BenchTier, string> = {
   checks: "The project's own checks, run on the changed files. Weak evidence: they can pass without the request being done.",
   hidden_tests: "Tests that came with the accepted change, which the model never saw, ran on its work.",
   reference_review: "A model of another family compared the work with the change that was accepted.",
+  proof: "Experimental. A model of another family wrote tests from the request alone. A test counts only when it passes on the accepted change. Finding no counterexample is evidence, not proof.",
 };
 
 export const TIER_STATUS_LABEL: Record<BenchTierStatus, string> = {
@@ -174,11 +182,14 @@ export function parseLimit(text: string): number | null {
   return cents >= MIN_LIMIT_CENTS && cents <= 1_000_000 ? cents : null;
 }
 
+/** The chats a success rate is out of. */
+const graded = (report: BenchReport): number => report.resolved + report.unresolved + report.counterexamples;
+
 /** Why `other` cannot be charted beside `base`; null when it can. A different
  *  reviewer is not a reason: see `Comparison.basis`. */
 export function incomparable(base: BenchRun, other: BenchRun): string | null {
   if (!isTerminal(other)) return "Still running";
-  if (other.report.resolved + other.report.unresolved === 0) return "It has no verdicts";
+  if (graded(other.report) === 0) return "It has no verdicts";
   if (other.graderVersion !== base.graderVersion) return "Graded by another version of Bridge's grader";
   if (other.taskSetKey !== base.taskSetKey) return "Ran on other chats";
   return null;
@@ -194,8 +205,9 @@ export type ComparedRun = {
 };
 export type Comparison = {
   /** `verdicts` when every run was graded the same way. `tests` when their
-   *  reviewers differ, which they must across model families: then only the
-   *  test results every run has are compared. */
+   *  reviewers differ, which they must across model families, or only some
+   *  searched for a counterexample: then only the test results every run has
+   *  are compared. */
   basis: "verdicts" | "tests";
   /** The chats every run has an answer for, and the answers. */
   tasks: { task: BenchTask; verdicts: ("resolved" | "unresolved")[] }[];
@@ -206,7 +218,7 @@ export type Comparison = {
 
 type Verdict = "resolved" | "unresolved";
 const verdictOf = (result: BenchResult | undefined): Verdict | undefined =>
-  result?.verdict === "resolved" || result?.verdict === "unresolved" ? result.verdict : undefined;
+  result?.verdict === "counterexample" ? "unresolved" : result?.verdict === "resolved" || result?.verdict === "unresolved" ? result.verdict : undefined;
 
 /** What the tests alone say, on the tiers every run could use for the chat. */
 function testVerdicts(results: readonly (BenchResult | undefined)[]): (Verdict | undefined)[] {
@@ -269,7 +281,7 @@ export function patchFiles(patch: string): Map<string, string> {
 
 /** The success rate with the number it is out of. */
 export function successWords(run: BenchRun): { rate: string; of: string } {
-  const verdicts = run.report.resolved + run.report.unresolved;
+  const verdicts = graded(run.report);
   if (verdicts === 0) return { rate: "None yet", of: isTerminal(run) ? "No chat got a verdict" : "No verdicts yet" };
   return { rate: rate(run.report.resolved, verdicts), of: `${run.report.resolved} of ${plural(verdicts, "chat")}` };
 }
@@ -280,7 +292,7 @@ export type ShareCard = { model: string; date: string; headline: string; subline
  *  the run: no title, path, request, code or error can reach it. */
 export function shareCard(run: BenchRun, adapters: readonly AdapterDescriptor[], harnessName: (harness: string) => string): ShareCard {
   const { report } = run;
-  const verdicts = report.resolved + report.unresolved;
+  const verdicts = graded(report);
   const tiers = report.resolvedByTier.filter(tier => tier.results > 0);
   return {
     model: cardModel(modelName(adapters, run)),

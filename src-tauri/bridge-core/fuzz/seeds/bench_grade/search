@@ -1,0 +1,1 @@
+2{"spec":"double(n) is n times two.","tests":[{"quote":"double(3) should be 6","path":"src/asked.test.js","text":"import test from 'node:test';"},{"quote":"Add a test","path":"../x_test.go","text":"package x"}]}

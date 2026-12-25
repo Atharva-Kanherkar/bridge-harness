@@ -3177,7 +3177,7 @@ export const bridgeApi = {
   benchEstimate: async (params: BenchEstimateParams): Promise<BenchEstimate> =>
     hasBackend() ? call("bench/bench_estimate", params) : mockBenchEstimate(params),
   startBench: async (params: StartBenchParams): Promise<BenchRun> =>
-    (hasBackend() ? await call("bench/start_bench", params) : mockStartBench(params)).run,
+    (hasBackend() ? await call("bench/start_bench", params) : mockStartBench(params, mockAppPreferences.values.benchProof === true)).run,
   cancelBench: async (runId: string): Promise<BenchRun> =>
     (hasBackend() ? await call("bench/cancel_bench", { runId }) : mockCancelBench(runId)).run,
   benchRun: async (runId: string): Promise<BenchRunDetail> =>

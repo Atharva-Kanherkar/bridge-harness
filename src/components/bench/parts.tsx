@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { CircleCheck, CircleSlash, CircleX, Hourglass, type LucideIcon } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleSlash, CircleX, Hourglass, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { SkeletonDot } from "@/components/ui/skeleton";
@@ -31,6 +31,7 @@ export function RunStatusBadge({ status }: { status: BenchRunStatus }) {
 const VERDICT_MARK: Record<BenchVerdict, { icon: LucideIcon; tone: string }> = {
   resolved: { icon: CircleCheck, tone: "text-success" },
   unresolved: { icon: CircleX, tone: "text-destructive" },
+  counterexample: { icon: CircleAlert, tone: "text-destructive" },
   infra_error: { icon: CircleSlash, tone: "text-foreground/60" },
 };
 
@@ -55,6 +56,7 @@ export function ResultState({ result, ended }: { result: BenchResult; ended: boo
 const OUTCOMES = [
   { key: "resolved", label: "Resolved", fill: "bg-success" },
   { key: "unresolved", label: "Not resolved", fill: "bg-destructive" },
+  { key: "counterexamples", label: "Counterexample found", fill: "bg-destructive/60" },
   { key: "infraErrors", label: "No verdict", fill: "bg-foreground/35" },
   { key: "pending", label: "Waiting", fill: "bg-foreground/12" },
 ] as const;
@@ -68,7 +70,7 @@ export function OutcomeBar({ report, ended }: { report: BenchReport; ended: bool
       {shown.map(outcome => <span key={outcome.key} className={cn("min-w-1 rounded-xs transition-[flex-grow] duration-300 ease-out-bridge motion-reduce:transition-none", outcome.fill)} style={{ flexGrow: report[outcome.key] }} />)}
     </div>
     <ul className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 text-meta text-foreground/70">
-      {OUTCOMES.map(outcome => <li key={outcome.key} className={cn("flex items-center gap-1.5 tabular-nums", report[outcome.key] === 0 && "text-foreground/60")}>
+      {OUTCOMES.filter(outcome => outcome.key !== "counterexamples" || report.counterexamples > 0).map(outcome => <li key={outcome.key} className={cn("flex items-center gap-1.5 tabular-nums", report[outcome.key] === 0 && "text-foreground/60")}>
         <span aria-hidden="true" className={cn("size-2 rounded-xs", outcome.fill)} />{name(outcome.key, outcome.label)} {report[outcome.key]}
       </li>)}
     </ul>
