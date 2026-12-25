@@ -411,8 +411,10 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async()=>byLabel("New Chat")!.click());await type(composerField()!,"retain on conflict");
     const state=await bridgeApi.state();const projectId=state.workspaces.find(w=>w.id==="demo-1")!.projectId!;const view=await bridgeApi.getChatDefaults(projectId);
     await bridgeApi.saveChatDefaults({projectId,expectedRevision:view.project?.revision??0,defaults:{target:{kind:"direct"}}});
+    const sessionsBefore=(await bridgeApi.state()).sessions.length;
     const creates=spyCreates();await act(async()=>pressEnter(composerField()!));
-    expect(totalCreates(creates)).toBe(0);expect(composerField()!.value).toBe("retain on conflict");expect(modeRadio("Direct")?.getAttribute("aria-checked")).toBe("true");
+    await expect(creates.configured.mock.results[0]!.value).rejects.toThrow();
+    expect((await bridgeApi.state()).sessions.length).toBe(sessionsBefore);expect(composerField()!.value).toBe("retain on conflict");expect(modeRadio("Direct")?.getAttribute("aria-checked")).toBe("true");
   });
 
 });

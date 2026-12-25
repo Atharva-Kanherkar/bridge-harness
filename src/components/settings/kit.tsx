@@ -531,7 +531,7 @@ const PILL_TONE: Record<PillTone, string> = {
 
 /** The one place tint is allowed outside a harness mark, and only for status. */
 export function StatusPill({ tone = "neutral", children }: { tone?: PillTone; children: ReactNode }) {
-  return <span className={cn("shrink-0 rounded-badge px-1.5 py-1 text-meta leading-none", PILL_TONE[tone])}>{children}</span>;
+  return <span className={cn("inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-badge px-1.5 py-1 text-meta leading-none", PILL_TONE[tone])}>{children}</span>;
 }
 
 /* ── save bar ─────────────────────────────────────────────────────────────── */

@@ -121,7 +121,7 @@ export function presenceParams(pending: ReadonlyMap<number, string | null>): Rec
   return chats.length > 0 ? { minutes, chats } : { minutes };
 }
 
-const INPUT_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
+export const INPUT_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
 
 /** Wires a tracker to this window. `chat` names the chat open in it, if any. Returns the cleanup. */
 export function startPresenceTracking(send: (presence: RecordPresenceParams) => Promise<unknown>, target: Window = window, chat?: () => string | null): () => void {

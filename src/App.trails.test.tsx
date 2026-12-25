@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { App } from "./App";
 import { bridgeApi } from "./api";
 import { resetMockNotes } from "./notesMock";
-import { mockRemoveTrailMember, resetMockTrails } from "./trailsMock";
+import { mockRemoveTrailMember, mockSetTrailGrouping, resetMockTrails } from "./trailsMock";
 
 // Trails inside the real App: Continue this trail must never send the first
 // message without the brief the person chose.
@@ -158,5 +158,76 @@ describe("Continue this trail in the App", () => {
     } finally {
       saved = await bridgeApi.saveChatDefaults({ expectedRevision: saved.application.revision, defaults: view.application.defaults });
     }
+  });
+});
+
+describe("The sidebar grouped by trail in the App", () => {
+  const board = () => container.querySelector("[data-trail-section]");
+  const until = async (ready: () => unknown) => { for (let tries = 0; tries < 60 && !ready(); tries += 1) await wait(50); };
+
+  it("is offered once, turned on from the offer, and answers a question", { timeout: 20_000 }, async () => {
+    await mountApp();
+    const set = vi.spyOn(bridgeApi, "setTrailGrouping");
+    const answer = vi.spyOn(bridgeApi, "answerTrailSuggestion");
+    await until(() => container.querySelector("[data-trail-hint]"));
+    expect(board()).toBeNull();
+    expect(set).not.toHaveBeenCalled();
+    await click(byLabel("Group them", container.querySelector("[data-trail-hint]")!));
+    expect(set).toHaveBeenCalledWith(true);
+    expect(localStorage.getItem("bridge.sidebar.trailHint")).toBe("1");
+    await until(() => container.querySelector("[data-trail-question]"));
+    expect(container.querySelector("[data-trail-row='trail-archive']")).not.toBeNull();
+    await click(byLabel("Yes", container.querySelector("[data-trail-question]")!));
+    expect(answer).toHaveBeenCalledWith("session-interrupted", true);
+    await until(() => container.querySelector("[data-trail-row='trail-archive'] [data-chat-row='session-interrupted']"));
+    expect(container.querySelector("[data-trail-question]")).toBeNull();
+    expect(container.querySelectorAll("[data-chat-row='session-interrupted']")).toHaveLength(1);
+  });
+
+  it("a saved choice is told to a daemon that has not heard it", { timeout: 20_000 }, async () => {
+    localStorage.setItem("bridge.sidebar.chatView", JSON.stringify({ groupBy: "trail" }));
+    const set = vi.spyOn(bridgeApi, "setTrailGrouping");
+    await mountApp();
+    await until(() => set.mock.calls.length);
+    expect(set.mock.calls).toEqual([[true]]);
+    expect(board()).not.toBeNull();
+    expect(container.querySelector("[data-trail-hint]")).toBeNull();
+    // The questions it now has are read too.
+    await until(() => container.querySelector("[data-trail-question]"));
+    expect(container.querySelector("[data-trail-question]")).not.toBeNull();
+  });
+
+  it("a daemon left on is turned off for a sidebar that does not show trails", { timeout: 20_000 }, async () => {
+    mockSetTrailGrouping(true);
+    const set = vi.spyOn(bridgeApi, "setTrailGrouping");
+    await mountApp();
+    await until(() => set.mock.calls.length);
+    expect(set.mock.calls).toEqual([[false]]);
+    expect(board()).toBeNull();
+  });
+
+  it("a question whose answer was not saved comes back", { timeout: 20_000 }, async () => {
+    localStorage.setItem("bridge.sidebar.chatView", JSON.stringify({ groupBy: "trail" }));
+    vi.spyOn(bridgeApi, "answerTrailSuggestion").mockRejectedValue(new Error("The database is locked"));
+    await mountApp();
+    await until(() => container.querySelector("[data-trail-question]"));
+    await click(byLabel("No", container.querySelector("[data-trail-question]")!));
+    await until(() => container.querySelector("[data-trail-question]"));
+    expect(container.querySelector("[data-trail-question]")).not.toBeNull();
+    expect(document.body.textContent).toContain("Something went wrong");
+  });
+
+  it("ungrouping the open trail leads to the list of trails", { timeout: 20_000 }, async () => {
+    localStorage.setItem("bridge.sidebar.chatView", JSON.stringify({ groupBy: "trail" }));
+    await mountApp();
+    await until(() => container.querySelector("[data-trail-row='trail-archive']"));
+    await click(container.querySelector("[data-trail-row='trail-archive'] [data-trail-line]")?.closest("button") ?? undefined);
+    await until(() => buttons().some(item => item.textContent?.includes("Continue this trail")));
+    await click(byLabel("More for Archive a chat from the sidebar"));
+    await click([...document.querySelectorAll("[role='menuitem']")].find(node => node.textContent?.includes("Ungroup chats")));
+    await until(() => !container.querySelector("[data-trail-row='trail-archive']"));
+    expect(container.querySelector("[data-trail-row='trail-archive']")).toBeNull();
+    expect(document.body.textContent).not.toContain("That trail no longer exists");
+    expect(buttons().some(item => item.textContent?.includes("Continue this trail"))).toBe(false);
   });
 });

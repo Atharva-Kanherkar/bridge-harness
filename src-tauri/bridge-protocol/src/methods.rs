@@ -180,6 +180,7 @@ methods![
     (SaveChatDefaults, "config", "save_chat_defaults"),
     (GetAppPreferences, "config", "get_app_preferences"),
     (SaveAppPreferences, "config", "save_app_preferences"),
+    (GetFolderTrust, "config", "get_folder_trust"),
     (ListThemes, "config", "list_themes"),
     (SaveTheme, "config", "save_theme"),
     (RemoveTheme, "config", "remove_theme"),
@@ -264,6 +265,11 @@ methods![
     (GetCleanupSuggestions, "memory", "get_cleanup_suggestions"),
     (CleanUp, "memory", "clean_up"),
     (GetTopics, "memory", "get_topics"),
+    // the chats memories came from, one memory's story, and what the next
+    // chat would be told; all only read
+    (GetMemorySources, "memory", "get_memory_sources"),
+    (GetMemoryStory, "memory", "get_memory_story"),
+    (GetNewChatMemories, "memory", "get_new_chat_memories"),
     // what is about a repository rather than about the person
     (ListMemoryProjects, "memory", "list_memory_projects"),
     (MoveMemoryRecord, "memory", "move_memory_record"),
@@ -364,6 +370,10 @@ methods![
     (PreviewTrailBrief, "trails", "preview_trail_brief"),
     (CarryTrailBrief, "trails", "carry_trail_brief"),
     (ListTrailCandidates, "trails", "list_trail_candidates"),
+    (GetTrailGrouping, "trails", "get_trail_grouping"),
+    (SetTrailGrouping, "trails", "set_trail_grouping"),
+    (AnswerTrailSuggestion, "trails", "answer_trail_suggestion"),
+    (DissolveTrail, "trails", "dissolve_trail"),
     // Bridge Factory: initiatives, runs, Blueprint approval and decisions
     (CreateFactoryInitiative, "factory", "initiative_create"),
     (ListFactoryInitiatives, "factory", "initiative_list"),

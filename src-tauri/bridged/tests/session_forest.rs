@@ -167,7 +167,7 @@ fn a_long_chat_pages_its_newest_entries_and_still_serves_the_full_window() {
     assert!(full_token.starts_with(history_token), "full digest {full_token} extends historyDigest {history_token}");
 
     drop(client);
-    daemon.state.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
+    daemon.state.shutting_down.request();
     accept_loop.join().unwrap();
     daemon.shutdown(Duration::from_secs(5));
 }
@@ -230,7 +230,7 @@ fn chat_history_pages_whole_turns_over_the_socket_from_newest_to_the_root() {
     assert!(unknown.get("error").is_some(), "unknown params are refused: {unknown}");
 
     drop(client);
-    daemon.state.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
+    daemon.state.shutting_down.request();
     accept_loop.join().unwrap();
     daemon.shutdown(Duration::from_secs(5));
 }

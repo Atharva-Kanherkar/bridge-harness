@@ -246,9 +246,10 @@ final class MenuController: NSObject, NSMenuDelegate {
                 refreshOptions.items[index].state = presentation.settings.refreshSeconds == seconds ? .on : .off
             }
         }
-        // Avoid structural changes during menu tracking; data updates in place.
-        if !tracking { rebuildCard() }
-        else if let scroll = card.view as? MenuCardScrollView {
+        // The closed menu draws nothing: menuWillOpen builds its card from this
+        // state. While it is open the data updates in place, without
+        // structural changes.
+        if tracking, let scroll = card.view as? MenuCardScrollView {
             if providerChanged || usageAvailabilityChanged {
                 breakdown.update()
             }

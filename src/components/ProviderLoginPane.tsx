@@ -178,6 +178,10 @@ export function ProviderLoginPane({ provider, label, account, method, onClose, o
           {loginUrl && <a href={loginUrl} target="_blank" rel="noreferrer" className="mt-3 inline-flex min-h-8 items-center gap-2 rounded-lg bg-primary px-3 text-meta font-medium text-primary-foreground transition-colors hover:bg-primary/90">
             Open sign-in page <ExternalLink size={12} aria-hidden="true" />
           </a>}
+          {loginUrl && !loginCode && <div className="mt-3 grid gap-1.5">
+            <p className="text-caption text-muted-foreground">If the page shows a code, paste it here.</p>
+            {replyField}
+          </div>}
         </div>
       </div>}
 
@@ -189,8 +193,10 @@ export function ProviderLoginPane({ provider, label, account, method, onClose, o
         <div className="border-t border-border-card p-2.5">
           {outputPane}
           {optionKeys}
-          <p className="mt-2 text-caption leading-relaxed text-muted-foreground">Only use this field when {label} asks for a code or response.</p>
-          <div className="mt-2">{replyField}</div>
+          {(!loginUrl || loginCode) && <>
+            <p className="mt-2 text-caption leading-relaxed text-muted-foreground">Only use this field when {label} asks for a code or response.</p>
+            <div className="mt-2">{replyField}</div>
+          </>}
         </div>
       </details>
     </div>

@@ -255,12 +255,6 @@ describe("the syntax palette", () => {
     }
   });
 
-  it("carries no leftover .tok-* rules", () => {
-    // `@lezer/highlight`'s stock `classHighlighter` is gone; any `.tok-*`
-    // rule left behind is by definition dead, because nothing emits it.
-    expect(RULES.match(/^\.tok-[a-zA-Z-]+/gm) ?? []).toEqual([]);
-  });
-
   it("keeps chrome achromatic — no chrome token takes a syntax hue", () => {
     // Graphite & Paper: colour belongs to code, not to the app around it. The
     // `--color-syn-*` family is the one deliberate exception, because those

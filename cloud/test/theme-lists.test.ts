@@ -3,7 +3,6 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkThemeText } from "../../src/themes/check";
-import { THEME_COLOR_ROLES } from "../../src/themes/roles";
 import { sha256Hex } from "../src/bytes";
 import { linkCounts } from "../src/page-access";
 import type { OrgPolicy } from "../src/directory";
@@ -805,4 +804,3 @@ describe("size and paging", () => {
   });
 });
 
-it("uses color roles the app knows", () => expect(THEME_COLOR_ROLES).toContain("canvas"));

@@ -268,8 +268,6 @@ pub(crate) fn unsafe_body(body: &str) -> bool {
         || lowered.contains("x-bridge-proxy-auth")
 }
 
-/// Build the packet for one recipient session and write its audit row.
-/// `None` means no packet: injection off, no scope content, or nothing fit.
 /// Whether the recipient can fetch a record's full text. Clipping a line is
 /// only honest when it can: the marker names `memory_search`, and a recipient
 /// without it (a Cursor chat, a worker, a host without the chat-tools route)
@@ -410,16 +408,44 @@ fn project_section(
     Ok(section)
 }
 
-pub fn for_session(
+/// A packet and what the selection weighed, before anything is written.
+struct Selection {
+    packet: Option<MemoryPacket>,
+    candidate_count: i64,
+    exclusions: Vec<(String, &'static str)>,
+    truncated: bool,
+}
+
+/// What a chat started now would be told.
+pub(crate) struct PacketPreview {
+    pub enabled: bool,
+    pub selected: Vec<SelectedMemory>,
+    /// Memories and rules that did not fit.
+    pub left_out: usize,
+    pub chars_used: usize,
+}
+
+/// The packet of a chat that does not exist yet and sits in no repository. The
+/// same selection as [`for_session`], with no audit and no use recorded.
+pub(crate) fn preview(db: &Connection, scope_key: &str) -> Result<PacketPreview, BridgeError> {
+    let scope_key = memory_ledger::parse_scope_key(scope_key)?;
+    if !injection_enabled(db, &scope_key)? {
+        return Ok(PacketPreview { enabled: false, selected: Vec::new(), left_out: 0, chars_used: 0 });
+    }
+    let retrieval = retrieval_for(crate::apps::registry::is_enabled(db, "memory").unwrap_or(true));
+    let selection = select(db, &scope_key, "", retrieval)?;
+    let left_out = selection.exclusions.iter().filter(|(_, code)| *code == EXCLUDE_OVER_BUDGET).count();
+    let (selected, chars_used) = selection.packet.map(|packet| (packet.selected, packet.text.len())).unwrap_or_default();
+    Ok(PacketPreview { enabled: true, selected, left_out, chars_used })
+}
+
+/// Choose what one recipient is told. Reads only.
+fn select(
     db: &Connection,
     scope_key: &str,
     recipient_session_id: &str,
     retrieval: Retrieval,
-) -> Result<Option<MemoryPacket>, BridgeError> {
-    let scope_key = memory_ledger::parse_scope_key(scope_key)?;
-    if !injection_enabled(db, &scope_key)? {
-        return Ok(None);
-    }
+) -> Result<Selection, BridgeError> {
     // Only active records are candidates, and they are read apart from the
     // rest. Every edit supersedes a record and extraction keeps proposing, so
     // a shared newest-first window used to fill with that churn and push a
@@ -687,6 +713,23 @@ pub fn for_session(
         })
     };
 
+    Ok(Selection { packet, candidate_count, exclusions, truncated })
+}
+
+/// Build the packet for one recipient session and write its audit row.
+/// `None` means no packet: injection off, no scope content, or nothing fit.
+pub fn for_session(
+    db: &Connection,
+    scope_key: &str,
+    recipient_session_id: &str,
+    retrieval: Retrieval,
+) -> Result<Option<MemoryPacket>, BridgeError> {
+    let scope_key = memory_ledger::parse_scope_key(scope_key)?;
+    if !injection_enabled(db, &scope_key)? {
+        return Ok(None);
+    }
+    let Selection { packet, candidate_count, exclusions, truncated } =
+        select(db, &scope_key, recipient_session_id, retrieval)?;
     let objective_hash = format!(
         "{:x}",
         Sha256::digest(format!("session:{recipient_session_id}").as_bytes())

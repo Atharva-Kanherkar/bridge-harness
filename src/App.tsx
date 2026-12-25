@@ -14,7 +14,7 @@ import { decideForestPoll, EMPTY_FOREST_KEYS, SAFETY_NET_POLL_INTERVAL, type For
 import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
-import { type ClipboardEvent, type ComponentProps, lazy, startTransition, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { appendFileMention, appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
 import { useChatChangedFiles } from "./chatChangedFiles";
@@ -28,11 +28,16 @@ import { Activity, Bot, Braces, Bug, Check, Clock3, FileCode2, FileDiff, FolderG
 import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
 import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
 import { WarmStartDialog } from "./components/WarmStartDialog";
+import { FolderTrustToast } from "./components/FolderTrustToast";
+import { useFolderTrust } from "./folderTrust";
 import { watchLinkCards } from "./linkCard";
 import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, isMissingMethod, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
 import { canPickFiles, pickPath } from "./pathPicker";
+import { shownMachine } from "./machines";
+import { PathPrompt } from "./components/PathPrompt";
+import { MachineMenu } from "./components/MachineMenu";
 import { pickAttachments } from "./pickAttachments";
 import { isTransportError } from "./webDaemon";
 import { useVoiceConfig } from "./useVoiceConfig";
@@ -48,14 +53,14 @@ import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter, type LinkC
 import { parseNoteLink } from "./noteLinks";
 import { parseArtifactLink, setPagesOrigin } from "./artifactLinks";
 import { parseInsightLink } from "./insightLinks";
-import { appendAgentEventBatch } from "./agentEvents";
+import { AllEventsFeed, ChatEventsFeed, createLiveEvents, useChatEvents } from "./liveEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoSandboxSetup, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
-import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
-import { BridgeSidebar } from "./components/BridgeSidebar";
+import { appendContinuation, CONTINUATION_TEXT, continuesInComposer } from "./components/InterruptedMarker";
+import { BridgeSidebar, type SidebarTrailGrouping } from "./components/BridgeSidebar";
 import { deriveSidebarSelection } from "./components/sidebarSelection";
 import { HealthWarnings } from "./components/HealthWarnings";
 import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
@@ -66,7 +71,8 @@ import { NewProjectDialog } from "./components/NewProjectDialog";
 import type { GithubRepository, QuestionAction, ReviewJob, SuggestionSettingsSnapshot, WorkFactAction, WorkTask } from "./protocol/generated/protocol";
 import type { WorkActionOutcome } from "./components/WorkView";
 import { taskRoute, type TaskAction } from "./components/workTasks";
-import { byRecency, chatName, importedSubagents, isHiddenSession, isWorkerSession, liveAgentSessions } from "./components/sidebarChats";
+import { byRecency, chatName, importedSubagents, isHiddenSession, isWorkerSession, liveAgentSessions, readChatView } from "./components/sidebarChats";
+import { runningDigest } from "./sidebarRunning";
 import { AppLauncher } from "./components/AppLauncher";
 import { APP_GLYPHS, appById, appForView, appsBadge, badgeText, builtinEntry, isAppId, personalEntry, personalIdOf, personalKey, type AppKey, type LaunchEntry } from "./apps/registry";
 import { setPinned, togglePin } from "./apps/pins";
@@ -109,11 +115,12 @@ import { reviewNotice } from "./reviewAttention";
 import { useActiveReviews } from "./useActiveReviews";
 import { ImportToast } from "./components/ImportToast";
 import { importNotice } from "./moveToBridge";
-import { TrailToasts, trailToastKey, type TrailToast } from "./components/trails/TrailToasts";
+import { TrailToasts, trailToastsFor, type TrailToast } from "./components/trails/TrailToasts";
+import { rememberTrailHint, TRAIL_HINT_MIN, trailHintSeen } from "./components/trails/TrailGroupingHint";
 import { AddToTrailDialog } from "./components/trails/AddToTrailDialog";
 import { TrailsScreenSkeleton } from "./components/trails/TrailSkeletons";
 import type { TrailStartRequest } from "./components/TrailsScreen";
-import type { TrailMemberRef, TrailSummary } from "./protocol/generated/protocol";
+import type { TrailGroupingPreview, TrailMemberRef, TrailSuggestion, TrailSummary } from "./protocol/generated/protocol";
 import { noteDisplayTitle } from "./notesDraft";
 import { TrailStartError, trailForSession } from "./trails";
 import { AttentionToasts, type AttentionToast } from "./components/AttentionToasts";
@@ -228,7 +235,7 @@ import { NotePageSkeleton } from "./components/notes/NotesSkeleton";
 import { blockFixMessage, fixChat, type NoteBlockFix } from "./blockFix";
 import { chatOfActor, pageOpenings, pageRequests, readChatPage, rememberChatPage, useChatPage } from "./chatPages";
 import { StorageCopilot, type StorageCopilotHost } from "./components/settings/StorageCopilot";
-import { repoCloneTarget, selectedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
+import { isGitAddress, repoCloneTarget, selectedFolder, typedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
 import { FLUSH_WINDOW_EVENT, isFlushWindowDocument, notifyLayoutFullscreen, setLayoutFullscreenDocument } from "./windowChrome";
 import { isTypingTarget, isWindowLevel, matchShortcut, type CommandId } from "./keymap";
 import { approvalTarget, type LaunchRequest } from "./launch";
@@ -238,11 +245,12 @@ import { installZoom, nudgeZoom, ownsZoom, resetZoom } from "./zoom";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
-import { describeError, errorMessage, friendlyError, unavailableHarnessText } from "./errors";
+import { citesAccountLimits, describeError, errorMessage, friendlyError, unavailableHarnessText } from "./errors";
 import { isCodexVersionError } from "./codexUpdate";
 import { useCodexUpdate } from "./useCodexUpdate";
 import { CodexUpdateDialog } from "./components/CodexUpdateDialog";
-import { useShallowStableArray, useStableCallback } from "./useStableProps";
+import { useStableCallback } from "./useStableProps";
+import { startAccountUsagePoll } from "./accountUsagePoll";
 import { createCoalescedRefresh, startSerialPoll, subscribeWindowWake } from "./polling";
 import { withWorkspace } from "./workspaceStats";
 import { reviewBadge, useChatChanges } from "./chatChanges";
@@ -358,7 +366,7 @@ function AppContent() {
   } = useBridgeServerState();
   const [state, setState] = useState<BridgeState>(emptyState);
   const [stateLoaded, setStateLoaded] = useState(false);
-  const [agentEvents, setAgentEvents] = useState<AgentEvent[]>([]);
+  const [liveEvents] = useState(createLiveEvents);
   const [selectedSessionId, setSelectedSessionId] = useState<string>();
   const [view, setView] = useState<AppView>("workspace");
   // The terminal the sidebar or Archived chats asked Agent Fleet to show.
@@ -828,7 +836,7 @@ function AppContent() {
   // cursor. The forest poll alone was too slow to be the only recovery.
   const [liveReplay] = useState(() => createLiveReplay({
     replay: (sessionId, afterSequence, limit) => bridgeApi.replaySessionEvents(sessionId, afterSequence, limit),
-    deliver: events => startTransition(() => setAgentEvents(current => appendAgentEventBatch(current, events))),
+    deliver: liveEvents.append,
   }));
   const browserSessionRef = useRef<string>();
   const workQueryError = workBoardQueryError ? friendlyError(workBoardQueryError, "Try again.") : undefined;
@@ -836,11 +844,12 @@ function AppContent() {
   const workRefreshError = workBoard === undefined ? undefined : workBriefingError ?? workQueryError;
 
   const reloadCoalesced = useMemo(() => createCoalescedRefresh<boolean>(async (withConfig) => {
-    const [nextState, config] = await Promise.all([
-      bridgeApi.state(),
+    const [, config] = await Promise.all([
+      // Drawn as it lands: held back for a slow config read, it could replace
+      // a newer state that another read drew meanwhile.
+      bridgeApi.state().then(setState),
       withConfig ? bridgeApi.configState() : Promise.resolve(undefined),
     ]);
-    setState(nextState);
     setStateLoaded(true);
     if (config) {
       // Re-read with the state it was published alongside: `save_permission_policy`
@@ -907,13 +916,7 @@ function AppContent() {
       setError(errorMessage(value));
       reloadHealth();
     });
-    // Streamed frames draw in a transition. Every chat's frames re-render the
-    // app, and with a long chat or several streaming at once that work filled
-    // the main thread: a keystroke waited behind it. A transition renders in
-    // slices and gives way to the keystroke, then carries on.
-    const display = createDisplayScheduler(batch => {
-      startTransition(() => setAgentEvents(current => appendAgentEventBatch(current, batch)));
-    }, {
+    const display = createDisplayScheduler(liveEvents.append, {
       frame: callback => window.requestAnimationFrame(callback),
       cancelFrame: id => window.cancelAnimationFrame(id),
       timeout: (callback, ms) => window.setTimeout(callback, ms),
@@ -982,7 +985,7 @@ function AppContent() {
       offState?.(); offAgent?.(); offLagged?.(); offUsage?.(); offAdapters?.(); offProviderLogin?.(); offMeter?.();
       display.dispose();
     };
-  }, [invalidateHealth, liveReplay, openMeter, refreshMeter, reload]);
+  }, [invalidateHealth, liveEvents, liveReplay, openMeter, refreshMeter, reload]);
   // A browser notification clicked (web client): open the chat it was about.
   useEffect(() => {
     const open = (event: Event) => {
@@ -1059,6 +1062,7 @@ function AppContent() {
   // and default selection disagreeing about what exists is how a briefing run ends up
   // on a grid nobody can focus.
   const visibleSessions = useMemo(() => state.sessions.filter(s => !isHiddenSession(s)), [state.sessions]);
+  const visibleSessionIds = useMemo(() => new Set(visibleSessions.map(s => s.id)), [visibleSessions]);
   // What is still unread: the sidebar dots and the dock badge. Keyed on the
   // visible session ids too, because archiving a chat changes the count without
   // moving the ledger, while background runs must not re-trigger unread polls.
@@ -1559,6 +1563,9 @@ function AppContent() {
   // Trails: the list feeds the sidebar badge and a chat's trail chip; the
   // Trails view shows one trail when `trailId` is set.
   const [trailSummaries, setTrailSummaries] = useState<TrailSummary[]>([]);
+  const [trailSuggestions, setTrailSuggestions] = useState<TrailSuggestion[]>([]);
+  // What grouping the sidebar by trail would make, offered once.
+  const [trailOffer, setTrailOffer] = useState<TrailGroupingPreview>();
   const [trailId, setTrailId] = useState<string | null>(null);
   const [linkedTheme, setLinkedTheme] = useState<LinkedTheme | null>(null);
   const [trailToasts, setTrailToasts] = useState<TrailToast[]>([]);
@@ -1776,7 +1783,10 @@ function AppContent() {
 
   // ── Trails glue ─────────────────────────────────────────────────────────────
   const refreshTrails = useCallback(() => {
-    bridgeApi.listTrails(true).then(result => setTrailSummaries(result.trails)).catch(() => undefined);
+    bridgeApi.listTrails(true).then(result => {
+      setTrailSummaries(result.trails);
+      setTrailSuggestions(result.suggestions ?? []);
+    }).catch(() => undefined);
   }, []);
   useEffect(() => {
     let active = true;
@@ -1787,14 +1797,58 @@ function AppContent() {
       refreshTrails();
       if (!payload.added?.length) return;
       setTrailToasts(current => {
-        const fresh = payload.added
-          .map(added => ({ key: trailToastKey(added), added }))
+        const fresh = trailToastsFor(payload.added)
           .filter(toast => !current.some(item => item.key === toast.key));
         return [...current, ...fresh].slice(-6);
       });
     }).then(unlisten => { if (active) off = unlisten; else unlisten(); });
     return () => { active = false; off?.(); };
   }, [refreshTrails]);
+
+  useEffect(() => {
+    let active = true;
+    const wanted = readChatView().groupBy === "trail";
+    const offerable = !wanted && !trailHintSeen();
+    void bridgeApi.getTrailGrouping(offerable).then(async result => {
+      if (!active) return;
+      // The sidebar's saved view is the person's choice. A daemon with a fresh
+      // data folder has not heard it yet, and one left on would go on reading
+      // chats for a sidebar that shows nothing of it.
+      if (wanted !== result.enabled) {
+        await bridgeApi.setTrailGrouping(wanted);
+        if (active) refreshTrails();
+      }
+      if (active && offerable && result.preview && result.preview.trails >= TRAIL_HINT_MIN) setTrailOffer(result.preview);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [refreshTrails]);
+
+  /** Undo a trail. Its page, when open, goes back to the list first: the trail
+   *  is gone by the time the page would read it again. */
+  const ungroupTrail = useCallback((id: string) => {
+    setTrailId(current => current === id ? null : current);
+    return bridgeApi.dissolveTrail(id);
+  }, []);
+
+  const trailGrouping = useMemo<SidebarTrailGrouping>(() => {
+    // Also after a failure: what was changed here ahead of the answer comes back.
+    const act = (work: Promise<unknown>) => void work.catch(error => setError(errorMessage(error))).then(refreshTrails);
+    const offerDone = () => { rememberTrailHint(); setTrailOffer(undefined); };
+    return {
+      suggestions: trailSuggestions,
+      offer: trailOffer,
+      onOfferDone: offerDone,
+      onChoose: enabled => { offerDone(); act(bridgeApi.setTrailGrouping(enabled)); },
+      onAnswer: (sessionId, accept) => {
+        setTrailSuggestions(current => current.filter(question => question.sessionId !== sessionId));
+        act(bridgeApi.answerTrailSuggestion(sessionId, accept));
+      },
+      onArchive: id => act(bridgeApi.updateTrail(id, { archived: true })),
+      onUngroup: id => act(ungroupTrail(id)),
+      onTakeOff: (id, sessionId) => act(bridgeApi.removeTrailMember(id, { kind: "session", ref: sessionId })),
+      onAddTo: chat => setAddToTrail({ member: { kind: "session", ref: chat.id }, title: chatName(chat), workspaceId: chat.workspaceId ?? null }),
+    };
+  }, [trailSuggestions, trailOffer, refreshTrails, ungroupTrail]);
 
   function openTrail(id: string | null) {
     setTrailId(id);
@@ -1905,10 +1959,6 @@ function AppContent() {
     && workerRuntime?.lifecycleState !== "checkpointing"
     && liveStatuses.includes(session?.status ?? "stopped");
   const sessionConnected = !!session && !session.endedAt && liveStatuses.includes(session.status);
-  // Another chat's stream changes `agentEvents` many times a second; keep this
-  // chat's slice when none of those events are its own, so its transcript
-  // does not re-reduce for them.
-  const sessionEvents = useShallowStableArray(useMemo(() => agentEvents.filter(event => event.sessionId === session?.id), [agentEvents, session?.id]));
   const asideSession = useMemo(() => {
     if (!asideLifecycle || asideLifecycle.sourceSessionId !== session?.id) return undefined;
     return state.sessions.find(candidate => candidate.id === asideLifecycle.sessionId);
@@ -1966,6 +2016,7 @@ function AppContent() {
   // Chats with a send on its way: the sidebar's Running group counts them as
   // a turn in flight, as `turnActive` below does for the open chat.
   const sendingChatIds = useMemo(() => new Set(pending.map(item => item.sessionId)), [pending]);
+  const sidebarDigest = useCallback((events: readonly AgentEvent[]) => runningDigest(topSessions, sendingChatIds, events), [topSessions, sendingChatIds]);
   const conversationStarted = useMemo(() => {
     if (!session) return false;
     if (session.activeTurnId || session.status === "working") return true;
@@ -2048,6 +2099,10 @@ function AppContent() {
   const askWarmStart = draftOpen && asksBeforeWarmStart(prewarmHarness) && warmStart.choices !== undefined
     && warmStart.choices[prewarmHarness] === undefined && !warmStartDismissed.has(prewarmHarness) ? prewarmHarness : undefined;
   const askWarmStartName = askWarmStart ? adapters.find(adapter => adapter.id === askWarmStart)?.label ?? registryAgentName(askWarmStart) ?? askWarmStart : "";
+  const folderTrust = useFolderTrust(
+    draftOpen && prewarmHarness === "claude" ? resolvedWelcomeWorkspaceId : null,
+    (prewarmOverrides.model ?? draftSettings.settings?.model)?.account,
+  );
   // Every settled resolution is what the next new chat should start on, and it
   // carries the catalog label the pill can show before discovery lands.
   const resolvedDraftHarness = draftSettings.settings?.model.harness as Harness | undefined;
@@ -2319,7 +2374,8 @@ function AppContent() {
   const mentionOpen = !slashToken && mentionQuery != null && fileMatches.length > 0 && !mentionDismissed;
   const mentionListRef = useRef<HTMLDivElement>(null);
   // Files this chat already wrote, marked M or A in the menu. Read only while it is open.
-  const mentionChanges = useChatChangedFiles({ enabled: mentionOpen, sessionId: session?.id, entries: forest?.entries, activeLeafId: forest?.head?.activeEntryId, events: sessionEvents, roots: [session?.cwd, workspace?.path] });
+  const mentionEvents = useChatEvents(liveEvents, mentionOpen ? session?.id : undefined);
+  const mentionChanges = useChatChangedFiles({ enabled: mentionOpen, sessionId: session?.id, entries: forest?.entries, activeLeafId: forest?.head?.activeEntryId, events: mentionEvents, roots: [session?.cwd, workspace?.path] });
   // #agent shortcut: leading-only, and only while the target token is being
   // typed. The host resolves the selected token again from persisted config;
   // these rows are discovery, never execution authority.
@@ -2454,6 +2510,7 @@ function AppContent() {
   const sessionStops = useSessionStops(state.sessions, pendingStopIds,
     id => bridgeApi.interruptTurn(id),
     (_id, error) => setError(`Couldn't stop the chat. ${friendlyError(error, "")}`.trim()),
+    id => bridgeApi.getSession(id),
   );
   const stopping = sessionStops.has(session?.id);
   const requestStop = useCallback(() => {
@@ -2685,27 +2742,40 @@ function AppContent() {
   // Poll real subscription usage for every provider, independent of the chat on screen.
   useEffect(() => {
     if (backendMode() === "mock") return;
-    return startSerialPoll(() => Promise.all([
-      bridgeApi.refreshAccountUsage().catch(() => undefined),
+    return startSerialPoll(async () => {
       // Preserve the main window's usage updates on every platform, including
       // when the native menu or its provider is disabled. Hidden windows leave
       // collection cadence to the menu's own saved preferences.
-      document.visibilityState === "hidden" ? Promise.resolve() : bridgeApi.refreshUsageOverview().catch(() => undefined),
-    ]).then(() => undefined), 30_000);
+      if (document.visibilityState !== "hidden") await bridgeApi.refreshUsageOverview();
+    }, 30_000);
   }, [adaptersReady]);
+  useEffect(() => {
+    if (backendMode() === "mock") return;
+    return startAccountUsagePoll(() => bridgeApi.refreshAccountUsage());
+  }, [adaptersReady]);
+  // A message about a limit cites the account's windows, so read them now.
+  const limitError = citesAccountLimits(error);
+  useEffect(() => {
+    if (limitError) void bridgeApi.refreshAccountUsage().catch(() => undefined);
+  }, [limitError]);
 
   // Drop an optimistic message once its real user turn arrives from the
   // backend. Judged per row in the row's own session and re-run on the global
   // stream: an aside's pending rows used to be checked against the *selected*
   // session's slice, so they never reconciled and the aside's startup row
   // counted forever under an already-answered reply.
+  // Follows the stream only while a message is on its way.
+  const sendsOnTheWay = pending.length > 0;
   useEffect(() => {
-    setPending(current => {
+    if (!sendsOnTheWay) return;
+    const reconcile = () => setPending(current => {
       if (!current.length) return current;
       const durableRows = forest?.entries?.length ? projectSessionConversationCached(forest.entries, forest.head?.activeEntryId ?? null) : [];
-      return undeliveredPending(current, agentEvents, { sessionId: session?.id, durableRows });
+      return undeliveredPending(current, liveEvents.current(), { sessionId: session?.id, durableRows });
     });
-  }, [agentEvents, forest, session?.id]);
+    reconcile();
+    return liveEvents.subscribe(reconcile);
+  }, [liveEvents, sendsOnTheWay, forest, session?.id]);
 
   // Load available slash commands + skills from signed-in providers. Guarded
   // against staleness: switching sessions while a slower scan is still in
@@ -3072,7 +3142,8 @@ function AppContent() {
       try {
         const overrides = draft.overrides ?? {};
         const reviewed = draftSettings.settings?.workspaceId === draft.workspaceId ? draftSettings.settings : undefined;
-        const settings = await bridgeApi.resolveChatSettings({workspaceId:draft.workspaceId,overrides,expectedRevision:reviewed?.revision});
+        const settings = draftSettings.settingsFor(draft.workspaceId, overrides)
+          ?? await bridgeApi.resolveChatSettings({workspaceId:draft.workspaceId,overrides,expectedRevision:reviewed?.revision});
         markFlight(latency, "resolve_chat_settings");
         const agent = settings.target.kind === "agent" ? settings.target : undefined;
         const mention = configuredAgentMention(text, agentShortcutTargets);
@@ -3243,7 +3314,7 @@ function AppContent() {
       recent={storageRecent}
       onOpenRecent={setStorageChatId}
       onAsk={question => void askStorage(brief(question)).catch(e => setError(errorMessage(e)))}
-      chat={storageSession && <AsideChat
+      chat={storageSession && <ChatEventsFeed store={liveEvents} sessionId={storageSession.id}>{events => <AsideChat
         docked
         tag="storage"
         placeholder="Ask about your storage…"
@@ -3258,7 +3329,7 @@ function AppContent() {
         session={storageSession}
         adapters={adapters}
         accounts={providerAccounts}
-        events={agentEvents}
+        events={events}
         pendingMessages={storagePending}
         queuedFollowUpCount={queuedFollowUps(storageSession.id, state.events).length}
         working={storageWorking}
@@ -3285,7 +3356,7 @@ function AppContent() {
         }}
         onRetryCompaction={() => retryCompaction(storageSession.id)}
         onPromote={() => openSession(storageSession.id)}
-      />}
+      />}</ChatEventsFeed>}
     />,
   };
 
@@ -3317,12 +3388,12 @@ function AppContent() {
     }
   }
   // Ask a chat from the Notes panel: deliver to it, folding the page on.
-  const notesPanelChat = (chatSession: Session, send: (text: string, deliver: (message: string) => Promise<unknown>) => Promise<void>) => <AsideChat
+  const notesPanelChat = (chatSession: Session, send: (text: string, deliver: (message: string) => Promise<unknown>) => Promise<void>) => <ChatEventsFeed store={liveEvents} sessionId={chatSession.id}>{events => <AsideChat
         docked
         tag={chatSession.id === notesSession?.id ? "notes" : "chat"}
         session={chatSession}
         adapters={adapters}
-        events={agentEvents}
+        events={events}
         pendingMessages={pending.filter(item => item.sessionId === chatSession.id)}
         queuedFollowUpCount={queuedFollowUps(chatSession.id, state.events).length}
         working={!!chatSession.activeTurnId || chatSession.status === "working"}
@@ -3349,7 +3420,7 @@ function AppContent() {
         }}
         onRetryCompaction={() => retryCompaction(chatSession.id)}
         onPromote={() => openSession(chatSession.id)}
-      />;
+      />}</ChatEventsFeed>;
   const notesCopilot: NotesCopilotHost = {
     render: (page, onClose) => {
       // An agent wrote this page from a chat that is still here: ask that chat
@@ -3723,6 +3794,7 @@ function AppContent() {
   }
   async function connectNewWorkspaceFolder(value: string) {
     setBusy(true); setError(undefined);
+    let unconnected: string | undefined;
     try {
 
       const existing = workspaceForFolder(state.workspaces, value);
@@ -3753,7 +3825,9 @@ function AppContent() {
       const createdState = await bridgeApi.createWorkspace(workspaceTitleFromFolder(value));
       const created = createdState.workspaces.find(item => !state.workspaces.some(workspace => workspace.id === item.id));
       if (!created) throw new Error("Bridge could not create the selected project.");
+      unconnected = created.id;
       const next = await bridgeApi.connectWorkspaceFolder(created.id, value);
+      unconnected = undefined;
       setState(next);
       writeLastWorkspaceId(created.id);
       setWelcomeWorkspaceId(created.id);
@@ -3761,13 +3835,29 @@ function AppContent() {
       setSelectedSessionId(undefined);
       setView("workspace");
       setParadigm("single");
-    } catch (e) { setError(errorMessage(e)); }
+    } catch (e) {
+      setError(errorMessage(e));
+      // A folder that could not be opened leaves no project without one.
+      if (unconnected) await bridgeApi.archiveProject(unconnected).then(() => reload()).catch(() => undefined);
+    }
     finally { setBusy(false); }
   }
   /** `demoPath` is what mock mode's picker answers with; the real picker ignores it. */
   async function createWorkspaceFromFolder(demoPath = MOCK_DEMO_FOLDER) {
-    const value = selectedFolder(await pickPath({ directory: true, title: "Choose a project folder" }, demoPath));
-    if (value) await connectNewWorkspaceFolder(value);
+    const value = selectedFolder(await pickPath({ directory: true, title: "Choose a project folder", cloneable: true }, demoPath));
+    if (!value) return;
+    const machine = shownMachine();
+    if (!machine) return connectNewWorkspaceFolder(value);
+    const cloneTarget = repoCloneTarget(value);
+    if (!cloneTarget) {
+      if (!isGitAddress(value)) return connectNewWorkspaceFolder(typedFolder(value, health?.database));
+      setError(`Bridge can clone from GitHub only. Clone this repository on ${machine.name} yourself, then add its folder.`);
+      return;
+    }
+    setBusy(true); setError(undefined);
+    try { acceptOnboardedProject(await bridgeApi.cloneWorkspaceRepo(cloneTarget)); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
   }
   function acceptOnboardedProject(next: BridgeState) {
     const created = next.workspaces.find(item => !state.workspaces.some(workspace => workspace.id === item.id));
@@ -3838,7 +3928,7 @@ function AppContent() {
       ? projectSessionConversationCached(forest.entries, forest.head?.activeEntryId ?? null) : [];
   }
   function sendWatermark(sessionId: string, text: string): number | undefined {
-    const live = reduceConversation(agentEvents.filter(event => event.sessionId === sessionId));
+    const live = reduceConversation(liveEvents.current().filter(event => event.sessionId === sessionId));
     return userTurnWatermark(text, live, durableConversation(sessionId));
   }
   /// The delivery core both composers share: prepare, cold-start if needed,
@@ -3863,7 +3953,9 @@ function AppContent() {
     // should see their words the instant they press Send, and the daemon may
     // take a while to prepare the turn. If preparation rewrites the text, the
     // same row is updated in place.
-    setPending(current => [...current, { key, sessionId: target.id, text: submittedText, after: sendWatermark(target.id, submittedText), ...pendingAttachments(sentAttachments ?? []) }]);
+    // Read now: an updater can run after this send's own turn is in the stream.
+    const after = sendWatermark(target.id, submittedText);
+    setPending(current => [...current, { key, sessionId: target.id, text: submittedText, after, ...pendingAttachments(sentAttachments ?? []) }]);
     try {
       if (flight.ready) await flight.ready;
       if (flight.cancelled) return;
@@ -3871,7 +3963,10 @@ function AppContent() {
       markFlight(latency, "prepare_turn");
       if (flight.cancelled) return;
       const text = prepared.text;
-      if (text !== submittedText) setPending(current => current.map(item => item.key === key ? { ...item, text, after: sendWatermark(target.id, text) } : item));
+      if (text !== submittedText) {
+        const rewrittenAfter = sendWatermark(target.id, text);
+        setPending(current => current.map(item => item.key === key ? { ...item, text, after: rewrittenAfter } : item));
+      }
       const isAutoPlanGate = target.autoMode === true && target.autoRunState === "awaiting_plan_approval";
       if (!isAutoPlanGate && !liveStatuses.includes(target.status)) {
         flight.starting();
@@ -4105,7 +4200,9 @@ function AppContent() {
     // durable row the backend persists carries the same attachment data, so a
     // reload replays it identically. If preparation rewrites the text, the
     // same row is updated in place rather than re-added.
-    setPending(current => [...current, { key, sessionId: target.id, text: promptBody, after: sendWatermark(target.id, promptBody), ...pendingAttachments(sentAttachments) }]);
+    // Read now: an updater can run after this send's own turn is in the stream.
+    const after = sendWatermark(target.id, promptBody);
+    setPending(current => [...current, { key, sessionId: target.id, text: promptBody, after, ...pendingAttachments(sentAttachments) }]);
     let localOnly = false;
     const validateSelectedPage = async () => {
       const valid = await Promise.all(selectedBrowserContexts.map(context => validateBrowserSelectionPage(context.sessionId, context.tabId, context.navigationId)));
@@ -4124,7 +4221,10 @@ function AppContent() {
       if (flight.cancelled) return;
       const text = prepared.text;
       retryText = selectedBrowserContexts.length ? promptBody : text;
-      if (text !== promptBody) setPending(current => current.map(item => item.key === key ? { ...item, text, after: sendWatermark(target.id, text) } : item));
+      if (text !== promptBody) {
+        const rewrittenAfter = sendWatermark(target.id, text);
+        setPending(current => current.map(item => item.key === key ? { ...item, text, after: rewrittenAfter } : item));
+      }
       const resolved = text.startsWith("/") ? await bridgeApi.resolveSlashCommand(target.id, text).catch(() => null) : null;
       if (flight.cancelled) return;
       if (resolved?.switchHarness && target.kind === "direct") {
@@ -4217,6 +4317,7 @@ function AppContent() {
     const { text, attachments } = userPromptPayload(prompt);
     return sendPromptRef.current(text, attachments);
   }, []);
+  const continueCutOffChat = useCallback(() => sendPromptRef.current(CONTINUATION_TEXT, []), []);
   const editFailedTurn = useCallback((prompt: ConversationItem) => {
     const failed = userPromptPayload(prompt);
     // A failed reply comes back as its words and its target, not the raw quote.
@@ -4881,9 +4982,12 @@ function AppContent() {
     },
     onError: setError,
   });
+  // Until the sidebar is there: a machine that stopped answering must not be
+  // the only one this window can show.
+  const machineMenu = <div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu /></div>;
   if (!health || !modelSetup || !stateLoaded) return startupError
-    ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
-    : <WindowLook look="chat">{startupBanner}<AppShellSkeleton /></WindowLook>;
+    ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div>{machineMenu}</div>
+    : <WindowLook look="chat">{startupBanner}<AppShellSkeleton />{machineMenu}</WindowLook>;
   const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || visibleSessions.length > 0;
   if (shouldShowAgentOnboarding(modelSetup, agentOnboardingComplete, hasExistingBridgeData)) return <div className="relative h-[100dvh] overflow-hidden bg-background"><ModelSetupWizard
     adapters={health.adapters}
@@ -4892,7 +4996,7 @@ function AppContent() {
     onError={setError}
     notice={<DaemonConnectionBanner className="mb-4" />}
     onUpdateCodex={codexUpdate.start}
-  />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
+  />{machineMenu}{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
   // Only the New chat screen still uses the title bar: a chat has its session
   // toolbar, every app draws its own, and Settings has its rail.
   const chromeTitle = session ? chatName(session) : "New Chat";
@@ -5065,19 +5169,20 @@ function AppContent() {
   );
 
   const sidebar = (
-    <BridgeSidebar
+    <AllEventsFeed store={liveEvents} digest={sidebarDigest}>{events => <BridgeSidebar
       mobileOpen={navOpen}
       onCloseMobile={() => setNavOpen(false)}
       chats={topSessions}
       liveAgents={liveAgents}
       sessions={visibleSessions}
-      liveEvents={agentEvents}
+      liveEvents={events}
       sendingChatIds={sendingChatIds}
       subagents={subagents}
       unread={unread.byChat}
       pullRequests={sidebarPrs}
       trails={trailSummaries}
       onOpenTrail={openTrail}
+      trailGrouping={trailGrouping}
       activeReviews={activeReviews}
       onOpenReview={openReviewJob}
       workspaces={state.workspaces}
@@ -5129,7 +5234,7 @@ function AppContent() {
       canForward={canForward}
       onBack={goBack}
       onForward={goForward}
-    />
+    />}</AllEventsFeed>
   );
   const welcomeWorkspace = state.workspaces.find(item => item.id === resolvedWelcomeWorkspaceId) ?? null;
   const floatingNotices = !settingsView && !appView;
@@ -5222,6 +5327,8 @@ function AppContent() {
         initialBody={memoryDraft}
         adapters={adapters}
         chats={learnableChats(state.sessions)}
+        canOpenChat={sessionId => visibleSessionIds.has(sessionId)}
+        onOpenChat={openSession}
         onClose={() => {
           setMemoryDraft(null);
           if (navPlaces.index > 0) goBack();
@@ -5242,11 +5349,11 @@ function AppContent() {
         onOpenChat={openSession}
         onOpenProjects={() => setView("projects")}
         onError={setError}
-      /></Suspense> : view === "mission-control" || paradigm === "grid" ? <Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><MissionControl
+      /></Suspense> : view === "mission-control" || paradigm === "grid" ? <Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><AllEventsFeed store={liveEvents}>{events => <MissionControl
         sessions={visibleSessions}
         workspaces={state.workspaces}
         projects={state.projects}
-        events={agentEvents}
+        events={events}
         activeSessionId={session?.id}
         onFocusSession={openSession}
         onStopWorker={stopWorker}
@@ -5256,7 +5363,7 @@ function AppContent() {
         workflowNames={workflowNames}
         onOpenWorkflowRun={openWorkflowRun}
         onStageChange={setMissionStage}
-      /></Suspense> : session ? <>
+      />}</AllEventsFeed></Suspense> : session ? <>
         <SessionToolbar
           title={chatName(session)}
           trail={trailForSession(trailSummaries, session.id)}
@@ -5321,11 +5428,11 @@ function AppContent() {
         <section ref={dockSectionRef} className="flex-1 min-h-0 overflow-hidden flex relative">
           {/* A user-made delegation floats over the chat it was asked from;
               the chat underneath never moves. See `openAside`. */}
-          {asideSession && asideSession.id !== session.id && <AsideChat
+          {asideSession && asideSession.id !== session.id && <ChatEventsFeed store={liveEvents} sessionId={asideSession.id}>{events => <AsideChat
             session={asideSession}
             adapters={adapters}
             accounts={providerAccounts}
-            events={agentEvents}
+            events={events}
             pendingMessages={asidePending}
             queuedFollowUpCount={queuedFollowUps(asideSession.id, state.events).length}
             working={!!asideSession.activeTurnId || asideSession.status === "working"}
@@ -5380,7 +5487,7 @@ function AppContent() {
             onRetryCompaction={() => retryCompaction(asideSession.id)}
             onPromote={() => { setAsideLifecycle(undefined); openSession(asideSession.id); }}
             onClose={() => setAsideLifecycle(undefined)}
-          />}
+          />}</ChatEventsFeed>}
           <div data-workspace-area="conversation" className={cn("u-picture-column flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
             <>
               {mergeRainOwed.has(session.id) && <MergeRain key={session.id} onDone={endMergeRain} />}
@@ -5406,12 +5513,12 @@ function AppContent() {
                 />
               )}
               <div className={cn("flex-1 min-h-0 relative", overviewShown && "-mr-75")}>
-                <AgentConversation
+                <ChatEventsFeed store={liveEvents} sessionId={session.id}>{events => <AgentConversation
                   besideOverview={overviewShown}
                   session={session}
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}
-                  events={sessionEvents}
+                  events={events}
                   forestEntries={earlierHistory.entries}
                   activeProcessEntries={forest?.activeProcessEntries}
                   entryWindow={forest?.entryWindow}
@@ -5445,6 +5552,7 @@ function AppContent() {
                    onRetryAutoPlan={session.autoMode ? handleRetryAutoPlan : undefined}
                    onCancelAutoRun={session.autoMode ? handleCancelAutoRun : undefined}
                    onFollowUp={session.kind === "harness_subagent" ? undefined : followUpToComposer}
+                   onContinueNow={continuesInComposer(session) ? continueCutOffChat : undefined}
                    onContinue={continuesInComposer(session) ? continueToComposer : undefined}
                    onReply={session.kind === "harness_subagent" ? undefined : replyToComposer}
                    onRevealEntry={revealConversationEntry}
@@ -5467,7 +5575,7 @@ function AppContent() {
                   onInterrupt={session ? requestStop : undefined}
                   leading={memoryUsedChip}
                   onBackgroundWork={backgroundWork.publish}
-                />
+                />}</ChatEventsFeed>
                 {/* Soft bottom fade into the composer without a CSS mask-image
                     on the scroller ancestor, which triggers WKWebView backing-
                     store flashes when streaming lines grow the scroll height. */}
@@ -5616,7 +5724,7 @@ function AppContent() {
                     voicePreview={voice.preview}
                     voiceDraftPreview={voice.draftPreview}
                     voiceSegments={voice.segments}
-                    voiceAudioLevel={voice.audioLevel}
+                    voiceMeter={voice.meter}
                     voiceStartingPhase={voice.startingPhase}
                     voiceNotice={voice.notice}
                     voiceError={voice.error}
@@ -5692,10 +5800,9 @@ function AppContent() {
                 onFix={draftPullRequestFix}
                 onOpenGithub={hasRepo && workspace ? (number, tab) => openGithubPane({ kind: "pull", number, tab }) : undefined}
                 onEscape={() => (document.querySelector<HTMLElement>("[data-work-shelf-open]") ?? composerRef.current)?.focus()}
-                overview={<ChatOverview session={session} workspace={hasRepo ? workspace : undefined} projectName={projectName} entries={forest?.entries} activeLeafId={forest?.head?.activeEntryId ?? null} events={sessionEvents} completion={forest?.completion} turnActive={turnActive} visible={dock.open && dock.pane === "work" && !fullscreen} onOpenPane={pane => dispatchDock({ type: "open-pane", pane })} onOpenTurn={revealEntryInConversation} />}
+                overview={<ChatEventsFeed store={liveEvents} sessionId={session.id}>{events => <ChatOverview session={session} workspace={hasRepo ? workspace : undefined} projectName={projectName} entries={forest?.entries} activeLeafId={forest?.head?.activeEntryId ?? null} events={events} completion={forest?.completion} turnActive={turnActive} visible={dock.open && dock.pane === "work" && !fullscreen} onOpenPane={pane => dispatchDock({ type: "open-pane", pane })} onOpenTurn={revealEntryInConversation} />}</ChatEventsFeed>}
               />;
-              if (pane === "tasks") return <TasksPane
-                key={session.id}
+              if (pane === "tasks") return <AllEventsFeed key={session.id} store={liveEvents}>{events => <TasksPane
                 chatSessionId={session.id}
                 sessions={visibleSessions}
                 runtimes={forest?.workerRuntimes}
@@ -5703,12 +5810,12 @@ function AppContent() {
                 pinned={pinnedAgents}
                 onTogglePin={togglePinnedAgent}
                 focus={agentFocus}
-                liveEvents={agentEvents}
+                liveEvents={events}
                 reasons={forest?.reasons ?? []}
                 onOpenSession={openSession}
                 onSteer={steerWorker}
                 onStopWorker={stopWorker}
-              />;
+              />}</AllEventsFeed>;
               if (pane === "browser") return <BrowserPane
                 key={session.id}
                 sessionId={session.id}
@@ -5717,10 +5824,9 @@ function AppContent() {
                 onInvalidateSelection={(tabId, navigationId) => invalidateBrowserSelection(session.id, tabId, navigationId)}
               />;
               if (pane === "device") return <DevicePane key={session.id} sessionId={session.id} visible={dock.open && dock.pane === "device" && !fullscreen} onAttachPicture={file => attachComposerFiles([file])} />;
-              if (pane === "transcript") return <TranscriptPane
-                key={session.id}
+              if (pane === "transcript") return <ChatEventsFeed key={session.id} store={liveEvents} sessionId={session.id}>{events => <TranscriptPane
                 sessionId={session.id}
-                events={sessionEvents}
+                events={events}
                 entries={forest?.entries}
                 head={forest?.head}
                 leaves={forest?.leaves}
@@ -5731,7 +5837,7 @@ function AppContent() {
                   request.tail,
                 )}
                 onRevealEntry={revealEntryInConversation}
-              />;
+              />}</ChatEventsFeed>;
               // Before the workspace guard: an inbox is about an account, not a
               // tree, and the dock advertises it as always available. Left
               // below this line it rendered nothing in exactly the direct-chat
@@ -5910,10 +6016,19 @@ function AppContent() {
       onOpen={toast => { setTrailToasts(current => current.filter(item => item.key !== toast.key)); openTrail(toast.added.trailId); }}
       onUndo={toast => {
         setTrailToasts(current => current.filter(item => item.key !== toast.key));
-        void bridgeApi.removeTrailMember(toast.added.trailId, toast.added.member).catch(error => setError(errorMessage(error)));
+        const undo = toast.added.newTrail
+          ? ungroupTrail(toast.added.trailId)
+          : bridgeApi.removeTrailMember(toast.added.trailId, toast.added.member);
+        void undo.catch(error => setError(errorMessage(error)));
       }}
       onDismiss={key => setTrailToasts(current => current.filter(item => item.key !== key))}
     />
+    {folderTrust.question && <FolderTrustToast
+      key={folderTrust.question.folder}
+      question={folderTrust.question}
+      onAnswer={folderTrust.answer}
+      onDismiss={folderTrust.dismiss}
+    />}
     {linkedTheme && <LinkedThemeToast
       key={linkedTheme.theme.id}
       added={linkedTheme}
@@ -6072,6 +6187,7 @@ function AppContent() {
         onFileGithubIssue={devCapture.fileGithubIssue}
       />
     )}
+    <PathPrompt />
     <ThemeEditorHost />
     <TrialBar />
   </div></WindowLook></AppNavigationContext.Provider>;
@@ -6372,7 +6488,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       voicePreview={voice.preview}
       voiceDraftPreview={voice.draftPreview}
       voiceSegments={voice.segments}
-      voiceAudioLevel={voice.audioLevel}
+      voiceMeter={voice.meter}
       voiceStartingPhase={voice.startingPhase}
       voiceNotice={voice.notice}
       voiceError={voice.error}
