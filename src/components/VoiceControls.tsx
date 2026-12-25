@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Mic, RotateCcw, Settings, Square, X } from "lucide-react";
+import { Mic, RotateCcw, Square, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { VoiceState, VoiceView } from "@/voiceDictation";
 import type { VoiceMeter } from "@/voiceMeter";
@@ -66,8 +66,9 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
   // With these controls gone nothing on screen shows or stops the microphone.
   useEffect(() => () => { if (latest.current.busy) latest.current.onStop(); }, [latest]);
   const recoveryAction = error && recovery !== "setup" ? "retry" : recovery;
-  const recover = recoveryAction === "setup" && onSetup ? { label: "Set up voice", icon: Settings, run: onSetup }
-    : recoveryAction === "retry" && onRetry ? { label: "Retry voice", icon: RotateCcw, run: onRetry } : undefined;
+  // Setup is the microphone's own click, so the row carries no second button for it.
+  const setup = !busy && recoveryAction === "setup" ? onSetup : undefined;
+  const recover = recoveryAction === "retry" && onRetry ? { label: "Retry voice", icon: RotateCcw, run: onRetry } : undefined;
   const pending = state === "starting" || state === "stopping";
 
   return <>
@@ -79,14 +80,14 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
     {/* Before the microphone, so the button being held stays under the pointer. */}
     {busy && onCancel && <Button variant="ghost" size="icon" tooltip="Cancel dictation (Esc)" data-voice-control onClick={onCancel} aria-label="Cancel dictation"
      ><X className="h-4 w-4" aria-hidden="true" /></Button>}
-    <Button variant={state === "recording" ? "destructive-ghost" : "ghost"} size="icon" data-voice-control disabled={disabled || (!available && !busy) || state === "stopping"}
-      aria-label={busy ? "Stop dictating" : "Hold to dictate"} aria-pressed={busy} loading={pending}
+    <Button variant={state === "recording" ? "destructive-ghost" : "ghost"} size="icon" data-voice-control disabled={disabled || (!available && !busy && !setup) || state === "stopping"}
+      aria-label={busy ? "Stop dictating" : setup ? "Set up voice" : "Hold to dictate"} aria-pressed={busy} loading={pending}
       aria-description={!available && !busy ? unavailableReason : providerLabel}
-      tooltip={!available && !busy ? unavailableReason ?? "Dictation unavailable" : [providerLabel, busy ? "Finish dictation" : "Click to dictate, or hold to talk"].filter(Boolean).join(". ")}
+      tooltip={setup ? [unavailableReason, "Click to set up voice"].filter(Boolean).join(". ") : !available && !busy ? unavailableReason ?? "Dictation unavailable" : [providerLabel, busy ? "Finish dictation" : "Click to dictate, or hold to talk"].filter(Boolean).join(". ")}
       onPointerEnter={() => { if (!busy && available) onPrewarm?.(); }}
       onFocus={() => { if (!busy && available) onPrewarm?.(); }}
       onPointerDown={event => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || setup) return;
         event.preventDefault();
         event.currentTarget.setPointerCapture(event.pointerId);
         pointer.current = { id: event.pointerId, at: Date.now(), alreadyActive: busy };
@@ -101,9 +102,12 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
       }}
       onPointerCancel={() => { pointer.current = undefined; onStop(); }}
       onLostPointerCapture={() => { if (pointer.current) { pointer.current = undefined; onStop(); } }}
-      onClick={event => { if (event.detail === 0) { if (busy) onStop(); else onStart(); } }}
+      onClick={event => {
+        if (setup) setup();
+        else if (event.detail === 0) { if (busy) onStop(); else onStart(); }
+      }}
       onKeyDown={event => {
-        if (event.key !== " ") return;
+        if (event.key !== " " || setup) return;
         event.preventDefault();
         if (!event.repeat) { heldKey.current = true; if (!busy) onStart(); }
       }}

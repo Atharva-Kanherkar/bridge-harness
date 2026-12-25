@@ -77,7 +77,8 @@ describe("ChatModelControl", () => {
     await act(async () => root.render(<ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" roleLabel="Orchestrator" compact onChange={onChange} />));
 
     const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Orchestrator model: Codex GPT Balanced"]')!;
-    expect(trigger.textContent).toContain("Codex · GPT Balanced");
+    expect(trigger.textContent).toContain("GPT Balanced");
+    expect(trigger.textContent).not.toContain("Codex");
     await act(async () => trigger.click());
     expect(container.textContent).toContain("Switching restarts the provider session. History stays.");
 
@@ -1546,12 +1547,21 @@ describe("the dock in the session view", () => {
 // confirmed choice, or say it is loading, never a fallback it is about to drop.
 describe("a new chat's model before the host answers", () => {
   const LAST_DRAFT = "bridge.chat.lastDraftModel";
+  const options = () => container.querySelector<HTMLButtonElement>('[data-composer-frame] button[aria-label^="Options"]')!;
+  const toolsRow = () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"][aria-label="Options"] button')].find(button => button.textContent?.startsWith("Tools"));
+  const openTools = async () => {
+    await click(options());
+    await click(toolsRow()!);
+  };
+  const closeTools = async () => {
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  };
   let health: Awaited<ReturnType<typeof bridgeApi.health>>;
 
   beforeAll(async () => {
     vi.stubGlobal("ResizeObserver", MockResizeObserver);
-    // jsdom has no layout. Nothing covers the Tools chip in these tests.
-    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => container.querySelector('button[aria-label^="Tools:"]') });
+    // jsdom has no layout. Nothing covers the Options trigger, which the tools panel anchors to.
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => options() });
     health = await bridgeApi.health();
   });
 
@@ -1654,13 +1664,11 @@ describe("a new chat's model before the host answers", () => {
     await mountApp();
     await settle(2);
 
-    const chip = container.querySelector<HTMLButtonElement>('button[aria-label^="Tools:"]');
-    expect(chip).not.toBeNull();
     const draft = drafts.mock.calls.map(([params]) => params.draft).find(Boolean)!;
     expect(draft.harness).toBeTruthy();
-    await click(chip!);
+    await openTools();
     await click(document.querySelector('[data-tool-item="github"] [role="menuitemcheckbox"]')!);
-    expect(chip!.getAttribute("aria-label")).toBe("Tools: 1 left out");
+    expect(options().getAttribute("aria-label")).toBe("Options: 1 tool off");
 
     const box = composer()!;
     await act(async () => {
@@ -1690,7 +1698,6 @@ describe("a new chat's model before the host answers", () => {
     const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     await mountApp();
     await settle(2);
-    const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Tools:"]')!;
     const pick = async (label: string) => {
       // The picker stays open after a pick that offers an effort.
       if (pill()!.getAttribute("aria-expanded") !== "true") await click(pill()!);
@@ -1710,12 +1717,12 @@ describe("a new chat's model before the host answers", () => {
 
     // Apps off in a Codex draft, then the draft moves to OpenCode before its first turn.
     await pick("GPT Luna");
-    await click(chip());
+    await openTools();
     await click(document.querySelector('[data-tool-item="codex_apps"] [role="menuitemcheckbox"]')!);
-    expect(chip().getAttribute("aria-label")).toBe("Tools: 1 left out");
-    await click(chip());
+    expect(options().getAttribute("aria-label")).toBe("Options: 1 tool off");
+    await closeTools();
     await pick("Big Pickle");
-    expect(chip().getAttribute("aria-label")).toBe("Tools: not applied");
+    expect(options().getAttribute("aria-label")).toBe("Options: Tools not applied");
 
     // The create refuses the choice and says why.
     await send();
@@ -1724,14 +1731,14 @@ describe("a new chat's model before the host answers", () => {
     expect(document.body.textContent).toContain("The tool choice was made for Codex (own login), but the chat starts on OpenCode (own login)");
 
     // The panel of the OpenCode draft clears the choice, and the next create starts the chat without one.
-    await click(chip());
+    await openTools();
     expect(document.querySelector('[role="menu"] [role="note"]')?.textContent).toBe("Chosen for Codex (own login), not applied");
     const clear = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find(button => button.textContent === "Clear this choice");
     expect(clear, "the panel offers a way to clear the choice").toBeDefined();
     await click(clear!);
-    expect(chip().getAttribute("aria-label")).toBe("Tools: all on");
+    expect(options().getAttribute("aria-label")).toBe("Options");
     expect(document.querySelector('[role="menu"] [role="note"]')).toBeNull();
-    await click(chip());
+    await closeTools();
     await send();
     expect(create).toHaveBeenCalledTimes(2);
     expect(create.mock.calls[1]![0]).not.toHaveProperty("toolSelection");
@@ -1743,7 +1750,6 @@ describe("a new chat's model before the host answers", () => {
     const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     await mountApp();
     await settle(2);
-    const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Tools:"]');
     const pick = async (label: string) => {
       if (pill()!.getAttribute("aria-expanded") !== "true") await click(pill()!);
       await click([...container.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent?.includes(label))!);
@@ -1752,17 +1758,20 @@ describe("a new chat's model before the host answers", () => {
 
     // Apps off in a Codex draft, then the draft moves to Cursor, which lists no tools.
     await pick("GPT Luna");
-    await click(chip()!);
+    await openTools();
     await click(document.querySelector('[data-tool-item="codex_apps"] [role="menuitemcheckbox"]')!);
-    await click(chip()!);
+    await closeTools();
     await pick("Composer 2.5");
-    expect(chip()?.getAttribute("aria-label")).toBe("Tools: not applied");
+    expect(options().getAttribute("aria-label")).toBe("Options: Tools not applied");
 
-    await click(chip()!);
+    await openTools();
     expect(document.querySelector('[role="menu"] [role="note"]')?.textContent).toBe("Chosen for Codex (own login), not applied");
     const clear = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find(button => button.textContent === "Clear this choice");
     await click(clear!);
-    expect(chip()).toBeNull();
+    expect(options().getAttribute("aria-label")).toBe("Options");
+    await click(options());
+    expect(toolsRow(), "a harness without tool rows offers no Tools row").toBeUndefined();
+    await closeTools();
 
     const box = composer()!;
     await act(async () => {

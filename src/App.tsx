@@ -3,7 +3,6 @@ import { useResolvedChatDraft } from "./useChatDefaults";
 import { createChatWarmup, lastUsedAt, useWarmOpenChat } from "./chatWarmup";
 import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
-import { ChatToolsControl } from "./components/ChatToolsControl";
 import type { ActiveTurnInput, AppshotDestination, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
@@ -65,7 +64,6 @@ import { deriveSidebarSelection } from "./components/sidebarSelection";
 import { HealthWarnings } from "./components/HealthWarnings";
 import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
 import { ComposerContextStrip } from "./components/ComposerContextStrip";
-import { ComposerKeyHints } from "./components/ComposerKeyHints";
 import { ProjectsScreen } from "./components/ProjectsScreen";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import type { GithubRepository, QuestionAction, ReviewJob, SuggestionSettingsSnapshot, WorkFactAction, WorkTask } from "./protocol/generated/protocol";
@@ -5027,16 +5025,31 @@ function AppContent() {
   const accessModeProps = {disabled:busy,policy:effectiveSettings ? {...(permissionPolicy ?? {workerPromptProposalRoles:[],updatedAt:""}),autoApproveProviderPermissions:effectiveSettings.access === "full"} : undefined,onChange:(mode: AccessMode) => void changeChatOptions(mode)};
   const accessModeControl = <AccessControl {...accessModeProps} />;
   const composerHasModelPicker = !session || session.kind === "direct" || session.kind === "orchestrator";
+  const draftAgent = configuredAgents.find(agent => draftSettings.settings?.target.kind === "agent" && agent.id === draftSettings.settings.target.agentId) ?? null;
+  const selectDraftAgent = (agent: AgentDefinition | null) => {
+    // A specialist runs as a worker on the user's own login, so an
+    // account picked earlier in this draft goes with the switch.
+    const model = newChatDraft?.overrides?.model;
+    if (agent?.id) setNewChatDraft(current => current && { ...current, incognito: false });
+    patchDraft({target:agent?.id ? {kind:"agent",agentId:agent.id} : {kind:"orchestrator"}, ...(agent?.id && model?.account ? {model:{harness:model.harness,model:model.model}} : {})});
+  };
+  // An incognito chat runs outside any project, with no agent to pick.
+  const draftAgents = !session && state.workspaces.length > 0 && !newChatDraft?.incognito ? {
+    agents:configuredAgents.filter(item => item.enabled && item.role !== "orchestrator"),
+    selected:draftAgent,
+    onSelect:selectDraftAgent,
+    onCreate:() => setView("saved-setups"),
+  } : undefined;
+  const chatTools = session
+    ? !session.parentSessionId && session.kind !== "worker" ? {sessionId:session.id,harness:session.harness,account:session.account ?? null} : undefined
+    : draftSettings.settings ? {
+      draft:{harness:draftSettings.settings.model.harness,account:draftSettings.settings.model.account ?? null,workspaceId:draftSettings.settings.workspaceId ?? null},
+      choice:newChatDraft?.toolSelection ?? null,
+      disabled:busy,
+      onChoiceChange:setDraftToolSelection,
+    } : undefined;
   const accessControl = <>{!composerHasModelPicker && <AccessControl {...accessModeProps} collapseLabel />}
-    {session
-      ? !session.parentSessionId && session.kind !== "worker" && <ChatToolsControl sessionId={session.id} harness={session.harness} account={session.account ?? null} />
-      : draftSettings.settings && <ChatToolsControl
-        draft={{harness:draftSettings.settings.model.harness,account:draftSettings.settings.model.account ?? null,workspaceId:draftSettings.settings.workspaceId ?? null}}
-        choice={newChatDraft?.toolSelection ?? null}
-        disabled={busy}
-        onChoiceChange={setDraftToolSelection}
-      />}
-    <ChatOptionsControl key={session?.id ?? "new-chat"} settings={effectiveSettings} disabled={busy} onInputChange={input => {if(session) void changeChatOptions(effectiveSettings?.access ?? "ask",input);else patchDraft({activeTurnInput:input});}} onOpenDefaults={() => {setSettingsSection("chatDefaults");setView("settings");}} onContinue={session ? () => {
+    <ChatOptionsControl key={session?.id ?? "new-chat"} settings={effectiveSettings} disabled={busy} tools={chatTools} agents={draftAgents} onNewChat={session && workspace ? () => openWorkspaceDraft(workspace.id) : undefined} onInputChange={input => {if(session) void changeChatOptions(effectiveSettings?.access ?? "ask",input);else patchDraft({activeTurnInput:input});}} onOpenDefaults={() => {setSettingsSection("chatDefaults");setView("settings");}} onContinue={session ? () => {
       const source=session.id;const workspaceId=session.workspaceId;
       setNewChatDraft({workspaceId:workspaceId ?? null,carryFromSessionId:source,overrides:effectiveSettings ? defaultsFromSettings(effectiveSettings) : {}});
       setWelcomeWorkspaceId(workspaceId ?? null);setSelectedSessionId(undefined);setView("workspace");
@@ -5753,7 +5766,7 @@ function AppContent() {
                       worktree={worktreeOn}
                       locked={conversationStarted || forest === undefined}
                       lockReason={forest === undefined ? "Chat context is loading." : undefined}
-                      onNewChat={workspace ? () => openWorkspaceDraft(workspace.id) : undefined}
+                      mode={session.kind === "orchestrator" || session.kind === "direct" ? session.kind : null}
                       branches={branchWorkspaceId === workspace?.id ? workspaceBranches : []}
                       currentBranch={branchWorkspaceId === workspace?.id ? workspaceBranchCurrent : workspace?.branch ?? null}
                       branchBusy={branchWorkspaceId === workspace?.id && branchBusy}
@@ -5762,7 +5775,6 @@ function AppContent() {
                       onRequestBranches={() => { if (workspace) void requestWorkspaceBranches(workspace.id); }}
                       onSelectBranch={branch => { if (workspace) void switchWorkspaceBranch(workspace.id, branch); }}
                       onToggleWorktree={() => { if (!workspace) return; void retargetWorkspace(workspace.id, !worktreeOn); }}
-                      trailing={<ComposerKeyHints state={shellFolder && shellCommand(composer) !== null ? "shell" : turnActive ? activeAction : "idle"} />}
                     />}
                     status={(completion.error || harnessShortcutFailure) ? <>
                       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
@@ -5913,15 +5925,7 @@ function AppContent() {
         onSelectWorkspace={id => { writeLastWorkspaceId(id); setWelcomeWorkspaceId(id); retargetNewChatDraft(id); }}
         onRequestBranches={() => { if (welcomeWorkspace) void requestWorkspaceBranches(welcomeWorkspace.id); }}
         onSelectBranch={branch => { if (welcomeWorkspace) void switchWorkspaceBranch(welcomeWorkspace.id, branch); }}
-        agents={configuredAgents}
-        selectedAgent={configuredAgents.find(agent => draftSettings.settings?.target.kind === "agent" && agent.id === draftSettings.settings.target.agentId) ?? null}
-        onSelectAgent={agent => {
-          // A specialist runs as a worker on the user's own login, so an
-          // account picked earlier in this draft goes with the switch.
-          const model = newChatDraft?.overrides?.model;
-          if (agent?.id) setNewChatDraft(current => current && { ...current, incognito: false });
-          patchDraft({target:agent?.id ? {kind:"agent",agentId:agent.id} : {kind:"orchestrator"}, ...(agent?.id && model?.account ? {model:{harness:model.harness,model:model.model}} : {})});
-        }}
+        selectedAgent={draftAgent}
         defaultsNotice={draftSettings.error ?? undefined}
         defaultsLoading={draftSettings.loading}
         onToggleWorktree={() => {
@@ -5934,7 +5938,6 @@ function AppContent() {
         harnessShortcutFailure={harnessShortcutFailure}
         onDraftChange={() => { setHarnessShortcutFailure(undefined); chatPrewarm.touch(); }}
         onNewWorkspace={() => void createWorkspaceFromFolder()}
-        onOpenAgents={() => setView("saved-setups")}
         onHealthChange={invalidateHealth}
         firstRun={firstRun ? {
           progress: firstRun,
@@ -6224,14 +6227,11 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, onBenchmark, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, onBenchmark, selectedAgent, defaultsNotice, onVoiceSetup, firstRun }: {
   onOpenThemes: () => void;
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
-  onOpenAgents: () => void;
-  agents: AgentDefinition[];
   selectedAgent: AgentDefinition | null;
-  onSelectAgent: (agent:AgentDefinition | null) => void;
   defaultsNotice?: string;
   /** Project defaults still loading: submit waits, and the status line shows a placeholder. */
   defaultsLoading?: boolean;
@@ -6516,12 +6516,12 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       // the mode toggle stays flush with the composer's right edge.
       // An incognito chat runs outside any project, so there is no project,
       // branch, worktree or agent to pick.
-      footer={workspaces.length > 0 && !incognito ? <div className="flex min-w-0 items-center gap-2">
-        <div className="min-w-0 flex-1"><ComposerContextStrip
+      footer={workspaces.length > 0 && !incognito ? <ComposerContextStrip
         workspaces={workspaces}
         workspace={workspace}
         worktree={worktree}
-        locked={busy}
+        locked={false}
+        disabled={busy}
         branches={branches}
         currentBranch={currentBranch}
         branchBusy={branchBusy}
@@ -6530,13 +6530,8 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
         onRequestBranches={onRequestBranches}
         onSelectBranch={onSelectBranch}
         onToggleWorktree={() => onToggleWorktree(draft.trim() || undefined)}
-        agents={agents.filter(item => item.enabled && item.role !== "orchestrator")}
-        agent={agent}
-        onCreateAgent={onOpenAgents}
-        onSelectAgent={onSelectAgent}
-        /></div>
-        {modeToggle && <SessionModeToggle value={sessionKind} onChange={onSelectSessionKind} disabled={busy || !canStartChat} describedBy={sessionModeHintId} />}
-      </div> : undefined}
+        trailing={modeToggle && <SessionModeToggle value={sessionKind} onChange={onSelectSessionKind} disabled={busy || !canStartChat} describedBy={sessionModeHintId} />}
+      /> : undefined}
     />
     {/* One reserved line for status, so a notice that comes and goes on
         first load does not shift the centered hero. */}

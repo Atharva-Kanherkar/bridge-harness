@@ -98,11 +98,10 @@ describe("ChatModelControl accounts", () => {
     expect(onChange).toHaveBeenCalledWith("claude", "sonnet", null);
   });
 
-  it("never hides the account in a narrow composer, only the harness word", async () => {
+  it("keeps the account on the pill and the harness in its name", async () => {
     await act(async () => root.render(<ChatModelControl adapters={[...claudeAdapters, adapters[0]]} accounts={accounts} account="work" harness="codex" model="gpt-balanced" onChange={vi.fn()} />));
-    expect(trigger().textContent).toBe("Work · Codex · GPT Balanced");
-    const hidden = [...trigger().querySelectorAll("span")].filter(span => span.className.split(/\s+/).includes("@max-md/composer:hidden"));
-    expect(hidden.map(span => span.textContent)).toEqual(["Codex · "]);
+    expect(trigger().textContent).toBe("Work · GPT Balanced");
+    expect(trigger().getAttribute("aria-label")).toBe("Chat model: Codex · Work GPT Balanced");
   });
 
   it("treats the harness id as the user's own login", async () => {
@@ -173,16 +172,14 @@ describe("ChatModelControl", () => {
     expect(onRefresh).toHaveBeenCalledOnce();
   });
 
-  // The mark beside the label already names the harness, so a narrow composer
-  // spends its room on the model: "GPT Balanced", not "Codex · GPT…".
-  it("drops the harness word in a narrow composer and keeps the model", async () => {
+  // The mark beside the label names the harness, so the pill spends its room
+  // on the model: "GPT Balanced", not "Codex · GPT Balanced".
+  it("leaves the harness word off the pill and keeps it in the accessible name", async () => {
     await act(async () => root.render(
       <ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" compact onChange={vi.fn()} />,
     ));
     const label = trigger().querySelector<HTMLElement>(".text-ellipsis")!;
-    expect(label.textContent).toBe("Codex · GPT Balanced");
-    const prefix = [...label.querySelectorAll("span")].find(span => span.textContent === "Codex · ")!;
-    expect(prefix.className.split(/\s+/)).toContain("@max-md/composer:hidden");
+    expect(label.textContent).toBe("GPT Balanced");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Codex GPT Balanced");
   });
 
@@ -208,7 +205,7 @@ describe("ChatModelControl", () => {
     await act(async () => root.render(
       <ChatModelControl adapters={adapters} harness="cursor" model="cursor/default" compact onChange={vi.fn()} />,
     ));
-    expect(trigger().textContent).toContain("Cursor · default");
+    expect(trigger().textContent).toContain("default");
     expect(trigger().textContent).not.toContain("[");
     expect(trigger().dataset.tip).toBe("Cursor · default");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Cursor default");
@@ -420,7 +417,7 @@ describe("ChatModelControl pill effort", () => {
     await act(async () => root.render(
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
     ));
-    expect(trigger().textContent).toBe("Claude Sonnet · High");
+    expect(trigger().textContent).toBe("Claude Sonnet High");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Claude Claude Sonnet, High thinking");
     // The tooltip carries the whole label, effort included, while the pill is ellipsized.
     expect(trigger().dataset.tip).toBe("Claude Sonnet · High");
@@ -439,7 +436,7 @@ describe("ChatModelControl pill effort", () => {
     await act(async () => root.render(
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="xhigh" />,
     ));
-    expect(trigger().textContent).toBe("Claude Opus · XHigh");
+    expect(trigger().textContent).toBe("Claude Opus XHigh");
   });
 
   it("keeps the effort outside the truncating label, so a narrow pill cuts the model first", async () => {
@@ -447,7 +444,7 @@ describe("ChatModelControl pill effort", () => {
       <ChatModelControl adapters={[...effortAwareAdapters, adapters[0]]} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
     ));
     const effort = pillEffort()!;
-    expect(effort.textContent).toBe(" · High");
+    expect(effort.textContent).toBe(" High");
     expect(effort.className.split(/\s+/)).toContain("shrink-0");
     expect(effort.closest(".text-ellipsis")).toBeNull();
   });
@@ -486,14 +483,14 @@ describe("ChatModelControl pill effort", () => {
     await act(async () => trigger().click());
     const low = [...panel().querySelectorAll<HTMLButtonElement>('[data-testid="effort-control"] button')].find(button => button.textContent === "Low")!;
     await act(async () => low.click());
-    expect(pillEffort()!.textContent).toBe(" · Low");
+    expect(pillEffort()!.textContent).toBe(" Low");
   });
 
   it("drops a level the newly picked model cannot take", async () => {
     await act(async () => root.render(
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="medium" onEffortChange={vi.fn()} />,
     ));
-    expect(pillEffort()!.textContent).toBe(" · Med");
+    expect(pillEffort()!.textContent).toBe(" Med");
     await act(async () => trigger().click());
     const sonnet = [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes("Sonnet"))!;
     await act(async () => sonnet.click());
@@ -1063,7 +1060,7 @@ describe("ChatModelControl while the host resolves the model", () => {
   it("TestChatModelControl_ShowsKnownLabelInsteadOfLoading", async () => {
     await act(async () => root.render(<ChatModelControl adapters={discovering} harness="opencode" model="opencode-go/kimi" knownLabel="Kimi K2.5" loading onChange={vi.fn()} />));
     await act(async () => { vi.advanceTimersByTime(1_000); });
-    expect(trigger().textContent).toBe("OpenCode · Kimi K2.5");
+    expect(trigger().textContent).toBe("Kimi K2.5");
     expect(trigger().textContent).not.toContain("Loading models");
     expect(trigger().getAttribute("aria-busy")).toBeNull();
   });
