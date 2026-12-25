@@ -54,7 +54,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { MENU_COMMAND_EVENT, type CommandId } from "./keymap";
 import { LAUNCH_EVENT, LAUNCH_REQUEST_EVENT, parseLaunch, type LaunchRequest } from "./launch";
 import { normalizeAgentToken } from "./agentMention";
-import { createInvokeQueue } from "./invokeQueue";
+import { createInvokeQueue, goesFirst, invokeLine } from "./invokeQueue";
 import { activeWebDaemon } from "./webDaemon";
 import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDaemonCallSuccess, reportDaemonReattached, reportWebDaemonStatus } from "./daemonConnection";
 import { asWireKind, readWireKind } from "./transcript/wire";
@@ -277,20 +277,27 @@ const COMMAND_BY_METHOD = Object.fromEntries(
 
 // Match daemon_host.rs's connection partitions. Sending the whole UI fan-out
 // at once exhausted its 24-job limit; slow GitHub calls also need to stay out
-// of the lanes used by settings, sessions, and health.
-const generalInvokes = createInvokeQueue(4);
-const githubInvokes = createInvokeQueue(2);
+// of the lanes used by settings, sessions, and health, and a send or a Stop
+// must never wait behind either.
+const invokeQueues = {
+  general: createInvokeQueue(4),
+  github: createInvokeQueue(2),
+  input: createInvokeQueue(2),
+  stop: createInvokeQueue(1),
+};
 
 function call<M extends BridgeMethod>(
   method: M,
   ...params: BridgeMethodParams[M] extends undefined ? [] : [BridgeMethodParams[M]]
 ): Promise<BridgeMethodResults[M]> {
-  const enqueue = method.startsWith("github/") ? githubInvokes : generalInvokes;
+  const line = invokeLine(method);
   const web = webDaemon();
-  if (web) return enqueue(() => web.call(method, params[0]) as Promise<BridgeMethodResults[M]>);
+  // A web page has no sockets to spare for sends and stops, so there they
+  // share the general ones and go to the front.
+  if (web) return invokeQueues[line === "github" ? line : "general"](() => web.call(method, params[0]) as Promise<BridgeMethodResults[M]>, goesFirst(method));
   // The one place the desktop learns whether the daemon is reachable: an
   // "unreachable" failure raises the banner, the next answered call clears it.
-  return enqueue(async () => {
+  return invokeQueues[line](async () => {
     // A failure from a call that began before newer proof of a live link is stale.
     const stamp = daemonCallStamp();
     let result: unknown;
@@ -303,7 +310,7 @@ function call<M extends BridgeMethod>(
     // Outside the try: reporting can never turn an answered call into a rejection.
     reportDaemonCallSuccess();
     return result;
-  }) as Promise<BridgeMethodResults[M]>;
+  }, goesFirst(method)) as Promise<BridgeMethodResults[M]>;
 }
 
 /** The app state, read as changes since the last document this window holds:
