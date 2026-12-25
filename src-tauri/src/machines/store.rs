@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::fly::FlyMachine;
 use super::ssh::Target;
 
 const FILE_NAME: &str = "machines.json";
@@ -18,6 +19,9 @@ pub struct Machine {
     pub name: String,
     /// As the person typed it; [`Target::parse`] reads it.
     pub address: String,
+    /// Set when Bridge made this machine on Fly.io.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fly: Option<FlyMachine>,
 }
 
 #[derive(Debug)]
@@ -59,16 +63,32 @@ impl Store {
         if let Some(known) = self.at(&target) {
             return Ok(known.clone());
         }
+        self.push(name, address, &target, None)
+    }
+
+    pub fn add_fly(&mut self, name: &str, address: &str, fly: FlyMachine) -> Result<Machine, String> {
+        self.push(name, address, &Target::parse(address)?, Some(fly))
+    }
+
+    fn push(&mut self, name: &str, address: &str, target: &Target, fly: Option<FlyMachine>) -> Result<Machine, String> {
         let name: String = name.trim().chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
         let machine = Machine {
             id: uuid::Uuid::new_v4().to_string(),
             name: if name.is_empty() { target.host.rsplit('@').next().unwrap_or(&target.host).to_owned() } else { name },
             address: address.trim().to_owned(),
+            fly,
         };
         let mut machines = self.machines.clone();
         machines.push(machine.clone());
         self.save(machines)?;
         Ok(machine)
+    }
+
+    pub fn set_fly(&mut self, id: &str, fly: FlyMachine) -> Result<(), String> {
+        let mut machines = self.machines.clone();
+        let machine = machines.iter_mut().find(|machine| machine.id == id).ok_or_else(super::forgotten)?;
+        machine.fly = Some(fly);
+        self.save(machines)
     }
 
     pub fn remove(&mut self, id: &str) -> Result<(), String> {

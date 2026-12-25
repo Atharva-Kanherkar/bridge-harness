@@ -3,7 +3,14 @@ import { listen } from "@tauri-apps/api/event";
 import { errorMessage } from "./errors";
 import { isMacPlatform } from "./lib/platform";
 
-export type Machine = { id: string; name: string; address: string };
+export type FlySize = "small" | "medium" | "large";
+export type Machine = {
+  id: string;
+  name: string;
+  address: string;
+  /** Set when Bridge made it on the person's Fly.io account. */
+  fly?: { region: string; size: FlySize };
+};
 export type MachinesState = {
   machines: Machine[];
   /** The machine in the window; null is this computer. */
@@ -63,30 +70,36 @@ export const readSshHosts = () => invoke<SshHost[]>("machines_ssh_hosts");
 
 export const addMachine = (address: string, name: string) => invoke<Machine>("machines_add", { address, name });
 
-export type Connecting = {
-  /** Settles when the machine is shown, or with the reason it is not. */
-  done: Promise<void>;
+/** One press of a button that takes a while. */
+export type Attempt<T> = {
+  done: Promise<T>;
+  /** Ends it; `done` then settles with an error, which is where it is seen. */
   cancel: () => void;
 };
 
-/** Connect to a machine and show it. `replaceServer` installs its server anew,
- *  which ends the work it is doing. */
-export function connectMachine(machine: Machine, replaceServer: boolean, onProgress: (text: string) => void): Connecting {
+function startAttempt<T>(onProgress: (text: string) => void, run: (attempt: string) => Promise<T>): Attempt<T> {
   const attempt = crypto.randomUUID();
-  const connect = async () => {
+  const start = async () => {
     // Listening first, so the first message is not missed.
     const stop = await listen<{ attempt: string; text: string }>("bridge-machine-progress", event => {
       if (event.payload.attempt === attempt) onProgress(event.payload.text);
     });
     try {
-      await invoke<MachinesState>("machines_connect", { id: machine.id, update: replaceServer, attempt });
+      return await run(attempt);
     } finally {
       stop();
     }
-    show(machine);
   };
-  // The attempt itself ends with an error, which is where a cancel is seen.
-  return { done: connect(), cancel: () => { invoke("machines_cancel", { attempt }).catch(() => undefined); } };
+  return { done: start(), cancel: () => { invoke("machines_cancel", { attempt }).catch(() => undefined); } };
+}
+
+/** Connect to a machine and show it. `replaceServer` installs its server anew,
+ *  which ends the work it is doing. */
+export function connectMachine(machine: Machine, replaceServer: boolean, onProgress: (text: string) => void): Attempt<void> {
+  return startAttempt(onProgress, async attempt => {
+    await invoke<MachinesState>("machines_connect", { id: machine.id, update: replaceServer, attempt });
+    show(machine);
+  });
 }
 
 export async function showThisComputer(): Promise<void> {
@@ -96,6 +109,31 @@ export async function showThisComputer(): Promise<void> {
 
 export async function forgetMachine(id: string): Promise<MachinesState> {
   const state = await invoke<MachinesState>("machines_remove", { id });
+  if (shownMachine()?.id === id) show(null);
+  return state;
+}
+
+/** Fly's word for how a machine is, or why Bridge could not ask. */
+export type FlyState = { id: string; state: string | null; problem: string | null };
+
+/** The Fly.io organization Bridge is signed in to, or null. */
+export const flyAccount = () => invoke<string | null>("machines_fly_account");
+export const flySignIn = (token: string) => invoke<string>("machines_fly_sign_in", { token });
+export const flySignOut = () => invoke<void>("machines_fly_sign_out");
+export const flyStates = () => invoke<FlyState[]>("machines_fly_states");
+
+export function createFlyMachine(wish: { name: string; region: string; size: FlySize }, onProgress: (text: string) => void): Attempt<Machine> {
+  return startAttempt(onProgress, attempt => invoke<Machine>("machines_fly_create", { ...wish, attempt }));
+}
+
+/** Turn a machine off, which ends the work there. */
+export async function stopFlyMachine(id: string): Promise<void> {
+  await invoke<void>("machines_fly_stop", { id });
+  if (shownMachine()?.id === id) show(null);
+}
+
+export async function deleteFlyMachine(id: string): Promise<MachinesState> {
+  const state = await invoke<MachinesState>("machines_fly_delete", { id });
   if (shownMachine()?.id === id) show(null);
   return state;
 }

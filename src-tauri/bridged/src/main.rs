@@ -403,6 +403,7 @@ mod tests {
             format!("{:?}", keychain_read_helper(&args(bridge_core::bridge_account::KEYCHAIN_SERVICE))),
             format!("{:?}", ExitCode::from(2))
         );
+        assert!(!keychain_helper_serves(bridge_core::fly_account::KEYCHAIN_SERVICE), "a Fly.io token can spend money");
         assert!(keychain_helper_serves(bridge_core::api_keys::KEYCHAIN_SERVICE), "the services harnesses need still read");
     }
 

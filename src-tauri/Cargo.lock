@@ -589,6 +589,7 @@ dependencies = [
  "objc2-quartz-core",
  "objc2-web-kit",
  "portable-pty",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

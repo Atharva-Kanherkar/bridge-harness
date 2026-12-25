@@ -81,6 +81,8 @@ chrono = { workspace = true }
 libc = "0.2"
 toml = "0.9"
 base64 = "0.22"
+# Fly.io's Machines API.
+reqwest = { version = "0.13", features = ["blocking", "json"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
