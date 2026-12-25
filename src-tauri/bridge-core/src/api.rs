@@ -4782,6 +4782,10 @@ pub fn get_topics(core: &Arc<BridgeCore>) -> Result<wire::MemoryTopics, BridgeEr
     crate::memory_topics::wire(&lock_db(core))
 }
 
+pub fn get_memory_sources(core: &Arc<BridgeCore>) -> Result<wire::MemorySources, BridgeError> {
+    crate::memory_story::sources(&lock_db(core))
+}
+
 pub fn get_memory_story(core: &Arc<BridgeCore>, record_id: &str) -> Result<wire::MemoryStory, BridgeError> {
     crate::memory_story::story(&lock_db(core), record_id)
 }

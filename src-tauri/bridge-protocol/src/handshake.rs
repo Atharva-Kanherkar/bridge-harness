@@ -668,8 +668,8 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// attached with both Option keys. Additive: a 1.142 client still pairs and
 /// sends no windows; a 1.142 daemon refuses a 1.143 client.
 ///
-/// **1.144 adds the story behind a memory**: `memory/get_memory_story` and
-/// `memory/get_new_chat_memories`. Additive: a 1.143 client still pairs and
+/// **1.144 adds the story behind a memory**: `memory/get_memory_sources`,
+/// `memory/get_memory_story` and `memory/get_new_chat_memories`. Additive: a 1.143 client still pairs and
 /// never calls them; a 1.143 daemon refuses a 1.144 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
@@ -2525,7 +2525,7 @@ mod tests {
         assert_eq!(MEMORY_STORY_MINOR, APPSHOTS_MINOR + 1);
         assert!(stories.accepts(before), "a 1.143 client never asks for a story");
         assert!(!before.accepts(stories), "a 1.144 client reads memory/get_memory_story");
-        for method in ["memory/get_memory_story", "memory/get_new_chat_memories"] {
+        for method in ["memory/get_memory_sources", "memory/get_memory_story", "memory/get_new_chat_memories"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }

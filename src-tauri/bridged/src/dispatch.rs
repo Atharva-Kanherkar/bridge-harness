@@ -809,6 +809,7 @@ pub fn dispatch(
             reply(api::clean_up(core, &p.retire, &p.keep))
         }
         MethodName::GetTopics => reply(api::get_topics(core)),
+        MethodName::GetMemorySources => reply(api::get_memory_sources(core)),
         MethodName::GetMemoryStory => {
             let p: wire::GetMemoryStoryParams = decode(method, params)?;
             reply(api::get_memory_story(core, &p.record_id))

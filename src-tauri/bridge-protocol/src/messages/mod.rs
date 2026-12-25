@@ -399,6 +399,7 @@ typed_methods![
     (GetCleanupSuggestions, _, MemoryCleanupSuggestions),
     (CleanUp, CleanUpParams, MemoryCleanUpResult),
     (GetTopics, _, MemoryTopics),
+    (GetMemorySources, _, MemorySources),
     (GetMemoryStory, GetMemoryStoryParams, MemoryStory),
     (GetNewChatMemories, _, NewChatMemories),
     (ListMemoryProjects, _, ListMemoryProjectsResult),

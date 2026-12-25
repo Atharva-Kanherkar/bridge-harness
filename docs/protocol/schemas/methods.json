@@ -1472,6 +1472,13 @@
       "resultSchema": "memory-topics.json"
     },
     {
+      "command": "get_memory_sources",
+      "domain": "memory",
+      "method": "memory/get_memory_sources",
+      "paramsSchema": null,
+      "resultSchema": "memory-sources.json"
+    },
+    {
       "command": "get_memory_story",
       "domain": "memory",
       "method": "memory/get_memory_story",

@@ -42,6 +42,21 @@ fn chat(db: &Connection, session_id: &str, at: &str) -> Result<Option<wire::Memo
         .map(|title| wire::MemoryStoryChat { session_id: session_id.to_string(), title, at: at.to_string() }))
 }
 
+/// The chats that memories and rules a person can still see came from.
+pub fn sources(db: &Connection) -> Result<wire::MemorySources, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT s.id, s.label, max(m.created_at) AS at
+         FROM memory_records m JOIN sessions s ON s.id = m.source_session_id
+         WHERE m.status IN ('active','proposed','paused','expired') AND s.incognito=0
+         GROUP BY s.id
+         ORDER BY at DESC, s.id DESC",
+    )?;
+    let chats = statement
+        .query_map([], |row| Ok(wire::MemoryStoryChat { session_id: row.get(0)?, title: row.get(1)?, at: row.get(2)? }))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(wire::MemorySources { chats })
+}
+
 /// Where `record_id` came from and which chats have known it since.
 pub fn story(db: &Connection, record_id: &str) -> Result<wire::MemoryStory, BridgeError> {
     let record = memory_ledger::load_record(db, record_id)?
@@ -185,6 +200,20 @@ mod tests {
         assert_eq!(story.source.as_ref().map(|chat| chat.title.as_str()), Some("Fix the build"));
         assert_eq!(titles(&story), ["Third", "Second"]);
         assert_eq!(story.chat_count, 2);
+    }
+
+    #[test]
+    fn sources_name_each_chat_once_and_never_an_incognito_one() {
+        let (_dir, db) = open();
+        session(&db, "s1", "First", None, false);
+        session(&db, "s2", "Forgotten", None, false);
+        session(&db, "i1", "Private", None, true);
+        memory(&db, "m1", "Uses bun", "active", Some("s1"), None, None);
+        memory(&db, "m2", "Likes tea", "proposed", Some("s1"), None, None);
+        memory(&db, "m3", "Gone", "deleted", Some("s2"), None, None);
+        memory(&db, "m4", "Hidden", "active", Some("i1"), None, None);
+        let found = sources(&db).unwrap();
+        assert_eq!(found.chats.iter().map(|chat| chat.title.as_str()).collect::<Vec<_>>(), ["First"]);
     }
 
     #[test]

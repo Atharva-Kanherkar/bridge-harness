@@ -264,8 +264,9 @@ methods![
     (GetCleanupSuggestions, "memory", "get_cleanup_suggestions"),
     (CleanUp, "memory", "clean_up"),
     (GetTopics, "memory", "get_topics"),
-    // where a memory came from and which chats have known it, and what the
-    // next chat would be told; both only read
+    // the chats memories came from, one memory's story, and what the next
+    // chat would be told; all only read
+    (GetMemorySources, "memory", "get_memory_sources"),
     (GetMemoryStory, "memory", "get_memory_story"),
     (GetNewChatMemories, "memory", "get_new_chat_memories"),
     // what is about a repository rather than about the person

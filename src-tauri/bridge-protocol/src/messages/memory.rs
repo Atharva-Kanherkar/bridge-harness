@@ -856,6 +856,14 @@ pub struct MemoryStoryChat {
     pub at: String,
 }
 
+/// The chats the person's memories and rules came from, newest first. A chat
+/// that was deleted is not in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySources {
+    pub chats: Vec<MemoryStoryChat>,
+}
+
 /// Where a memory came from, and which chats have been given it since.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

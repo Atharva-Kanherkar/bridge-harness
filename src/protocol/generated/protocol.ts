@@ -217,6 +217,7 @@ export type BridgeMethod =
   | "memory/get_cleanup_suggestions"
   | "memory/clean_up"
   | "memory/get_topics"
+  | "memory/get_memory_sources"
   | "memory/get_memory_story"
   | "memory/get_new_chat_memories"
   | "memory/list_memory_projects"
@@ -804,6 +805,7 @@ export const BRIDGE_METHODS = [
   { method: "memory/get_cleanup_suggestions", domain: "memory", command: "get_cleanup_suggestions" },
   { method: "memory/clean_up", domain: "memory", command: "clean_up" },
   { method: "memory/get_topics", domain: "memory", command: "get_topics" },
+  { method: "memory/get_memory_sources", domain: "memory", command: "get_memory_sources" },
   { method: "memory/get_memory_story", domain: "memory", command: "get_memory_story" },
   { method: "memory/get_new_chat_memories", domain: "memory", command: "get_new_chat_memories" },
   { method: "memory/list_memory_projects", domain: "memory", command: "list_memory_projects" },
@@ -1476,6 +1478,7 @@ export interface BridgeMethodParams {
   "memory/get_cleanup_suggestions": undefined;
   "memory/clean_up": CleanUpParams;
   "memory/get_topics": undefined;
+  "memory/get_memory_sources": undefined;
   "memory/get_memory_story": GetMemoryStoryParams;
   "memory/get_new_chat_memories": undefined;
   "memory/list_memory_projects": undefined;
@@ -2121,6 +2124,7 @@ export interface BridgeMethodResults {
   "memory/get_cleanup_suggestions": MemoryCleanupSuggestions;
   "memory/clean_up": MemoryCleanUpResult;
   "memory/get_topics": MemoryTopics;
+  "memory/get_memory_sources": MemorySources;
   "memory/get_memory_story": MemoryStory;
   "memory/get_new_chat_memories": NewChatMemories;
   "memory/list_memory_projects": ListMemoryProjectsResult;
@@ -8415,6 +8419,10 @@ export interface MemoryTopics {
   sortedAt?: string | null;
   topics: MemoryTopic[];
   unsorted: MemoryTopicRecord[];
+}
+
+export interface MemorySources {
+  chats: MemoryStoryChat[];
 }
 
 export interface GetMemoryStoryParams {
