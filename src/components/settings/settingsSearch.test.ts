@@ -42,6 +42,11 @@ describe("the search index", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  // Contract: testing/feat-plain-browser-only.md. Browser clones are off.
+  it("offers no browser clone rows", () => {
+    for (const query of ["clone", "cookies", "browser copies"]) expect(filterSettingsRows(query, [...PAGE_ROWS, ...SETTINGS_ROWS])).toEqual([]);
+  });
+
   it("finds the inline suggestion model on Typing & search, not on Models", () => {
     expect(filterSettingsRows("suggestion", SETTINGS_ROWS).map(group => group.page)).toEqual(["composer", "everywhere"]);
   });
