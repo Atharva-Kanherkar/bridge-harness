@@ -1,0 +1,5 @@
+# SQLite counts its memory use behind one process-wide lock, taken on every
+# allocation. Bridge never reads the count, and parallel tests queue on that
+# lock. https://www.sqlite.org/compile.html
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"

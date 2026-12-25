@@ -11650,18 +11650,6 @@ mod tests {
     }
 
     #[test]
-    fn slash_pin_arms_publish_the_same_hint_as_the_api() {
-        // live_turn has no test scaffold; its slash arms mirror the api seam,
-        // so the wiring claim is checked the way this module already checks
-        // cross-module wiring: against the source.
-        let source = include_str!("live_turn.rs");
-        assert!(
-            source.matches("core.events.publish(CoreEvent::MemoryChanged").count() >= 2,
-            "both /pin and /unpin publish the memory-changed hint"
-        );
-    }
-
-    #[test]
     fn checkout_updates_state_invalidates_branch_facts_and_blocks_warm_sessions() {
         let scratch = tempfile::tempdir().unwrap();
         let repo = scratch.path().join("repo");

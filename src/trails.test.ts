@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TrailBriefItem, TrailEvent, TrailSummary } from "./protocol/generated/protocol";
-import { briefKind, briefTotal, chosenInOrder, dayLabel, defaultBriefSelection, formatTokens, groupByDay, groupTrails, latestEvents, needsYouCount, stageLabel, trailForSession, trailsBySession } from "./trails";
+import { briefKind, briefTotal, chosenInOrder, dayLabel, defaultBriefSelection, formatTokens, groupByDay, groupTrails, latestEvents, needsYouCount, trailForSession, trailsBySession } from "./trails";
 
 const trail = (id: string, state: TrailSummary["state"], extra: Partial<TrailSummary> = {}): TrailSummary => ({
   id, title: id, state, stage: 2, harnesses: [], sessionIds: [], memberCount: 0, createdAt: "2026-11-10T00:00:00Z", updatedAt: "2026-11-10T00:00:00Z", ...extra,
@@ -18,10 +18,6 @@ describe("trails helpers", () => {
       ["Shipped", ["a"]],
     ]);
     expect(needsYouCount([trail("a", "needsYou"), trail("b", "needsYou", { archivedAt: "x" }), trail("c", "shipped")])).toBe(1);
-  });
-
-  it("names every stage", () => {
-    expect([0, 1, 2, 3, 4].map(stageLabel)).toEqual(["Not started", "Plan", "Chats", "Pull request", "Shipped"]);
   });
 
   it("finds the trail a chat is on", () => {

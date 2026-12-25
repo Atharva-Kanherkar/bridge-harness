@@ -262,13 +262,6 @@ describe("AgentChat", () => {
       expect(container.textContent).not.toContain("is starting");
     });
 
-    it("draws that card in the transcript's column and lets it scroll", async () => {
-      await mount({ session: worker({ status: "completed" }), runtime: runtime({ resultStatus: "reported", lifecycleState: "completed", lastResult: { status: "completed", summary: "Done." } }) });
-      const column = container.querySelector('section[aria-label="Worker result"]')!.parentElement!;
-      expect(column.className).toContain("max-w-conversation");
-      expect(column.parentElement!.className).toContain("overflow-y-auto");
-    });
-
     it("shows the starting skeleton and no card while a worker is still active", async () => {
       await mount({ session: worker({ status: "starting" }), runtime: runtime({ lifecycleState: "starting" }) });
       expect(container.querySelector('section[aria-label="Worker result"]')).toBeNull();

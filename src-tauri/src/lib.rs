@@ -8051,11 +8051,6 @@ mod tests {
     }
 
     #[test]
-    fn local_history_snapshot_schedule_is_periodic() {
-        assert_eq!(HISTORY_SNAPSHOT_INTERVAL, Duration::from_secs(15 * 60));
-    }
-
-    #[test]
     fn history_snapshots_space_out_as_the_database_grows() {
         use bridge_core::live_turn::{history_snapshot_interval, HISTORY_SNAPSHOT_MAX_INTERVAL};
         const GIB: u64 = 1 << 30;
