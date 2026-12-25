@@ -19,9 +19,14 @@ pub(super) fn escape(text: &str) -> String {
 /// What Slack shows for `markdown`, in messages it accepts. Secrets are
 /// blanked first. Never empty.
 pub(super) fn messages(markdown: &str) -> Vec<String> {
+    parts(markdown, MESSAGE_CHARS)
+}
+
+/// The same, in parts of about `limit` characters.
+pub(super) fn parts(markdown: &str, limit: usize) -> Vec<String> {
     let clean = crate::history_tools::scrub(markdown.trim());
     let quoted = escape(&clean).lines().map(|line| line.strip_prefix("&gt; ").map_or_else(|| line.to_owned(), |rest| format!("> {rest}"))).collect::<Vec<_>>().join("\n");
-    split(&link(&render(&quoted, OutgoingFormat::Slack)), MESSAGE_CHARS)
+    split(&link(&render(&quoted, OutgoingFormat::Slack)), limit)
 }
 
 /// Name each web address as a link. Slack is told to look for none itself: it

@@ -42,7 +42,8 @@ worktree, reach no network and cannot read sign-in files, so nobody has to
 answer a question about them. A check that needs the network is reported as
 not run. Bridge then
 commits, scans the change for keys, pushes a branch and opens a draft pull
-request. It never merges. A job that a restart cut off is reported, not repeated.
+request. It runs none of the project's Git hooks, because the job may have
+changed them and this step is outside the sandbox. It never merges. A job that a restart cut off is reported, not repeated.
 
 A teammate's question uses the Claude API key from Settings, because the
 owner's own Claude plan covers only the owner.
