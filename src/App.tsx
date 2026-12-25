@@ -60,7 +60,7 @@ import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, Auto
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { appendContinuation, CONTINUATION_TEXT, continuesInComposer } from "./components/InterruptedMarker";
-import { BridgeSidebar } from "./components/BridgeSidebar";
+import { BridgeSidebar, type SidebarTrailGrouping } from "./components/BridgeSidebar";
 import { deriveSidebarSelection } from "./components/sidebarSelection";
 import { HealthWarnings } from "./components/HealthWarnings";
 import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
@@ -71,7 +71,7 @@ import { NewProjectDialog } from "./components/NewProjectDialog";
 import type { GithubRepository, QuestionAction, ReviewJob, SuggestionSettingsSnapshot, WorkFactAction, WorkTask } from "./protocol/generated/protocol";
 import type { WorkActionOutcome } from "./components/WorkView";
 import { taskRoute, type TaskAction } from "./components/workTasks";
-import { byRecency, chatName, importedSubagents, isHiddenSession, isWorkerSession, liveAgentSessions } from "./components/sidebarChats";
+import { byRecency, chatName, importedSubagents, isHiddenSession, isWorkerSession, liveAgentSessions, readChatView } from "./components/sidebarChats";
 import { runningDigest } from "./sidebarRunning";
 import { AppLauncher } from "./components/AppLauncher";
 import { APP_GLYPHS, appById, appForView, appsBadge, badgeText, builtinEntry, isAppId, personalEntry, personalIdOf, personalKey, type AppKey, type LaunchEntry } from "./apps/registry";
@@ -115,11 +115,12 @@ import { reviewNotice } from "./reviewAttention";
 import { useActiveReviews } from "./useActiveReviews";
 import { ImportToast } from "./components/ImportToast";
 import { importNotice } from "./moveToBridge";
-import { TrailToasts, trailToastKey, type TrailToast } from "./components/trails/TrailToasts";
+import { TrailToasts, trailToastsFor, type TrailToast } from "./components/trails/TrailToasts";
+import { rememberTrailHint, TRAIL_HINT_MIN, trailHintSeen } from "./components/trails/TrailGroupingHint";
 import { AddToTrailDialog } from "./components/trails/AddToTrailDialog";
 import { TrailsScreenSkeleton } from "./components/trails/TrailSkeletons";
 import type { TrailStartRequest } from "./components/TrailsScreen";
-import type { TrailMemberRef, TrailSummary } from "./protocol/generated/protocol";
+import type { TrailGroupingPreview, TrailMemberRef, TrailSuggestion, TrailSummary } from "./protocol/generated/protocol";
 import { noteDisplayTitle } from "./notesDraft";
 import { TrailStartError, trailForSession } from "./trails";
 import { AttentionToasts, type AttentionToast } from "./components/AttentionToasts";
@@ -1549,6 +1550,9 @@ function AppContent() {
   // Trails: the list feeds the sidebar badge and a chat's trail chip; the
   // Trails view shows one trail when `trailId` is set.
   const [trailSummaries, setTrailSummaries] = useState<TrailSummary[]>([]);
+  const [trailSuggestions, setTrailSuggestions] = useState<TrailSuggestion[]>([]);
+  // What grouping the sidebar by trail would make, offered once.
+  const [trailOffer, setTrailOffer] = useState<TrailGroupingPreview>();
   const [trailId, setTrailId] = useState<string | null>(null);
   const [linkedTheme, setLinkedTheme] = useState<LinkedTheme | null>(null);
   const [trailToasts, setTrailToasts] = useState<TrailToast[]>([]);
@@ -1766,7 +1770,10 @@ function AppContent() {
 
   // ── Trails glue ─────────────────────────────────────────────────────────────
   const refreshTrails = useCallback(() => {
-    bridgeApi.listTrails(true).then(result => setTrailSummaries(result.trails)).catch(() => undefined);
+    bridgeApi.listTrails(true).then(result => {
+      setTrailSummaries(result.trails);
+      setTrailSuggestions(result.suggestions ?? []);
+    }).catch(() => undefined);
   }, []);
   useEffect(() => {
     let active = true;
@@ -1777,14 +1784,45 @@ function AppContent() {
       refreshTrails();
       if (!payload.added?.length) return;
       setTrailToasts(current => {
-        const fresh = payload.added
-          .map(added => ({ key: trailToastKey(added), added }))
+        const fresh = trailToastsFor(payload.added)
           .filter(toast => !current.some(item => item.key === toast.key));
         return [...current, ...fresh].slice(-6);
       });
     }).then(unlisten => { if (active) off = unlisten; else unlisten(); });
     return () => { active = false; off?.(); };
   }, [refreshTrails]);
+
+  useEffect(() => {
+    let active = true;
+    const wanted = readChatView().groupBy === "trail";
+    const offerable = !wanted && !trailHintSeen();
+    void bridgeApi.getTrailGrouping(offerable).then(async result => {
+      // The sidebar's saved view is the person's choice; a daemon with a fresh
+      // data folder has not heard it yet.
+      if (wanted && !result.enabled) await bridgeApi.setTrailGrouping(true);
+      if (active && offerable && result.preview && result.preview.trails >= TRAIL_HINT_MIN) setTrailOffer(result.preview);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  const trailGrouping = useMemo<SidebarTrailGrouping>(() => {
+    const act = (work: Promise<unknown>) => void work.then(refreshTrails).catch(error => setError(errorMessage(error)));
+    const offerDone = () => { rememberTrailHint(); setTrailOffer(undefined); };
+    return {
+      suggestions: trailSuggestions,
+      offer: trailOffer,
+      onOfferDone: offerDone,
+      onChoose: enabled => { offerDone(); act(bridgeApi.setTrailGrouping(enabled)); },
+      onAnswer: (sessionId, accept) => {
+        setTrailSuggestions(current => current.filter(question => question.sessionId !== sessionId));
+        act(bridgeApi.answerTrailSuggestion(sessionId, accept));
+      },
+      onArchive: id => act(bridgeApi.updateTrail(id, { archived: true })),
+      onUngroup: id => act(bridgeApi.dissolveTrail(id)),
+      onTakeOff: (id, sessionId) => act(bridgeApi.removeTrailMember(id, { kind: "session", ref: sessionId })),
+      onAddTo: chat => setAddToTrail({ member: { kind: "session", ref: chat.id }, title: chatName(chat), workspaceId: chat.workspaceId ?? null }),
+    };
+  }, [trailSuggestions, trailOffer, refreshTrails]);
 
   function openTrail(id: string | null) {
     setTrailId(id);
@@ -5117,6 +5155,7 @@ function AppContent() {
       pullRequests={sidebarPrs}
       trails={trailSummaries}
       onOpenTrail={openTrail}
+      trailGrouping={trailGrouping}
       activeReviews={activeReviews}
       onOpenReview={openReviewJob}
       workspaces={state.workspaces}
@@ -5946,7 +5985,10 @@ function AppContent() {
       onOpen={toast => { setTrailToasts(current => current.filter(item => item.key !== toast.key)); openTrail(toast.added.trailId); }}
       onUndo={toast => {
         setTrailToasts(current => current.filter(item => item.key !== toast.key));
-        void bridgeApi.removeTrailMember(toast.added.trailId, toast.added.member).catch(error => setError(errorMessage(error)));
+        const undo = toast.added.newTrail
+          ? bridgeApi.dissolveTrail(toast.added.trailId)
+          : bridgeApi.removeTrailMember(toast.added.trailId, toast.added.member);
+        void undo.catch(error => setError(errorMessage(error)));
       }}
       onDismiss={key => setTrailToasts(current => current.filter(item => item.key !== key))}
     />

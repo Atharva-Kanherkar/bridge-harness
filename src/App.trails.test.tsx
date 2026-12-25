@@ -160,3 +160,37 @@ describe("Continue this trail in the App", () => {
     }
   });
 });
+
+describe("The sidebar grouped by trail in the App", () => {
+  const board = () => container.querySelector("[data-trail-section]");
+  const until = async (ready: () => unknown) => { for (let tries = 0; tries < 60 && !ready(); tries += 1) await wait(50); };
+
+  it("is offered once, turned on from the offer, and answers a question", { timeout: 20_000 }, async () => {
+    await mountApp();
+    const set = vi.spyOn(bridgeApi, "setTrailGrouping");
+    const answer = vi.spyOn(bridgeApi, "answerTrailSuggestion");
+    await until(() => container.querySelector("[data-trail-hint]"));
+    expect(board()).toBeNull();
+    expect(set).not.toHaveBeenCalled();
+    await click(byLabel("Group them", container.querySelector("[data-trail-hint]")!));
+    expect(set).toHaveBeenCalledWith(true);
+    expect(localStorage.getItem("bridge.sidebar.trailHint")).toBe("1");
+    await until(() => container.querySelector("[data-trail-question]"));
+    expect(container.querySelector("[data-trail-row='trail-archive']")).not.toBeNull();
+    await click(byLabel("Yes", container.querySelector("[data-trail-question]")!));
+    expect(answer).toHaveBeenCalledWith("session-interrupted", true);
+    await until(() => container.querySelector("[data-trail-row='trail-archive'] [data-chat-row='session-interrupted']"));
+    expect(container.querySelector("[data-trail-question]")).toBeNull();
+    expect(container.querySelectorAll("[data-chat-row='session-interrupted']")).toHaveLength(1);
+  });
+
+  it("a saved choice is told to a daemon that has not heard it", { timeout: 20_000 }, async () => {
+    localStorage.setItem("bridge.sidebar.chatView", JSON.stringify({ groupBy: "trail" }));
+    const set = vi.spyOn(bridgeApi, "setTrailGrouping");
+    await mountApp();
+    await until(() => set.mock.calls.length);
+    expect(set.mock.calls).toEqual([[true]]);
+    expect(board()).not.toBeNull();
+    expect(container.querySelector("[data-trail-hint]")).toBeNull();
+  });
+});
