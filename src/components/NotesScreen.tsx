@@ -776,7 +776,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
         onCreatePage={createPageFor}
         onOpenPage={id => void open(id)}
         onChanged={() => void refreshAll()}
-        onSaved={saved => { if (selected.current === saved.note.id) setPage(saved); void refreshList(); }}
+        onSaved={saved => { if (selected.current === saved.note.id) setPage(current => current?.note.id === saved.note.id && current.seq > saved.seq ? current : saved); void refreshList(); }}
         onStart={start}
         onOpenChat={onOpenChat}
         onAddToTrail={onAddToTrail}

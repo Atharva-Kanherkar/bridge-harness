@@ -94,3 +94,24 @@ it("classifies randomized branch and commit boundaries conservatively", () => {
     expect(remoteBranchReady(divergence({ branch, baseRef: null, head, baseCommit: head }), branch)).toBeUndefined();
   }
 });
+
+it("does not poll git while the window is hidden, and rereads once when it is shown", async () => {
+  vi.useFakeTimers();
+  try {
+    let state: DocumentVisibilityState = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
+    const read = vi.spyOn(bridgeApi, "sessionCheckoutDivergence").mockResolvedValue(divergence());
+    const view = setup(); await view.render();
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(read).toHaveBeenCalledTimes(2);
+    state = "hidden";
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(read).toHaveBeenCalledTimes(2);
+    state = "visible";
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(read).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});

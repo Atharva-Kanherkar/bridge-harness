@@ -5,9 +5,11 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { RadioGroup } from "@/components/ui/radio-group";
+import { ScreenHeading } from "@/components/ui/screen";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { CloudOwner, MemoryRecord, Playbook, PlaybookDraft } from "../protocol/generated/protocol";
+import { NoRows, RowGroup } from "./memory/sections";
 
 // Team playbooks (#1440) from Bridge: propose one of your own rules to a team
 // or the whole organization, where an admin decides it, and see what became
@@ -117,7 +119,7 @@ export function ProposeDialog({ rule, owners, onClose, onDone }: { rule: MemoryR
         <DialogDescription>An admin of the team reviews it and may publish it to every agent there. Your own rule stays as it is.</DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-3 px-6 pb-2">
-        {rule && <p className="rounded-md border border-border bg-background px-3 py-2 text-meta text-foreground">{rule.body}</p>}
+        {rule && <p className="text-ui text-foreground">{rule.body}</p>}
         <Input aria-label="Title" maxLength={MAX_TITLE} value={title} disabled={busy} onChange={event => setTitle(event.target.value)} />
         <TargetPicker owners={owners} value={target} onChange={setTarget} disabled={busy} />
         {failure && <p role="alert" className="text-meta text-destructive">{failure}</p>}
@@ -199,7 +201,7 @@ function DraftRow({ draft, owners, onSend, onDiscard, busy }: {
 }) {
   const choices = proposeTargets(owners).filter(owner => owner.orgId === draft.orgId);
   const [target, setTarget] = useState(draft.targetOwnerId ?? "");
-  return <li data-playbook-draft={draft.draftId} className="grid gap-2 px-4 py-3">
+  return <li data-playbook-draft={draft.draftId} className="grid gap-2 py-3">
     <div className="flex flex-wrap items-baseline gap-x-3">
       <span className="min-w-0 flex-1 text-ui font-medium text-foreground">{draft.title}</span>
       <span className="text-meta text-muted-foreground">{draft.targetName ? `For ${draft.targetName}` : `In ${draft.orgName}`} · drafted in a chat</span>
@@ -217,7 +219,7 @@ function DraftRow({ draft, owners, onSend, onDiscard, busy }: {
 function ProposalRow({ playbook, owners }: { playbook: Playbook; owners: CloudOwner[] }) {
   const target = owners.find(owner => owner.id === playbook.targetOwnerId);
   const status = STATUS_LABEL[playbook.status ?? ""] ?? playbook.status;
-  return <li data-playbook={playbook.playbookId} className="grid gap-1 px-4 py-3">
+  return <li data-playbook={playbook.playbookId} className="grid gap-1 py-3">
     <div className="flex flex-wrap items-baseline gap-x-3">
       <span className="min-w-0 flex-1 text-ui text-foreground">{playbook.title}</span>
       {target && <span className="text-meta text-muted-foreground">{target.name}</span>}
@@ -230,6 +232,7 @@ function ProposalRow({ playbook, owners }: { playbook: Playbook; owners: CloudOw
 export function TeamPlaybooks({ owners, refresh, onError }: { owners: CloudOwner[]; refresh: number; onError: (message: string) => void }) {
   const [drafts, setDrafts] = useState<PlaybookDraft[]>([]);
   const [proposals, setProposals] = useState<Playbook[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [drafting, setDrafting] = useState(false);
@@ -241,6 +244,7 @@ export function TeamPlaybooks({ owners, refresh, onError }: { owners: CloudOwner
     const [waiting, ...mine] = await Promise.all([bridgeApi.listPlaybookDrafts(), ...orgKey.split(",").filter(Boolean).map(orgId => bridgeApi.listMyPlaybooks(orgId))]);
     setDrafts(waiting.drafts);
     setProposals(mine.flatMap(list => list.proposals));
+    setLoaded(true);
   }, [orgKey]);
 
   useEffect(() => {
@@ -251,7 +255,7 @@ export function TeamPlaybooks({ owners, refresh, onError }: { owners: CloudOwner
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load, orgKey, refresh]);
 
-  if (!orgKey || (drafts.length === 0 && proposals.length === 0 && !canDraft)) return null;
+  if (!orgKey) return null;
 
   const resolve = async (draft: PlaybookDraft, action: "send" | "discard", target?: string) => {
     setBusy(true);
@@ -270,22 +274,22 @@ export function TeamPlaybooks({ owners, refresh, onError }: { owners: CloudOwner
     }
   };
 
-  return <section aria-label="Team playbooks">
-    <div className="mb-2 flex items-center justify-between gap-3 px-0.5">
-      <h2 className="text-ui font-medium text-foreground">Team playbooks</h2>
-      {canDraft && <Button variant="outline" size="compact" onClick={() => setDrafting(true)}><Sparkles className="size-3" aria-hidden="true" /> Draft with an agent</Button>}
-    </div>
+  return <>
+    <ScreenHeading title="Team playbooks" description="Rules for everyone on a team. An admin decides each one, and you see the answer here."
+      action={canDraft && <Button variant="outline" onClick={() => setDrafting(true)}><Sparkles aria-hidden="true" />Draft with an agent</Button>} />
     {canDraft && <AgentDraftDialog open={drafting} owners={owners} onClose={() => setDrafting(false)} />}
-    {notice && <p role="status" className="mb-2 rounded-panel border border-border bg-card px-4 py-2.5 text-meta text-foreground">{notice}</p>}
-    {drafts.length > 0 && <>
-      <p className="mb-1 px-0.5 text-meta text-muted-foreground">Drafted in a chat. Nothing was sent: check each one and send it, or discard it.</p>
-      <ul aria-label="Playbook drafts" className="mb-4 divide-y divide-foreground/8 border-y border-foreground/8">
+    {notice && <p role="status" className="mb-6 rounded-control bg-foreground/5 px-4 py-2.5 text-ui text-foreground">{notice}</p>}
+    {loaded && drafts.length + proposals.length === 0 && <NoRows>Nothing yet. Open one of your rules and propose it to your team.</NoRows>}
+    {drafts.length > 0 && <RowGroup title="Drafted in a chat" note="Nothing was sent">
+      <ul aria-label="Playbook drafts" className="divide-y divide-foreground/8">
         {drafts.map(draft => <DraftRow key={draft.draftId} draft={draft} owners={owners} busy={busy}
           onSend={target => void resolve(draft, "send", target)} onDiscard={() => void resolve(draft, "discard")} />)}
       </ul>
-    </>}
-    {proposals.length > 0 && <ul aria-label="My proposals" className="divide-y divide-foreground/8 border-y border-foreground/8">
-      {proposals.map(playbook => <ProposalRow key={playbook.playbookId} playbook={playbook} owners={owners} />)}
-    </ul>}
-  </section>;
+    </RowGroup>}
+    {proposals.length > 0 && <RowGroup title="What you proposed">
+      <ul aria-label="My proposals" className="divide-y divide-foreground/8">
+        {proposals.map(playbook => <ProposalRow key={playbook.playbookId} playbook={playbook} owners={owners} />)}
+      </ul>
+    </RowGroup>}
+  </>;
 }

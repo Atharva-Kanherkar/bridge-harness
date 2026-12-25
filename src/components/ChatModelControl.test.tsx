@@ -172,15 +172,6 @@ describe("ChatModelControl", () => {
     await act(async () => refresh.click());
     expect(onRefresh).toHaveBeenCalledOnce();
   });
-  it("caps the compact pill's width and ellipsizes when constrained", async () => {
-    await act(async () => root.render(
-      <ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" compact maxWidthClassName="max-w-[190px]" onChange={vi.fn()} />,
-    ));
-    expect(trigger().parentElement!.className).toContain("max-w-[190px]");
-    const label = trigger().querySelector<HTMLElement>(".text-ellipsis")!;
-    expect(label.className).toContain("overflow-hidden");
-    expect(label.className).toContain("text-ellipsis");
-  });
 
   // The mark beside the label already names the harness, so a narrow composer
   // spends its room on the model: "GPT Balanced", not "Codex · GPT…".

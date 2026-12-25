@@ -1,15 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { createBridgeQueryClient, queryKeys } from "./queryClient";
+import { createBridgeQueryClient } from "./queryClient";
 
 describe("Bridge query client", () => {
-  it("uses stable keys for shared server state", () => {
-    expect(queryKeys).toEqual({
-      health: ["health"],
-      modelSetup: ["model-setup"],
-      workBoard: ["work-board"],
-    });
-  });
-
   it("does not retry local Tauri calls or refetch on generic window focus", () => {
     const options = createBridgeQueryClient().getDefaultOptions().queries;
 

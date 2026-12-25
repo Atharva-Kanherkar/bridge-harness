@@ -1,22 +1,26 @@
 name: CI
 
-# Strict gate: typecheck + build + all three test suites on every branch
-# push and every pull request. deploy-docs.yml stays manual-dispatch only,
-# deliberately — see the comment at the top of that file.
+# Strict gate: typecheck + build + all three test suites on every pull
+# request and every push to main. A push to a PR branch is covered by the
+# pull_request run; a push trigger on every branch ran the same SHA twice,
+# because the two runs sit in different concurrency groups and never cancel
+# each other. deploy-docs.yml stays manual-dispatch only, deliberately — see
+# the comment at the top of that file.
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
 
 # Nothing in this workflow writes back to the repository.
 permissions:
   contents: read
 
-# A new push to the same branch or PR cancels its superseded run.
+# A new push to the same branch or PR cancels its superseded run. A run on main
+# finishes: a cancelled one saves no cache, and only main's caches reach PRs.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   frontend:
@@ -141,8 +145,49 @@ jobs:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
 
+  # The Rust jobs below take the most runner time, and most of it on macOS.
+  # A change to docs or Markdown that no Rust code reads skips them;
+  # scripts/rust-changes.mjs holds the rule and its exceptions.
+  # --no-renames lists both ends of a move, so a file moved into docs/ still
+  # counts as gone from where Rust read it.
+  rust-changes:
+    name: Rust changes
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/rust-changes.mjs
+
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          zero=0000000000000000000000000000000000000000
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "$zero" ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            base="$PUSH_BEFORE"
+          else
+            base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+          fi
+          if [ -z "$base" ] || ! changed="$(git diff --name-only --no-renames "$base" HEAD)"; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=$(printf '%s\n' "$changed" | node scripts/rust-changes.mjs)" >> "$GITHUB_OUTPUT"
+          fi
+
   rust:
     name: Rust
+    needs: rust-changes
+    if: needs.rust-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -181,10 +226,14 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          cache-on-failure: true
+          # PR caches cannot be read by other PRs, and saving them filled the
+          # 10 GB limit and evicted main's. PRs restore main's cache instead.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: cargo check (workspace)
-        run: cargo check --manifest-path src-tauri/Cargo.toml --workspace --locked
-
+      # `cargo clippy --workspace --all-targets --locked` type-checks every
+      # target that `cargo check --workspace` did, and prints compile errors
+      # before it fails, so a separate check step only repeated that pass.
       # Deny-tier lints fail here; warn-tier counts may not rise above
       # src-tauri/lint-baseline.json.
       - name: clippy ratchet
@@ -200,6 +249,8 @@ jobs:
   # workspace suite on macOS as well.
   rust-macos:
     name: Rust (macOS)
+    needs: rust-changes
+    if: needs.rust-changes.outputs.rust == 'true'
     runs-on: macos-15
     timeout-minutes: 90
     permissions:
@@ -233,6 +284,7 @@ jobs:
           workspaces: src-tauri
           key: rust-macos
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # --no-fail-fast: a failing crate must not hide the crates after it.
       - name: cargo test (workspace)
@@ -243,6 +295,8 @@ jobs:
   # guard is compiled only on macOS, so the target runs there.
   fuzz-clone-guard:
     name: Fuzz (clone guard scrubber)
+    needs: rust-changes
+    if: needs.rust-changes.outputs.rust == 'true'
     runs-on: macos-15
     timeout-minutes: 45
     permissions:
@@ -261,6 +315,7 @@ jobs:
           workspaces: src-tauri/bridge-core/fuzz
           key: fuzz-clone-guard
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The scrubber is safe Rust and the properties are logical, so the run
       # skips AddressSanitizer and the optimized build: a release ASan build of
@@ -273,6 +328,8 @@ jobs:
 
   macos-package-smoke:
     name: macOS packaged app smoke
+    needs: rust-changes
+    if: needs.rust-changes.outputs.rust == 'true'
     runs-on: macos-15
     timeout-minutes: 75
     permissions:
@@ -296,6 +353,7 @@ jobs:
           workspaces: src-tauri
           key: macos-package-smoke
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile

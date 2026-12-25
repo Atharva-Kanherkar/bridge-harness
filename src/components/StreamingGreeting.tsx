@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useReducedMotion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import type { GreetingPart } from "../greetings";
+import { usePersonPresent } from "../usePersonPresent";
 
 const START_MS = 280;
 const HOLD_MS = 3400;
@@ -38,10 +39,13 @@ type Phase = "streaming" | "fading";
  * and streams the next line. Every character is laid out from the start and
  * only revealed, so wrapping never shifts as tokens land; a hidden copy of the
  * longest line keeps the height still between lines. Reduced motion shows the
- * first line whole and never rotates.
+ * first line whole and never rotates. With nobody at the window the current
+ * line finishes and stays: redrawing the headline is the app's largest cost at
+ * rest.
  */
 export function StreamingGreeting({ lines, projectClassName }: { lines: GreetingPart[][]; projectClassName?: string }) {
   const reduced = useReducedMotion() ?? false;
+  const present = usePersonPresent();
   const [index, setIndex] = useState(0);
   const [token, setToken] = useState(0);
   const [phase, setPhase] = useState<Phase>("streaming");
@@ -58,7 +62,7 @@ export function StreamingGreeting({ lines, projectClassName }: { lines: Greeting
     if (phase === "streaming" && token < ends.length) {
       timer = setTimeout(() => setToken(token + 1), token === 0 ? START_MS : tokenDelay(text, ends[token - 1], token));
     } else if (phase === "streaming") {
-      if (lines.length <= 1) return;
+      if (lines.length <= 1 || !present) return;
       timer = setTimeout(() => setPhase("fading"), HOLD_MS);
     } else {
       timer = setTimeout(() => {
@@ -68,7 +72,7 @@ export function StreamingGreeting({ lines, projectClassName }: { lines: Greeting
       }, FADE_MS);
     }
     return () => clearTimeout(timer);
-  }, [reduced, phase, token, ends, text, lines.length]);
+  }, [reduced, present, phase, token, ends, text, lines.length]);
 
   const shown = reduced ? text.length : token === 0 ? 0 : ends[Math.min(token, ends.length) - 1] ?? text.length;
   const streaming = !reduced && shown < text.length;

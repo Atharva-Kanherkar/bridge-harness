@@ -54,6 +54,20 @@ describe("ProviderLoginPane lifecycle", () => {
     expect(writeTerminal).toHaveBeenCalledWith("provider-login", "codex", "123456\r");
   });
 
+  it("asks for the code beside the sign-in link, once", async () => {
+    vi.spyOn(bridgeApi, "startProviderLogin").mockResolvedValue({ workspaceId: "provider-login", terminalId: "codex" });
+    let print: (data: string) => void = () => undefined;
+    vi.spyOn(bridgeApi, "onTerminal").mockImplementation(async handler => {
+      print = data => handler({ sessionId: "provider-login", terminalId: "codex", data });
+      return () => undefined;
+    });
+    await act(async () => { root.render(<LoginHarness />); });
+    await act(async () => { print("Open https://example.com/sign-in\r\n"); });
+    const inputs = container.querySelectorAll('input[aria-label="Reply to the Codex sign-in prompt"]');
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0].closest("details")).toBeNull();
+  });
+
   it("starts the vendor process only after both PTY subscriptions are registered", async () => {
     let resolveOutput: (fn: () => void) => void;
     let resolveExit: (fn: () => void) => void;

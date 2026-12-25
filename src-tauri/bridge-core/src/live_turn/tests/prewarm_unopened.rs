@@ -103,8 +103,11 @@ fn a_process_not_adopted_never_opens_a_conversation() {
         assert_eq!((&report["outcome"], &report["mismatch"]), (&json!("mismatch"), &json!(["settingsStamp"])), "{harness}");
         assert_eq!(runtime_of(&world, &id).as_deref(), Some("cold-1"), "{harness}");
 
+        // The mismatched one ends beside the cold start.
+        settle(&world);
         let log = world.log.lock().unwrap();
-        assert_eq!(log.events, ["warm-1 spawn", "warm-1 stop", "warm-2 spawn", "warm-2 stop", "cold-1 spawn"], "{harness}");
+        assert_eq!(log.events[..3], ["warm-1 spawn", "warm-1 stop", "warm-2 spawn"], "{harness}");
+        assert_eq!((log.count("warm-2 stop"), log.count("cold-1 spawn"), log.events.len()), (1, 1, 5), "{harness} {:?}", log.events);
         assert!(log.opened.is_empty(), "{harness}");
     }
 }

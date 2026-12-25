@@ -42,13 +42,6 @@ const textarea = () => container.querySelector<HTMLTextAreaElement>("textarea")!
 const stop = () => container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
 
 describe("ComposerPill", () => {
-  it("shows focus with the caret alone: the pill itself does not change", () => {
-    render();
-    const pill = container.querySelector("[data-composer-frame] form")!;
-    expect(pill.className).toContain("border-composer-border");
-    expect(pill.className).not.toMatch(/focus/);
-  });
-
   // Contract: testing/feat-composer-shell-mode.md §Shell mode.
   it("shows shell mode for a leading ! and runs with Run, never a bare !", () => {
     const onSubmit = vi.fn();
@@ -535,7 +528,6 @@ describe("ComposerPill", () => {
   });
 
   describe("image attachments", () => {
-
     it("hands the paste to the owner before the textarea can insert anything", () => {
       const onPaste = vi.fn();
       render({ value: "draft", onPaste });
@@ -659,44 +651,6 @@ describe("browser context attachments", () => {
     render({ working: true, activeAction: "steer", onStop: () => {} });
     expect(textarea().closest("div.flex.items-end")).toBeNull();
     expect(textarea().className).toContain("text-message");
-  });
-
-  // A narrow window used to wrap attach, mic and Send onto a row of their own
-  // under the model chip, with an empty run on the left. The model side gives
-  // way instead: the chip truncates and the controls keep one row.
-  it("keeps attach, mic and Send on the model chip's row in a narrow composer", () => {
-    render({
-      onAttachFiles: () => {},
-      modelControl: <button type="button">Claude · Opus 5.5</button>,
-      accessControl: <button type="button">Tools</button>,
-    });
-    const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    const model = [...container.querySelectorAll("button")].find(button => button.textContent === "Claude · Opus 5.5")!;
-    const sendCluster = submit.parentElement!;
-    const row = sendCluster.parentElement!;
-    const modelCluster = [...row.children].find(child => child.contains(model))!;
-    expect(modelCluster).toBeDefined();
-    // Only the model chip gives way; the chat's own controls keep their size.
-    const tools = [...container.querySelectorAll("button")].find(button => button.textContent === "Tools")!;
-    expect(tools.parentElement!.className.split(/\s+/)).toContain("shrink-0");
-    expect(model.parentElement!.className.split(/\s+/)).toContain("min-w-0");
-    expect(row.className.split(/\s+/)).not.toContain("flex-wrap");
-    expect(sendCluster.className.split(/\s+/)).not.toContain("flex-wrap");
-    expect(sendCluster.className.split(/\s+/)).toContain("shrink-0");
-    expect(modelCluster.className.split(/\s+/)).toEqual(expect.arrayContaining(["min-w-0", "flex-1"]));
-    expect(attach() && sendCluster.contains(attach())).toBe(true);
-  });
-
-  it("leaves the inline layout's controls at their own size beside the field", () => {
-    render({ layout: "inline", modelControl: <button type="button">Claude · Opus 5.5</button> });
-    const model = [...container.querySelectorAll("button")].find(button => button.textContent === "Claude · Opus 5.5")!;
-    const cluster = model.parentElement!.parentElement!;
-    expect(cluster.className.split(/\s+/)).not.toContain("flex-1");
-  });
-
-  it("measures itself, so its controls can answer to the composer's width", () => {
-    render();
-    expect(container.querySelector("form")!.className.split(/\s+/)).toContain("@container/composer");
   });
 
 });

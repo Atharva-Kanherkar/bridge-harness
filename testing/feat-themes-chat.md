@@ -24,9 +24,9 @@ Written before the card was built. The numbers are the acceptance criteria.
 | | What must hold | Where it is checked |
 |---|---|---|
 | D1 | 10,000 random sequences of both tools and `settings_change`, valid and not: the choice and the saved themes stay the same | `themes/draft_tests.rs` `no_sequence_of_calls_applies_or_saves_a_theme`; the tools take no access mode, so there is none that lets more through |
-| D2 | 10,000 random sequences of up to 20 steps without a save: once a trial ended, what is painted is what the core has then | `src/themes/trying.test.ts` D2; a save over another version asks again: `ThemeDraftCall.test.tsx` |
+| D2 | 10,000 random sequences of up to 20 steps without a save: once a trial ended, what is painted is what the core has then | `src/themes/trying.test.ts` D2, 10,000 with `THEME_SEQUENCES=10000`; a save over another version asks again: `ThemeDraftCall.test.tsx` |
 | D3 | At most one trial over all windows and chats, at every step | `src/themes/trying.test.ts` D3 |
-| D4 | An invalid draft names its field, and the last good card stays; a chat and a file get the same verdict on 10,000 files, half of them broken; every accepted draft is readable | `draft_tests.rs` `an_error_names_the_field_at_fault`, `a_chat_and_a_file_get_the_same_verdict`; `chatDraft.test.ts` D4 |
+| D4 | An invalid draft names its field, and the last good card stays; a chat and a file get the same verdict on 10,000 files, half of them broken; every accepted draft is readable | `draft_tests.rs` `an_error_names_the_field_at_fault`, `a_chat_and_a_file_get_the_same_verdict`; `chatDraft.test.ts` D4, 10,000 with `THEME_PALETTES=10000` |
 | D5 | 100 drafts in a chat with 300 turns: call to answer p95 at most 100 ms, answer to card p95 at most 200 ms, longest stall at most 100 ms | `draft_tests.rs` `a_hundred_drafts_are_answered_in_time`; `scripts/bench/themes.mjs --drafts` |
 | D6 | Names, titles, descriptions and schemas of both tools: at most 2,400 bytes; a minimal call at most 1 KB | `draft_tests.rs` `the_tools_are_cheap_for_every_other_chat` |
 | D7 | After a restart 20 of 20 cards show the same draft with the same hash, and none is applied by itself | `draft_tests.rs` `a_card_shows_the_same_draft_after_a_restart`; `ThemeDraftCall.test.tsx` |
