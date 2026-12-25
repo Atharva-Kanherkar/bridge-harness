@@ -499,16 +499,11 @@ export function AutoPlanCard({
             </span>
           )}
           {outcome.prUrl && (
-            <a
-              href={outcome.prUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-sm border border-border bg-card px-1.5 py-px font-mono text-micro font-medium text-foreground transition-colors hover:bg-accent"
-            >
+            <Badge variant="outline" size="sm" render={<a href={outcome.prUrl} target="_blank" rel="noreferrer" />}>
               <GitPullRequest className="size-3 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
               {outcome.prNumber !== undefined ? `PR #${outcome.prNumber}` : "Pull request"}
               <ExternalLink className="size-2.5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
-            </a>
+            </Badge>
           )}
           {((outcome.commandsPassed ?? 0) > 0 || (outcome.commandsFailed ?? 0) > 0) && (
             <Tip label="Commands observed by Bridge during this run">

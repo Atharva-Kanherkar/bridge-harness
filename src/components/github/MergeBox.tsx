@@ -548,20 +548,14 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
             </div>
             <div className={cn("mt-3 flex flex-wrap items-center gap-1.5", celebrate && "merge-rise d2")}>
               <Tip label="Revert on GitHub">
-                <a
-                  href={prUrl}
-                  data-system-browser
-                  aria-label="Open the revert flow on GitHub"
-                  className="inline-flex min-h-7 items-center gap-1.5 rounded-md border border-border-card bg-card px-2.5 text-meta font-medium text-foreground transition-colors hover:bg-accent"
-                ><RotateCcw size={12} aria-hidden="true" /> Revert</a>
+                <Button variant="outline" render={<a href={prUrl} data-system-browser aria-label="Open the revert flow on GitHub" />}>
+                  <RotateCcw size={12} aria-hidden="true" /> Revert
+                </Button>
               </Tip>
               <Tip label="View commit on GitHub">
-                <a
-                  href={`${prUrl}/commits`}
-                  data-system-browser
-                  aria-label="View the commit on GitHub"
-                  className="inline-flex min-h-7 items-center gap-1.5 rounded-md border border-border-card bg-card px-2.5 text-meta font-medium text-foreground transition-colors hover:bg-accent"
-                ><Eye size={12} aria-hidden="true" /> View commit</a>
+                <Button variant="outline" render={<a href={`${prUrl}/commits`} data-system-browser aria-label="View the commit on GitHub" />}>
+                  <Eye size={12} aria-hidden="true" /> View commit
+                </Button>
               </Tip>
               <Button variant="ghost" onClick={onRestore} disabled={busy}>Restore branch</Button>
             </div>

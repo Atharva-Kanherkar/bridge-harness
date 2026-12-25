@@ -198,10 +198,10 @@ function checkTone(conclusion: string | null | undefined, status: string) {
  * this surface — a PR URL, a branch name, a commit SHA — is something a reader
  * wants in a terminal or a message a second later, and the pane used to offer
  * no way to get it out. */
-function CopyButton({ value, label, variant = "ghost", className, children }: {
+function CopyButton({ value, label, outlined, className, children }: {
   value: string;
   label: string;
-  variant?: "ghost" | "outline";
+  outlined?: boolean;
   className?: string;
   children?: React.ReactNode;
 }) {
@@ -219,7 +219,7 @@ function CopyButton({ value, label, variant = "ghost", className, children }: {
     else done();
   };
   return <Button
-    variant={variant}
+    variant={outlined ? "outline" : "ghost"}
     size={children ? "default" : "icon"}
     onClick={copy}
     aria-label={copied ? `${label} copied` : label}
@@ -1188,8 +1188,8 @@ function RepositoryOverview({ overview }: { overview: GithubRepositoryResult }) 
       </div>)}
     </dl>
     <div className="mt-5 flex flex-wrap items-center gap-1.5">
-      <CopyButton value={overview.url} label="Copy the repository link" variant="outline">Copy link</CopyButton>
-      <CopyButton value={`git clone ${overview.url}.git`} label="Copy the clone command" variant="outline">Copy clone command</CopyButton>
+      <CopyButton value={overview.url} label="Copy the repository link" outlined>Copy link</CopyButton>
+      <CopyButton value={`git clone ${overview.url}.git`} label="Copy the clone command" outlined>Copy clone command</CopyButton>
     </div>
     <SectionHeading title="Labels" count={overview.labels.length} className="mt-9 mb-2" />
     <div className="flex max-w-page flex-wrap gap-1.5">{overview.labels.length ? overview.labels.map(label => <LabelBadge key={label.name} label={label} />) : <p className="text-ui text-foreground/65">No labels.</p>}</div>
@@ -1205,8 +1205,8 @@ function RepositoryOverview({ overview }: { overview: GithubRepositoryResult }) 
         <Badge variant="outline" size="sm">{overview.visibility.toLowerCase()}</Badge>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-1">
-        <CopyButton value={overview.url} label="Copy the repository link" variant="outline">Copy link</CopyButton>
-        <CopyButton value={`git clone ${overview.url}.git`} label="Copy the clone command" variant="outline">Copy clone command</CopyButton>
+        <CopyButton value={overview.url} label="Copy the repository link" outlined>Copy link</CopyButton>
+        <CopyButton value={`git clone ${overview.url}.git`} label="Copy the clone command" outlined>Copy clone command</CopyButton>
         <OpenOnGithub url={overview.url} what={overview.nameWithOwner} />
       </div>
       <div className="mt-5 grid grid-cols-2 gap-2 @2xl:grid-cols-4">{facts.map(([label, value, Icon]) => <div key={label} className="rounded-lg bg-muted/50 px-3 py-3"><p className="flex items-center gap-1.5 text-caption text-muted-foreground"><Icon size={11} aria-hidden="true" />{label}</p><p className="mt-1.5 truncate text-message font-semibold tabular-nums text-foreground">{value}</p></div>)}</div>
@@ -1376,7 +1376,7 @@ function DetailTabs<T extends string>({ id, tabs, active, onSelect, label }: {
   onSelect: (value: T) => void;
   label: string;
 }) {
-  return <div className="sticky top-0 z-[1] flex border-b border-border bg-background/95 px-3.5 backdrop-blur" role="tablist" aria-label={label}>
+  return <div className="sticky top-0 z-[1] box-content flex h-9 items-center border-b border-border bg-background/95 px-3.5 backdrop-blur" role="tablist" aria-label={label}>
     {tabs.map((tab, index) => <Button
       key={tab.value}
       variant="ghost"
@@ -1397,10 +1397,9 @@ function DetailTabs<T extends string>({ id, tabs, active, onSelect, label }: {
         onSelect(tabs[next].value);
         document.getElementById(`${id}-${tabs[next].value}`)?.focus();
       }}
-      className="h-9"
     >
       <span className="capitalize">{tab.label}</span>
-      {active === tab.value && <motion.span layoutId={`${id}-underline`} className="absolute inset-x-1.5 -bottom-px h-0.5 rounded-full bg-foreground" aria-hidden="true" />}
+      {active === tab.value && <motion.span layoutId={`${id}-underline`} className="absolute inset-x-1.5 -bottom-[4.5px] h-0.5 rounded-full bg-foreground" aria-hidden="true" />}
     </Button>)}
   </div>;
 }

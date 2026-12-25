@@ -480,7 +480,7 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
                 onClick={() => links!.open(fileRef.path, fileRef.line)}
                 aria-label={`Open ${fileRef.path} in Files`}
                 tooltip={`Open ${fileRef.path} in Files`}
-                className="hidden min-h-8 min-w-0 flex-1 justify-start sm:flex"
+                className="hidden min-w-0 flex-1 justify-start self-stretch sm:flex"
               ><span className="min-w-0 truncate">{directory}</span></Button>
             : <Tip label={path}><span data-tool-path className="hidden min-w-0 flex-1 truncate text-muted-foreground sm:block">{directory}</span></Tip>)}
           <Button variant="ghost" className="ml-auto shrink-0"

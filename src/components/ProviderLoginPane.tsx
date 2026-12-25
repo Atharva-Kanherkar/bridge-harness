@@ -136,9 +136,9 @@ export function ProviderLoginPane({ provider, label, account, method, onClose, o
     {error ? <div role="alert" className="rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2 text-meta text-destructive">{error}</div> : <div className="grid gap-3 rounded-panel border border-border-card bg-background/50 p-4">
       {progress}
       {linkPlaceholder && <Skeleton className="h-9 w-full rounded-lg" />}
-      {loginUrl && <a href={loginUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-primary px-3 text-ui font-medium text-primary-foreground transition-colors hover:bg-primary/90">
+      {loginUrl && <Button render={<a href={loginUrl} target="_blank" rel="noreferrer" />}>
         Open sign-in page <ExternalLink size={13} aria-hidden="true" />
-      </a>}
+      </Button>}
       {loginCode && <p className="text-meta text-muted-foreground">Enter this code on the sign-in page: <code aria-label="One-time code" className="select-all rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-ui font-medium text-foreground">{loginCode}</code></p>}
       {loginUrl && !loginCode && <div className="grid gap-1.5">
         <p className="text-caption text-muted-foreground">If the page shows a code, paste it here.</p>
@@ -175,9 +175,9 @@ export function ProviderLoginPane({ provider, label, account, method, onClose, o
           <p className="text-meta leading-relaxed text-muted-foreground">{loginUrl ? "Open the sign-in page below. When the agent finishes, Bridge checks its sign-in status again." : launched ? "A browser link appears here as soon as the agent supplies one. Some agents first ask you to choose an account or provider below." : account ? "Bridge is creating this account's folder and starting the agent in it." : "Bridge is starting the agent's own sign-in."}</p>
           {loginCode && <p className="mt-3 text-meta text-muted-foreground">Enter this code on the sign-in page: <code aria-label="One-time code" className="select-all rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-ui font-medium text-foreground">{loginCode}</code></p>}
           {linkPlaceholder && <Skeleton className="mt-3 h-8 w-36 rounded-lg" />}
-          {loginUrl && <a href={loginUrl} target="_blank" rel="noreferrer" className="mt-3 inline-flex min-h-8 items-center gap-2 rounded-lg bg-primary px-3 text-meta font-medium text-primary-foreground transition-colors hover:bg-primary/90">
+          {loginUrl && <Button className="mt-3" render={<a href={loginUrl} target="_blank" rel="noreferrer" />}>
             Open sign-in page <ExternalLink size={12} aria-hidden="true" />
-          </a>}
+          </Button>}
           {loginUrl && !loginCode && <div className="mt-3 grid gap-1.5">
             <p className="text-caption text-muted-foreground">If the page shows a code, paste it here.</p>
             {replyField}
