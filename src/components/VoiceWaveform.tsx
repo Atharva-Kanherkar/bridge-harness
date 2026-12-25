@@ -28,8 +28,8 @@ export function waveBars(meter: Pick<VoiceMeter, "at">, head: number, width: num
   for (let index = Math.ceil(head) - 1; ; index -= 1) {
     const x = width - (head - index) * STEP;
     if (x <= 0) return bars;
-    // Speech sits low in the range: the curve lifts it without clipping loud words.
-    const loud = meter.at(index) ** 0.7 * Math.min(1, head - index) * settle;
+    // Speech sits low in the range, so the curve lifts it a little.
+    const loud = meter.at(index) ** 0.8 * Math.min(1, head - index) * settle;
     bars.push({ x, height: BAR + (height - BAR) * loud, alpha: Math.min(1, x / FADE) * (0.35 + 0.55 * Math.min(1, loud * 4)) });
   }
 }

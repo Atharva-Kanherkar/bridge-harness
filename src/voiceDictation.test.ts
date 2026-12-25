@@ -105,9 +105,10 @@ describe("dictation ownership", () => {
     const s = setup();
     await s.ready();
     const published = s.changes.mock.calls.length;
-    s.deliver({ ...pcm(), level: 0.25 });
+    s.deliver({ ...pcm(), level: 0.04 });
     s.deliver({ ...pcm(), level: 0.75 });
-    expect([s.controller.meter.at(0), s.controller.meter.at(1)]).toEqual([0.25, 0.75]);
+    expect(s.controller.meter.at(0)).toBeCloseTo(0.5, 5);
+    expect(s.controller.meter.at(1)).toBe(1);
     expect(s.changes).toHaveBeenCalledTimes(published);
     await s.controller.stop();
     const delivered = s.transport.append.mock.calls.length;

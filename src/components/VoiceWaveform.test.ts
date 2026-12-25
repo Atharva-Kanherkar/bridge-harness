@@ -8,14 +8,22 @@ function meterOf(...levels: number[]): VoiceMeter {
   return meter;
 }
 
-it("keeps the newest levels, clamped, and reads anything else as silence", () => {
-  const meter = meterOf(-1, 0.5, 7);
-  expect([meter.at(-1), meter.at(0), meter.at(1), meter.at(2), meter.at(3)]).toEqual([0, 0, 0.5, 1, 0]);
-  for (let index = 0; index < 1_024; index += 1) meter.push(0.25);
-  expect(meter.at(2)).toBe(0);
-  expect(meter.at(3)).toBe(0.25);
+it("keeps the newest levels and reads anything else as silence", () => {
+  const meter = meterOf(0.5, 0.5);
+  expect([meter.at(-1), meter.at(0), meter.at(1), meter.at(2)]).toEqual([0, 1, 1, 0]);
+  for (let index = 0; index < 1_024; index += 1) meter.push(0.5);
+  expect(meter.at(1)).toBe(0);
+  expect(meter.at(2)).toBe(1);
   meter.reset();
   expect([meter.count, meter.at(0)]).toEqual([0, 0]);
+});
+
+it("measures a voice against its own recent peak, and leaves room noise low", () => {
+  const soft = meterOf(0.1, 0.05);
+  const loud = meterOf(0.4, 0.2);
+  expect(soft.at(1)).toBeCloseTo(loud.at(1), 5);
+  expect(loud.at(1)).toBeCloseTo(0.5, 1);
+  expect(meterOf(0.004).at(0)).toBeLessThan(0.06);
 });
 
 it("scrolls at the speed of sound, hurries only when far behind, and never overtakes", () => {
