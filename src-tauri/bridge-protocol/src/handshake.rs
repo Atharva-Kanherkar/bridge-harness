@@ -667,10 +667,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// settings, and `windows` on `sessions/submit_input`, the text of a window
 /// attached with both Option keys. Additive: a 1.142 client still pairs and
 /// sends no windows; a 1.142 daemon refuses a 1.143 client.
+///
+/// **1.144 adds the story behind a memory**: `memory/get_memory_story` and
+/// `memory/get_new_chat_memories`. Additive: a 1.143 client still pairs and
+/// never calls them; a 1.143 daemon refuses a 1.144 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: APPSHOTS_MINOR,
+    minor: MEMORY_STORY_MINOR,
 };
+
+/// The minor that added where a memory came from and what a new chat knows.
+pub const MEMORY_STORY_MINOR: u32 = 144;
 
 /// The minor that added attaching another app's window to a chat.
 pub const APPSHOTS_MINOR: u32 = 143;
@@ -2509,5 +2516,17 @@ mod tests {
         assert_eq!(APPSHOTS_MINOR, CARET_MINOR + 1);
         assert!(appshots.accepts(before), "a 1.142 client sends no windows");
         assert!(!before.accepts(appshots), "a 1.142 daemon would refuse a turn with windows");
+    }
+
+    #[test]
+    fn memory_stories_are_additive_over_1_143() {
+        let before = ProtocolVersion { major: 1, minor: APPSHOTS_MINOR };
+        let stories = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
+        assert_eq!(MEMORY_STORY_MINOR, APPSHOTS_MINOR + 1);
+        assert!(stories.accepts(before), "a 1.143 client never asks for a story");
+        assert!(!before.accepts(stories), "a 1.144 client reads memory/get_memory_story");
+        for method in ["memory/get_memory_story", "memory/get_new_chat_memories"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }

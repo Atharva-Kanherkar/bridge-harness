@@ -4782,6 +4782,14 @@ pub fn get_topics(core: &Arc<BridgeCore>) -> Result<wire::MemoryTopics, BridgeEr
     crate::memory_topics::wire(&lock_db(core))
 }
 
+pub fn get_memory_story(core: &Arc<BridgeCore>, record_id: &str) -> Result<wire::MemoryStory, BridgeError> {
+    crate::memory_story::story(&lock_db(core), record_id)
+}
+
+pub fn get_new_chat_memories(core: &Arc<BridgeCore>) -> Result<wire::NewChatMemories, BridgeError> {
+    crate::memory_story::new_chat(&lock_db(core))
+}
+
 /// The scope as it stood at one instant. History is a read, never a rewrite:
 /// nothing here reopens a closed interval or resurrects a tombstoned record.
 pub fn list_memory_records_as_of(

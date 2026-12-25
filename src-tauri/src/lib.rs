@@ -4759,6 +4759,23 @@ async fn get_topics(
 }
 
 #[tauri::command]
+async fn get_memory_story(
+    record_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryStory, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get memory story", move || api::get_memory_story(&core, &record_id)).await
+}
+
+#[tauri::command]
+async fn get_new_chat_memories(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::NewChatMemories, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get new chat memories", move || api::get_new_chat_memories(&core)).await
+}
+
+#[tauri::command]
 async fn list_memory_projects(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::ListMemoryProjectsResult, BridgeError> {
@@ -6379,6 +6396,8 @@ pub fn run() -> i32 {
             get_cleanup_suggestions,
             clean_up,
             get_topics,
+            get_memory_story,
+            get_new_chat_memories,
             list_memory_projects,
             move_memory_record,
             learn_from_chat,
