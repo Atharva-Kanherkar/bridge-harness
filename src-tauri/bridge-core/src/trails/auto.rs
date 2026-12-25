@@ -52,6 +52,7 @@ pub fn sweep(db: &Connection, notes: &dyn NoteSource, now: &str) -> Result<Vec<T
                         trail_id: trail.id.clone(),
                         trail_title: trail.title.clone(),
                         label: label(db, notes, &candidate)?,
+                        new_trail: false,
                         member: candidate,
                     });
                 }

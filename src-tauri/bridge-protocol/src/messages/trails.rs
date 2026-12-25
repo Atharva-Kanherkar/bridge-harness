@@ -229,6 +229,26 @@ pub struct TrailMemberAdded {
     pub member: TrailMemberRef,
     /// What the toast names: `PR #12`, `Chat “Fix login”`, `Note “Plan”`.
     pub label: String,
+    /// The trail was made of this chat and the others in the same notice,
+    /// for a person who groups the sidebar by trail.
+    #[serde(default)]
+    pub new_trail: bool,
+}
+
+/// A question for the person: does this chat belong there? Asked when a match
+/// is likely but not certain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TrailSuggestion {
+    pub session_id: String,
+    /// The trail it may belong to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail_id: Option<String>,
+    /// Or the chat it may share a trail with, when that chat is on none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with_session_id: Option<String>,
+    /// The trail's title, or what the new trail would be called.
+    pub title: String,
 }
 
 /// One thing a new chat on the trail can start with.
@@ -257,6 +277,9 @@ pub struct ListTrailsParams {
 pub struct ListTrailsResult {
     /// Needs you first, then in progress, then shipped; newest first within each.
     pub trails: Vec<TrailSummary>,
+    /// Open questions, for a person who groups the sidebar by trail.
+    #[serde(default)]
+    pub suggestions: Vec<TrailSuggestion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -411,6 +434,74 @@ pub struct ListTrailCandidatesResult {
     pub candidates: Vec<TrailCandidate>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetTrailGroupingParams {
+    /// Also work out what grouping would make of the chats there are.
+    #[serde(default)]
+    pub preview: bool,
+}
+
+/// What grouping by link alone would make now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TrailGroupingPreview {
+    pub chats: u32,
+    pub trails: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GetTrailGroupingResult {
+    pub enabled: bool,
+    /// Only when asked for, and only while it is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<TrailGroupingPreview>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetTrailGroupingParams {
+    /// On: chats that belong together become trails on their own. Off: no new
+    /// trail is made; the ones there are stay.
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetTrailGroupingResult {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AnswerTrailSuggestionParams {
+    pub session_id: String,
+    /// Yes puts the chat there. No is remembered, and never asked again.
+    pub accept: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerTrailSuggestionResult {
+    /// The trail the chat is on now, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail: Option<TrailSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DissolveTrailParams {
+    pub trail_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DissolveTrailResult {
+    /// Chats that went back to being on no trail. None of them changed.
+    pub chats: u32,
+}
+
 /// The `trails/changed` notification: refetch hint, plus what the automatic
 /// sweep added (empty for a plain change).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -471,6 +562,10 @@ mod tests {
         assert!(serde_json::from_value::<RemoveTrailMemberParams>(json!({"trailId": "t", "member": {"kind": "note", "ref": "p"}, "x": 1})).is_err());
         assert!(serde_json::from_value::<PreviewTrailBriefParams>(json!({"trailId": "t", "x": 1})).is_err());
         assert!(serde_json::from_value::<CarryTrailBriefParams>(json!({"trailId": "t", "sessionId": "s", "items": [], "x": 1})).is_err());
+        assert!(serde_json::from_value::<GetTrailGroupingParams>(json!({"preview": true, "x": 1})).is_err());
+        assert!(serde_json::from_value::<SetTrailGroupingParams>(json!({})).is_err());
+        assert!(serde_json::from_value::<AnswerTrailSuggestionParams>(json!({"sessionId": "s"})).is_err());
+        assert!(serde_json::from_value::<DissolveTrailParams>(json!({"trailId": "t", "x": 1})).is_err());
         let read: ReadTrailParams = serde_json::from_value(json!({"trailId": "t"})).unwrap();
         assert!(!read.refresh);
     }

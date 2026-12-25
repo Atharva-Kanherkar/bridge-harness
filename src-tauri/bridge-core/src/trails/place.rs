@@ -1,0 +1,672 @@
+//! Placement: ask a small model which piece of work a new chat continues.
+//!
+//! Only for the chats `grouping` found no link for, only while a person groups
+//! the sidebar by trail, and each chat once. The model proposes; what happens
+//! is decided here. It may name only what it was shown, it must quote both
+//! sides, and a quote that is not really there turns a certain answer into a
+//! question. A certain answer moves the chat, a likely one asks the person,
+//! and anything else leaves the chat where it is.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use bridge_protocol::messages::{TrailAddedBy, TrailMemberAdded, TrailMemberKind};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Deserialize;
+
+use super::grouping::{self, Apart, Chat, Subjects};
+use super::store;
+use crate::title_jobs::{self, Generation};
+use crate::{session_titles, BridgeCore, BridgeError};
+
+pub const INSTRUCTIONS: &str = include_str!("place_prompt.txt");
+
+/// New chats in one read.
+pub const MAX_BATCH: usize = 8;
+const MAX_TRAILS: usize = 25;
+const MAX_LOOSE: usize = 30;
+/// Conversations and changes listed under one trail, newest kept.
+const MAX_LINES: usize = 6;
+/// A chat older than this is not read; one older than [`LOOSE_DAYS`] is not
+/// offered as a match either.
+const NEW_DAYS: i64 = 7;
+const LOOSE_DAYS: i64 = 14;
+/// The most chats read in a day, so a flood of chats stays cheap.
+pub const MAX_READS_A_DAY: i64 = 200;
+const MAX_ATTEMPTS: i64 = 3;
+/// How long a chat may go without a reply before it is read on its first
+/// message alone.
+const REPLY_GRACE: Duration = Duration::minutes(10);
+const RETRY_AFTER: Duration = Duration::minutes(15);
+const REQUEST_CHARS: usize = 600;
+const LOOSE_REQUEST_CHARS: usize = 300;
+const REPLY_CHARS: usize = 300;
+/// A shorter quote shows nothing.
+const MIN_QUOTE_CHARS: usize = 3;
+
+/// What an alias in the prompt stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    Trail(String),
+    Chat(String),
+}
+
+#[derive(Debug, Clone)]
+struct Piece {
+    target: Target,
+    /// Its words as the model saw them, ready for comparing quotes.
+    text: String,
+}
+
+/// One read: the prompt, who runs it, and what its aliases mean.
+#[derive(Debug, Clone)]
+pub struct Batch {
+    pub harness: String,
+    pub model: Option<String>,
+    pub prompt: String,
+    /// The new chats, in prompt order (`n1`, `n2`...).
+    pub chats: Vec<String>,
+    pieces: HashMap<String, Piece>,
+    /// Nothing to match against, so there is nothing to ask.
+    pub alone: bool,
+}
+
+/// Data goes between tags, so it must not be able to write one.
+fn inert(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").replace('<', "\u{2039}").replace('>', "\u{203a}")
+}
+
+fn comparable(text: &str) -> String {
+    text.to_lowercase()
+        .replace(['\u{2018}', '\u{2019}'], "'")
+        .replace(['\u{201c}', '\u{201d}'], "\"")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether a chat has said enough to be read, and has not been already.
+fn is_due(db: &Connection, chat: &Chat, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    let read: Option<(String, i64, String)> = db
+        .query_row("SELECT outcome, attempts, read_at FROM trail_placements WHERE session_id=?1", params![chat.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()?;
+    if let Some((outcome, attempts, read_at)) = read {
+        let rested = DateTime::parse_from_rfc3339(&read_at).map_or(true, |at| now - at.with_timezone(&Utc) >= RETRY_AFTER * attempts as i32);
+        return Ok(outcome == "failed" && attempts < MAX_ATTEMPTS && rested);
+    }
+    let waited = DateTime::parse_from_rfc3339(&chat.started).map_or(true, |at| now - at.with_timezone(&Utc) >= REPLY_GRACE);
+    Ok(waited || db.query_row("SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1 AND kind='assistant.message')", params![chat.id], |row| row.get(0))?)
+}
+
+/// The next chats to read, newest first, or None when nothing is due. Reads
+/// only. `available` says whether a harness can run a turn now.
+pub fn next_batch(db: &Connection, subjects: &mut Subjects, now: DateTime<Utc>, available: &dyn Fn(&str) -> bool) -> Result<Option<Batch>, BridgeError> {
+    let day_ago = (now - Duration::days(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let read_today: i64 = db.query_row("SELECT COUNT(*) FROM trail_placements WHERE read_at>=?1", params![day_ago], |row| row.get(0))?;
+    let room = usize::try_from(MAX_READS_A_DAY - read_today).unwrap_or(0).min(MAX_BATCH);
+    if room == 0 {
+        return Ok(None);
+    }
+    let placed = grouping::placed(db)?;
+    let mut loose: Vec<(Chat, String)> = Vec::new();
+    for chat in grouping::chats(db, now - Duration::days(LOOSE_DAYS))?.into_iter().rev() {
+        if !placed.contains_key(&chat.id) {
+            if let Some(said) = subjects.read(db, &chat.id)? {
+                loose.push((chat, said.text));
+            }
+        }
+    }
+    // A chat's own harness reads it, so its words go where they already went.
+    let runner = |harness: &str| -> Option<String> {
+        if title_jobs::GENERATION_HARNESSES.contains(&harness) && available(harness) {
+            return Some(harness.to_owned());
+        }
+        title_jobs::GENERATION_HARNESSES.iter().find(|harness| available(harness)).map(|harness| (*harness).to_owned())
+    };
+    let since = (now - Duration::days(NEW_DAYS)).format("%Y-%m-%dT%H:%M:%S").to_string();
+    let mut picked: Option<(Option<String>, String, Option<String>)> = None;
+    let mut new: Vec<usize> = Vec::new();
+    for (index, (chat, _)) in loose.iter().enumerate() {
+        if new.len() == room || chat.started < since {
+            break;
+        }
+        if picked.as_ref().is_some_and(|(project, _, _)| *project != chat.project) || !is_due(db, chat, now)? {
+            continue;
+        }
+        let Some(harness) = runner(&chat.harness) else { return Ok(None) };
+        if picked.as_ref().is_some_and(|(_, picked, _)| *picked != harness) {
+            continue;
+        }
+        if picked.is_none() {
+            let model = if harness == chat.harness { chat.model.as_deref() } else { None };
+            picked = Some((chat.project.clone(), harness.clone(), title_jobs::title_model(&harness, model)));
+        }
+        new.push(index);
+    }
+    let Some((project, harness, model)) = picked else { return Ok(None) };
+    let chosen: HashSet<usize> = new.iter().copied().collect();
+
+    let mut pieces = HashMap::new();
+    let mut prompt = String::from("<work>\n");
+    let mut shown = 0;
+    for trail in store::list(db, false)? {
+        if shown == MAX_TRAILS {
+            break;
+        }
+        let Some(lines) = trail_lines(db, &trail, project.as_deref())? else { continue };
+        shown += 1;
+        let alias = format!("t{shown}");
+        prompt.push_str(&format!("<piece id=\"{alias}\">\n{lines}</piece>\n"));
+        pieces.insert(alias, Piece { target: Target::Trail(trail.id), text: comparable(&lines) });
+    }
+    prompt.push_str("</work>\n<loose>\n");
+    let others = loose.iter().enumerate().filter(|(index, (chat, _))| !chosen.contains(index) && chat.project == project);
+    for (number, (_, (chat, said))) in others.take(MAX_LOOSE).enumerate() {
+        let alias = format!("l{}", number + 1);
+        let lines = format!("title: {}\nrequest: {}\n", inert(&chat.title), inert(&title_jobs::clip(said, LOOSE_REQUEST_CHARS)));
+        prompt.push_str(&format!("<conversation id=\"{alias}\">\n{lines}</conversation>\n"));
+        pieces.insert(alias, Piece { target: Target::Chat(chat.id.clone()), text: comparable(&lines) });
+    }
+    prompt.push_str("</loose>\n<new>\n");
+    let candidates = pieces.len();
+    for (number, &index) in new.iter().enumerate() {
+        let (chat, said) = &loose[index];
+        let alias = format!("n{}", number + 1);
+        let mut lines = format!("title: {}\nrequest: {}\n", inert(&chat.title), inert(&title_jobs::clip(said, REQUEST_CHARS)));
+        if let Some(reply) = title_jobs::excerpt(db, &chat.id)?.and_then(|excerpt| excerpt.first_reply) {
+            lines.push_str(&format!("reply: {}\n", inert(&title_jobs::clip(&reply, REPLY_CHARS))));
+        }
+        prompt.push_str(&format!("<conversation id=\"{alias}\">\n{lines}</conversation>\n"));
+        pieces.insert(alias, Piece { target: Target::Chat(chat.id.clone()), text: comparable(&lines) });
+    }
+    prompt.push_str("</new>");
+    let chats: Vec<String> = new.iter().map(|&index| loose[index].0.id.clone()).collect();
+    Ok(Some(Batch { harness, model, prompt, alone: candidates == 0 && chats.len() == 1, chats, pieces }))
+}
+
+/// A trail as the model reads it: its title, its chats, its pull requests and
+/// issues. None when it belongs to another project or says nothing.
+fn trail_lines(db: &Connection, trail: &store::TrailRow, project: Option<&str>) -> Result<Option<String>, BridgeError> {
+    let project_of = "SELECT COALESCE(w.project_id,s.workspace_id), COALESCE(NULLIF(trim(s.title),''),s.label), COALESCE(s.incognito,0)
+                      FROM sessions s LEFT JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?1";
+    let (mut conversations, mut changes) = (Vec::new(), Vec::new());
+    let mut ours = false;
+    for member in store::members(db, &trail.id)? {
+        match member.kind {
+            TrailMemberKind::Session => {
+                let found: Option<(Option<String>, String, bool)> =
+                    db.query_row(project_of, params![member.reference], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
+                if let Some((of, title, false)) = found {
+                    ours |= of.as_deref() == project;
+                    conversations.push(title);
+                }
+            }
+            TrailMemberKind::PullRequest => {
+                changes.extend(
+                    db.query_row("SELECT title FROM session_pull_requests WHERE url=?1 ORDER BY fetched_at DESC LIMIT 1", params![member.reference], |row| row.get::<_, String>(0))
+                        .optional()?,
+                );
+            }
+            TrailMemberKind::Issue => changes.extend(super::issues::get(db, &member.reference)?.map(|issue| issue.title)),
+            TrailMemberKind::Note | TrailMemberKind::Outgoing => {}
+        }
+    }
+    if conversations.is_empty() {
+        let of: Option<String> = match &trail.workspace_id {
+            Some(workspace) => db.query_row("SELECT project_id FROM workspaces WHERE id=?1", params![workspace], |row| row.get(0)).optional()?.flatten(),
+            None => None,
+        };
+        ours = of.as_deref() == project;
+    }
+    if !ours {
+        return Ok(None);
+    }
+    let mut lines = format!("title: {}\n", inert(&trail.title));
+    for (label, mut titles) in [("conversation", conversations), ("change", changes)] {
+        titles.dedup();
+        for title in &titles[titles.len().saturating_sub(MAX_LINES)..] {
+            lines.push_str(&format!("{label}: {}\n", inert(title)));
+        }
+    }
+    Ok(Some(lines))
+}
+
+#[derive(Debug, Deserialize)]
+struct Reply {
+    placements: Vec<Proposed>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Proposed {
+    chat: String,
+    with: Option<String>,
+    sure: bool,
+    here: Option<String>,
+    there: Option<String>,
+    title: Option<String>,
+}
+
+/// What a reply comes to for one chat, after every check that needs no
+/// database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Decision {
+    chat: String,
+    /// None: it starts something of its own.
+    with: Option<Target>,
+    sure: bool,
+    title: Option<String>,
+}
+
+/// Read the reply. None when it is not the JSON asked for. A chat the reply
+/// skips has no decision and is read again later.
+fn decide(batch: &Batch, reply: &str) -> Option<Vec<Decision>> {
+    let (start, end) = (reply.find('{')?, reply.rfind('}')?);
+    let reply: Reply = serde_json::from_str(reply.get(start..=end)?).ok()?;
+    let mut out: BTreeMap<usize, Decision> = BTreeMap::new();
+    for proposed in reply.placements {
+        let Some(at) = proposed.chat.strip_prefix('n').and_then(|number| number.parse::<usize>().ok()).and_then(|number| number.checked_sub(1)) else { continue };
+        let (Some(chat), Some(own)) = (batch.chats.get(at), batch.pieces.get(&proposed.chat)) else { continue };
+        if out.contains_key(&at) {
+            continue;
+        }
+        let named = proposed.with.as_deref().filter(|with| *with != proposed.chat).and_then(|with| batch.pieces.get(with));
+        let mut decision = Decision { chat: chat.clone(), with: None, sure: false, title: None };
+        if let Some(piece) = named {
+            let quoted = |quote: &Option<String>, text: &str| {
+                let quote = comparable(quote.as_deref().unwrap_or_default());
+                quote.chars().count() >= MIN_QUOTE_CHARS && text.contains(&quote)
+            };
+            let (here, there) = (quoted(&proposed.here, &own.text), quoted(&proposed.there, &piece.text));
+            // Neither quote real is a made-up match, not an unsure one.
+            if here || there {
+                decision.with = Some(piece.target.clone());
+                decision.sure = proposed.sure && here && there;
+                decision.title = proposed
+                    .title
+                    .as_deref()
+                    .and_then(title_jobs::guard)
+                    .filter(|title| session_titles::grounded(title, &format!("{}\n{}", own.text, piece.text)));
+            }
+        }
+        out.insert(at, decision);
+    }
+    Some(out.into_values().collect())
+}
+
+fn record(db: &Connection, batch: &Batch, chat: &str, outcome: &str, cost: &Generation, now: &str) -> Result<(), BridgeError> {
+    let share = |total: i64| total / batch.chats.len().max(1) as i64;
+    db.execute(
+        "INSERT INTO trail_placements(session_id,outcome,attempts,harness,model,tokens,spend_microusd,read_at)
+         SELECT ?1,?2,1,?3,?4,?5,?6,?7 WHERE EXISTS(SELECT 1 FROM sessions WHERE id=?1)
+         ON CONFLICT(session_id) DO UPDATE SET outcome=excluded.outcome,attempts=attempts+1,harness=excluded.harness,model=excluded.model,
+            tokens=tokens+excluded.tokens,spend_microusd=spend_microusd+excluded.spend_microusd,read_at=excluded.read_at",
+        params![chat, outcome, batch.harness, batch.model, share(cost.tokens), share(cost.spend_microusd), now],
+    )?;
+    Ok(())
+}
+
+/// Carry one decision out, checking again what the read may have outlived.
+fn settle_one(db: &Connection, apart: &Apart, decision: &Decision, now: &str, added: &mut Vec<TrailMemberAdded>) -> Result<&'static str, BridgeError> {
+    let member = grouping::session(&decision.chat);
+    if store::trail_of(db, &member)?.is_some() {
+        return Ok("joined");
+    }
+    let Some(with) = &decision.with else { return Ok("none") };
+    let trail = match with {
+        Target::Trail(trail) => Some(trail.clone()),
+        Target::Chat(other) => store::trail_of(db, &grouping::session(other))?,
+    };
+    if let Some(trail) = &trail {
+        let open = store::get(db, trail)?.is_some_and(|trail| trail.archived_at.is_none());
+        let refused = store::is_dismissed(db, trail, &member)?
+            || store::members(db, trail)?.iter().any(|other| other.kind == TrailMemberKind::Session && apart.holds(&other.reference, &decision.chat));
+        if !open || refused {
+            return Ok("none");
+        }
+        if decision.sure {
+            let joined = grouping::join(db, &decision.chat, trail, TrailAddedBy::Auto, now)?;
+            let outcome = if joined.is_some() { "joined" } else { "none" };
+            added.extend(joined);
+            return Ok(outcome);
+        }
+    } else if let Target::Chat(other) = with {
+        if apart.holds(other, &decision.chat) {
+            return Ok("none");
+        }
+        if decision.sure {
+            let made = grouping::form(db, &[other.clone(), decision.chat.clone()], decision.title.as_deref(), TrailAddedBy::Auto, now)?;
+            let outcome = if made.is_empty() { "none" } else { "joined" };
+            added.extend(made);
+            return Ok(outcome);
+        }
+        // The same question from the other side is one question.
+        let asked: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM trail_suggestions WHERE session_id=?1 AND with_session_id=?2)",
+            params![other, decision.chat],
+            |row| row.get(0),
+        )?;
+        if asked {
+            return Ok("asked");
+        }
+    }
+    let other = match with {
+        Target::Chat(other) if trail.is_none() => Some(other.as_str()),
+        _ => None,
+    };
+    let title = match (&trail, other, &decision.title) {
+        (Some(trail), _, _) => store::require(db, trail)?.title,
+        (None, _, Some(title)) => title.clone(),
+        (None, Some(other), None) => {
+            let pair = [grouping::chat(db, other)?, grouping::chat(db, &decision.chat)?];
+            let [Some(other), Some(own)] = &pair else { return Ok("none") };
+            grouping::title_for(db, &[other, own])?
+        }
+        (None, None, None) => return Ok("none"),
+    };
+    db.execute(
+        "INSERT OR REPLACE INTO trail_suggestions(session_id,trail_id,with_session_id,title,created_at) VALUES(?1,?2,?3,?4,?5)",
+        params![decision.chat, trail, other, title, now],
+    )?;
+    Ok("asked")
+}
+
+/// What one read came to.
+#[derive(Debug, Default)]
+pub struct Settled {
+    pub added: Vec<TrailMemberAdded>,
+    /// Questions now waiting on the person.
+    pub asked: usize,
+}
+
+/// Apply a reply. Every chat in the batch gets a row, so none is read twice
+/// for one answer.
+pub fn settle(db: &Connection, batch: &Batch, reply: Result<Generation, String>, now: &str) -> Result<Settled, BridgeError> {
+    let mut out = Settled::default();
+    // A person may have switched it off while the model was reading.
+    if !grouping::setting(db)?.enabled {
+        return Ok(out);
+    }
+    let (cost, decisions) = match reply {
+        Ok(reply) => {
+            let decisions = decide(batch, &reply.text);
+            if decisions.is_none() && !batch.alone {
+                eprintln!("trails: a placement reply was not the JSON asked for");
+            }
+            (reply, decisions.unwrap_or_default())
+        }
+        Err(error) => {
+            eprintln!("trails: could not read new chats: {error}");
+            (Generation::default(), Vec::new())
+        }
+    };
+    let apart = Apart::read(db)?;
+    let mut settled: HashSet<&str> = HashSet::new();
+    for decision in &decisions {
+        let outcome = settle_one(db, &apart, decision, now, &mut out.added)?;
+        out.asked += usize::from(outcome == "asked");
+        record(db, batch, &decision.chat, outcome, &cost, now)?;
+        settled.insert(&decision.chat);
+    }
+    for chat in batch.chats.iter().filter(|chat| !settled.contains(chat.as_str())) {
+        record(db, batch, chat, if batch.alone { "none" } else { "failed" }, &cost, now)?;
+    }
+    Ok(out)
+}
+
+/// Runs one tool-less turn: harness, model, prompt.
+pub type Ask<'a> = &'a dyn Fn(&str, Option<&str>, &str) -> Result<Generation, String>;
+
+/// Read one batch of chats. None when nothing is due. The store is not locked
+/// while the model runs.
+pub fn read_once(core: &BridgeCore, subjects: &mut Subjects, now: impl Fn() -> DateTime<Utc>, available: &dyn Fn(&str) -> bool, ask: Ask<'_>) -> Result<Option<Settled>, BridgeError> {
+    let at = now();
+    let batch = core.with_read(|db| if grouping::setting(db)?.enabled { next_batch(db, subjects, at, available) } else { Ok(None) })?;
+    let Some(batch) = batch else { return Ok(None) };
+    let reply = if batch.alone { Ok(Generation::default()) } else { ask(&batch.harness, batch.model.as_deref(), &batch.prompt) };
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    settle(&db, &batch, reply, &now().to_rfc3339_opts(SecondsFormat::Secs, true)).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trails::grouping::tests::{chat_saying, workspace};
+    use crate::trails::store::tests::database;
+    use crate::trails::timeline::tests::attach_pr;
+    use serde_json::{json, Value};
+
+    fn now() -> DateTime<Utc> {
+        "2026-12-25T12:00:00Z".parse().unwrap()
+    }
+
+    fn on(db: &Connection) {
+        workspace(db);
+        grouping::set_enabled(db, true, "2026-12-01T00:00:00Z").unwrap();
+    }
+
+    fn trail(db: &Connection, title: &str, chats: &[&str]) -> String {
+        let trail = store::create(db, title, None, "2026-12-20T00:00:00Z").unwrap();
+        for chat in chats {
+            store::add_member(db, &trail.id, &grouping::session(chat), TrailAddedBy::Person, "2026-12-20T00:00:00Z").unwrap();
+        }
+        trail.id
+    }
+
+    fn batch(db: &Connection) -> Option<Batch> {
+        next_batch(db, &mut Subjects::default(), now(), &|_| true).unwrap()
+    }
+
+    fn reply(placements: Value) -> Result<Generation, String> {
+        Ok(Generation { text: json!({ "placements": placements }).to_string(), tokens: 80, spend_microusd: 160 })
+    }
+
+    fn answer(db: &Connection, placements: Value) -> Settled {
+        let batch = batch(db).expect("something is due");
+        settle(db, &batch, reply(placements), "2026-12-25T12:00:00Z").unwrap()
+    }
+
+    fn outcome(db: &Connection, chat: &str) -> String {
+        db.query_row("SELECT outcome FROM trail_placements WHERE session_id=?1", params![chat], |row| row.get(0)).unwrap()
+    }
+
+    /// A trail about dark mode, and one new chat that continues it.
+    fn dark_mode(db: &Connection) -> String {
+        on(db);
+        chat_saying(db, "old", "Dark mode for the docs", 10, "add a dark theme to the docs site");
+        let id = trail(db, "Docs dark mode", &["old"]);
+        chat_saying(db, "new", "White code blocks", 24, "the code blocks are still white in docs dark mode");
+        id
+    }
+
+    #[test]
+    fn a_certain_quoted_answer_moves_the_chat() {
+        let db = database();
+        let id = dark_mode(&db);
+        let settled = answer(&db, json!([{"chat":"n1","with":"t1","sure":true,"here":"docs dark  MODE","there":"Docs dark mode"}]));
+        assert_eq!(settled.added.len(), 1);
+        assert_eq!(store::trail_of(&db, &grouping::session("new")).unwrap(), Some(id));
+        assert_eq!(outcome(&db, "new"), "joined");
+        assert!(batch(&db).is_none(), "a chat is read once");
+    }
+
+    #[test]
+    fn a_likely_answer_or_a_quote_that_is_not_there_only_asks() {
+        for (sure, there) in [(false, "Docs dark mode"), (true, "a night theme")] {
+            let db = database();
+            let id = dark_mode(&db);
+            let settled = answer(&db, json!([{"chat":"n1","with":"t1","sure":sure,"here":"docs dark mode","there":there}]));
+            assert!(settled.added.is_empty() && settled.asked == 1);
+            assert_eq!(store::trail_of(&db, &grouping::session("new")).unwrap(), None);
+            let asked = grouping::suggestions(&db).unwrap();
+            assert_eq!((asked[0].session_id.as_str(), asked[0].trail_id.as_deref(), asked[0].title.as_str()), ("new", Some(id.as_str()), "Docs dark mode"));
+        }
+    }
+
+    #[test]
+    fn answers_about_things_never_shown_are_dropped() {
+        for placement in [
+            json!({"chat":"n1","with":"t9","sure":true,"here":"docs dark mode","there":"Docs dark mode"}),
+            json!({"chat":"n1","with":"n1","sure":true,"here":"docs dark mode","there":"docs dark mode"}),
+            json!({"chat":"n1","with":"t1","sure":true,"here":"made up","there":"also made up"}),
+            json!({"chat":"n1","with":"t1","sure":true}),
+            json!({"chat":"n1","with":null}),
+        ] {
+            let db = database();
+            dark_mode(&db);
+            let settled = answer(&db, json!([placement, {"chat":"n7","with":"t1","sure":true}, {"chat":"n0","with":"t1"}, {"chat":"zz"}]));
+            assert!(settled.added.is_empty() && settled.asked == 0, "{placement}");
+            assert_eq!(outcome(&db, "new"), "none");
+        }
+    }
+
+    #[test]
+    fn two_loose_chats_become_a_trail_named_only_in_words_they_used() {
+        for (title, expected) in [("Docs dark mode", "Docs dark mode"), ("Quarterly revenue plan", "Dark mode for the docs")] {
+            let db = database();
+            on(&db);
+            chat_saying(&db, "a", "Dark mode for the docs", 23, "add a dark theme to the docs site");
+            chat_saying(&db, "b", "White code blocks", 24, "the code blocks are still white in docs dark mode");
+            let settled = answer(&db, json!([
+                {"chat":"n1","with":"n2","sure":true,"here":"docs dark mode","there":"Dark mode for the docs","title":title},
+                {"chat":"n2","with":"n1","sure":true,"here":"Dark mode for the docs","there":"docs dark mode","title":title},
+            ]));
+            assert_eq!(settled.added.len(), 2, "each chat joins once");
+            let trails = store::list(&db, false).unwrap();
+            assert_eq!((trails.len(), trails[0].title.as_str()), (1, expected));
+        }
+    }
+
+    #[test]
+    fn one_question_per_pair() {
+        let db = database();
+        on(&db);
+        chat_saying(&db, "a", "Dark mode for the docs", 23, "add a dark theme to the docs site");
+        chat_saying(&db, "b", "White code blocks", 24, "the code blocks are still white in docs dark mode");
+        answer(&db, json!([
+            {"chat":"n1","with":"n2","here":"docs dark mode","there":"Dark mode for the docs"},
+            {"chat":"n2","with":"n1","here":"Dark mode for the docs","there":"docs dark mode"},
+        ]));
+        assert_eq!(grouping::suggestions(&db).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn what_a_person_said_no_to_stays_no() {
+        let db = database();
+        let id = dark_mode(&db);
+        store::add_member(&db, &id, &grouping::session("new"), TrailAddedBy::Person, "t").unwrap();
+        store::remove_member(&db, &id, &grouping::session("new"), "t").unwrap();
+        let sure = json!([{"chat":"n1","with":"t1","sure":true,"here":"docs dark mode","there":"Docs dark mode"}]);
+        let settled = answer(&db, sure.clone());
+        assert!(settled.added.is_empty() && settled.asked == 0);
+
+        let db = database();
+        dark_mode(&db);
+        grouping::separate(&db, "new", "old", "t").unwrap();
+        let settled = answer(&db, sure);
+        assert!(settled.added.is_empty() && settled.asked == 0, "nor onto a trail that holds a chat it was split from");
+    }
+
+    #[test]
+    fn a_failed_read_is_tried_three_times_and_no_more() {
+        let db = database();
+        dark_mode(&db);
+        let mut at = now();
+        for attempt in 1..=3 {
+            let due = next_batch(&db, &mut Subjects::default(), at, &|_| true).unwrap().unwrap_or_else(|| panic!("attempt {attempt}"));
+            let bad = if attempt == 1 { Err("offline".to_owned()) } else { Ok(Generation { text: "I think {so".into(), ..Generation::default() }) };
+            settle(&db, &due, bad, &at.to_rfc3339()).unwrap();
+            assert!(next_batch(&db, &mut Subjects::default(), at + Duration::minutes(1), &|_| true).unwrap().is_none(), "it rests first");
+            at += Duration::hours(1);
+        }
+        assert!(next_batch(&db, &mut Subjects::default(), at, &|_| true).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_chat_waits_for_its_reply_and_old_or_silent_chats_are_never_read() {
+        let db = database();
+        on(&db);
+        chat_saying(&db, "fresh", "Fresh", 25, "add a dark theme");
+        db.execute("UPDATE sessions SET started_at='2026-12-25T11:59:00Z' WHERE id='fresh'", []).unwrap();
+        chat_saying(&db, "old", "Old", 15, "add a light theme");
+        chat_saying(&db, "hello", "Hello", 24, "hi");
+        assert!(batch(&db).is_none());
+        db.execute(
+            "INSERT INTO session_entries(id,session_id,sequence,kind,payload,context_visibility,created_at) VALUES('r','fresh',2,'assistant.message',?1,'eligible','t')",
+            params![json!({"text":"I added <b>it</b>"}).to_string()],
+        )
+        .unwrap();
+        let due = batch(&db).unwrap();
+        assert_eq!(due.chats, ["fresh"]);
+        assert!(due.prompt.contains("reply: I added \u{2039}b\u{203a}it"), "a message cannot write a tag: {}", due.prompt);
+        assert!(!due.alone, "the older chat is still a candidate");
+    }
+
+    #[test]
+    fn other_projects_are_never_shown() {
+        let db = database();
+        dark_mode(&db);
+        db.execute("UPDATE sessions SET workspace_id='w' WHERE id='new'", []).unwrap();
+        let due = batch(&db).unwrap();
+        assert!(due.alone && !due.prompt.contains("Docs dark mode"), "{}", due.prompt);
+        let settled = settle(&db, &due, Ok(Generation::default()), "2026-12-25T12:00:00Z").unwrap();
+        assert!(settled.added.is_empty());
+        assert_eq!(outcome(&db, "new"), "none");
+    }
+
+    #[test]
+    fn a_trails_pull_requests_are_shown_and_can_be_quoted() {
+        let db = database();
+        let id = dark_mode(&db);
+        attach_pr(&db, "old", "https://github.com/o/r/pull/12", "t", None);
+        let pull = bridge_protocol::messages::TrailMemberRef { kind: TrailMemberKind::PullRequest, reference: "https://github.com/o/r/pull/12".into() };
+        store::add_member(&db, &id, &pull, TrailAddedBy::Auto, "t").unwrap();
+        assert!(batch(&db).unwrap().prompt.contains("change: Archive a chat"));
+    }
+
+    #[test]
+    fn nothing_runs_when_it_is_off_or_no_harness_can() {
+        let db = database();
+        dark_mode(&db);
+        assert!(next_batch(&db, &mut Subjects::default(), now(), &|_| false).unwrap().is_none());
+        let due = batch(&db).unwrap();
+        grouping::set_enabled(&db, false, "t").unwrap();
+        let late = settle(&db, &due, reply(json!([{"chat":"n1","with":"t1","sure":true,"here":"docs dark mode","there":"Docs dark mode"}])), "t").unwrap();
+        assert!(late.added.is_empty(), "switched off while the model was reading");
+
+        let dir = tempfile::tempdir().unwrap();
+        let core = BridgeCore::for_tests(dir.path());
+        chat_saying(&core.db.lock().unwrap(), "new", "White code blocks", 24, "the code blocks are still white");
+        assert!(read_once(&core, &mut Subjects::default(), now, &|_| true, &|_, _, _| panic!("asked while off")).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_day_has_a_limit_and_a_batch_has_a_size() {
+        let db = database();
+        on(&db);
+        for number in 0..12 {
+            chat_saying(&db, &format!("c{number}"), &format!("Work {number}"), 24, &format!("do the thing called {number}"));
+        }
+        let due = batch(&db).unwrap();
+        assert_eq!(due.chats.len(), MAX_BATCH);
+        assert_eq!(due.prompt.matches("<conversation id=\"l").count(), 4, "the rest are still candidates");
+        chat_saying(&db, "spent", "Spent", 1, "x");
+        for number in 0..MAX_READS_A_DAY - 3 {
+            let id = format!("s{number}");
+            chat_saying(&db, &id, "Spent", 1, "long gone");
+            db.execute("INSERT INTO trail_placements(session_id,outcome,read_at) VALUES(?1,'none','2026-12-25T10:00:00Z')", params![id]).unwrap();
+        }
+        assert_eq!(batch(&db).unwrap().chats.len(), 3);
+    }
+
+    #[test]
+    fn a_read_is_paid_for_once_and_shared_between_its_chats() {
+        let db = database();
+        on(&db);
+        chat_saying(&db, "a", "One", 23, "first thing to do");
+        chat_saying(&db, "b", "Two", 24, "second thing to do");
+        answer(&db, json!([{"chat":"n1","with":null},{"chat":"n2","with":null}]));
+        let (tokens, spend): (i64, i64) = db.query_row("SELECT SUM(tokens), SUM(spend_microusd) FROM trail_placements", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!((tokens, spend), (80, 160));
+    }
+}

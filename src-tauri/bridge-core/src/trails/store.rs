@@ -193,6 +193,9 @@ pub fn add_member(
         "INSERT INTO trail_members(trail_id,kind,ref,added_by,added_at) VALUES(?1,?2,?3,?4,?5)",
         params![trail_id, member.kind.as_str(), member.reference, by, now],
     )?;
+    if member.kind == TrailMemberKind::Session {
+        db.execute("DELETE FROM trail_suggestions WHERE session_id=?1", params![member.reference])?;
+    }
     if added_by == TrailAddedBy::Person {
         db.execute(
             "DELETE FROM trail_dismissals WHERE trail_id=?1 AND kind=?2 AND ref=?3",

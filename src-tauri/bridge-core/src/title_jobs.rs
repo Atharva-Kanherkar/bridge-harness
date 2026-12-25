@@ -426,7 +426,7 @@ pub fn excerpt(db: &Connection, session_id: &str) -> Result<Option<Excerpt>, Bri
 
 /// Keep the head and the tail of a long message: a pasted log or document often
 /// carries the actual ask after it.
-fn clip(text: &str, limit: usize) -> String {
+pub(crate) fn clip(text: &str, limit: usize) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let count = collapsed.chars().count();
     if count <= limit {
