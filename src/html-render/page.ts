@@ -4,8 +4,8 @@
  * The head (CSP, theme, base sheet, bootstrap) comes from the same files the
  * Rust preview reads, so the page the agent checked with `html_preview` and
  * the page the reader sees are built alike. The theme here is read live from
- * Bridge's tokens where the frame sits, so a skin or the classic look carry
- * into the page; the preview uses the stock values from `src/index.css`.
+ * Bridge's tokens where the frame sits, so a skin carries into
+ * the page; the preview uses the stock values from `src/index.css`.
  */
 
 import csp from "./page-csp.txt?raw";

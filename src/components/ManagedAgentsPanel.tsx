@@ -457,7 +457,7 @@ function RemoveConfirmation({ agent, onCancel, onConfirm }: {
           installed yourself are left untouched. You can reinstall at any time.
         </p>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="xs"
+          <Button variant="outline"
             data-autofocus
             onClick={onCancel}
           >

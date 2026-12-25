@@ -3,7 +3,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MachineMenu } from "./MachineMenu";
-import { LookProvider } from "@/components/ui/look";
 import { THIS_COMPUTER, addMachine, connectMachine, forgetMachine, readMachines, readSshHosts, showThisComputer, type MachinesState } from "../machines";
 
 vi.mock("../machines", async original => ({
@@ -20,7 +19,7 @@ let root: Root;
 
 async function mount(state: MachinesState | null) {
   vi.mocked(readMachines).mockResolvedValue(state);
-  await act(async () => root.render(<LookProvider look="chat"><MachineMenu /></LookProvider>));
+  await act(async () => root.render(<MachineMenu />));
 }
 const button = (label: string) => [...document.querySelectorAll("button")].find(item => item.textContent?.trim() === label)!;
 const click = (element: Element) => act(async () => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });

@@ -32,8 +32,8 @@
     --spacing-window-control: var(--window-control-inset);
     --spacing-viewport: 8vh;
     --spacing-viewport-lg: 12vh;
-    /* The two control heights: every button, field and select outside chat is
-       one of them (docs/design/design-system.md). */
+    /* The two control heights: every button, field and select is one of
+       them (docs/design/design-system.md). */
     --spacing-control: 29px;
     --spacing-control-sm: 24px;
     /* Settings' picture of the macOS menu bar: dark in both themes, like the
@@ -124,8 +124,8 @@
     --code-foreground: var(--code-foreground);
     --color-code: var(--code);
     /* Inline code ink, the composer's fill and hairline, and the merged and
-       closed pull request marks. Each is its own token so the classic scope
-       below can pin it to the value it had before the soft graphite pass. */
+       closed pull request marks. Each is its own token so the Omarchy skin
+       below can take it from its own palette. */
     --color-code-ink: var(--code-ink);
     --color-composer: var(--composer);
     --color-composer-border: var(--composer-border);
@@ -217,8 +217,8 @@
    an avatar, a dot or a meter is round.
 
    Not `inline`, so every `rounded-*` utility reads the variable at use and a
-   scope can re-declare it: the chat look, the classic scope and the Omarchy
-   skin below do. The role steps name what wears them. */
+   scope can re-declare it: the Omarchy skin below does. The role steps
+   name what wears them. */
 @theme {
     --radius-sm: 4px;
     --radius-md: 4px;
@@ -236,12 +236,10 @@
     --radius-card: 5px;
     --radius-panel: 5px;
     --radius-tile: 4px;
-    /* Floating layers: popovers, menus, sheets, toasts. Two names only because
-       the classic scope restores each to a different step. */
+    /* Floating layers: popovers, menus, sheets, toasts. */
     --radius-float: 6px;
     --radius-float-card: 6px;
-    /* App rows and key caps, the draft field and the launcher panel. These
-       hold in every look: the launcher opens over chat too. */
+    /* App rows and key caps, the draft field and the launcher panel. */
     --radius-app: 4px;
     --radius-app-field: 5px;
     --radius-launcher: 8px;
@@ -409,7 +407,7 @@
     --pr-merged: var(--merged);
     --pr-closed: var(--muted-foreground);
 
-    /* The base the classic scope and the Omarchy skin multiply. */
+    /* The base the Omarchy skin multiplies. */
     --radius: 0.5rem;
 
     /* Motion durations for the GitHub pane's merge flow (issue #1028). The
@@ -455,13 +453,14 @@
     --popover-foreground: #ededef;
     /* Body copy sits a step under --foreground; muted is the row subtitle ink. */
     --body: #cfcfd3;
-    /* The reference's #7c7d84, nudged to clear 4.5:1 on every surface. */
-    --muted-foreground: #80818a;
+    /* Secondary and faint ink are light enough for small text to clear 4.5:1
+       on every surface. */
+    --muted-foreground: #9d9da3;
     --selection: #26262b;
     --selection-foreground: #ededef;
     --control-shadow: none;
     /* Faint ink for times, counts and paths. */
-    --faint: #6b6b71;
+    --faint: #8c8c93;
     --faint-2: #4a4a50;
 
     --border: #222225;
@@ -568,32 +567,6 @@
     --sidebar-ring: #5f95c4;
 }
 
-/* ── Chat look ──────────────────────────────────────────────────────────────
-   The chat screen keeps its own corners: pill controls, 14px cards and an
-   18px bubble. `<body data-look="chat">` is set while a chat is on screen
-   (src/components/ui/look.tsx), so its menus and dialogs read them too.
-   Deleting this block and the chat button table puts chat on the standard. */
-html:not([data-skin="omarchy"]) [data-look="chat"] {
-    --radius-sm: 6px;
-    --radius-md: 10px;
-    --radius-lg: 14px;
-    --radius-xl: 18px;
-    --radius-2xl: 24px;
-    --radius-3xl: 28px;
-    --radius-4xl: 32px;
-    --radius-control: calc(infinity * 1px);
-    --radius-chip: calc(infinity * 1px);
-    --radius-badge: calc(infinity * 1px);
-    --radius-composer: 24px;
-    --radius-bubble: 18px;
-    --radius-code-block: 14px;
-    --radius-card: 14px;
-    --radius-panel: 14px;
-    --radius-tile: 10px;
-    --radius-float: 18px;
-    --radius-float-card: 18px;
-}
-
 /* Omarchy paints the palette and `--radius`; the standard's steps keep their
    ratio to it. */
 html[data-skin="omarchy"] {
@@ -620,42 +593,8 @@ html[data-skin="omarchy"] {
     --radius-launcher: var(--radius);
 }
 
-/* ── Classic scope ──────────────────────────────────────────────────────────
-   Mission Control and the New chat screen keep the look they had before the
-   soft graphite pass: the canvas hosting them carries `data-look="classic"`
-   (see src/classicLook.ts), and every token that pass changed is re-declared
-   here at its old value. Chat under the Omarchy skin keeps the same shapes,
-   because its palette paints `--radius` and every corner used to follow it. Portalled
-   layers (menus, popovers, dialogs) render outside the scope.
-
-   designSystem.test.ts holds this list to the tokens `.dark` changed. */
-html[data-skin="omarchy"] [data-look="chat"],
-[data-look="classic"] {
-    --radius-sm: calc(var(--radius) * 0.6);
-    --radius-md: calc(var(--radius) * 0.8);
-    --radius-lg: var(--radius);
-    --radius-xl: calc(var(--radius) * 1.4);
-    --radius-2xl: calc(var(--radius) * 1.8);
-    --radius-3xl: calc(var(--radius) * 2.2);
-    --radius-4xl: calc(var(--radius) * 2.6);
-    --radius-control: var(--radius);
-    --radius-chip: calc(var(--radius) * 0.8);
-    --radius-badge: calc(var(--radius) * 0.6);
-    --radius-composer: calc(var(--radius) * 1.4);
-    --radius-bubble: calc(var(--radius) * 1.8);
-    --radius-code-block: calc(var(--radius) * 0.8);
-    --radius-card: calc(var(--radius) * 1.8);
-    --radius-panel: calc(var(--radius) * 1.4);
-    --radius-tile: calc(var(--radius) * 1.4);
-    --radius-float: calc(var(--radius) * 1.4);
-    --radius-float-card: calc(var(--radius) * 1.8);
-    --radius-app: calc(var(--radius) * 0.5);
-    --radius-app-field: calc(var(--radius) * 0.625);
-    --radius-launcher: var(--radius);
-}
-
 /* Omarchy paints the palette inline on <html>; only the tokens it does not
-   paint need their pre-pass values back. */
+   paint are set here, from the ones it does. */
 .dark[data-skin="omarchy"] {
     --code-ink: var(--foreground);
     --composer: var(--card);
@@ -665,73 +604,8 @@ html[data-skin="omarchy"] [data-look="chat"],
     --pr-closed: var(--muted-foreground);
 }
 
-/* Secondary and faint ink one step lighter on app screens, so the small text
-   there clears 4.5:1 on every surface. Chat keeps its own (the two blocks of
-   values above). Paper already clears it. */
-.dark:not([data-skin="omarchy"]) [data-look="app"] {
-    --muted-foreground: #9d9da3;
-    --faint: #8c8c93;
-    --color-muted-foreground: var(--muted-foreground);
-}
-
-.dark:not([data-skin="omarchy"]) [data-look="classic"] {
-    --faint: #6b6b71;
-    --sidebar: #09090a;
-    --background: #0c0c0d;
-    --card: #141416;
-    --muted-foreground: #8e8e94;
-    --border: #1d1d20;
-    --input: #2a2a2e;
-    --muted: #1c1c1f;
-    --primary: #ededef;
-    --primary-foreground: #000000;
-    --ring: #8b91f0;
-    --info: #6a9bcc;
-    --code-ink: var(--foreground);
-    --composer: var(--card);
-    --composer-border: var(--border-card);
-    --bubble: color-mix(in oklab, var(--accent) 70%, transparent);
-    --pr-merged: var(--merged);
-    --pr-closed: var(--muted-foreground);
-    --sidebar-foreground: #8e8e94;
-    --sidebar-border: #17171a;
-    --sidebar-primary: #ededef;
-    --sidebar-primary-foreground: #000000;
-    --sidebar-ring: #8b91f0;
-}
-
-/* Custom CSS reads the `--color-*` aliases, and an alias resolves where it
-   is declared: on <html>. Re-declared here, they resolve against the classic
-   values above instead of carrying the new ones in. */
-[data-look="classic"] {
-    --color-sidebar-ring: var(--sidebar-ring);
-    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-    --color-sidebar-primary: var(--sidebar-primary);
-    --color-sidebar-foreground: var(--sidebar-foreground);
-    --color-sidebar-border: var(--sidebar-border);
-    --color-sidebar: var(--sidebar);
-    --color-code-ink: var(--code-ink);
-    --color-composer: var(--composer);
-    --color-composer-border: var(--composer-border);
-    --color-bubble: var(--bubble);
-    --color-pr-merged: var(--pr-merged);
-    --color-pr-closed: var(--pr-closed);
-    --color-ring: var(--ring);
-    --color-primary-foreground: var(--primary-foreground);
-    --color-primary: var(--primary);
-    --color-muted-foreground: var(--muted-foreground);
-    --color-muted: var(--muted);
-    --color-input: var(--input);
-    --color-card: var(--card);
-    --color-border: var(--border);
-    --color-background: var(--background);
-    --color-info: var(--info);
-}
-
-/* The opt-in dark material restores the original near-black surfaces, in
-   the classic scope too: it comes after that block so it wins there. */
-.dark[data-skin="vibrancy"],
-.dark[data-skin="vibrancy"] [data-look="classic"] {
+/* The opt-in dark material restores the original near-black surfaces. */
+.dark[data-skin="vibrancy"] {
     --sidebar: #0d0d0d;
     --background: #111111;
     --card: #161616;
@@ -955,33 +829,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   .dark .u-segmented-item[data-active="true"] {
     background: var(--color-selection);
   }
-  /* In the chat look: the macOS pill it had. */
-  :is([data-look="chat"], [data-look="classic"]) .u-segmented {
-    height: auto;
-    /* Concentric with its items: the control step plus the 2px padding. */
-    border-radius: calc(var(--radius-control) + 2px);
-    background: var(--color-muted);
-    border: 1px solid var(--color-border);
-  }
-  :is([data-look="chat"], [data-look="classic"]) .u-segmented > .u-segmented-item {
-    height: auto;
-    border-radius: var(--radius-control);
-    min-height: 28px;
-    padding: 4px 12px;
-    font-size: 12px;
-    font-weight: 500;
-    letter-spacing: -0.006em;
-    color: var(--color-muted-foreground);
-  }
-  :is([data-look="chat"], [data-look="classic"]) .u-segmented > .u-segmented-item:hover,
-  :is([data-look="chat"], [data-look="classic"]) .u-segmented > .u-segmented-item[data-active="true"] {
-    color: var(--color-foreground);
-  }
-  :is([data-look="chat"], [data-look="classic"]) .u-segmented > .u-segmented-item[data-active="true"] {
-    background: var(--color-card);
-    box-shadow: 0 1px 2px color-mix(in srgb, #000 18%, transparent);
-  }
-
   .u-hairline-t {
     border-top: 1px solid var(--color-border);
   }
