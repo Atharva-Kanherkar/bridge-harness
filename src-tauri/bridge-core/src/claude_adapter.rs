@@ -27,13 +27,29 @@ pub(crate) mod failure;
 /// Where the Node module-compile cache for the Claude sidecar lives, so its
 /// SDK module load warms across launches (Node 22+; `NODE_COMPILE_CACHE`).
 /// Unregistered (e.g. in tests) means every launch skips the env var —
-/// warm compilation is an optimization, never a launch requirement.
+/// warm compilation is an optimization, never a launch requirement. The sidecar
+/// takes the variable out of its environment again, so nothing it starts
+/// writes here.
 static NODE_COMPILE_CACHE_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 pub fn register_node_compile_cache_root(root: impl Into<PathBuf>) {
     *NODE_COMPILE_CACHE_ROOT
         .write()
         .expect("the node compile cache root lock is never poisoned") = Some(root.into());
+}
+
+/// The sidecar's module cache inside the data directory.
+pub(crate) const SIDECAR_CACHE_DIR: &str = "claude-sidecar-cache";
+/// Where it was while every Node program a Claude chat ran wrote there too.
+const SHARED_CACHE_DIR: &str = "node-compile-cache";
+
+/// Delete the cache folder that older versions let grow without a limit.
+pub(crate) fn remove_shared_node_cache(data_dir: &Path) {
+    if let Err(error) = std::fs::remove_dir_all(data_dir.join(SHARED_CACHE_DIR)) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("[bridge] the old Node cache could not be removed: {error}");
+        }
+    }
 }
 
 /// Single source of truth for the Claude adapter's default model id.
@@ -2582,6 +2598,20 @@ mod tests {
             .get_envs()
             .map(|(key, value)| (key.to_string_lossy().into_owned(), value.map(|value| value.to_string_lossy().into_owned())))
             .collect()
+    }
+
+    #[test]
+    fn the_old_node_cache_goes_and_the_sidecars_own_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in [SHARED_CACHE_DIR, SIDECAR_CACHE_DIR] {
+            std::fs::create_dir_all(dir.path().join(folder).join("v26")).unwrap();
+            std::fs::write(dir.path().join(folder).join("v26/entry"), "x").unwrap();
+        }
+        remove_shared_node_cache(dir.path());
+        assert!(!dir.path().join(SHARED_CACHE_DIR).exists());
+        assert!(dir.path().join(SIDECAR_CACHE_DIR).join("v26/entry").is_file());
+        // Gone already: nothing to do.
+        remove_shared_node_cache(dir.path());
     }
 
     /// The prepared command of the golden chat: argv, cwd and the environment

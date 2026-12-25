@@ -1057,7 +1057,7 @@ impl BridgeCore {
         let ledger_root = config.data_dir.join("process-ledger");
         crate::process_ledger::register_ledger_root(&ledger_root);
         crate::claude_adapter::register_node_compile_cache_root(
-            config.data_dir.join("node-compile-cache"),
+            config.data_dir.join(crate::claude_adapter::SIDECAR_CACHE_DIR),
         );
         // Agents build inside their checkouts, which is what makes a worktree
         // cost gigabytes rather than megabytes. One cache per repository, kept
