@@ -16,7 +16,6 @@ import {
   Eye,
   FileDiff,
   FolderGit2,
-  GitBranch,
   GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
@@ -53,7 +52,6 @@ import { AppTabs } from "@/components/ui/app-tabs";
 import { DataGrid, DataGridCell, DataGridHead, DataGridLabel, DataGridOpen, DataGridRow } from "@/components/ui/data-grid";
 import { FilterMenu } from "@/components/ui/filter-menu";
 import { ListRow } from "@/components/ui/list-row";
-import { useLook } from "@/components/ui/look";
 import { PaneState } from "@/components/ui/pane";
 import { RowButton } from "@/components/ui/row";
 import { ScreenHeading } from "@/components/ui/screen";
@@ -280,14 +278,9 @@ function OpenOnGithub({ url, what, className }: { url: string; what: string; cla
   ><SquareArrowOutUpRight size={13} strokeWidth={1.7} aria-hidden="true" /></Button>;
 }
 
-/** Centered empty/availability state — the pane never renders blank. */
+/** Empty/availability state — the pane never renders blank. */
 function PaneNotice({ icon: Icon, title, children }: { icon: typeof GitPullRequest; title: string; children?: React.ReactNode }) {
-  if (useLook() === "app") return <PaneState icon={Icon} title={title}>{children}</PaneState>;
-  return <div className="animate-page-mount flex h-full flex-col items-center justify-center gap-2 px-8 text-center">
-    <span className="grid size-12 place-items-center rounded-card border border-border bg-card text-muted-foreground shadow-xs"><Icon size={19} strokeWidth={1.6} aria-hidden="true" /></span>
-    <p className="mt-2 font-display text-body font-semibold text-foreground">{title}</p>
-    <div className="max-w-[26rem] text-meta leading-relaxed text-muted-foreground">{children}</div>
-  </div>;
+  return <PaneState icon={Icon} title={title}>{children}</PaneState>;
 }
 
 /** A comment's relative age; omitted entirely when the timestamp is junk —
@@ -304,10 +297,7 @@ const PAGE_X = "px-4 @min-[540px]/main:px-6 @min-[760px]/main:px-8";
 /** Placeholder rows shaped like the shared list. One quiet loading state:
  *  the rows are the signal, with no spinner or status copy stacked on top. */
 function ListSkeleton({ label }: { label: string }) {
-  if (useLook() === "app") return <div className={cn("min-h-0 flex-1 overflow-y-auto", PAGE_X)}><SkeletonRows label={label} rows={6} lead="icon" trailing /></div>;
-  return <SkeletonRegion label={label} className="min-h-0 flex-1 overflow-y-auto">
-    <div className="px-3 py-3 sm:px-4"><SkeletonRows rows={6} lead="dot" /></div>
-  </SkeletonRegion>;
+  return <div className={cn("min-h-0 flex-1 overflow-y-auto", PAGE_X)}><SkeletonRows label={label} rows={6} lead="icon" trailing /></div>;
 }
 
 /** Placeholder shaped like a PR/issue detail: meta line, title, branch line,
@@ -1174,15 +1164,16 @@ const sentenceCase = (word: string) => word.charAt(0).toUpperCase() + word.slice
 
 function RepositoryOverview({ overview }: { overview: GithubRepositoryResult }) {
   const facts = [
-    ["Default branch", overview.defaultBranch, GitBranch],
-    ["Language", overview.primaryLanguage ?? "Not reported", FileDiff],
-    ["Open issues", String(overview.openIssues), ListTodo],
-    ["Open pull requests", String(overview.openPullRequests), GitPullRequest],
+    ["Default branch", overview.defaultBranch],
+    ["Language", overview.primaryLanguage ?? "Not reported"],
+    ["Open issues", String(overview.openIssues)],
+    ["Open pull requests", String(overview.openPullRequests)],
+    ["Visibility", sentenceCase(overview.visibility)],
   ] as const;
-  if (useLook() === "app") return <div className={cn("min-h-0 flex-1 overflow-y-auto pt-6 pb-12", PAGE_X)}>
+  return <div className={cn("min-h-0 flex-1 overflow-y-auto pt-6 pb-12", PAGE_X)}>
     <p className="max-w-page text-ui leading-relaxed text-foreground/70">{overview.description || "No repository description."}</p>
     <dl className="mt-6 grid max-w-page grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-x-8 gap-y-5 border-y border-foreground/8 py-5">
-      {[...facts.map(([label, value]) => [label, value] as const), ["Visibility", sentenceCase(overview.visibility)] as const].map(([label, value]) => <div key={label} className="min-w-0">
+      {facts.map(([label, value]) => <div key={label} className="min-w-0">
         <dt className="text-meta font-medium text-foreground/65">{label}</dt>
         <dd className="mt-1 truncate text-ui font-medium text-foreground tabular-nums">{value}</dd>
       </div>)}
@@ -1193,25 +1184,6 @@ function RepositoryOverview({ overview }: { overview: GithubRepositoryResult }) 
     </div>
     <SectionHeading title="Labels" count={overview.labels.length} className="mt-9 mb-2" />
     <div className="flex max-w-page flex-wrap gap-1.5">{overview.labels.length ? overview.labels.map(label => <LabelBadge key={label.name} label={label} />) : <p className="text-ui text-foreground/65">No labels.</p>}</div>
-  </div>;
-  return <div className="animate-page-mount @container min-h-0 flex-1 overflow-y-auto px-4 py-4 @3xl:px-5">
-    <div className="rounded-panel border border-border bg-card p-5 shadow-xs">
-      <div className="flex items-start gap-3">
-        <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-card"><FolderGit2 size={16} aria-hidden="true" /></span>
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate font-display text-base font-semibold text-foreground">{overview.nameWithOwner}</h2>
-          <p className="mt-1 text-meta leading-relaxed text-muted-foreground">{overview.description || "No repository description."}</p>
-        </div>
-        <Badge variant="outline" size="sm">{overview.visibility.toLowerCase()}</Badge>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-1">
-        <CopyButton value={overview.url} label="Copy the repository link" outlined>Copy link</CopyButton>
-        <CopyButton value={`git clone ${overview.url}.git`} label="Copy the clone command" outlined>Copy clone command</CopyButton>
-        <OpenOnGithub url={overview.url} what={overview.nameWithOwner} />
-      </div>
-      <div className="mt-5 grid grid-cols-2 gap-2 @2xl:grid-cols-4">{facts.map(([label, value, Icon]) => <div key={label} className="rounded-lg bg-muted/50 px-3 py-3"><p className="flex items-center gap-1.5 text-caption text-muted-foreground"><Icon size={11} aria-hidden="true" />{label}</p><p className="mt-1.5 truncate text-message font-semibold tabular-nums text-foreground">{value}</p></div>)}</div>
-      <section className="mt-5"><SectionLabel>Labels</SectionLabel><div className="flex flex-wrap gap-1.5">{overview.labels.length ? overview.labels.map(label => <LabelBadge key={label.name} label={label} />) : <p className="text-meta text-muted-foreground">No labels.</p>}</div></section>
-    </div>
   </div>;
 }
 

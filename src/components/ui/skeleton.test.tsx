@@ -3,7 +3,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { Skeleton, SkeletonCards, SkeletonRegion, SkeletonRows, SkeletonText, skeletonDelay } from "./skeleton";
-import { LookProvider } from "@/components/ui/look";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -65,17 +64,6 @@ describe("skeleton kit", () => {
     expect(app.className).toContain("divide-y");
     expect(app.className).not.toContain("rounded-panel");
     expect(app.querySelector("[data-skeleton-row]")!.className).toContain("min-h-[62px]");
-  });
-
-  it("frames chat's rows like a card, or not at all inside one", () => {
-    const framed = render(<LookProvider look="chat"><SkeletonRows label="Loading settings" /></LookProvider>).querySelector('[role="status"]')!;
-    expect(framed.className).toContain("rounded-panel");
-    expect(framed.className).toContain("border-border-card");
-    expect(framed.className).toContain("divide-y");
-
-    const bare = render(<LookProvider look="chat"><SkeletonRows label="Loading agents" framed={false} /></LookProvider>).querySelector('[role="status"]')!;
-    expect(bare.className).not.toContain("rounded-panel");
-    expect(bare.className).toContain("divide-y");
   });
 
   it("drops its own status region when a parent region already names the wait", () => {

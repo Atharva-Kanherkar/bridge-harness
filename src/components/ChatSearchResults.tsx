@@ -134,8 +134,8 @@ export function ChatSearchResults({
         })}
       </ul>}
       {hits.length > 0 && <div aria-hidden="true" className="flex items-center justify-between gap-2 px-2 pt-1.5 text-caption text-muted-foreground">
-        <span className="flex items-center gap-1"><Kbd look="app"><ArrowUp /></Kbd><Kbd look="app"><ArrowDown /></Kbd><span className="pl-0.5">Select</span></span>
-        <span className="flex items-center gap-1"><Kbd look="app"><CornerDownLeft /></Kbd><span className="pl-0.5">Open</span></span>
+        <span className="flex items-center gap-1"><Kbd><ArrowUp /></Kbd><Kbd><ArrowDown /></Kbd><span className="pl-0.5">Select</span></span>
+        <span className="flex items-center gap-1"><Kbd><CornerDownLeft /></Kbd><span className="pl-0.5">Open</span></span>
       </div>}
       {/* One status for the wait, faded in after a beat so a fast answer
           never flashes it. The region names it once; the line and bars

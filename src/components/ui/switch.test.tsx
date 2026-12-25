@@ -4,7 +4,6 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LookProvider } from "./look";
 import { Switch, SwitchTrack } from "./switch";
 
 let host: HTMLDivElement;
@@ -91,15 +90,6 @@ describe("Switch", () => {
     expect(tokens(control()).has("focus-visible:ring-2")).toBe(true);
     expect(tokens(control()).has("motion-reduce:transition-none")).toBe(true);
     expect(tokens(thumb()).has("motion-reduce:transition-none")).toBe(true);
-  });
-
-  it("draws the same switch inside chat as in the apps", () => {
-    for (const checked of [false, true]) {
-      draw(<LookProvider look="app"><Switch aria-label="Notify" checked={checked} onCheckedChange={() => {}} /></LookProvider>);
-      const app = host.innerHTML;
-      draw(<LookProvider look="chat"><Switch aria-label="Notify" checked={checked} onCheckedChange={() => {}} /></LookProvider>);
-      expect(host.innerHTML).toBe(app);
-    }
   });
 });
 

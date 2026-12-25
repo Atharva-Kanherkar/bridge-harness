@@ -260,8 +260,8 @@ export function SessionRecallSearch({
         <div className="flex items-center justify-between gap-3">
           <p className="text-caption text-muted-foreground">This chat only</p>
           <span aria-hidden="true" className="flex items-center gap-1.5 text-caption text-muted-foreground">
-            <Kbd look="app"><CornerDownLeft /></Kbd><span className="pr-1.5">Next</span>
-            <Kbd look="app"><span>⇧</span><CornerDownLeft /></Kbd><span>Previous</span>
+            <Kbd><CornerDownLeft /></Kbd><span className="pr-1.5">Next</span>
+            <Kbd><span>⇧</span><CornerDownLeft /></Kbd><span>Previous</span>
           </span>
         </div>
         {error && <p className="text-meta text-destructive">{error}</p>}

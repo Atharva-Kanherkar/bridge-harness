@@ -8,7 +8,6 @@ import { bridgeApi } from "../api";
 import type { Session, Workspace } from "../types";
 import { BridgeSidebar, type BridgeSidebarProps } from "./BridgeSidebar";
 import { chordLabel } from "../keymap";
-import { LookProvider } from "@/components/ui/look";
 import { CHAT_VIEW_KEY } from "./sidebarChats";
 
 const session = (id: string, overrides: Partial<Session> = {}): Session => ({
@@ -53,7 +52,7 @@ const props = (overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps 
 });
 
 const render = (overrides: Partial<BridgeSidebarProps> = {}) =>
-  renderToStaticMarkup(<LookProvider look="chat"><BridgeSidebar {...props(overrides)} /></LookProvider>);
+  renderToStaticMarkup(<BridgeSidebar {...props(overrides)} />);
 
 /** A project group's header: the frame around the toggle that folds it. */
 const groupHeader = (html: string, label: string) =>
@@ -702,12 +701,12 @@ describe("BridgeSidebar action rows", () => {
     const html = render();
     const compose = html.split("<button").find(chunk => chunk.includes('aria-label="New Chat"')) ?? "";
     const search = html.split("<button").find(chunk => chunk.includes('aria-label="Search"')) ?? "";
-    expect(compose).toContain("bg-popover");
+    expect(compose).toContain("border-foreground/14");
     expect(compose).toContain(">New Chat</span>");
     expect(search).not.toContain(">Search</span>");
-    // One height across the row, below sm and above it.
-    expect(compose).toMatch(/\bh-9\b.*\bsm:h-8\b/);
-    expect(search).toMatch(/\bsize-9\b.*\bsm:size-8\b/);
+    // One height across the row.
+    expect(compose).toMatch(/\bh-control\b/);
+    expect(search).toMatch(/\bh-control\b/);
     expect(html.indexOf('aria-label="New Chat"')).toBeLessThan(html.indexOf('aria-label="Search"'));
   });
 
