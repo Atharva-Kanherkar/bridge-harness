@@ -1361,6 +1361,7 @@ pub fn dispatch(
         MethodName::RevokePhoneDevice => { let p:wire::RevokePhoneDeviceParams=decode(method,params)?; reply(api::revoke_phone_device(core,&p)) },
         MethodName::ResetPhoneLink => reply(api::reset_phone_link(core)),
         MethodName::GetAppPreferences => reply(api::get_app_preferences(core)),
+        MethodName::GetFolderTrust => { let p:wire::GetFolderTrustParams=decode(method,params)?; reply(api::get_folder_trust(core,&p)) },
         MethodName::ListThemes => reply(api::list_themes(core)),
         MethodName::SaveTheme => { let p:wire::SaveThemeParams=decode(method,params)?; reply(api::save_theme(core,&p)) },
         MethodName::RemoveTheme => { let p:wire::RemoveThemeParams=decode(method,params)?; reply(api::remove_theme(core,&p)) },

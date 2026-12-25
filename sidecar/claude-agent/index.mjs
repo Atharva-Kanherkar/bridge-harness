@@ -138,7 +138,7 @@ const asks = createAskRelay(writeFrame);
 const commitRules = createCommitRules();
 const options = config.catalog === true
   ? catalogOptions()
-  : buildOptions({ ...config, projectTrusted: isTrustedFolder(config.cwd) }, asks.ask, commitRules);
+  : buildOptions({ ...config, projectTrusted: config.folderTrusted === true || isTrustedFolder(config.cwd) }, asks.ask, commitRules);
 
 // An interactive chat serves Bridge's stdio servers in-process, so Claude Code
 // starts without waiting for every connector first (see mcp-proxy.mjs).

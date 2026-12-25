@@ -289,6 +289,8 @@ struct SidecarConfig<'a> {
     /// An incognito chat (`crate::incognito`): Claude Code writes no
     /// transcript for it.
     incognito: bool,
+    /// The person trusted `cwd` in Bridge (`crate::folder_trust`).
+    folder_trusted: bool,
 }
 
 /// The config JSON that the sidecar reads from its first argument.
@@ -339,6 +341,11 @@ fn sidecar_config(launch: &SidecarConfig<'_>) -> Value {
     // sidecar turns it into `persistSession: false`.
     if let (true, Some(fields)) = (launch.incognito, config.as_object_mut()) {
         fields.insert("incognito".into(), Value::Bool(true));
+    }
+    // Only for a folder the person trusted in Bridge. The sidecar reads Claude
+    // Code's own record itself (see trust.mjs).
+    if let (true, Some(fields)) = (launch.folder_trusted, config.as_object_mut()) {
+        fields.insert("folderTrusted".into(), Value::Bool(true));
     }
     config
 }
@@ -684,6 +691,7 @@ pub(crate) fn prepare_command(
         speed,
         tools,
         incognito: crate::incognito::launch_is_incognito(bridge_session_id),
+        folder_trusted: crate::folder_trust::trusted_in_bridge(Path::new(cwd)),
     });
     let command = sidecar_command(&node, &sidecar, &config, cwd, account, read_only_sandbox)?;
     Ok(PreparedCommand {
@@ -2422,6 +2430,7 @@ mod tests {
             speed: None,
             tools,
             incognito: false,
+            folder_trusted: false,
         })
     }
 
@@ -2543,6 +2552,7 @@ mod tests {
             speed,
             tools,
             incognito: false,
+            folder_trusted: false,
         })
     }
 
@@ -2560,6 +2570,35 @@ mod tests {
             chosen,
             format!(r#"{},"toolSelection":{{"deniedMcpServers":["chrome-devtools","claude.ai Gmail"]}}}}"#, &today[..today.len() - 1])
         );
+    }
+
+    #[test]
+    fn only_a_folder_trusted_in_bridge_says_so_to_the_sidecar() {
+        let servers = std::collections::BTreeMap::new();
+        let config = |folder_trusted| {
+            sidecar_config(&SidecarConfig {
+                session_id: "provider-1",
+                model: "claude-sonnet-5",
+                cwd: "/work/repo",
+                resume: false,
+                instructions: None,
+                write_mode: Some(WriteMode::Shared),
+                network_allowed: true,
+                output_dir: None,
+                plugins: &[],
+                mcp_servers: &servers,
+                briefing: None,
+                interactive: true,
+                read_only: false,
+                effort: None,
+                speed: None,
+                tools: None,
+                incognito: false,
+                folder_trusted,
+            })
+        };
+        assert!(config(false).get("folderTrusted").is_none(), "every other launch keeps its bytes");
+        assert_eq!(config(true)["folderTrusted"], true);
     }
 
     /// The environment a command sets (`Some`) and removes (`None`).

@@ -667,10 +667,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// settings, and `windows` on `sessions/submit_input`, the text of a window
 /// attached with both Option keys. Additive: a 1.142 client still pairs and
 /// sends no windows; a 1.142 daemon refuses a 1.143 client.
+///
+/// **1.144 asks before a project's Claude files are left out**:
+/// `config/get_folder_trust` and `folderTrust` in the app preferences.
+/// Additive: a 1.143 client still pairs and never asks; a 1.143 daemon refuses
+/// a 1.144 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: APPSHOTS_MINOR,
+    minor: FOLDER_TRUST_MINOR,
 };
+
+/// The minor that added asking whether to trust a project folder.
+pub const FOLDER_TRUST_MINOR: u32 = 144;
 
 /// The minor that added attaching another app's window to a chat.
 pub const APPSHOTS_MINOR: u32 = 143;
@@ -2509,5 +2517,15 @@ mod tests {
         assert_eq!(APPSHOTS_MINOR, CARET_MINOR + 1);
         assert!(appshots.accepts(before), "a 1.142 client sends no windows");
         assert!(!before.accepts(appshots), "a 1.142 daemon would refuse a turn with windows");
+    }
+
+    #[test]
+    fn folder_trust_is_additive_over_1_143() {
+        let before = ProtocolVersion { major: 1, minor: APPSHOTS_MINOR };
+        let trust = ProtocolVersion { major: 1, minor: FOLDER_TRUST_MINOR };
+        assert_eq!(FOLDER_TRUST_MINOR, APPSHOTS_MINOR + 1);
+        assert!(trust.accepts(before), "a 1.143 client never asks");
+        assert!(!before.accepts(trust), "a 1.144 client calls config/get_folder_trust");
+        assert!(MethodName::parse("config/get_folder_trust").is_some());
     }
 }
