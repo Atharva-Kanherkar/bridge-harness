@@ -7,6 +7,7 @@
 //! typed publish on the core event bus. Hosts call these from their blocking
 //! pools; nothing here assumes an async runtime.
 
+use crate::cached_sql::CachedSql;
 use crate::events::CoreEvent;
 use crate::model::*;
 use crate::runtime::BridgeCore;
@@ -5790,7 +5791,7 @@ pub(crate) fn prompt_mutation_outcome_reason(status: &str) -> &'static str {
 fn recover_prompt_mutation_feedback(core: &Arc<BridgeCore>) {
     let missing = {
         let db = core.db.lock().unwrap();
-        db.prepare(
+        db.prepare_cached(
             "SELECT p.id,p.actor_session_id,p.status FROM prompt_mutation_proposals p
              JOIN sessions s ON s.id=p.actor_session_id
              WHERE p.status!='pending' AND s.status NOT IN ('stopped','failed','completed','cancelled')
@@ -8793,7 +8794,7 @@ fn expire_worker_approvals(core: &Arc<BridgeCore>) {
     let state = core.clone();
     let expired: Vec<(String, String, i64)> = {
         let db = state.db.lock().unwrap();
-        let Ok(mut statement) = db.prepare(
+        let Ok(mut statement) = db.prepare_cached(
             "SELECT r.session_id,s.label,r.waiting_since FROM worker_runtime r
              JOIN sessions s ON s.id=r.session_id
              WHERE r.lifecycle_state='waiting' AND r.result_status='pending'
@@ -10162,7 +10163,7 @@ fn schedule_quota_resume(core: &Arc<BridgeCore>, child_session_id: &str) -> Opti
 fn resume_quota_blocked_workers(core: &Arc<BridgeCore>) {
     let due: Vec<String> = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        db.prepare(
+        db.prepare_cached(
             "SELECT e.entity_id FROM events e
              WHERE e.kind=?1 AND json_extract(e.body,'$.dueAt')<=?2
                AND NOT EXISTS(SELECT 1 FROM events d WHERE d.kind=?3 AND d.entity_id=e.entity_id AND d.id>e.id)
@@ -11848,7 +11849,7 @@ fn report_to_parent_with_artifacts(
 pub(crate) fn prepare_pending_worker_results(core: &Arc<BridgeCore>) {
     let pending = {
         let db = core.db.lock().unwrap();
-        db.prepare("SELECT id,payload FROM durable_outbox WHERE destination='parent' AND event_type='worker.result' AND status='pending' AND next_attempt_at<=?1 ORDER BY created_at,id LIMIT 16")
+        db.prepare_cached("SELECT id,payload FROM durable_outbox WHERE destination='parent' AND event_type='worker.result' AND status='pending' AND next_attempt_at<=?1 ORDER BY created_at,id LIMIT 16")
             .and_then(|mut statement| statement.query_map(params![Utc::now().to_rfc3339()], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?.collect::<Result<Vec<_>, _>>())
@@ -12254,7 +12255,7 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
     }
     let timed_out = {
         let db = state.db.lock().unwrap();
-        let mut statement = match db.prepare(
+        let mut statement = match db.prepare_cached(
             "SELECT session_id FROM worker_runtime WHERE lifecycle_state='checkpointing' ORDER BY session_id",
         ) {
             Ok(statement) => statement,
@@ -12293,7 +12294,7 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
     }
     let shutdown_timeouts = {
         let db = state.db.lock().unwrap();
-        let mut statement = match db.prepare(
+        let mut statement = match db.prepare_cached(
             "SELECT id FROM sessions WHERE status='checkpointing' AND parent_session_id IS NULL ORDER BY id",
         ) {
             Ok(statement) => statement,
@@ -12339,7 +12340,7 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
         if worker_pool::WorkerPool::maintain_queue(&db, Utc::now()).is_err() {
             return;
         }
-        let mut statement = match db.prepare(
+        let mut statement = match db.prepare_cached(
             "SELECT workspace_id FROM worker_queue WHERE queue_status='queued' GROUP BY workspace_id ORDER BY MIN(sequence),workspace_id",
         ) {
             Ok(statement) => statement,
@@ -12824,7 +12825,7 @@ fn dispatch_reverification_checks(core: &Arc<BridgeCore>) {
     use rusqlite::OptionalExtension;
     let candidate: Option<(String, String, String, String, String)> = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        db.query_row(
+        db.cached_row(
             "SELECT a.id,a.session_id,r.check_id,p.plan,c.acceptance_criteria FROM eval_attempts a
              JOIN eval_plans p ON p.id=a.plan_id JOIN completion_contracts c ON c.id=p.contract_id JOIN eval_check_runs r ON r.attempt_id=a.id
              WHERE a.status IN ('verifying','changes_requested')
