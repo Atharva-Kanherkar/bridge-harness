@@ -248,6 +248,18 @@ pub fn separate(db: &Connection, left: &str, right: &str, now: &str) -> Result<(
     Ok(())
 }
 
+/// Whether the person said this record does not belong on that trail: it was
+/// taken off, or it is a chat separated from one that is there.
+pub(super) fn kept_off(db: &Connection, apart: &Apart, trail_id: &str, member: &TrailMemberRef) -> Result<bool, BridgeError> {
+    if store::is_dismissed(db, trail_id, member)? {
+        return Ok(true);
+    }
+    if member.kind != TrailMemberKind::Session || apart.0.is_empty() {
+        return Ok(false);
+    }
+    Ok(store::members(db, trail_id)?.iter().any(|other| other.kind == TrailMemberKind::Session && apart.holds(&other.reference, &member.reference)))
+}
+
 /// A chat on no trail, and what ties it to others.
 #[derive(Debug, Clone)]
 pub struct Loose {
@@ -550,14 +562,28 @@ pub fn apply(db: &Connection, plan: &Plan, now: &str) -> Result<Vec<TrailMemberA
 }
 
 /// Undo a trail: its chats go back to being loose and are never grouped with
-/// each other again. Returns how many chats it held. No chat changes.
+/// each other again. A worker is not separated: it goes where the chat it works
+/// for goes. Returns how many chats it held. No chat changes.
 pub fn dissolve(db: &Connection, trail_id: &str, now: &str) -> Result<usize, BridgeError> {
     store::require(db, trail_id)?;
     let chats: Vec<String> =
         store::members(db, trail_id)?.into_iter().filter(|member| member.kind == TrailMemberKind::Session).map(|member| member.reference).collect();
+    let mut own = Vec::with_capacity(chats.len());
+    for chat in &chats {
+        let worker: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND parent_session_id IS NOT NULL)", params![chat], |row| row.get(0))?;
+        if !worker {
+            own.push(chat);
+        }
+    }
+    // The trail's own list of what was taken off it goes with the trail.
+    let refused: Vec<String> = {
+        let mut statement = db.prepare("SELECT ref FROM trail_dismissals WHERE trail_id=?1 AND kind='session'")?;
+        let rows = statement.query_map(params![trail_id], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        rows
+    };
     let transaction = db.unchecked_transaction()?;
-    for (index, left) in chats.iter().enumerate() {
-        for right in &chats[index + 1..] {
+    for (index, left) in own.iter().enumerate() {
+        for right in own[index + 1..].iter().copied().chain(&refused) {
             separate(&transaction, left, right, now)?;
         }
     }
