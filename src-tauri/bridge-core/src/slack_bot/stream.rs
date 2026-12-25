@@ -120,10 +120,16 @@ impl Text {
 }
 
 /// What Slack may show of `raw`: scrubbed and escaped, and while it is not
-/// whole, without an end that could still turn out to be part of a secret.
+/// whole, without an end that could still turn out to be part of a secret or
+/// of a code span.
 fn shown(raw: &str, whole: bool) -> String {
     let clean = crate::history_tools::scrub(raw.trim_start());
-    let clean = if whole { clean.trim_end() } else { &clean[..held(&clean)] };
+    let clean = if whole {
+        clean.trim_end()
+    } else {
+        let end = held(&clean);
+        &clean[..format::open_span(&clean[..end]).unwrap_or(end)]
+    };
     format::live(clean)
 }
 
@@ -245,6 +251,25 @@ mod tests {
         text.said("m", "\n> said so ");
         let all = sent(&mut text, now);
         assert_eq!(all, "Ask &lt;@U1&gt; about a &lt; b &amp; c &lt;!channel&gt; \n> said so ");
+    }
+
+    #[test]
+    fn code_goes_out_as_written_once_its_span_is_closed() {
+        let (mut text, now) = opened();
+        text.said("m", "Find `<<<<<<< HEAD` and `a <b ");
+        assert_eq!(sent(&mut text, now), "Find `<<<<<<< HEAD` and ");
+        text.said("m", "c>` now ");
+        assert_eq!(sent(&mut text, now), "`a <b c>` now ");
+        assert!(text.close(&text.answer("Find `<<<<<<< HEAD` and `a <b c>` now done")));
+    }
+
+    #[test]
+    fn a_tick_that_nothing_closes_is_sent_as_text_when_its_line_ends() {
+        let (mut text, now) = opened();
+        text.said("m", "It's `odd <x> ");
+        assert_eq!(sent(&mut text, now), "It's ");
+        text.said("m", "\nnext ");
+        assert_eq!(sent(&mut text, now), "`odd &lt;x&gt; \nnext ");
     }
 
     #[test]

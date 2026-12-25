@@ -49,19 +49,56 @@ fn stream(shown: &mut Shown, chunks: Option<&String>) -> Result<(), &'static str
         match chunk["type"].as_str() {
             Some("markdown_text") => {
                 let text = chunk["text"].as_str().ok_or("invalid_chunks")?;
-                if text.contains("<@") || text.contains("<!") {
+                let mut whole = shown.text.clone();
+                whole.push_str(text);
+                let (prose, code) = prose_and_code(&whole);
+                if prose.contains("<@") || prose.contains("<!") {
                     return Err("bridge_test_raw_mention");
                 }
-                shown.text.push_str(text);
+                if ["&lt;", "&gt;", "&amp;"].iter().any(|escape| code.contains(escape)) {
+                    return Err("bridge_test_escape_shown_in_code");
+                }
+                shown.text = whole;
                 if shown.text.chars().count() > STREAM_CHARS {
                     return Err("msg_too_long");
                 }
             }
-            Some("task_update") => shown.card = Some((chunk["title"].as_str().unwrap_or_default().to_owned(), chunk["status"].as_str().unwrap_or_default().to_owned())),
+            Some("task_update") => {
+                let title = chunk["title"].as_str().unwrap_or_default();
+                if ["&lt;", "&gt;", "&amp;"].iter().any(|escape| title.contains(escape)) {
+                    return Err("bridge_test_escape_shown_in_title");
+                }
+                shown.card = Some((title.to_owned(), chunk["status"].as_str().unwrap_or_default().to_owned()));
+            }
             _ => return Err("invalid_chunks"),
         }
     }
     Ok(())
+}
+
+/// Streamed Markdown split as Slack reads it: code blocks and closed code
+/// spans are code, and Slack shows them as written.
+fn prose_and_code(text: &str) -> (String, String) {
+    let (mut prose, mut code, mut fenced) = (String::new(), String::new(), false);
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            code.push_str(line);
+            continue;
+        }
+        let mut parts = line.split('`').peekable();
+        let mut inside = false;
+        while let Some(part) = parts.next() {
+            let closed = parts.peek().is_some();
+            if inside && closed { code.push_str(part) } else { prose.push_str(part) }
+            inside = !inside;
+        }
+        prose.push('\n');
+    }
+    (prose, code)
 }
 
 pub(super) fn slack() -> Slack {
@@ -459,6 +496,12 @@ fn the_fake_slack_refuses_what_slack_refuses_in_a_stream() {
     assert_eq!(call("chat.startStream", &[("channel", "D1"), ("chunks", &text("Hi"))]), "invalid_thread_ts");
     assert_eq!(refused(web.start_stream(BOT, "C1", "1.1", None, &text("Hi"))), "missing_recipient_user_id");
     assert_eq!(refused(web.start_stream(BOT, "D1", "1.1", None, &text("Hi <@U2>"))), "bridge_test_raw_mention");
+    assert_eq!(refused(web.start_stream(BOT, "D1", "1.1", None, &text("Hi `a &lt; b`"))), "bridge_test_escape_shown_in_code");
+    let card = json!([{ "type": "task_update", "id": "a", "title": "Read a &amp; b", "status": "in_progress" }]).to_string();
+    assert_eq!(refused(web.start_stream(BOT, "D1", "1.1", None, &card)), "bridge_test_escape_shown_in_title");
+    let code = web.start_stream(BOT, "D1", "2.1", None, &text("Run `git <x>")).unwrap();
+    assert_eq!(refused(web.append_stream(BOT, "D1", &code, &text(" <@U2>`, then <@U3>")).map(|()| String::new())), "bridge_test_raw_mention");
+    web.append_stream(BOT, "D1", &code, &text(" <@U2>`, then &lt;@U3&gt;")).unwrap();
     assert_eq!(refused(web.start_stream(BOT, "D1", "1.1", None, &text(&"a".repeat(12_001)))), "msg_too_long");
     assert_eq!(call("chat.startStream", &[("channel", "D1"), ("thread_ts", "1.1"), ("chunks", &text("Hi")), ("markdown_text", "Hi")]), "streaming_mode_mismatch");
     let ts = web.start_stream(BOT, "C1", "1.1", Some(("U1", "T1")), &text("Hi")).unwrap();

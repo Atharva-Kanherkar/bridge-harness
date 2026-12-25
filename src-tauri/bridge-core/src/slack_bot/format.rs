@@ -24,10 +24,86 @@ pub(super) fn messages(markdown: &str) -> Vec<String> {
     split(&link(&render(&quoted, OutgoingFormat::Slack)), MESSAGE_CHARS)
 }
 
-/// `text` escaped for a stream, which Slack reads as Markdown. A quote stays a
-/// quote, and every line end is kept, so that a piece can follow another.
+/// `text` for a stream, which Slack reads as Markdown. Prose is escaped, so it
+/// calls nobody. Code is not: Slack shows it as written, `&lt;` too, and reads
+/// no mention in it. A quote stays a quote, and every line end is kept, so
+/// that a piece can follow another.
 pub(super) fn live(text: &str) -> String {
-    escape(text).split('\n').map(unquote).collect::<Vec<_>>().join("\n")
+    let mut fenced = false;
+    let lines: Vec<String> = text
+        .split('\n')
+        .map(|line| {
+            if line.trim_start().starts_with(FENCE) {
+                fenced = !fenced;
+                line.to_owned()
+            } else if fenced {
+                line.to_owned()
+            } else {
+                unquote(&escape_prose(line))
+            }
+        })
+        .collect();
+    lines.join("\n")
+}
+
+/// `line` escaped outside its code spans. A run of backticks opens a span that
+/// a run of the same length closes; a run that nothing closes is text.
+fn escape_prose(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('`') {
+        let ticks = rest[open..].len() - rest[open..].trim_start_matches('`').len();
+        let after = open + ticks;
+        out.push_str(&escape(&rest[..open]));
+        match closing(&rest[after..], ticks) {
+            Some(close) => {
+                let end = after + close + ticks;
+                out.push_str(&rest[open..end]);
+                rest = &rest[end..];
+            }
+            None => {
+                out.push_str(&rest[open..after]);
+                rest = &rest[after..];
+            }
+        }
+    }
+    out.push_str(&escape(rest));
+    out
+}
+
+/// Where in `text` a run of exactly `ticks` backticks starts.
+fn closing(text: &str, ticks: usize) -> Option<usize> {
+    let mut at = 0;
+    while let Some(found) = text[at..].find('`') {
+        let start = at + found;
+        let run = text[start..].len() - text[start..].trim_start_matches('`').len();
+        if run == ticks {
+            return Some(start);
+        }
+        at = start + run;
+    }
+    None
+}
+
+/// Where the last line of `text` opens a code span that it does not close yet,
+/// outside a code block. Until it closes, nobody knows whether it is code.
+pub(super) fn open_span(text: &str) -> Option<usize> {
+    let line_start = text.rfind('\n').map_or(0, |at| at + 1);
+    let fenced = text[..line_start].lines().filter(|line| line.trim_start().starts_with(FENCE)).count() % 2 == 1;
+    let line = &text[line_start..];
+    if fenced || line.trim_start().starts_with(FENCE) {
+        return None;
+    }
+    let mut at = 0;
+    while let Some(found) = line[at..].find('`') {
+        let open = at + found;
+        let ticks = line[open..].len() - line[open..].trim_start_matches('`').len();
+        match closing(&line[open + ticks..], ticks) {
+            Some(close) => at = open + ticks + close + ticks,
+            None => return Some(line_start + open),
+        }
+    }
+    None
 }
 
 fn unquote(line: &str) -> String {
@@ -108,6 +184,24 @@ mod tests {
         for kept in ["`https://example.com`", "in `limits.rs:2`; done", "```\nhttps://example.com\n```"] {
             assert_eq!(messages(kept)[0], kept);
         }
+    }
+
+    #[test]
+    fn a_stream_escapes_prose_and_keeps_code_as_written() {
+        assert_eq!(live("a < b `x<y && <!here>` <@U1>"), "a &lt; b `x<y && <!here>` &lt;@U1&gt;");
+        assert_eq!(live("``a ` <b>`` & `open <c>"), "``a ` <b>`` &amp; `open &lt;c&gt;");
+        assert_eq!(live("Run:\n```\n<<<<<<< ours & theirs\n```\n> a <b>"), "Run:\n```\n<<<<<<< ours & theirs\n```\n> a &lt;b&gt;");
+        assert_eq!(live("```\nopen <x>"), "```\nopen <x>");
+    }
+
+    #[test]
+    fn a_code_span_still_open_on_the_last_line_is_found() {
+        assert_eq!(open_span("done `a` and `b c"), Some(13));
+        assert_eq!(open_span("one `x\ntwo `y` z"), None);
+        assert_eq!(open_span("``a ` b"), Some(0));
+        assert_eq!(open_span("```\ncode `x"), None);
+        assert_eq!(open_span("```\ncode\n```\nnow `x"), Some(17));
+        assert_eq!(open_span("```rust"), None);
     }
 
     #[test]

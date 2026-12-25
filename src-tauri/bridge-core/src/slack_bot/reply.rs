@@ -1,7 +1,6 @@
 //! An answer that Slack shows while the agent writes it.
 
 use super::answers::{deliver, insist, Call, Pace};
-use super::format;
 use super::stream::{Next, Text};
 use super::turn::Watch;
 use super::web::SlackError;
@@ -32,6 +31,8 @@ pub(super) enum Outcome {
     Failed,
 }
 
+/// Slack shows a card's title as written: it reads no mention there, and an
+/// escape would show.
 fn card(title: &str, status: &str) -> serde_json::Value {
     json!({ "type": "task_update", "id": CARD, "title": title, "status": status })
 }
@@ -66,7 +67,7 @@ impl<'a> Reply<'a> {
     fn started(&self) -> Result<String, SlackError> {
         let ask = self.call.ask;
         let asker = (!ask.direct).then_some((ask.user.as_str(), ask.team_id.as_str()));
-        let chunks = json!([card(&format::escape(&self.shown), "in_progress")]).to_string();
+        let chunks = json!([card(&self.shown, "in_progress")]).to_string();
         self.call.web.start_stream(self.call.token, &ask.channel, ask.thread(), asker, &chunks)
     }
 
@@ -90,7 +91,7 @@ impl<'a> Reply<'a> {
     }
 
     fn stopped(&self, status: &str) -> Result<(), SlackError> {
-        let chunks = json!([card(&format::escape(&self.shown), status)]).to_string();
+        let chunks = json!([card(&self.shown, status)]).to_string();
         self.call.web.stop_stream(self.call.token, &self.call.ask.channel, self.last(), Some(&chunks))
     }
 
@@ -123,7 +124,7 @@ impl<'a> Reply<'a> {
         }
         let mut chunks = Vec::new();
         if step {
-            chunks.push(card(&format::escape(&self.doing), "in_progress"));
+            chunks.push(card(&self.doing, "in_progress"));
         }
         chunks.extend(piece.as_deref().map(markdown));
         match self.append(&chunks) {
