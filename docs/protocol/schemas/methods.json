@@ -1479,6 +1479,27 @@
       "resultSchema": "memory-topics.json"
     },
     {
+      "command": "get_memory_sources",
+      "domain": "memory",
+      "method": "memory/get_memory_sources",
+      "paramsSchema": null,
+      "resultSchema": "memory-sources.json"
+    },
+    {
+      "command": "get_memory_story",
+      "domain": "memory",
+      "method": "memory/get_memory_story",
+      "paramsSchema": "get-memory-story-params.json",
+      "resultSchema": "memory-story.json"
+    },
+    {
+      "command": "get_new_chat_memories",
+      "domain": "memory",
+      "method": "memory/get_new_chat_memories",
+      "paramsSchema": null,
+      "resultSchema": "new-chat-memories.json"
+    },
+    {
       "command": "list_memory_projects",
       "domain": "memory",
       "method": "memory/list_memory_projects",
@@ -4120,7 +4141,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 145
+    "minor": 146
   },
   "reserved": {
     "cancel": "$/cancel",

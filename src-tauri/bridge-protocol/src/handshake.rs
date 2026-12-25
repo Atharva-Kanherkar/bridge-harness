@@ -679,10 +679,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `trails/list_trails` and `newTrail` on `trails/changed`. Additive: a 1.144
 /// client still pairs and never turns it on; a 1.144 daemon refuses a 1.145
 /// client.
+///
+/// **1.146 adds the story behind a memory**: `memory/get_memory_sources`,
+/// `memory/get_memory_story` and `memory/get_new_chat_memories`. Additive: a
+/// 1.145 client still pairs and never calls them; a 1.145 daemon refuses a
+/// 1.146 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: TRAIL_GROUPING_MINOR,
+    minor: MEMORY_STORY_MINOR,
 };
+
+/// The minor that added where a memory came from and what a new chat knows.
+pub const MEMORY_STORY_MINOR: u32 = 146;
 
 /// The minor that added trails that make themselves.
 pub const TRAIL_GROUPING_MINOR: u32 = 145;
@@ -2544,5 +2552,17 @@ mod tests {
         assert_eq!(TRAIL_GROUPING_MINOR, FOLDER_TRUST_MINOR + 1);
         assert!(grouping.accepts(before), "a 1.144 client never asks for grouping");
         assert!(!before.accepts(grouping), "a 1.145 client would turn on what a 1.144 daemon lacks");
+    }
+
+    #[test]
+    fn memory_stories_are_additive_over_1_145() {
+        let before = ProtocolVersion { major: 1, minor: TRAIL_GROUPING_MINOR };
+        let stories = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
+        assert_eq!(MEMORY_STORY_MINOR, TRAIL_GROUPING_MINOR + 1);
+        assert!(stories.accepts(before), "a 1.145 client never asks for a story");
+        assert!(!before.accepts(stories), "a 1.146 client reads memory/get_memory_story");
+        for method in ["memory/get_memory_sources", "memory/get_memory_story", "memory/get_new_chat_memories"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }

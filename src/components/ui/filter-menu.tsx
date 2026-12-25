@@ -28,7 +28,7 @@ export function FilterMenu<T extends string>({ label, value, options, onChange, 
     <Button ref={menu.triggerRef} variant={tone} disabled={disabled} aria-label={`${label}: ${text}`} aria-haspopup="menu" aria-expanded={menu.open} onClick={menu.toggle}>
       {icon && createElement(icon, { "aria-hidden": true })}
       <span className="max-w-48 truncate">{text}</span>
-      <ChevronDown className="size-3.25 text-foreground/60" aria-hidden="true" />
+      <ChevronDown className="-me-0.5 size-3.25 text-foreground/60 transition-[rotate] duration-150 ease-out-bridge in-aria-expanded:rotate-180" aria-hidden="true" />
     </Button>
     <MenuPanel controller={menu} label={label}>
       {options.map(option => <MenuItem key={option.value} role="menuitemradio" checked={option.value === value} label={option.label} hint={option.hint}
