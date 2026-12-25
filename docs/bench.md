@@ -88,3 +88,8 @@ model for a kind of work. Bridge's own router does not read them.
 planted chats with fake models (`testing/fixtures/bench-e2e/`), Claude Code
 judged by Codex and the other way round, three times each. Any other verdict or
 tier fails the build. It costs nothing.
+
+`scripts/dogfood-bridge-bench.mjs` repeats a run on real models and prints how
+many replays got a verdict, how many verdicts are `resolved`, and how many chats
+changed verdict between runs. It prints the estimate and stops unless you add
+`--yes`.
