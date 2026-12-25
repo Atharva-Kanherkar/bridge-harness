@@ -131,7 +131,7 @@ pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: 
     let signing_in = Arc::new(AtomicUsize::new(0));
     let mut recheck_at = Instant::now();
     let mut changed = true;
-    while !state.shutting_down.load(Ordering::SeqCst) {
+    while !state.shutting_down.is_requested() {
         if changed || Instant::now() >= recheck_at {
             recheck_at = Instant::now() + RECHECK;
             let wanted = match phone_link::settings(&core) {

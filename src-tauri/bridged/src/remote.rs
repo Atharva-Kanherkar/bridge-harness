@@ -125,7 +125,7 @@ impl Daemon {
 /// Accept loop for the remote listener; stops with the daemon.
 pub(crate) fn serve_remote(daemon: &Daemon, remote: RemoteListener) -> std::io::Result<()> {
     remote.listener.set_nonblocking(true)?;
-    while !daemon.state.shutting_down.load(Ordering::SeqCst) {
+    while !daemon.state.shutting_down.is_requested() {
         match remote.listener.accept() {
             Ok((stream, _)) => {
                 let _ = stream.set_nonblocking(false);
@@ -223,7 +223,7 @@ impl Read for DeadlineStream {
                 return Ok(0);
             }
             if let Some(deadline) = self.read_deadline {
-                if self.state.shutting_down.load(Ordering::SeqCst) {
+                if self.state.shutting_down.is_requested() {
                     return Err(std::io::Error::new(
                         ErrorKind::TimedOut,
                         "daemon shutting down",
@@ -279,7 +279,7 @@ impl Write for DeadlineStream {
                     if self.closed.load(Ordering::SeqCst) {
                         return Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"));
                     }
-                    if self.state.shutting_down.load(Ordering::SeqCst) {
+                    if self.state.shutting_down.is_requested() {
                         return Err(std::io::Error::new(
                             ErrorKind::TimedOut,
                             "socket write interrupted by daemon shutdown",
