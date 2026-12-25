@@ -34,10 +34,14 @@ export function useRemoteBranch(sessionId?: string, workspaceId?: string, branch
     });
     return () => { cancelled = true; };
   }, [sessionId, workspaceId, branch, enabled, key, revision]);
+  // Each read runs several git processes. A hidden window skips the ticks and
+  // rereads once when it is shown again.
   useEffect(() => {
     if (!enabled || !sessionId) return;
-    const timer = window.setInterval(refresh, 10000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => { if (document.visibilityState !== "hidden") refresh(); }, 10000);
+    const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [enabled, sessionId, refresh]);
   return { ready: enabled && evidence?.key === key ? evidence.ready : undefined, checkout: enabled && evidence?.key === key ? evidence.checkout : undefined, refresh, record };
 }
