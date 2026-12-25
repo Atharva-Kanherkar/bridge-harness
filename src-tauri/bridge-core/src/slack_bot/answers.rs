@@ -654,6 +654,7 @@ fn around(core: &BridgeCore, bot: &Bot, ask: &Ask, link: &Link) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::event::{Choice, Press};
 
     #[test]
     fn commands_are_whole_messages() {
@@ -664,5 +665,32 @@ mod tests {
         assert_eq!(command("Hello"), Some(Command::Greeting));
         assert_eq!(command("stop the deploy job from running twice"), None);
         assert_eq!(command("help me find the claim limit"), None);
+    }
+
+    #[test]
+    fn only_questions_wait_their_turn() {
+        let base = Ask {
+            event_id: "Ev1".into(),
+            team_id: "T1".into(),
+            user: "U1".into(),
+            channel: "D1".into(),
+            ts: "2.0".into(),
+            thread_ts: Some("1.0".into()),
+            direct: true,
+            reply: false,
+            shared: false,
+            text: "Why does the build fail?".into(),
+            files: Vec::new(),
+            search_token: None,
+            press: None,
+            stopped: false,
+        };
+        assert_eq!(conversation(&base).as_deref(), Some("D1 1.0"));
+        let press = Ask { press: Some(Press { choice: Choice::Approve, plan: "p1".into() }), ..base.clone() };
+        assert_eq!(conversation(&press), None);
+        let stopped = Ask { stopped: true, text: String::new(), ..base.clone() };
+        assert_eq!(conversation(&stopped), None);
+        let stop = Ask { text: "stop".into(), ..base };
+        assert_eq!(conversation(&stop), None);
     }
 }
