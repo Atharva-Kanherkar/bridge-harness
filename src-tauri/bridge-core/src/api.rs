@@ -10005,6 +10005,14 @@ pub fn approve_workflow(core: &Arc<BridgeCore>, params: &wire::ApproveWorkflowPa
 }
 
 pub fn delete_workflow(core: &Arc<BridgeCore>, params: &wire::DeleteWorkflowParams) -> Result<wire::UnitResult, BridgeError> {
+    delete_workflow_in(core, params, &user_home())
+}
+
+fn delete_workflow_in(
+    core: &Arc<BridgeCore>,
+    params: &wire::DeleteWorkflowParams,
+    home: &std::path::Path,
+) -> Result<wire::UnitResult, BridgeError> {
     // A team's workflow is deleted for the whole team, through its owner in
     // Bridge Cloud, and only by a person whose role may write there; the
     // reconcile then removes this copy and stops its live runs.
@@ -10013,6 +10021,13 @@ pub fn delete_workflow(core: &Arc<BridgeCore>, params: &wire::DeleteWorkflowPara
         crate::cloud_sync::delete_shared_workflow(core, &params.workflow_id)?;
         publish_workflows_changed(core, [params.workflow_id.clone()]);
         return Ok(wire::UnitResult(()));
+    }
+    // A native task must not outlive the workflow it was written from: take
+    // the hand-off back before the row it points at is gone, and
+    // before any run is stopped, since this can refuse.
+    {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::workflow_handoff::take_back(&db, home, &params.workflow_id, chrono::Utc::now())?;
     }
     // A run still going would otherwise keep working, unrecorded, in a folder
     // this removes. Stop it first.
@@ -14667,5 +14682,53 @@ exec git "${verb#git-}" "$root/hosts/$path"
         let (status, pull_request) = opened(&open_pr(core, "chat", &approval_id, "T", "B", false, "main"));
         assert_eq!((status.as_str(), pull_request["number"].as_u64()), ("existing", Some(9)));
         assert!(p.pr_rows().iter().all(|row| row.number == 9));
+    }
+
+    #[test]
+    fn deleting_a_handed_off_workflow_removes_its_native_task() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let core = std::sync::Arc::new(crate::runtime::BridgeCore::for_tests(scratch.path()));
+        let mut definition = crate::workflows::test_support::definition();
+        definition.trigger = wire::WorkflowTrigger::Schedule { cron: "0 9 * * *".into(), timezone: "UTC".into() };
+        definition.grants.clear();
+        let workflow = {
+            let db = core.db.lock().unwrap();
+            let workflow = crate::workflows::test_support::save_approved(&db, &super::workflow_data_dir(&core), &definition);
+            crate::workflow_handoff::hand_off(&db, home.path(), &workflow.id, "UTC", chrono::Utc::now()).unwrap();
+            workflow
+        };
+
+        super::delete_workflow_in(&core, &wire::DeleteWorkflowParams { workflow_id: workflow.id.clone() }, home.path()).unwrap();
+
+        let db = core.db.lock().unwrap();
+        assert!(crate::workflows::get(&db, &workflow.id).unwrap().is_none());
+        assert!(!crate::workflow_handoff::handed_off(&db, &workflow.id).unwrap());
+        let file = std::fs::read_to_string(home.path().join(".claude").join("scheduled_tasks.json")).unwrap();
+        let tasks = serde_json::from_str::<serde_json::Value>(&file).unwrap()["tasks"].as_array().unwrap().clone();
+        assert!(tasks.is_empty(), "deleting the workflow removes the native task");
+    }
+
+    #[test]
+    fn deleting_a_handed_off_workflow_stops_when_the_task_file_is_unreadable() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let core = std::sync::Arc::new(crate::runtime::BridgeCore::for_tests(scratch.path()));
+        let mut definition = crate::workflows::test_support::definition();
+        definition.trigger = wire::WorkflowTrigger::Schedule { cron: "0 9 * * *".into(), timezone: "UTC".into() };
+        definition.grants.clear();
+        let workflow = {
+            let db = core.db.lock().unwrap();
+            let workflow = crate::workflows::test_support::save_approved(&db, &super::workflow_data_dir(&core), &definition);
+            crate::workflow_handoff::hand_off(&db, home.path(), &workflow.id, "UTC", chrono::Utc::now()).unwrap();
+            workflow
+        };
+        std::fs::write(home.path().join(".claude").join("scheduled_tasks.json"), b"{ not json").unwrap();
+
+        let error = super::delete_workflow_in(&core, &wire::DeleteWorkflowParams { workflow_id: workflow.id.clone() }, home.path()).unwrap_err();
+        assert!(error.to_string().contains("unreadable"), "{error}");
+        let db = core.db.lock().unwrap();
+        assert!(crate::workflows::get(&db, &workflow.id).unwrap().is_some());
+        assert!(crate::workflow_handoff::handed_off(&db, &workflow.id).unwrap());
     }
 }

@@ -314,13 +314,77 @@ fn claude_automations(home: &Path) -> (AutomationProviderState, Vec<UnifiedAutom
     )
 }
 
-/// Rewrite Claude's schedule file with `mutate` applied to the raw task list,
-/// holding the same lock file Claude Code itself uses. Unparseable entries are
-/// preserved untouched — Bridge never launders another writer's data.
-fn edit_claude_tasks(
+fn claude_task(id: &str, prompt: &str, cron: &str, recurring: bool) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "cron": cron,
+        "prompt": prompt,
+        "createdAt": chrono::Utc::now().timestamp_millis(),
+        "recurring": recurring,
+    })
+}
+
+fn update_claude_task(task: &mut serde_json::Value, id: &str, prompt: &str, cron: &str, recurring: bool) -> Result<(), BridgeError> {
+    let Some(object) = task.as_object_mut() else {
+        return Err(BridgeError::Invalid(format!("Claude Code scheduled task {id} is not editable")));
+    };
+    object.insert("cron".to_string(), cron.into());
+    object.insert("prompt".to_string(), prompt.into());
+    object.insert("recurring".to_string(), recurring.into());
+    Ok(())
+}
+
+/// Write a recurring Claude Code task under an id the caller already holds:
+/// created when the file has no such task, updated in place when it does. A
+/// caller that records the id first can repeat this after a crash and still
+/// end up with one task.
+pub fn put_claude_task(home: &Path, id: &str, prompt: &str, cron: &str) -> Result<(), BridgeError> {
+    validate_claude_draft(prompt, cron)?;
+    let (prompt, cron) = (prompt.trim(), cron.trim());
+    edit_claude_tasks(home, |tasks| {
+        match tasks.iter_mut().find(|task| task.get("id").and_then(serde_json::Value::as_str) == Some(id)) {
+            Some(task) => update_claude_task(task, id, prompt, cron, true)?,
+            None => tasks.push(claude_task(id, prompt, cron, true)),
+        }
+        Ok(())
+    })
+}
+
+/// Remove a Claude Code scheduled task if it is still in the file. Returns
+/// `Ok(true)` when removed, `Ok(false)` when the file or task is already
+/// gone, and an error when the file is unreadable so a caller that must know
+/// never mistakes an unreadable file for a deleted task.
+pub fn delete_claude_task_if_present(home: &Path, id: &str) -> Result<bool, BridgeError> {
+    let path = claude_tasks_path(home);
+    match fs::metadata(&path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(BridgeError::Io(error)),
+    }
+    with_claude_tasks_lock(home, || {
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(BridgeError::Io(error)),
+        };
+        let mut file: ClaudeTaskFile = serde_json::from_slice(&bytes)
+            .map_err(|error| BridgeError::Invalid(format!("{} is unreadable: {error}", path.display())))?;
+        let before = file.tasks.len();
+        file.tasks.retain(|task| task.get("id").and_then(serde_json::Value::as_str) != Some(id));
+        if file.tasks.len() == before {
+            return Ok(false);
+        }
+        write_claude_tasks_file(&path, &file)?;
+        Ok(true)
+    })
+}
+
+/// Hold Claude Code's own schedule lock file around a read-modify-write so
+/// Bridge and Claude Code never clobber each other's updates.
+fn with_claude_tasks_lock<T>(
     home: &Path,
-    mutate: impl FnOnce(&mut Vec<serde_json::Value>) -> Result<(), BridgeError>,
-) -> Result<(), BridgeError> {
+    run: impl FnOnce() -> Result<T, BridgeError>,
+) -> Result<T, BridgeError> {
     let lock_path = claude_lock_path(home);
     if let Some(directory) = lock_path.parent() {
         fs::create_dir_all(directory)?;
@@ -342,7 +406,36 @@ fn edit_claude_tasks(
         }
     };
     drop(lock);
-    let result = (|| {
+    let result = run();
+    let _ = fs::remove_file(&lock_path);
+    result
+}
+
+fn write_claude_tasks_file(path: &Path, file: &ClaudeTaskFile) -> Result<(), BridgeError> {
+    let tmp = path.with_extension("json.bridge-tmp");
+    let _ = fs::remove_file(&tmp);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut tmp_file = options.open(&tmp)?;
+    if let Ok(metadata) = fs::metadata(path) {
+        fs::set_permissions(&tmp, metadata.permissions())?;
+    }
+    tmp_file.write_all(&serde_json::to_vec_pretty(file).expect("schedule file serializes"))?;
+    tmp_file.sync_all()?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Rewrite Claude's schedule file with `mutate` applied to the raw task list,
+/// holding the same lock file Claude Code itself uses. Unparseable entries are
+/// preserved untouched — Bridge never launders another writer's data.
+fn edit_claude_tasks(
+    home: &Path,
+    mutate: impl FnOnce(&mut Vec<serde_json::Value>) -> Result<(), BridgeError>,
+) -> Result<(), BridgeError> {
+    with_claude_tasks_lock(home, || {
         let path = claude_tasks_path(home);
         let mut file: ClaudeTaskFile = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -354,23 +447,8 @@ fn edit_claude_tasks(
             Err(error) => return Err(BridgeError::Io(error)),
         };
         mutate(&mut file.tasks)?;
-        let tmp = path.with_extension("json.bridge-tmp");
-        let _ = fs::remove_file(&tmp);
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let mut tmp_file = options.open(&tmp)?;
-        if let Ok(metadata) = fs::metadata(&path) {
-            fs::set_permissions(&tmp, metadata.permissions())?;
-        }
-        tmp_file.write_all(&serde_json::to_vec_pretty(&file).expect("schedule file serializes"))?;
-        tmp_file.sync_all()?;
-        fs::rename(&tmp, &path)?;
-        Ok(())
-    })();
-    let _ = fs::remove_file(&lock_path);
-    result
+        write_claude_tasks_file(&path, &file)
+    })
 }
 
 // ---- Codex: ~/.codex/sqlite/*.db -------------------------------------------
@@ -690,13 +768,7 @@ fn save_claude(
     let schedule_expression = schedule_expression.trim().to_string();
     edit_claude_tasks(home, |tasks| {
         if created {
-            tasks.push(serde_json::json!({
-                "id": automation_id,
-                "cron": schedule_expression,
-                "prompt": prompt,
-                "createdAt": chrono::Utc::now().timestamp_millis(),
-                "recurring": recurring,
-            }));
+            tasks.push(claude_task(&automation_id, &prompt, &schedule_expression, recurring));
             return Ok(());
         }
 
@@ -705,13 +777,7 @@ fn save_claude(
         }) else {
             return Err(BridgeError::Invalid(format!("No Claude Code scheduled task with id {automation_id}")));
         };
-        let Some(object) = task.as_object_mut() else {
-            return Err(BridgeError::Invalid(format!("Claude Code scheduled task {automation_id} is not editable")));
-        };
-        object.insert("cron".to_string(), schedule_expression.into());
-        object.insert("prompt".to_string(), prompt.into());
-        object.insert("recurring".to_string(), recurring.into());
-        Ok(())
+        update_claude_task(task, &automation_id, &prompt, &schedule_expression, recurring)
     })?;
 
     Ok(AutomationSaveResult {
@@ -1253,6 +1319,52 @@ mod tests {
         assert_eq!(rrule_human("FREQ=HOURLY;INTERVAL=1"), "Hourly");
         assert_eq!(rrule_human("FREQ=WEEKLY;BYDAY=MO,WE;BYHOUR=9;BYMINUTE=30"), "Weekly (MO,WE) at 09:30");
         assert_eq!(rrule_human("FREQ=YEARLY"), "FREQ=YEARLY");
+    }
+
+    #[test]
+    fn put_claude_task_creates_once_then_updates_in_place() {
+        let home = fixture_home();
+        put_claude_task(home.path(), "task-1", " a ", "7 9 * * *").unwrap();
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&fs::read_to_string(claude_tasks_path(home.path())).unwrap()).unwrap()
+        };
+        let created = read()["tasks"][0].clone();
+        assert_eq!((created["id"].as_str(), created["prompt"].as_str()), (Some("task-1"), Some("a")));
+        assert_eq!(created["recurring"], true);
+
+        put_claude_task(home.path(), "task-1", "b", "0 10 * * *").unwrap();
+        let file = read();
+        assert_eq!(file["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!((file["tasks"][0]["prompt"].as_str(), file["tasks"][0]["cron"].as_str()), (Some("b"), Some("0 10 * * *")));
+        assert_eq!(file["tasks"][0]["createdAt"], created["createdAt"]);
+
+        assert!(put_claude_task(home.path(), "task-2", "c", "not a cron").is_err());
+        assert_eq!(read()["tasks"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn delete_claude_task_if_present_handles_present_absent_missing_and_corrupt() {
+        let home = fixture_home();
+        assert!(!delete_claude_task_if_present(home.path(), "task-1").unwrap());
+        assert!(!claude_tasks_path(home.path()).exists(), "a missing file is not created");
+
+        write_claude_tasks(
+            home.path(),
+            serde_json::json!([
+                {"id": "task-1", "cron": "7 9 * * *", "prompt": "a", "createdAt": 1},
+                {"id": "task-2", "cron": "0 10 * * *", "prompt": "b", "createdAt": 2}
+            ]),
+        );
+        assert!(delete_claude_task_if_present(home.path(), "task-1").unwrap());
+        assert!(!delete_claude_task_if_present(home.path(), "task-1").unwrap());
+        let remaining: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(claude_tasks_path(home.path())).unwrap()).unwrap();
+        assert_eq!(remaining["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(remaining["tasks"][0]["id"], "task-2");
+
+        fs::write(claude_tasks_path(home.path()), b"{ corrupt").unwrap();
+        let error = delete_claude_task_if_present(home.path(), "task-2").unwrap_err();
+        assert!(error.to_string().contains("unreadable"), "{error}");
     }
 
     #[test]
