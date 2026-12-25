@@ -10,6 +10,7 @@ import { Card, CardAction, CardDescription, CardFooter, CardHeader, CardPanel, C
 import { DataCell } from "@/components/ui/data-cell";
 import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { DisclosureRow } from "@/components/ui/disclosure";
 import { FilterMenu } from "@/components/ui/filter-menu";
 import { ImagePreview } from "@/components/ui/image-preview";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
@@ -19,8 +20,10 @@ import { MoreMenu } from "@/components/ui/more-menu";
 import { PaneState } from "@/components/ui/pane";
 import { Popover, PopoverClose, PopoverDescription, PopoverPopup, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { SectionRail } from "@/components/ui/section-rail";
 import { SkeletonCards, SkeletonDot, SkeletonPanel, SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skeleton";
 import { SwitchTrack } from "@/components/ui/switch";
+import { UndoBar, type UndoNotice } from "@/components/ui/undo-bar";
 
 export function Menus() {
   const [range, setRange] = useState<"7" | "30">("30");
@@ -46,6 +49,27 @@ export function Menus() {
 }
 
 const PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><rect width="640" height="400" fill="slategray"/><circle cx="320" cy="200" r="90" fill="lightgray"/></svg>')}`;
+
+const NOTES = ["Ship the release notes every Friday, before anyone asks where they are and before the announcement goes out.", "Check the numbers twice."];
+
+export function Folds() {
+  const [section, setSection] = useState<"all" | "done">("all");
+  const [open, setOpen] = useState<number | null>(0);
+  const [removed, setRemoved] = useState<number>();
+  const [notice, setNotice] = useState<UndoNotice>();
+  return <div className="grid gap-x-12 @min-[760px]/main:grid-cols-[208px_minmax(0,1fr)]">
+    <SectionRail label="Note sections" value={section} onChange={setSection}
+      groups={[{ items: [{ value: "all", label: "All notes", count: 2 }] }, { label: "Older", items: [{ value: "done", label: "Done" }] }]} />
+    <div>
+      {section === "done" ? <p className="py-3 text-ui">Nothing here yet.</p> : NOTES.map((note, index) => index !== removed && <DisclosureRow key={note} title={note} meta="From a chat"
+        open={open === index} onToggle={() => setOpen(open === index ? null : index)}
+        end={<Button variant="ghost" size="compact" onClick={() => { setRemoved(index); setNotice({ key: Date.now(), message: "Note removed", seconds: 5 }); }}>Remove</Button>}>
+        <p className="pb-4 text-ui">Added on Monday.</p>
+      </DisclosureRow>)}
+    </div>
+    <UndoBar notice={notice} onUndo={() => { setRemoved(undefined); setNotice(undefined); }} />
+  </div>;
+}
 
 export function Overlays() {
   const [notice, setNotice] = useState(false);
