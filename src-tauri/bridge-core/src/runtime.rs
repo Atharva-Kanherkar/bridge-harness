@@ -1050,6 +1050,7 @@ impl BridgeCore {
         // `DatabaseDamaged` so the host can offer recovery; every other
         // failure is unchanged.
         let connection = store::open(&db_path).map_err(crate::database_recovery::mark_damage)?;
+        crate::folder_trust::remember(crate::app_preferences::read(&connection)?.values.folder_trust.as_ref());
         let telemetry_connection = store::open_telemetry(&telemetry_db_path)?;
         session_supervisor::SessionSupervisor::recover_tracked_adapter_processes(&connection)?;
         // Children beyond the per-session claims — discovery and control
@@ -1060,7 +1061,7 @@ impl BridgeCore {
         let ledger_root = config.data_dir.join("process-ledger");
         crate::process_ledger::register_ledger_root(&ledger_root);
         crate::claude_adapter::register_node_compile_cache_root(
-            config.data_dir.join("node-compile-cache"),
+            config.data_dir.join(crate::claude_adapter::SIDECAR_CACHE_DIR),
         );
         // Agents build inside their checkouts, which is what makes a worktree
         // cost gigabytes rather than megabytes. One cache per repository, kept
@@ -1116,6 +1117,12 @@ impl BridgeCore {
                 &config.data_dir,
                 Some(Arc::new(move || events.publish(CoreEvent::AdaptersChanged))),
             );
+        }
+        // Read every harness's version now, off this thread, so the answers
+        // are cached by the time a client first asks for health.
+        {
+            let registry = adapter_registry.clone();
+            std::thread::spawn(move || registry.descriptors());
         }
         let credential_broker = Arc::new(credential_broker::CredentialBroker::new()?);
         // Names and sites only; values stay in the Keychain until a call.

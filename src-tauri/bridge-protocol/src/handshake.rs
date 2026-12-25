@@ -668,17 +668,25 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// attached with both Option keys. Additive: a 1.142 client still pairs and
 /// sends no windows; a 1.142 daemon refuses a 1.143 client.
 ///
-/// **1.144 connects a Slack bot**: `slack/slack_status`, `slack/connect_slack`,
+/// **1.144 asks before a project's Claude files are left out**:
+/// `config/get_folder_trust` and `folderTrust` in the app preferences.
+/// Additive: a 1.143 client still pairs and never asks; a 1.143 daemon refuses
+/// a 1.144 client.
+///
+/// **1.145 connects a Slack bot**: `slack/slack_status`, `slack/connect_slack`,
 /// `slack/disconnect_slack`, `slack/slack_directory`, `slack/set_slack_channel`,
-/// `slack/set_slack_person` and `slack/set_slack_team_key`. Additive: a 1.143 client still pairs and never
-/// calls them; a 1.143 daemon refuses a 1.144 client.
+/// `slack/set_slack_person` and `slack/set_slack_team_key`. Additive: a 1.144 client still pairs and never
+/// calls them; a 1.144 daemon refuses a 1.145 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: SLACK_BOT_MINOR,
 };
 
 /// The minor that added the Slack bot's connection.
-pub const SLACK_BOT_MINOR: u32 = 144;
+pub const SLACK_BOT_MINOR: u32 = 145;
+
+/// The minor that added asking whether to trust a project folder.
+pub const FOLDER_TRUST_MINOR: u32 = 144;
 
 /// The minor that added attaching another app's window to a chat.
 pub const APPSHOTS_MINOR: u32 = 143;
@@ -2520,12 +2528,22 @@ mod tests {
     }
 
     #[test]
-    fn the_slack_bot_is_additive_over_1_143() {
+    fn folder_trust_is_additive_over_1_143() {
         let before = ProtocolVersion { major: 1, minor: APPSHOTS_MINOR };
+        let trust = ProtocolVersion { major: 1, minor: FOLDER_TRUST_MINOR };
+        assert_eq!(FOLDER_TRUST_MINOR, APPSHOTS_MINOR + 1);
+        assert!(trust.accepts(before), "a 1.143 client never asks");
+        assert!(!before.accepts(trust), "a 1.144 client calls config/get_folder_trust");
+        assert!(MethodName::parse("config/get_folder_trust").is_some());
+    }
+
+    #[test]
+    fn the_slack_bot_is_additive_over_1_144() {
+        let before = ProtocolVersion { major: 1, minor: FOLDER_TRUST_MINOR };
         let slack = ProtocolVersion { major: 1, minor: SLACK_BOT_MINOR };
-        assert_eq!(SLACK_BOT_MINOR, APPSHOTS_MINOR + 1);
-        assert!(slack.accepts(before), "a 1.143 client never calls the Slack methods");
-        assert!(!before.accepts(slack), "a 1.144 client calls slack/slack_status");
+        assert_eq!(SLACK_BOT_MINOR, FOLDER_TRUST_MINOR + 1);
+        assert!(slack.accepts(before), "a 1.144 client never calls the Slack methods");
+        assert!(!before.accepts(slack), "a 1.145 client calls slack/slack_status");
         for method in ["slack/slack_status", "slack/connect_slack", "slack/disconnect_slack", "slack/slack_directory", "slack/set_slack_channel", "slack/set_slack_person", "slack/set_slack_team_key"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }

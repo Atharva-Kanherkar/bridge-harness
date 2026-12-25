@@ -98,4 +98,33 @@ describe("createAppStateReader", () => {
     expect((await read()).sessions).toHaveLength(1);
     expect(readWhole).not.toHaveBeenCalled();
   });
+
+  it("runs one read at a time, and shares the next among calls made meanwhile", async () => {
+    const answers: ((delta: AppStateDelta) => void)[] = [];
+    const readDelta = vi.fn(() => new Promise<AppStateDelta>(resolve => { answers.push(resolve); }));
+    const read = createAppStateReader(readDelta, vi.fn(), notMissing);
+    const landed: string[] = [];
+    const draw = (next: BridgeState) => { landed.push(next.sessions[0].title ?? ""); };
+    const first = read().then(draw);
+    const second = read().then(draw);
+    const third = read().then(draw);
+    expect(readDelta).toHaveBeenCalledTimes(1);
+    answers[0](whole("r1", state(session("a", "old"))));
+    await first;
+    await vi.waitFor(() => expect(readDelta).toHaveBeenCalledTimes(2));
+    answers[1](whole("r2", state(session("a", "new"))));
+    await Promise.all([second, third]);
+    expect(landed).toEqual(["old", "new", "new"]);
+  });
+
+  it("still runs the waiting read when the one before it fails", async () => {
+    const readDelta = vi.fn()
+      .mockRejectedValueOnce(new Error("daemon unreachable"))
+      .mockResolvedValueOnce(whole("r1", state(session("a"))));
+    const read = createAppStateReader(readDelta, vi.fn(), notMissing);
+    const first = read();
+    const second = read();
+    await expect(first).rejects.toThrow("daemon unreachable");
+    expect((await second).sessions).toHaveLength(1);
+  });
 });

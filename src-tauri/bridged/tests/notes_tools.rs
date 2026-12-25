@@ -7,7 +7,6 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 fn seed(data_dir: &Path) {
@@ -83,7 +82,7 @@ fn the_daemon_serves_notes_tools_on_its_own_listener() {
     let page = daemon.core.notes.list(&Default::default()).unwrap();
     assert_eq!(page.len(), 1);
 
-    daemon.state.shutting_down.store(true, Ordering::SeqCst);
+    daemon.state.shutting_down.request();
     accept_loop.join().unwrap();
     daemon.shutdown(Duration::from_secs(5));
 }

@@ -45,10 +45,7 @@ impl RunningDaemon {
     }
 
     fn stop(mut self) -> TestResult {
-        self.daemon
-            .state
-            .shutting_down
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.daemon.state.shutting_down.request();
         if let Some(handle) = self.accept_loop.take() {
             match handle.join() {
                 Ok(result) => result?,

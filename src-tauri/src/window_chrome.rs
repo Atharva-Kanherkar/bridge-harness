@@ -67,6 +67,17 @@ fn sync_fullscreen_chrome_inner<R: tauri::Runtime>(window: &tauri::Window<R>) {
     set_document_flush_window(window, flush, native);
 }
 
+/// The window's toolbar with an explicit balanced retain, for the reason given
+/// in `apply_wallpaper_tint_inner`: `NSWindow::toolbar()` depends on optimized
+/// autoreleased return handling, which over-released it in release builds.
+#[cfg(target_os = "macos")]
+fn retained_toolbar(
+    ns_window: &objc2_app_kit::NSWindow,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSToolbar>> {
+    let raw: *mut objc2_app_kit::NSToolbar = unsafe { objc2::msg_send![ns_window, toolbar] };
+    unsafe { objc2::rc::Retained::retain(raw) }
+}
+
 /// AppKit keeps a visible toolbar on screen in native fullscreen, where it
 /// would cover the app's own top row.
 #[cfg(target_os = "macos")]
@@ -79,7 +90,7 @@ fn set_toolbar_visible<R: tauri::Runtime>(window: &tauri::Window<R>, visible: bo
     }
     // The live Window and main-thread dispatch bound the raw-pointer borrow.
     let ns_window: &objc2_app_kit::NSWindow = unsafe { &*handle.cast() };
-    if let Some(toolbar) = ns_window.toolbar() {
+    if let Some(toolbar) = retained_toolbar(ns_window) {
         if toolbar.isVisible() != visible {
             toolbar.setVisible(visible);
         }
@@ -148,7 +159,7 @@ pub fn install_titlebar_toolbar<R: tauri::Runtime>(window: &tauri::Window<R>) {
         }
         // The live Window and main-thread dispatch bound the raw-pointer borrow.
         let ns_window: &NSWindow = unsafe { &*handle.cast::<NSWindow>() };
-        if ns_window.toolbar().is_some() {
+        if retained_toolbar(ns_window).is_some() {
             return;
         }
         let toolbar = NSToolbar::initWithIdentifier(

@@ -34,6 +34,11 @@ export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => voi
   const id = initial.note.id;
   const base = useRef({ text: initial.markdown, seq: initial.seq });
   const draft = useRef(initial.markdown);
+  // The newest page read that the editor could not take yet.
+  const newer = useRef<NotePage | null>(null);
+  // Text the core has stored but this editor has not read back. Sending it
+  // again from the old base would merge it in a second time.
+  const unread = useRef<string | null>(null);
   const saving = useRef(false);
   const inflight = useRef<Promise<boolean> | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
@@ -48,17 +53,38 @@ export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => voi
 
   const show = useCallback((next: string) => { draft.current = next; setTextState(next); }, []);
 
+  const isPending = useCallback(() => unread.current !== null || draft.current !== base.current.text, []);
+
+  /** Show `newer` once nothing typed stands on the older text. */
+  const adoptNewer = useCallback((): boolean => {
+    const page = newer.current;
+    if (!page || isPending()) return false;
+    newer.current = null;
+    base.current = { text: page.markdown, seq: page.seq };
+    show(page.markdown);
+    setChangedUnderneath(false);
+    setStatus("saved");
+    return true;
+  }, [isPending, show]);
+
   const saveOnce = useCallback(async (): Promise<boolean> => {
     saving.current = true;
     setStatus("saving");
-    const sent = draft.current;
     try {
-      await bridgeApi.editNotePage({ id, text: sent, baseSeq: base.current.seq, allowDeletingChildren: true });
-      const page = await bridgeApi.readNotePage(id);
+      if (unread.current === null) {
+        const text = draft.current;
+        await bridgeApi.editNotePage({ id, text, baseSeq: base.current.seq, allowDeletingChildren: true });
+        unread.current = text;
+      }
+      const sent = unread.current;
+      const read = await bridgeApi.readNotePage(id);
+      const page = newer.current && newer.current.seq > read.seq ? newer.current : read;
       // Typing that happened during the round trip came from `sent`, which the
       // core never stored as a version; replay it onto the merged text.
       const next = draft.current === sent ? page.markdown : rebaseDraft(sent, draft.current, page.markdown).text;
       base.current = { text: page.markdown, seq: page.seq };
+      unread.current = null;
+      newer.current = null;
       show(next);
       setChangedUnderneath(false);
       callbacks.current.onSaved(page);
@@ -68,56 +94,57 @@ export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => voi
       return false;
     } finally {
       saving.current = false;
-      const pending = draft.current !== base.current.text;
+      if (newer.current && !adoptNewer() && unread.current === null) setChangedUnderneath(true);
+      const pending = isPending();
       setStatus(pending ? "unsaved" : "saved");
       if (pending) timer.current = setTimeout(() => void saveRef.current(), delay.current);
     }
-  }, [id, show, callbacks, delay]);
+  }, [id, show, isPending, adoptNewer, callbacks, delay]);
 
   const save = useCallback((): Promise<boolean> => {
     clearTimeout(timer.current);
     if (inflight.current) return inflight.current;
-    if (draft.current === base.current.text) return Promise.resolve(true);
+    if (!isPending()) return Promise.resolve(true);
     const run = saveOnce().finally(() => { inflight.current = null; });
     inflight.current = run;
     return run;
-  }, [saveOnce]);
+  }, [saveOnce, isPending]);
   useLayoutEffect(() => { saveRef.current = save; });
 
   const flush = useCallback(async (): Promise<boolean> => {
     // A save can end with newer typing still pending; keep going until the
     // stored text is the text on screen.
-    while (inflight.current || draft.current !== base.current.text) {
+    while (inflight.current || isPending()) {
       if (!(await save())) return false;
     }
     return true;
-  }, [save]);
+  }, [save, isPending]);
 
   const setText = useCallback((next: string) => {
     draft.current = next;
     setTextState(next);
     if (saving.current) return;
-    setStatus(next === base.current.text ? "saved" : "unsaved");
     clearTimeout(timer.current);
+    if (adoptNewer()) return;
+    setStatus(isPending() ? "unsaved" : "saved");
     timer.current = setTimeout(() => void save(), delay.current);
-  }, [save, delay]);
+  }, [save, adoptNewer, isPending, delay]);
 
   const load = useCallback((page: NotePage) => {
     // Only newer versions: a late read of an older one must not roll back.
-    if (page.note.id !== id || saving.current || page.seq <= base.current.seq) return;
-    if (draft.current === base.current.text) {
-      base.current = { text: page.markdown, seq: page.seq };
-      show(page.markdown);
-      setStatus("saved");
-      return;
-    }
+    if (page.note.id !== id || page.seq <= Math.max(base.current.seq, newer.current?.seq ?? 0)) return;
+    newer.current = page;
+    // A save in flight, or one whose result is unread, takes it when it ends.
+    if (saving.current || unread.current !== null || adoptNewer()) return;
     if (page.markdown !== base.current.text) setChangedUnderneath(true);
-  }, [id, show]);
+  }, [id, adoptNewer]);
 
   // Leaving the page (or the screen) saves what was typed.
   useEffect(() => () => {
     clearTimeout(timer.current);
-    if (!saving.current && draft.current !== base.current.text) {
+    if (saving.current) return;
+    if (unread.current !== null) void saveRef.current();
+    else if (draft.current !== base.current.text) {
       void bridgeApi.editNotePage({ id, text: draft.current, baseSeq: base.current.seq, allowDeletingChildren: true }).catch(error => callbacks.current.onError(friendlyError(error, "Couldn't save the note.")));
     }
   }, [id, callbacks]);

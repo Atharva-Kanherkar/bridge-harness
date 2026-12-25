@@ -417,7 +417,11 @@ describe("AgentConversation scroll placement", () => {
       await show({ session, forestEntries: entries, activeLeafId: entries[entries.length - 1].id, pendingMessages: [{ text: "One more thing", attachments: [] }] }, 41);
       expect(el.scrollTop).toBe(bottom());
       // The button fades out before it leaves the page.
-      await act(async () => { await vi.waitFor(() => expect(jumpButton()).toBeNull(), { timeout: 5000 }); });
+      // React holds an update back until its `act` ends, so each look is its own.
+      await vi.waitFor(async () => {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(jumpButton()).toBeNull();
+      }, { timeout: 4000 });
     });
 
     describe("when the layout changes on its own", () => {
@@ -467,6 +471,42 @@ describe("AgentConversation scroll placement", () => {
         await changed();
         expect(el.scrollTop).toBe(reading);
         await scrollTo(el, reading);
+        expect(jumpButton()).not.toBeNull();
+      });
+
+      // WebKit cuts the offset while a commit has the rows shorter, and the
+      // commit ends with them as tall as before: no size changed.
+      const cutBy = async (el: HTMLDivElement, pixels: number) => {
+        await act(async () => {
+          el.scrollTop -= pixels;
+          [...el.querySelectorAll("[data-row-key]")].at(-1)!.append(document.createElement("span"));
+        });
+        await act(async () => { el.dispatchEvent(new Event("scroll")); });
+      };
+
+      it("goes on following when the browser cut the offset during a commit", async () => {
+        const session = chat("cut");
+        const el = await longer(session, "cut", 20);
+        await cutBy(el, 175);
+        expect(el.scrollTop).toBe(bottom());
+        expect(jumpButton()).toBeNull();
+        await longer(session, "cut", 24);
+        expect(el.scrollTop).toBe(bottom());
+      });
+
+      it("leaves a reader who scrolls up during a commit where they went", async () => {
+        const el = await longer(chat("cut-up"), "cut-up", 20);
+        const reading = bottom() - 100;
+        await scrollTo(el, reading);
+        await cutBy(el, 75);
+        expect(el.scrollTop).toBe(reading - 75);
+      });
+
+      it("lets a jump to the top go through when a commit lands before its scroll event", async () => {
+        const el = await longer(chat("cut-jump"), "cut-jump", 20);
+        expect(el.scrollTop).toBeGreaterThan(el.clientHeight);
+        await cutBy(el, el.scrollTop);
+        expect(el.scrollTop).toBe(0);
         expect(jumpButton()).not.toBeNull();
       });
 
