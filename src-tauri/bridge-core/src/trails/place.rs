@@ -125,13 +125,9 @@ pub fn next_batch(db: &Connection, subjects: &mut Subjects, now: DateTime<Utc>, 
             }
         }
     }
-    // A chat's own harness reads it, so its words go where they already went.
-    let runner = |harness: &str| -> Option<String> {
-        if title_jobs::GENERATION_HARNESSES.contains(&harness) && available(harness) {
-            return Some(harness.to_owned());
-        }
-        title_jobs::GENERATION_HARNESSES.iter().find(|harness| available(harness)).map(|harness| (*harness).to_owned())
-    };
+    // Only a chat's own harness reads it. One that cannot is left to links: its
+    // words are not sent to a provider the person did not pick for them.
+    let reads = |harness: &str| title_jobs::GENERATION_HARNESSES.contains(&harness) && available(harness);
     let since = (now - Duration::days(NEW_DAYS)).format("%Y-%m-%dT%H:%M:%S").to_string();
     let mut picked: Option<(Option<String>, String, Option<String>)> = None;
     let mut new: Vec<usize> = Vec::new();
@@ -139,16 +135,12 @@ pub fn next_batch(db: &Connection, subjects: &mut Subjects, now: DateTime<Utc>, 
         if new.len() == room || chat.started < since {
             break;
         }
-        if picked.as_ref().is_some_and(|(project, _, _)| *project != chat.project) || !is_due(db, chat, now)? {
-            continue;
-        }
-        let Some(harness) = runner(&chat.harness) else { return Ok(None) };
-        if picked.as_ref().is_some_and(|(_, picked, _)| *picked != harness) {
+        let other_batch = picked.as_ref().is_some_and(|(project, harness, _)| *project != chat.project || *harness != chat.harness);
+        if other_batch || !reads(&chat.harness) || !is_due(db, chat, now)? {
             continue;
         }
         if picked.is_none() {
-            let model = if harness == chat.harness { chat.model.as_deref() } else { None };
-            picked = Some((chat.project.clone(), harness.clone(), title_jobs::title_model(&harness, model)));
+            picked = Some((chat.project.clone(), chat.harness.clone(), title_jobs::title_model(&chat.harness, chat.model.as_deref())));
         }
         new.push(index);
     }
@@ -766,6 +758,20 @@ mod tests {
         let settled = settle(&db, &due, &Read::default(), "2026-12-25T12:00:00Z").unwrap();
         assert!(settled.added.is_empty());
         assert_eq!(outcome(&db, "new"), "none");
+    }
+
+    #[test]
+    fn a_chat_is_read_by_its_own_harness_or_not_at_all() {
+        let db = database();
+        dark_mode(&db);
+        chat_saying(&db, "newest", "Dark footer", 24, "the footer is not dark yet");
+        for harness in ["cursor", "codex"] {
+            db.execute("UPDATE sessions SET harness=?1, started_at='2026-12-24T09:00:00Z' WHERE id='newest'", params![harness]).unwrap();
+            let due = next_batch(&db, &mut Subjects::default(), now(), &|harness| harness == "claude").unwrap().unwrap();
+            assert_eq!((due.harness.as_str(), due.chats.as_slice()), ("claude", ["new".to_owned()].as_slice()), "{harness} cannot run, and holds nothing up");
+        }
+        let due = next_batch(&db, &mut Subjects::default(), now(), &|_| true).unwrap().unwrap();
+        assert_eq!((due.harness.as_str(), due.chats.as_slice()), ("codex", ["newest".to_owned()].as_slice()));
     }
 
     #[test]
