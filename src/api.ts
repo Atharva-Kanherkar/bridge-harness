@@ -361,10 +361,15 @@ export function watchDaemonConnection(): () => void {
   };
 }
 
+/** Daemon events are listened to as this window. The main window can show
+ *  another machine while the meter stays on this one, and the shell can only
+ *  keep their events apart when a listener names its window. */
+const asThisWindow = () => ({ target: new URLSearchParams(window.location.search).get("window") ?? "main" });
+
 const subscribe = <T,>(notification: BridgeNotification, handler: (payload: T) => void): Promise<UnlistenFn> => {
   const web = webDaemon();
   if (web) return Promise.resolve(web.subscribe(notification, payload => handler(payload as T)));
-  return listen<T>(notification, event => handler(event.payload));
+  return listen<T>(notification, event => handler(event.payload), asThisWindow());
 };
 
 /**
@@ -6181,7 +6186,7 @@ export const bridgeApi = {
     if (isTauri()) {
       return listen<AgentEvent[]>(AGENT_EVENT_BATCH, event => {
         for (const frame of event.payload) { recordStreamReceipt(frame); observeSendLatency(frame); handler(frame); }
-      });
+      }, asThisWindow());
     }
     // The daemon itself sends one `agent-event` per frame; only the desktop
     // shell batches them, so the browser takes them as they come.

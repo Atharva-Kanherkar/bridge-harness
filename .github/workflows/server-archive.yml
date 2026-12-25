@@ -1,0 +1,103 @@
+name: Linux server archive
+
+# The server Bridge installs on a machine it connects to over SSH. One is
+# released per protocol version, in the "server" release, because that is what
+# an app looks for. The Mac app's own releases play no part, so a build that
+# was never published on GitHub still finds its server.
+on:
+  push:
+    branches: [main]
+    paths:
+      - src-tauri/bridge-protocol/src/handshake.rs
+      - .github/workflows/server-archive.yml
+  pull_request:
+    paths:
+      - scripts/build-server-archive.sh
+      - scripts/server-release.sh
+      - scripts/test/server-release.test.mjs
+      - src-tauri/src/machines/setup.sh
+      - scripts/test-server-setup.sh
+      - .github/workflows/server-archive.yml
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-archive-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decide whether this protocol version still needs a server
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/server-release.sh plan
+
+  archive:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      matrix:
+        include:
+          # The oldest supported Ubuntu, so the binary runs on every newer Linux.
+          - runner: ubuntu-22.04
+            arch: x64
+          - runner: ubuntu-22.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: server-archive-${{ matrix.arch }}
+          cache-on-failure: true
+      - name: Build the archive
+        run: sh scripts/build-server-archive.sh server-archive
+      - name: Set it up the way Bridge does
+        run: sh scripts/test-server-setup.sh server-archive
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-server-linux-${{ matrix.arch }}
+          path: server-archive/
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, archive]
+    if: needs.plan.outputs.publish == 'true'
+    # Every commit publishes to the same release, so one at a time.
+    concurrency:
+      group: server-release
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bridge-server-linux-*
+          path: server-archives
+          merge-multiple: true
+      - name: Publish the server for this protocol version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVER_VERSION: ${{ needs.plan.outputs.version }}
+        run: sh scripts/server-release.sh publish server-archives
