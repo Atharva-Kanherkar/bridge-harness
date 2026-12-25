@@ -16,7 +16,7 @@ export function windowLook(_input: { view: AppView; paradigm: "single" | "grid" 
  */
 export const SCREEN_VIEWS: ReadonlySet<AppView> = new Set<AppView>([
   "work", "projects", "trails", "notes", "memory", "workflows", "marketplace",
-  "usage", "reviews", "pulls", "agent-fleet", "saved-setups",
+  "usage", "reviews", "bench", "pulls", "agent-fleet", "saved-setups",
 ]);
 
 /**
