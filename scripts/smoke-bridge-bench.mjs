@@ -167,8 +167,33 @@ try {
   await press(rows.first().getByRole("button"), "Space");
   await page.getByRole("heading", { name: "Request" }).waitFor();
 
+  // The search for a counterexample is off until a person turns it on, and
+  // what it finds overrides tests that passed.
+  await page.goto(base);
+  await page.getByRole("button", { name: /^Open settings for/ }).click();
+  await page.getByRole("combobox", { name: "Search settings" }).fill("counterexamples");
+  await page.keyboard.press("Enter");
+  const search = page.getByRole("switch", { name: "Search for counterexamples" });
+  assert.equal(await search.getAttribute("aria-checked"), "false");
+  await search.click();
+  await page.locator('[role="switch"][aria-label="Search for counterexamples"][aria-checked="true"]').waitFor();
+  await search.scrollIntoViewIfNeeded();
+  await shoot("search-setting");
+  await button("Back to app").click();
+  await page.getByRole("button", { name: /^New Chat/ }).first().click();
+  await page.getByRole("button", { name: /^(Chat|Orchestrator) model: / }).first().click();
+  await button("Benchmark this model").click();
+  await button("Start benchmark").click();
+  const found = page.locator('[data-bench-task="task-4"]');
+  await found.locator('[data-verdict="counterexample"]').waitFor({ timeout: 60_000 });
+  await shoot("search-run");
+  await found.getByRole("button").click();
+  await page.locator('[data-tier="hidden_tests"]').filter({ hasText: "Passed" }).waitFor();
+  await page.locator('[data-tier="proof"]').filter({ hasText: "Failed" }).waitFor();
+  await shoot("search-evidence");
+
   assert.deepEqual(errors, []);
-  console.log("PASS model picker, live run, stop, evidence, comparison, share card, sidebar picking and keyboard only; no page errors");
+  console.log("PASS model picker, live run, stop, evidence, comparison, share card, sidebar picking, keyboard only and a counterexample; no page errors");
 } finally {
   await browser?.close();
   await server.close();

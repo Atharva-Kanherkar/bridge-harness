@@ -207,7 +207,7 @@ describe("a counterexample", () => {
     const found = { verdict: "counterexample" as const, tier: "proof" as const, tiers: [{ tier: "checks" as const, status: "passed" as const, summary: "" }, { tier: "proof" as const, status: "failed" as const, summary: "" }] };
     expect(decidingTier(found)).toBe("proof");
     expect(evidenceShort(found)).toBe("A failing test");
-    expect(evidenceShort({ verdict: "resolved", tier: "proof" })).toBe("No counterexample found");
+    expect(evidenceShort({ verdict: "resolved", tier: "proof" })).toBe("Extra tests");
     expect(evidenceShort({ verdict: "infra_error", tier: null })).toBeNull();
   });
 });

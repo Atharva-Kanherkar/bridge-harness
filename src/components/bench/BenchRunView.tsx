@@ -17,7 +17,7 @@ import { harnessLabel } from "../../utils";
 import { formatUsd } from "../../usageReport";
 import type { AdapterDescriptor, Harness } from "../../types";
 import type { BenchResult, BenchRunDetail } from "../../protocol/generated/protocol";
-import { evidenceShort, FAMILY_LABEL, isSettled, isTerminal, modelName, plural, RUN_STATUS_NOTE, seconds, STRONGEST_FIRST, successWords, TIER_LABEL, TIER_SHORT } from "../../bench";
+import { evidenceShort, FAMILY_LABEL, isSettled, isTerminal, modelName, plural, RUN_STATUS_NOTE, seconds, STRONGEST_FIRST, successWords, TIER_LABEL } from "../../bench";
 import { OutcomeBar, ResultState, RunStatusBadge, Tile, Tiles, useNow } from "./parts";
 import { BenchShareDialog } from "./BenchShareDialog";
 import { useBenchRead } from "./useBenchRead";
@@ -84,7 +84,7 @@ export function BenchRunView({ runId, adapters, onBack, onOpenResult, onCompare,
         <SectionHeading title="What the resolved chats rest on" description="Tests and a review are evidence that the work does what was asked. They cannot prove it. Each chat counts once, under its strongest evidence." className="mb-2" />
         <ul className="text-ui text-foreground/70">
           {STRONGEST_FIRST.filter(tier => run.tiers.includes(tier)).map(tier => <li key={tier} data-evidence={tier} className="flex min-h-9 items-center gap-3 border-b border-foreground/8 py-1.5 last:border-0">
-            <span className="w-6 text-right font-medium text-foreground tabular-nums">{run.report.resolvedByTier.find(entry => entry.tier === tier)?.results ?? 0}</span>{tier === "checks" ? "Project checks alone" : tier === "proof" ? TIER_SHORT.proof : TIER_LABEL[tier]}
+            <span className="w-6 text-right font-medium text-foreground tabular-nums">{run.report.resolvedByTier.find(entry => entry.tier === tier)?.results ?? 0}</span>{tier === "checks" ? "Project checks alone" : tier === "proof" ? "No counterexample found" : TIER_LABEL[tier]}
             {tier === "checks" && <Badge variant="muted">Weak evidence</Badge>}
           </li>)}
         </ul>

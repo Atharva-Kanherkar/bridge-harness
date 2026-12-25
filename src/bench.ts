@@ -66,7 +66,7 @@ export const TIER_SHORT: Record<BenchTier, string> = {
   checks: "Checks only",
   hidden_tests: "Hidden tests",
   reference_review: "Review",
-  proof: "No counterexample found",
+  proof: "Extra tests",
 };
 
 /** What a row says a verdict rests on. */
@@ -77,7 +77,7 @@ export const TIER_MEANING: Record<BenchTier, string> = {
   checks: "The project's own checks, run on the changed files. Weak evidence: they can pass without the request being done.",
   hidden_tests: "Tests that came with the accepted change, which the model never saw, ran on its work.",
   reference_review: "A model of another family compared the work with the change that was accepted.",
-  proof: "Experimental. A model of another family wrote tests from the request alone. A test counts only when it passes on the accepted change. Finding no counterexample is evidence, not proof.",
+  proof: "Experimental. A model of another family wrote tests from the request, without seeing the accepted change. A test counts only when it passes on the accepted change. Finding no counterexample is evidence, not proof.",
 };
 
 export const TIER_STATUS_LABEL: Record<BenchTierStatus, string> = {
@@ -305,7 +305,7 @@ export function shareCard(run: BenchRun, adapters: readonly AdapterDescriptor[],
       ...(report.averageWallMs != null ? [{ label: "Average time", value: seconds(report.averageWallMs) }] : []),
       ...(report.correctiveTurns > 0 ? [{ label: "Follow-ups needed", value: String(report.correctiveTurns) }] : []),
       ...(report.infraErrors > 0 ? [{ label: "No verdict", value: String(report.infraErrors) }] : []),
-      ...tiers.map(tier => ({ label: `Resolved, ${TIER_SHORT[tier.tier].toLowerCase()}`, value: String(tier.results) })),
+      ...tiers.map(tier => ({ label: `Resolved, ${tier.tier === "proof" ? "no counterexample found" : TIER_SHORT[tier.tier].toLowerCase()}`, value: String(tier.results) })),
     ],
     note: `${run.judge ? `Reviewed by ${cardModel(modelName(adapters, run.judge))}. ` : ""}Replayed from my own finished chats on my machine. This is evidence, not proof.`,
   };

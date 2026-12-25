@@ -45,7 +45,7 @@ you. It may only ask for what your own messages asked for.
 | `checks` | The repository's own checks for the changed files pass. |
 | `hidden_tests` | Test files from the accepted change pass on the replay. |
 | `reference_review` | A model of another family finds the replay does what was asked. |
-| `proof` (experimental, off) | Tests that model wrote from the request alone found no counterexample. |
+| `proof` (experimental, off) | Tests that model wrote from the request, without seeing the accepted change, found no counterexample. |
 
 A command only counts when it first passes on the accepted change in the same
 sandbox. An accepted test only counts when it fails without any change. Any
