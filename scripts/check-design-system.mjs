@@ -13,7 +13,6 @@ const selectors = {
   dialog: '[data-slot="dialog-popup"]',
   disclosure: '[data-slot="disclosure-row"]',
   "filter-menu": 'button[aria-label^="Date range"]',
-  look: 'body[data-look="app"]',
   composer: '[data-slot="composer-frame"] [data-slot="composer-field"]',
   "menu-panel": '[role=menu][aria-label="View options"]',
   "more-menu": 'button[aria-label="More actions"]',
@@ -50,7 +49,7 @@ try {
 
   for (const theme of ["light", "dark"]) {
     if (theme === "dark") await button("Dark").click();
-    await page.locator(`html[data-theme="${theme}"] body[data-look="app"]`).waitFor();
+    await page.locator(`html[data-theme="${theme}"]`).waitFor();
     const missing = new Set(families);
     async function checkCoverage() {
       const found = await page.evaluate(entries => entries.filter(([, selector]) =>

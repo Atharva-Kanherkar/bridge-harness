@@ -178,8 +178,8 @@ export function SidebarRunning({ rows, reviews = [], activeSessionId, onOpenSess
         </span></RowButton></Tip>
         {onOpenMissionControl && (
           <Button
-            variant="quiet"
-            size="icon-2xs"
+            variant="ghost"
+            size="icon-compact"
             onClick={onOpenMissionControl}
             tooltip="Open Mission Control"
             aria-label="Open Mission Control"

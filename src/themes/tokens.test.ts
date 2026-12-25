@@ -130,7 +130,7 @@ describe("the CSS and the theme code", () => {
   it("starts from the colors Bridge has now", () => {
     const valueOf = (from: Record<string, string>, name: string): string => { const alias = /^var\(--([a-z-]+)\)$/.exec(from[name]); return alias ? valueOf(from, alias[1]) : from[name]; };
     for (const [mode, from] of [["light", light], ["dark", dark]] as const) for (const [name, value] of Object.entries(palettes.bridge[mode])) expect(valueOf(from, name), `${mode} ${name}`).toBe(value);
-    const vibrancy = block('.dark[data-skin="vibrancy"],\n.dark[data-skin="vibrancy"] [data-look="classic"]');
+    const vibrancy = block('.dark[data-skin="vibrancy"]');
     expect(palettes.seeThrough.dark).toEqual({ sidebar: vibrancy.sidebar, canvas: vibrancy.background, sidebarInk: dark["sidebar-foreground"], ink: dark.foreground, muted: dark["muted-foreground"] });
     expect(palettes.seeThrough.light).toEqual({ sidebar: light.sidebar, canvas: light.background, sidebarInk: light["sidebar-foreground"], ink: light.foreground, muted: light["muted-foreground"] });
     expect(css).toContain(`var(--veil-sidebar, ${SEE_THROUGH.sidebar}%)`);

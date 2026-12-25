@@ -158,8 +158,8 @@ export function QuestionCard({ item, onResolve, resolvedCopy }: { item: Conversa
               : <p className="px-3.5 py-3 text-meta text-muted-foreground sm:px-4">This agent asked in a shape Bridge cannot answer here. Skip it, then reply in the chat.</p>}
             <footer className="flex flex-wrap items-center justify-end gap-2 px-3.5 py-2.5 sm:px-4">
               {fields.length > 1 && <span className="mr-auto text-caption tabular-nums text-muted-foreground">{answeredCount} of {fields.length} answered</span>}
-              <Button variant="ghost" size="sm" disabled={!!busy} loading={busy === "decline"} onClick={() => void act("decline")}>Skip</Button>
-              <Button variant="default" size="sm" disabled={!!busy || !ready} loading={busy === "answer"} onClick={() => void act("answer")}>
+              <Button variant="ghost" disabled={!!busy} loading={busy === "decline"} onClick={() => void act("decline")}>Skip</Button>
+              <Button variant="default" disabled={!!busy || !ready} loading={busy === "answer"} onClick={() => void act("answer")}>
                 {fields.length > 1 ? "Send answers" : "Send answer"}
                 <kbd aria-hidden="true" className="font-sans text-meta opacity-75">{modKey("↵")}</kbd>
               </Button>
@@ -239,7 +239,7 @@ function FieldView({ field, position, values, other, disabled, shortcuts, onPick
               other.on && "bg-selection",
             )}
           >
-            <Button variant="text" size="icon-2xs"
+            <Button variant="ghost" size="icon-compact"
               role={field.multiple ? "checkbox" : "radio"}
               aria-checked={other.on}
               aria-label="Something else"

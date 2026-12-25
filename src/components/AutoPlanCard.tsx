@@ -399,7 +399,6 @@ export function AutoPlanCard({
       {pending && !readOnly && (
         <footer className="flex flex-wrap items-center gap-2 border-t border-border bg-muted/20 px-3.5 py-2.5 sm:px-4">
           <Button
-            size="xs"
             onClick={() => void handleApprove()}
             disabled={!onApprove || !plan.planId || busy !== null || choice?.loading}
             aria-busy={busy === "approve" || undefined}
@@ -409,7 +408,6 @@ export function AutoPlanCard({
           </Button>
           <Button
             variant="outline"
-            size="xs"
             onClick={() => onRequestChanges?.(plan.planId, plan.revision)}
             disabled={!onRequestChanges || !plan.planId || busy !== null}
           >
@@ -417,8 +415,7 @@ export function AutoPlanCard({
             Request changes
           </Button>
           <Button
-            variant="quiet"
-            size="xs"
+            variant="ghost"
             className="ml-auto"
             onClick={() => void handleCancel()}
             disabled={!onCancel || busy !== null}
@@ -436,8 +433,7 @@ export function AutoPlanCard({
             Read-only pass — no files will be edited until you approve.
           </span>
           <Button
-            variant="quiet"
-            size="xs"
+            variant="ghost"
             className="ml-auto"
             onClick={() => void handleCancel()}
             disabled={busy !== null}
@@ -453,7 +449,6 @@ export function AutoPlanCard({
         <footer className="flex flex-wrap items-center gap-2 border-t border-border bg-muted/20 px-3.5 py-2.5 sm:px-4">
           {retryPrompt && (
             <Button
-              size="xs"
               variant="outline"
               onClick={() => void handleRetry()}
               disabled={!onRetry || busy !== null}
@@ -464,8 +459,7 @@ export function AutoPlanCard({
             </Button>
           )}
           <Button
-            variant="quiet"
-            size="xs"
+            variant="ghost"
             className="ml-auto"
             onClick={() => void handleCancel()}
             disabled={!onCancel || busy !== null}
@@ -505,16 +499,11 @@ export function AutoPlanCard({
             </span>
           )}
           {outcome.prUrl && (
-            <a
-              href={outcome.prUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-sm border border-border bg-card px-1.5 py-px font-mono text-micro font-medium text-foreground transition-colors hover:bg-accent"
-            >
+            <Badge variant="outline" size="sm" render={<a href={outcome.prUrl} target="_blank" rel="noreferrer" />}>
               <GitPullRequest className="size-3 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
               {outcome.prNumber !== undefined ? `PR #${outcome.prNumber}` : "Pull request"}
               <ExternalLink className="size-2.5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
-            </a>
+            </Badge>
           )}
           {((outcome.commandsPassed ?? 0) > 0 || (outcome.commandsFailed ?? 0) > 0) && (
             <Tip label="Commands observed by Bridge during this run">
@@ -535,7 +524,7 @@ export function AutoPlanCard({
           <SkeletonDot />
           <span role="status">{plan.stage ? STAGE_LABEL[plan.stage] : "Starting the sandbox"}</span>
           {!readOnly && onCancel && (
-            <Button variant="quiet" size="xs" className="ml-auto" onClick={() => void handleCancel()} disabled={busy !== null} aria-busy={busy === "cancel" || undefined}>
+            <Button variant="ghost" className="ml-auto" onClick={() => void handleCancel()} disabled={busy !== null} aria-busy={busy === "cancel" || undefined}>
               <X className="size-3" strokeWidth={1.75} aria-hidden="true" />
               Cancel
             </Button>

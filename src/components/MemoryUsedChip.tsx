@@ -19,7 +19,7 @@ export function MemoryUsedChip({
   const count = audit.selected.length;
   return <div className="flex items-center gap-3 text-caption text-faint">
     <span aria-hidden="true" className="h-px flex-1 bg-border" />
-    <Button variant="text" size="2xs"
+    <Button variant="ghost" size="compact"
       aria-label={`Open Memory, ${count} ${count === 1 ? "memory" : "memories"} used in this session`}
       onClick={onOpenMemory}
     >

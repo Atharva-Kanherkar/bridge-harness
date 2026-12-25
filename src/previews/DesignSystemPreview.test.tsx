@@ -42,7 +42,6 @@ describe("the design system gallery", () => {
   });
 
   it("applies app tokens and switches the preview without writing a preference", () => {
-    expect(document.body.dataset.look).toBe("app");
     click("Dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     click("Light");
