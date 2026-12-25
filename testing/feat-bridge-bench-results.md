@@ -69,7 +69,19 @@ cd src-tauri/bridge-core/fuzz
 cargo +nightly fuzz run --sanitizer none --dev <target> corpus/<target> seeds/<target> -- -max_total_time=300
 ```
 
-@@FUZZ@@
+On 2026-12-26, no crash in the final runs:
+
+| Target | Runs | Seconds |
+| --- | --- | --- |
+| `bench_mining` | 111143 | 301 |
+| `bench_grade` | 309320 | 301 |
+| `bench_wire` | 2512178 | 301 |
+
+An earlier `bench_mining` run stopped after about 73,000 inputs. A request that
+holds a secret is stored with a random label in its place, so the target's check
+that a chat is decided the same way twice failed. Bench never compares that text:
+task ids come from the chat and its commits. The target now ignores the labels,
+and the input is kept as the seed `secret`.
 
 `.github/workflows/bench-fuzz.yml` runs the same three every week, by hand, and
 on pull requests that touch what they reach. It has not run on GitHub yet.
