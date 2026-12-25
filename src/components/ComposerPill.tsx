@@ -14,11 +14,13 @@ import { hasPicture, distinctTitle, windowLabel } from "@/appshots";
 import type { BrowserSelectionContext } from "../browserSelection";
 import { chipDetail, chipSummary, type ReferenceChipModel } from "../referenceChip";
 import { VoiceControls, VoiceStatus, voiceIsBusy } from "./VoiceControls";
+import { DictatedWords } from "./DictatedWords";
 import { useSmoothDictation } from "./smoothText";
 import { ComposerReplyBanner } from "./ReplyContext";
 import { harnessLabel } from "../utils";
 import type { ReplyTarget } from "@/replyTo";
 import type { VoiceDraftSegments, VoiceView, VoiceState } from "@/voiceDictation";
+import type { VoiceMeter } from "@/voiceMeter";
 import type { VoiceRecoveryAction } from "@/protocol/generated/protocol";
 import { shellCommand } from "@/transcript/shellRun";
 
@@ -91,7 +93,7 @@ export type ComposerPillProps = {
   voicePreview?: string;
   voiceDraftPreview?: string;
   voiceSegments?: VoiceDraftSegments;
-  voiceAudioLevel?: number;
+  voiceMeter?: VoiceMeter;
   voiceStartingPhase?: VoiceView["startingPhase"];
   voiceNotice?: string;
   voiceError?: string;
@@ -198,7 +200,7 @@ export function ComposerPill(props: ComposerPillProps) {
   voicePreview,
   voiceDraftPreview,
   voiceSegments,
-  voiceAudioLevel,
+  voiceMeter,
   voiceStartingPhase,
   voiceNotice,
   voiceError,
@@ -293,13 +295,8 @@ export function ComposerPill(props: ComposerPillProps) {
       ? voiceSegments.finalized + voiceSegments.separator + voiceSegments.provisional
       : (voicePreview ?? "")
     : "";
-  const finalizedLen = voiceBusy && voiceSegments ? voiceSegments.finalized.length : 0;
   const smoothDictation = useSmoothDictation(dictatedTarget, voiceBusy);
   const showVoiceOverlay = voiceBusy && dictatedTarget.length > 0;
-  const shownFinalized = showVoiceOverlay ? smoothDictation.text.slice(0, finalizedLen) : "";
-  const shownProvisional = showVoiceOverlay ? smoothDictation.text.slice(finalizedLen) : "";
-  const voicePrefix = voiceSegments ? voiceSegments.before + voiceSegments.lead : "";
-  const voiceSuffix = voiceSegments ? voiceSegments.trail + voiceSegments.after : "";
   // The live caret, read in render on purpose: `caretEpoch` re-renders when it moves.
   // A suggestion continues the owner's text, so it waits until the owner has the box's.
   // oxlint-disable-next-line react/refs -- the caret position lives in the DOM, not in state
@@ -353,12 +350,7 @@ export function ComposerPill(props: ComposerPillProps) {
   const submitLabel = shellActive ? "Run" : steerable ? ACTIVE_ACTION_LABEL[activeAction] : "Send";
 
   const fieldOverlay = showVoiceOverlay ? (
-    <>
-      {voicePrefix && <span className="text-foreground">{voicePrefix}</span>}
-      {shownFinalized && <span data-voice-finalized="" className="text-foreground">{shownFinalized}</span>}
-      {shownProvisional && <span data-voice-provisional="" className="text-muted-foreground">{shownProvisional}</span>}
-      {voiceSuffix && <span className="text-foreground">{voiceSuffix}</span>}
-    </>
+    <DictatedWords segments={voiceSegments} spoken={smoothDictation.text} />
   ) : showSuggestion ? (
     <>
       <span className="invisible">{draft}</span>
@@ -544,7 +536,7 @@ export function ComposerPill(props: ComposerPillProps) {
           }}
         />
 
-        <VoiceStatus state={voiceState} startingPhase={voiceStartingPhase} audioLevel={voiceAudioLevel} providerLabel={voiceProviderLabel} error={voiceError} notice={voiceNotice} />
+        <VoiceStatus state={voiceState} startingPhase={voiceStartingPhase} meter={voiceMeter} error={voiceError} notice={voiceNotice} />
 
         <div className={cn("flex min-h-8 items-center gap-2", isInline ? "shrink-0" : "justify-between")}>
           {/* Leading edge of the controls row: the model chip, then the chat's
