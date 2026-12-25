@@ -116,6 +116,13 @@
         "null"
       ]
     },
+    "missingScopes": {
+      "description": "The Slack permissions Bridge needs that the app lacks. The app's manifest has to be updated and the app installed again.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "owner": {
       "anyOf": [
         {

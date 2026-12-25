@@ -52,6 +52,10 @@ pub struct Ask {
     /// A button on one of the bot's own messages, instead of a message.
     #[serde(default)]
     pub press: Option<Press>,
+    /// Slack's Stop button on a running answer, instead of a message. Slack
+    /// already stopped showing the answer.
+    #[serde(default)]
+    pub stopped: bool,
 }
 
 /// A click on a plan's button.
@@ -128,6 +132,9 @@ pub fn decode(text: &str) -> Frame {
 
 fn ask(payload: &Value) -> Option<Ask> {
     let event = &payload["event"];
+    if event["type"] == "agent_session_stopped" {
+        return stopped(payload);
+    }
     let (direct, reply) = match event["type"].as_str()? {
         "app_mention" => (false, false),
         "message" if event["channel_type"] == "im" => (true, false),
@@ -158,6 +165,29 @@ fn ask(payload: &Value) -> Option<Ask> {
         files: file_names(event),
         search_token: search_token(event),
         press: None,
+        stopped: false,
+    })
+}
+
+/// A Stop press has no message of its own: the time of the press names it.
+fn stopped(payload: &Value) -> Option<Ask> {
+    let event = &payload["event"];
+    let channel = id(&event["channel"])?;
+    Some(Ask {
+        event_id: id(&payload["event_id"])?,
+        team_id: id(&payload["team_id"])?,
+        user: id(&event["user"])?,
+        direct: channel.starts_with('D'),
+        reply: false,
+        channel,
+        ts: id(&event["event_ts"])?,
+        thread_ts: Some(id(&event["thread_ts"])?),
+        shared: payload["is_ext_shared_channel"] == true,
+        text: String::new(),
+        files: Vec::new(),
+        search_token: None,
+        press: None,
+        stopped: true,
     })
 }
 
@@ -199,6 +229,7 @@ fn press(envelope: &str, payload: &Value) -> Option<Ask> {
         files: Vec::new(),
         search_token: None,
         press: Some(Press { choice, plan: id(&action["value"])? }),
+        stopped: false,
     })
 }
 
@@ -305,6 +336,25 @@ pub(super) mod tests {
         assert_eq!((ask.direct, ask.thread_ts.as_deref(), ask.reply_thread()), (true, None, None));
         click["payload"]["message"]["thread_ts"] = json!("1 1");
         assert_eq!(asked(&click), None);
+    }
+
+    #[test]
+    fn slacks_stop_button_stops_its_thread() {
+        let press = |extra: Value| {
+            let mut event = json!({ "type": "agent_session_stopped", "user": "U1", "channel": "D1", "thread_ts": "1.1", "event_ts": "3.3", "streaming_message_ts": ["2.1"] });
+            event.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            asked(&envelope("Ev9", event))
+        };
+        let ask = press(json!({})).unwrap();
+        assert!(ask.stopped && ask.direct && !ask.reply && ask.press.is_none());
+        assert_eq!((ask.event_id.as_str(), ask.team_id.as_str(), ask.user.as_str(), ask.ts.as_str()), ("Ev9", "T1", "U1", "3.3"));
+        assert_eq!((ask.thread(), ask.reply_thread()), ("1.1", Some("1.1")));
+        let channel = press(json!({ "channel": "C1" })).unwrap();
+        assert_eq!((channel.direct, channel.reply_thread()), (false, Some("1.1")));
+        assert!(!asked(&direct("Ev1", "U1", "stop")).unwrap().stopped);
+        for dropped in [json!({ "user": null }), json!({ "thread_ts": null }), json!({ "event_ts": "3 3" }), json!({ "channel": "D1&x" })] {
+            assert_eq!(press(dropped.clone()), None, "{dropped}");
+        }
     }
 
     #[test]

@@ -51,6 +51,10 @@ pub struct SlackStatus {
     /// shows once it is complete.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_error: Option<String>,
+    /// The Slack permissions Bridge needs that the app lacks. The app's
+    /// manifest has to be updated and the app installed again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_scopes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
