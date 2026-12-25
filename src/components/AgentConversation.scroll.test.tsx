@@ -470,6 +470,34 @@ describe("AgentConversation scroll placement", () => {
         expect(jumpButton()).not.toBeNull();
       });
 
+      // WebKit cuts the offset while a commit has the rows shorter, and the
+      // commit ends with them as tall as before: no size changed.
+      const cutBy = async (el: HTMLDivElement, pixels: number) => {
+        await act(async () => {
+          el.scrollTop -= pixels;
+          [...el.querySelectorAll("[data-row-key]")].at(-1)!.append(document.createElement("span"));
+        });
+        await act(async () => { el.dispatchEvent(new Event("scroll")); });
+      };
+
+      it("goes on following when the browser cut the offset during a commit", async () => {
+        const session = chat("cut");
+        const el = await longer(session, "cut", 20);
+        await cutBy(el, 175);
+        expect(el.scrollTop).toBe(bottom());
+        expect(jumpButton()).toBeNull();
+        await longer(session, "cut", 24);
+        expect(el.scrollTop).toBe(bottom());
+      });
+
+      it("gives a reader further up their place back after such a cut", async () => {
+        const el = await longer(chat("cut-up"), "cut-up", 20);
+        const reading = bottom() - 100;
+        await scrollTo(el, reading);
+        await cutBy(el, 75);
+        expect(el.scrollTop).toBe(reading);
+      });
+
       const tall = (row: Element, height: number) => {
         row.getBoundingClientRect = () => ({ top: 0, bottom: height, height, left: 0, right: 800, width: 800, x: 0, y: 0, toJSON: () => ({}) });
       };

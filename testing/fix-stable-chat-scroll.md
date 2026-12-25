@@ -95,6 +95,8 @@ on the merge base and on the branch; only the branch must pass.
 
 - With rows swapped and the offset cut in between, a reader at the bottom stays
   there, and one near the bottom keeps their row and is not made to follow.
+- With the offset cut during a commit that ends as tall as it began, following
+  goes on, and a reader further up gets their place back.
 - A visual that mounts again holds its height through a shorter first report,
   however long it stays off screen first, with no timer pending there.
 - A layout change between opening a chat and its rows arriving leaves the
