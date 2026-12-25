@@ -5264,6 +5264,10 @@ pub enum HostMode {
 
 const PACKAGED_SMOKE_ENV: &str = "BRIDGE_PACKAGED_SMOKE";
 const PACKAGED_SMOKE_LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long the smoke run keeps the window open once the daemon answers. A bad
+/// AppKit reference crashes only when the run loop drains its pool, seconds
+/// after launch, so an immediate exit would miss it.
+const PACKAGED_SMOKE_SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
 const PACKAGED_SMOKE_PASS_MARKER: &str = "bridge: packaged smoke health check passed";
 const PACKAGED_SMOKE_FAIL_MARKER: &str = "bridge: packaged smoke health check failed:";
 
@@ -5346,6 +5350,7 @@ fn start_packaged_smoke(app: &AppHandle, host: Option<&HostMode>) {
                 .and_then(|health| validate_packaged_smoke_health(&health, &expected_database));
             match result {
                 Ok(()) => {
+                    std::thread::sleep(PACKAGED_SMOKE_SETTLE);
                     eprintln!(
                         "{PACKAGED_SMOKE_PASS_MARKER}: {}",
                         expected_database.display()
