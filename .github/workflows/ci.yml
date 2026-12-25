@@ -177,6 +177,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # PR caches cannot be read by other PRs, and saving them filled the
+          # 10 GB limit and evicted main's. PRs restore main's cache instead.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo check (workspace)
         run: cargo check --manifest-path src-tauri/Cargo.toml --workspace --locked
@@ -229,6 +232,7 @@ jobs:
           workspaces: src-tauri
           key: rust-macos
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # --no-fail-fast: a failing crate must not hide the crates after it.
       - name: cargo test (workspace)
@@ -257,6 +261,7 @@ jobs:
           workspaces: src-tauri/bridge-core/fuzz
           key: fuzz-clone-guard
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The scrubber is safe Rust and the properties are logical, so the run
       # skips AddressSanitizer and the optimized build: a release ASan build of
@@ -292,6 +297,7 @@ jobs:
           workspaces: src-tauri
           key: macos-package-smoke
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
