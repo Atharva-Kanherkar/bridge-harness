@@ -13,10 +13,11 @@ on:
 permissions:
   contents: read
 
-# A new push to the same branch or PR cancels its superseded run.
+# A new push to the same branch or PR cancels its superseded run. A run on main
+# finishes: a cancelled one saves no cache, and only main's caches reach PRs.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   frontend:
@@ -177,6 +178,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          cache-on-failure: true
           # PR caches cannot be read by other PRs, and saving them filled the
           # 10 GB limit and evicted main's. PRs restore main's cache instead.
           save-if: ${{ github.ref == 'refs/heads/main' }}
