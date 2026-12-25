@@ -43,8 +43,7 @@ pub(super) fn read_as(
     crate::binary::hydrate_command_path(&mut command);
     crate::claude_adapter::configure_sdk_environment(&mut command);
     crate::provider_accounts::apply_account(&mut command, account);
-    command
-        .arg(sidecar)
+    crate::claude_adapter::sidecar_program(&mut command, &sidecar)
         .arg(json!({"usage":true,"cwd":directory,"executablePath":binary}).to_string())
         .current_dir(&directory)
         .env_remove("NODE_OPTIONS")

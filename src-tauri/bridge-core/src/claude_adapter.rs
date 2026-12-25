@@ -67,7 +67,7 @@ pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, Bridge
     let sidecar = sidecar_entry()?;
     let mut command = Command::new(node);
     binary::hydrate_command_path(&mut command);
-    command.arg(sidecar).arg(serde_json::json!({ "catalog": true }).to_string())
+    sidecar_program(&mut command, &sidecar).arg(serde_json::json!({ "catalog": true }).to_string())
         .env_remove("NODE_OPTIONS").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     configure_sdk_environment(&mut command);
     crate::adapters::configure_process_group(&mut command);
@@ -145,6 +145,16 @@ pub(crate) fn parse_discovered_models(output: &str) -> Result<Vec<crate::adapter
         if !found.is_empty() { return Ok(found); }
     }
     Err(BridgeError::Adapter("Claude returned no model catalogue".into()))
+}
+
+/// Node's young generation, in MB. The sidecar relays frames and keeps little,
+/// so the default of up to 16 MB only costs memory, once per open chat.
+const SIDECAR_YOUNG_HEAP: &str = "--max-semi-space-size=1";
+
+/// Point a `node` command at the sidecar. Every launch of it uses the same V8
+/// flags: the module cache of one set of flags is not valid for another.
+pub(crate) fn sidecar_program<'a>(command: &'a mut Command, sidecar: &Path) -> &'a mut Command {
+    command.arg(SIDECAR_YOUNG_HEAP).arg(sidecar)
 }
 
 pub(crate) fn configure_sdk_environment(command: &mut Command) {
@@ -700,8 +710,7 @@ fn sidecar_command(
 ) -> Result<Command, BridgeError> {
     let mut command = crate::worker_sandbox::command(node, read_only_sandbox)?;
     binary::hydrate_command_path(&mut command);
-    command
-        .arg(sidecar)
+    sidecar_program(&mut command, sidecar)
         .arg(config.to_string())
         .current_dir(
             read_only_sandbox
@@ -2524,7 +2533,7 @@ mod tests {
             // The node sidecar with the config as its one argument, run directly
             // or under the parent-death watchdog.
             let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
-            let tail = [sidecar.to_string_lossy().into_owned(), config.to_string()];
+            let tail = [SIDECAR_YOUNG_HEAP.to_owned(), sidecar.to_string_lossy().into_owned(), config.to_string()];
             if command.get_program() == node.as_os_str() {
                 assert_eq!(args, tail);
             } else {
