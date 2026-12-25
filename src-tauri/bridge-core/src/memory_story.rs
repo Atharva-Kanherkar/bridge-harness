@@ -16,6 +16,12 @@ const MAX_CHATS: usize = 20;
 /// How far back a memory's edits are followed. Every edit replaces the record.
 const MAX_LINEAGE: usize = 64;
 
+/// A chat's name as the sidebar shows it: its title, else its label, where the
+/// labels every chat is born with (`session_titles::PLACEHOLDER_TITLES`) say
+/// only that it is new.
+const TITLE: &str = "COALESCE(NULLIF(trim(s.title),''),
+    CASE WHEN lower(trim(s.label)) IN ('orchestrator','bridge orchestrator','new chat','chat') THEN 'New chat' ELSE s.label END)";
+
 /// A record and every record it replaced, newest first. A chat that was given
 /// the wording before an edit was still given this memory.
 fn lineage(db: &Connection, record_id: &str) -> Result<Vec<String>, BridgeError> {
@@ -37,20 +43,20 @@ fn lineage(db: &Connection, record_id: &str) -> Result<Vec<String>, BridgeError>
 /// no list may name.
 fn chat(db: &Connection, session_id: &str, at: &str) -> Result<Option<wire::MemoryStoryChat>, BridgeError> {
     Ok(db
-        .query_row("SELECT label FROM sessions WHERE id=?1 AND incognito=0", params![session_id], |row| row.get::<_, String>(0))
+        .query_row(&format!("SELECT {TITLE} FROM sessions s WHERE s.id=?1 AND s.incognito=0"), params![session_id], |row| row.get::<_, String>(0))
         .optional()?
         .map(|title| wire::MemoryStoryChat { session_id: session_id.to_string(), title, at: at.to_string() }))
 }
 
 /// The chats that memories and rules a person can still see came from.
 pub fn sources(db: &Connection) -> Result<wire::MemorySources, BridgeError> {
-    let mut statement = db.prepare(
-        "SELECT s.id, s.label, max(m.created_at) AS at
+    let mut statement = db.prepare(&format!(
+        "SELECT s.id, {TITLE}, max(m.created_at) AS at
          FROM memory_records m JOIN sessions s ON s.id = m.source_session_id
          WHERE m.status IN ('active','proposed','paused','expired') AND s.incognito=0
          GROUP BY s.id
          ORDER BY at DESC, s.id DESC",
-    )?;
+    ))?;
     let chats = statement
         .query_map([], |row| Ok(wire::MemoryStoryChat { session_id: row.get(0)?, title: row.get(1)?, at: row.get(2)? }))?
         .collect::<Result<Vec<_>, _>>()?;
@@ -89,14 +95,14 @@ pub fn story(db: &Connection, record_id: &str) -> Result<wire::MemoryStory, Brid
     // Quoted, an id matches only a whole string there: inside a body the
     // quotes are escaped.
     let quoted: Vec<String> = lineage.iter().map(|id| format!("\"{id}\"")).collect();
-    let mut statement = db.prepare(
-        "SELECT s.id, s.label, max(a.created_at) AS at
+    let mut statement = db.prepare(&format!(
+        "SELECT s.id, {TITLE}, max(a.created_at) AS at
          FROM memory_retrieval_audits a JOIN sessions s ON s.id = a.recipient_session_id
          WHERE s.parent_session_id IS NULL AND s.incognito=0 AND s.id IS NOT ?1
            AND EXISTS (SELECT 1 FROM json_each(?2) AS known WHERE instr(a.selected_ids, known.value) > 0)
          GROUP BY s.id
          ORDER BY at DESC, s.id DESC",
-    )?;
+    ))?;
     let ids = serde_json::to_string(&quoted).map_err(|error| BridgeError::Invalid(error.to_string()))?;
     let mut chats = statement
         .query_map(params![origin.source_session_id, ids], |row| {
@@ -214,6 +220,21 @@ mod tests {
         memory(&db, "m4", "Hidden", "active", Some("i1"), None, None);
         let found = sources(&db).unwrap();
         assert_eq!(found.chats.iter().map(|chat| chat.title.as_str()).collect::<Vec<_>>(), ["First"]);
+    }
+
+    #[test]
+    fn a_chat_is_named_as_the_sidebar_names_it() {
+        let (_dir, db) = open();
+        session(&db, "s1", "Orchestrator", None, false);
+        session(&db, "s2", "Orchestrator", None, false);
+        db.execute("UPDATE sessions SET title='Fix the login test' WHERE id='s1'", []).unwrap();
+        memory(&db, "m1", "Uses bun", "active", Some("s1"), None, None);
+        memory(&db, "m2", "Likes tea", "active", Some("s2"), None, None);
+        assert_eq!(story(&db, "m1").unwrap().source.unwrap().title, "Fix the login test");
+        assert_eq!(story(&db, "m2").unwrap().source.unwrap().title, "New chat");
+        for placeholder in crate::session_titles::PLACEHOLDER_TITLES {
+            assert!(TITLE.contains(&format!("'{}'", placeholder.to_lowercase())), "{placeholder}");
+        }
     }
 
     #[test]
