@@ -56,6 +56,11 @@ export async function readMachines(): Promise<MachinesState | null> {
   return state;
 }
 
+/** A name from this computer's SSH config that is not in the list yet. */
+export type SshHost = { name: string; hostName: string | null };
+
+export const readSshHosts = () => invoke<SshHost[]>("machines_ssh_hosts");
+
 export const addMachine = (address: string, name: string) => invoke<Machine>("machines_add", { address, name });
 
 export type Connecting = {

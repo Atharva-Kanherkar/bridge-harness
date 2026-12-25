@@ -7,8 +7,8 @@ import { Label } from "@/components/ui/label";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
 import { RowButton } from "@/components/ui/row";
 import {
-  THIS_COMPUTER, addMachine, connectMachine, forgetMachine, machineFailure, readMachines, showThisComputer,
-  type Connecting, type Machine, type MachineFailure, type MachinesState,
+  THIS_COMPUTER, addMachine, connectMachine, forgetMachine, machineFailure, readMachines, readSshHosts, showThisComputer,
+  type Connecting, type Machine, type MachineFailure, type MachinesState, type SshHost,
 } from "../machines";
 
 const MENU_WIDTH = 220;
@@ -20,6 +20,47 @@ type Step =
   | { kind: "failed"; machine: Machine; failure: MachineFailure }
   | { kind: "replace"; machine: Machine }
   | { kind: "problem"; title: string; text: string };
+
+/** Hosts matching what is typed. A picked host keeps the whole list, so the
+ *  other choices stay. */
+function matching(hosts: SshHost[], typed: string): SshHost[] {
+  const query = typed.trim().toLowerCase();
+  if (!query || hosts.some(host => host.name === typed.trim())) return hosts;
+  return hosts.filter(host => host.name.toLowerCase().includes(query) || host.hostName?.toLowerCase().includes(query));
+}
+
+function SshHosts({ address, onPick }: { address: string; onPick: (name: string) => void }) {
+  const [hosts, setHosts] = useState<SshHost[]>([]);
+  const [failure, setFailure] = useState("");
+  useEffect(() => {
+    let live = true;
+    readSshHosts().then(found => { if (live) setHosts(found); }, error => { if (live) setFailure(machineFailure(error).text); });
+    return () => { live = false; };
+  }, []);
+
+  if (failure) return <p className="text-caption text-muted-foreground">Could not read your SSH config: {failure}</p>;
+  const shown = matching(hosts, address);
+  if (shown.length === 0) return null;
+  return (
+    <div className="grid gap-1">
+      <p id="ssh-hosts" className="text-caption text-muted-foreground">From your SSH config</p>
+      <ul aria-labelledby="ssh-hosts" className="-mx-1.5 max-h-38.5 overflow-y-auto">
+        {shown.map(host => {
+          const picked = host.name === address.trim();
+          return (
+            <li key={host.name}>
+              <RowButton size="sm" active={picked} aria-pressed={picked} onClick={() => onPick(host.name)}>
+                {picked ? <Check size={13} aria-hidden="true" className="shrink-0" /> : <Server size={13} strokeWidth={1.6} aria-hidden="true" className="shrink-0" />}
+                <span className="min-w-0 truncate font-mono">{host.name}</span>
+                {host.hostName && <span className="ml-auto min-w-0 truncate pl-2 text-muted-foreground">{host.hostName}</span>}
+              </RowButton>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
 
 /** Which machine this window works on, and the way to another one. */
 export function MachineMenu() {
@@ -116,6 +157,7 @@ export function MachineMenu() {
                     <Input id="machine-address" mono autoFocus autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="user@host" value={address}
                       aria-invalid={!!step.error} aria-describedby={step.error ? "machine-error" : undefined} onChange={event => setAddress(event.target.value)} />
                     {step.error && <p id="machine-error" role="alert" className="text-caption text-destructive">{step.error}</p>}
+                    <SshHosts address={address} onPick={setAddress} />
                   </div>
                   <div className="grid gap-1.5">
                     <Label htmlFor="machine-name">Name (optional)</Label>
