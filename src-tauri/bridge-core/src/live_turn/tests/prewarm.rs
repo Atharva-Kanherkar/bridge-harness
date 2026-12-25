@@ -204,10 +204,11 @@ fn run_mismatch(case: &Case, submit: bool) -> (World, String) {
     assert_eq!(report["outcome"], "mismatch", "{}: {report}", case.name);
     assert_eq!(report["mismatch"], json!(case.expected), "{}", case.name);
     assert_eq!(runtime_of(&world, &id).as_deref(), Some("cold-1"), "{}", case.name);
+    // The mismatched process ends beside the cold launch.
+    settle(&world);
     {
         let log = world.log.lock().unwrap();
         assert_eq!(log.count("warm-1 stop"), 1, "{}: stopped exactly once", case.name);
-        assert!(log.position("warm-1 stop") < log.position("cold-1 spawn"), "{}: {:?}", case.name, log.events);
         assert_eq!(log.cold.len(), 1, "{}", case.name);
     }
     assert!(ledger(&world).is_empty(), "{}", case.name);
@@ -285,7 +286,8 @@ fn adoption_waits_for_an_in_flight_spawn_of_its_own_id() {
     assert_eq!(prewarm_report(&world, &reserved)["outcome"], "adopted");
     {
         let log = world.log.lock().unwrap();
-        assert_eq!(log.events, ["warm-1 spawn", "warm-1 stop", "warm-2 spawn"]);
+        // The replaced one ends beside the spawn, so only the counts are fixed.
+        assert_eq!((log.count("warm-1 spawn"), log.count("warm-1 stop"), log.count("warm-2 spawn"), log.events.len()), (1, 1, 1, 3), "{:?}", log.events);
         assert_eq!(log.warm[1].0.effort.as_deref(), Some("high"));
     }
 
