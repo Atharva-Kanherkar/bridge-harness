@@ -2,9 +2,20 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bridgeApi } from "../api";
 import { ChatOptionsControl, computeChatOptionsLayout } from "./ChatOptionsControl";
 import type { ResolvedChatSettings } from "../protocol/generated/protocol";
+import type { AgentDefinition, ChatTools } from "../types";
 
+const reviewer = { id: "reviewer", name: "Reviewer", role: "review", enabled: true } as AgentDefinition;
+const threeOff: ChatTools = {
+  harness: "codex",
+  account: null,
+  choice: { harness: "codex", account: null, serversOff: ["github", "linear", "slack"], codexSkillsOff: [] },
+  items: ["github", "linear", "slack", "sentry"].map(id => ({ id, kind: "server", label: id, group: "MCP servers", state: id === "sentry" ? "on" : "off", fixedReason: null, seen: true, tokens: null })),
+  sources: [],
+  selection: { revision: 1, harness: "codex", account: null, applies: true, notAppliedReason: null },
+};
 const settings = { activeTurnInput: "queue", projectId: "p1", sources: { model: "application", access: "project" } } as unknown as ResolvedChatSettings;
 
 function rect(partial: Partial<DOMRect>): DOMRect {
@@ -91,9 +102,9 @@ describe("ChatOptionsControl", () => {
     await act(async () => root.render(
       <ChatOptionsControl settings={settings} onInputChange={vi.fn()} onContinue={vi.fn()} onOpenDefaults={vi.fn()} {...props} />,
     ));
-    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Chat settings"]')!;
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label^="Options"]')!;
     await act(async () => trigger.click());
-    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"][aria-label="Chat settings"]')!;
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"][aria-label="Options"]')!;
     return { trigger, dialog };
   }
 
@@ -154,11 +165,11 @@ describe("ChatOptionsControl", () => {
 
     // Inside pointerdown keeps dialog open; outside pointerdown closes it.
     await act(async () => dialog.dispatchEvent(new Event("pointerdown", { bubbles: true })));
-    expect(document.body.querySelector('[role="dialog"][aria-label="Chat settings"]')).not.toBeNull();
+    expect(document.body.querySelector('[role="dialog"][aria-label="Options"]')).not.toBeNull();
 
     // Escape closes the dialog and returns focus to the trigger.
     await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
-    expect(document.body.querySelector('[role="dialog"][aria-label="Chat settings"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"][aria-label="Options"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
 
@@ -168,19 +179,77 @@ describe("ChatOptionsControl", () => {
     const { trigger, dialog } = await openControl({ onContinue, onOpenDefaults });
 
     await act(async () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })));
-    expect(document.body.querySelector('[role="dialog"][aria-label="Chat settings"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"][aria-label="Options"]')).toBeNull();
 
     await act(async () => trigger.click());
     const continueBtn = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.includes("continuation"))!;
     await act(async () => continueBtn.click());
     expect(onContinue).toHaveBeenCalledTimes(1);
-    expect(document.body.querySelector('[role="dialog"][aria-label="Chat settings"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"][aria-label="Options"]')).toBeNull();
 
     await act(async () => trigger.click());
     const defaultsBtn = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.includes("Edit new chat defaults"))!;
     await act(async () => defaultsBtn.click());
     expect(onOpenDefaults).toHaveBeenCalledTimes(1);
-    expect(document.body.querySelector('[role="dialog"][aria-label="Chat settings"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"][aria-label="Options"]')).toBeNull();
     expect(dialog).toBeDefined();
+  });
+
+  it("draws an icon-only trigger while every option is at its default", async () => {
+    await act(async () => root.render(<ChatOptionsControl settings={settings} onInputChange={vi.fn()} onContinue={vi.fn()} onOpenDefaults={vi.fn()} />));
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Options"]')!;
+    expect(trigger.textContent).toBe("");
+  });
+
+  it("names the chosen agent and the left-out tools on the trigger", async () => {
+    vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(threeOff);
+    await act(async () => root.render(<ChatOptionsControl
+      settings={settings} onInputChange={vi.fn()} onContinue={vi.fn()} onOpenDefaults={vi.fn()}
+      tools={{ sessionId: "s-1", harness: "codex" }}
+      agents={{ agents: [reviewer], selected: reviewer, onSelect: vi.fn() }}
+    />));
+    for (let round = 0; round < 4; round += 1) await act(async () => { await Promise.resolve(); });
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label^="Options:"]')!;
+    expect(trigger.getAttribute("aria-label")).toBe("Options: Reviewer, 3 tools off");
+    expect(trigger.textContent).toBe("Reviewer · 3 tools off");
+  });
+
+  it("opens the tools panel from its row and anchors it to the Options trigger", async () => {
+    vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(threeOff);
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const { dialog } = await openControl({ tools: { sessionId: "s-1", harness: "codex" } });
+    for (let round = 0; round < 4; round += 1) await act(async () => { await Promise.resolve(); });
+    const toolsRow = [...dialog.querySelectorAll("button")].find(button => button.textContent?.startsWith("Tools"))!;
+    expect(toolsRow.textContent).toContain("3 off");
+    await act(async () => toolsRow.click());
+    for (let round = 0; round < 4; round += 1) await act(async () => { await Promise.resolve(); });
+    expect(document.body.querySelector('[role="dialog"][aria-label="Options"]')).toBeNull();
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    expect(container.querySelector("button[aria-haspopup='menu']")).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  it("picks an agent, clears it, and offers a new one", async () => {
+    const onSelect = vi.fn();
+    const onCreate = vi.fn();
+    const { trigger } = await openControl({ agents: { agents: [reviewer], selected: null, onSelect, onCreate } });
+    const group = () => document.body.querySelector<HTMLElement>('[role="dialog"] [role="group"][aria-label="Agent"]')!;
+    const rows = () => [...group().querySelectorAll<HTMLButtonElement>("button")];
+    expect(rows().map(button => button.textContent)).toEqual(["No agent", "Reviewer", "New agent…"]);
+    expect(rows()[0].getAttribute("aria-pressed")).toBe("true");
+    await act(async () => rows()[1].click());
+    expect(onSelect).toHaveBeenCalledWith(reviewer);
+    await act(async () => trigger.click());
+    await act(async () => rows()[2].click());
+    expect(onCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts a new chat with different settings from a started chat", async () => {
+    const onNewChat = vi.fn();
+    const { dialog } = await openControl({ onNewChat });
+    const action = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "New chat with different settings…")!;
+    await act(async () => action.click());
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector('[role="dialog"][aria-label="Options"]')).toBeNull();
   });
 });
