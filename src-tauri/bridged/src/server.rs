@@ -74,6 +74,8 @@ pub fn serve_with_remote(
         if local.is_err() {
             daemon.state.shutting_down.request();
         }
+        // Stopping: the listener's supervisor looks at the flag now.
+        daemon.core.phone_link.wake_supervisor();
         let remote = match remote_loop {
             Some(handle) => handle.join().unwrap_or_else(|_| {
                 Err(std::io::Error::new(std::io::ErrorKind::Other, "remote accept loop panicked"))
