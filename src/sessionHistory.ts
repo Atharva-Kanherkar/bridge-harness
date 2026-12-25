@@ -1,3 +1,4 @@
+import { READING_BACK, chatViewState } from "./chatViewState";
 import type { SessionEntry, SessionForestSnapshot, SessionHistoryPage } from "./types";
 
 /** The page a chat paints first: a few screens of whole turns, small enough
@@ -12,7 +13,7 @@ export const RECONNECT_PAGES = 4;
 /** The most entries a chat keeps from its own reads while it grows: the
  * window the full snapshot used to carry. Past it the oldest whole turns drop
  * off the top as new ones arrive, so a live chat left open does not grow
- * without end. Pages the reader scrolled back for are not trimmed by it. */
+ * without end. Nothing drops while the reader is scrolled up. */
 export const RETAINED_HISTORY_ENTRIES = 1500;
 
 /** What a chat's surroundings say before they have been read: nothing yet.
@@ -80,6 +81,12 @@ export function bounded(entries: SessionEntry[], limit: number): SessionEntry[] 
   return entries.slice(start < entries.length ? start : excess);
 }
 
+/** What a growing chat keeps of `entries`: all of it while its reader is
+ * scrolled up, the newest RETAINED_HISTORY_ENTRIES once they follow again. */
+export function retained(sessionId: string, entries: SessionEntry[]): SessionEntry[] {
+  return chatViewState.get<boolean>(sessionId, READING_BACK) ? entries : bounded(entries, RETAINED_HISTORY_ENTRIES);
+}
+
 function newestSequence(entries: readonly SessionEntry[]): number {
   return entries.reduce((newest, entry) => Math.max(newest, entry.sequence), 0);
 }
@@ -116,8 +123,7 @@ export function joinsHeld(entries: readonly SessionEntry[], held: readonly Sessi
  * reader is looking at drops out as the chat grows. When it does not (the chat
  * ran far ahead while away, or its branch moved), the newest stretch replaces
  * what was held: a gap in the middle would read as a conversation that never
- * happened. Either way the result keeps at most RETAINED_HISTORY_ENTRIES, or
- * what was already held when the reader had scrolled back further than that.
+ * happened. Either way the result is bounded by `retained`.
  *
  * A poll that brings nothing new costs a binary search: the held array is kept
  * as it was, so the transcript is not projected again.
@@ -132,7 +138,7 @@ export function foldHistory(current: SessionForestSnapshot | undefined, sessionI
   const nextLast = entries[entries.length - 1];
   const unchanged = at >= 0 && held.length - at === entries.length && last?.id === nextLast?.id && last?.sequence === nextLast?.sequence;
   const next = unchanged ? held
-    : bounded(at >= 0 ? held.slice(0, at).concat(entries) : entries, Math.max(RETAINED_HISTORY_ENTRIES, held.length));
+    : retained(sessionId, at >= 0 ? held.slice(0, at).concat(entries) : entries);
   const kept = own?.head;
   const sameHead = kept?.activeEntryId === head?.activeEntryId && kept?.updatedAt === head?.updatedAt;
   return forestFromHistory(sessionId, next, sameHead ? kept ?? null : head, base, trimmedPayloads);

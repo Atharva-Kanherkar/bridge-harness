@@ -80,7 +80,7 @@ import { createGrouper } from "../transcript/grouping";
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
-import { READING_FROM, chatViewState } from "../chatViewState";
+import { READING_BACK, chatViewState } from "../chatViewState";
 import { fitHeight, imageSize } from "../imageSize";
 
 /** What the transcript needs to page in history past the snapshot window. */
@@ -147,15 +147,11 @@ const WELL = "block select-text rounded-md border border-border bg-code px-2.5 p
 /// so a row present on the first render appears without animating and only the
 /// rows that actually arrive later rise in — switching sessions must not replay
 /// the whole history.
-function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, rowKey, instant = false, isMessage = false, children }: {
+function TranscriptRow({ tone = "quiet", className, id, entryId, rowKey, instant = false, isMessage = false, children }: {
   tone?: "quiet" | "alert";
   className?: string;
   id?: string;
   entryId?: string;
-  /** The entry a reader on this row is reading, for a row that is not one
-   *  entry (a group): history retention keeps from it. Not an owner, so
-   *  selection actions never attribute the row's text to it. */
-  anchorEntryId?: string;
   /** The row's transcript key: what a remembered reading position points at. */
   rowKey?: string;
   /** Mount in place without an entrance animation: the row was already part of
@@ -176,7 +172,6 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, 
     <motion.div
       id={id}
       data-entry-id={entryId}
-      data-anchor-entry={anchorEntryId}
       data-row-key={rowKey}
       data-own-look={isMessage ? undefined : ""}
       className={className}
@@ -1657,7 +1652,7 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
 /// for when that one is gone: an earlier page can complete the group of tool
 /// calls at the top of the chat, which then goes by its new first call.
 interface RowPlace { key: string; offset: number }
-interface ReadPosition { top: number; pinned: boolean; anchor?: RowPlace & { entryId?: string; next?: RowPlace } }
+interface ReadPosition { top: number; pinned: boolean; anchor?: RowPlace & { next?: RowPlace } }
 const readPositions = new Map<string, ReadPosition>();
 const READ_POSITION_LIMIT = 64;
 
@@ -1691,15 +1686,10 @@ function readingAnchor(el: HTMLElement): ReadPosition["anchor"] {
   const rect = row.getBoundingClientRect();
   if (rect.bottom <= top || rect.top >= box.bottom) return undefined;
   const key = row.dataset.rowKey;
-  // The entry the row starts with, so history retention keeps it.
-  // A row with none (a live row) names the next entry below it on the page.
-  const named = (item: HTMLElement) => item.dataset.entryId ?? item.dataset.anchorEntry;
-  let entryId = named(row) ?? row.querySelector<HTMLElement>("[data-entry-id]")?.dataset.entryId;
-  for (let next = low + 1; !entryId && next < rows.length; next += 1) entryId = named(rows[next]!);
   if (!key) return undefined;
   const under = rows[low + 1];
   const next = under?.dataset.rowKey ? { key: under.dataset.rowKey, offset: under.getBoundingClientRect().top - top } : undefined;
-  return { key, offset: rect.top - top, entryId, next };
+  return { key, offset: rect.top - top, next };
 }
 
 /// Where a remembered anchor row now sits, as a scroll offset; undefined when
@@ -1862,8 +1852,8 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     lastTop.current = target;
     lastBox.current = { width: el.clientWidth, height: el.clientHeight, content: el.scrollHeight };
     beforeCommit.current = undefined;
-    // Following the newest message again: no row up the chat needs keeping.
-    if (pin && chatViewState.get(sessionKey, READING_FROM) !== undefined) chatViewState.set(sessionKey, READING_FROM, undefined);
+    // Following the newest message again: the top of the chat may be trimmed.
+    if (pin && chatViewState.get(sessionKey, READING_BACK)) chatViewState.set(sessionKey, READING_BACK, undefined);
     viewAnchor.current = readView(el);
     for (const listener of placedListeners.current) listener();
     return target;
@@ -1877,7 +1867,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     viewAnchor.current = view;
     if (!view || pinned.current) return;
     rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: false, anchor: view.anchor });
-    chatViewState.set(sessionKey, READING_FROM, view.anchor.entryId);
+    chatViewState.set(sessionKey, READING_BACK, true);
   }, [sessionKey]);
 
   const drift = useCallback((): number | undefined => {
@@ -2170,11 +2160,11 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     clicked.current = null;
     const top = toNewest(el);
     // Our own move never reaches the scroll handler, so forget the row the
-    // reader left here: a return lands on the newest message, and history
-    // retention no longer keeps that row.
+    // reader left here: a return lands on the newest message, and the top of
+    // the chat may be trimmed again.
     heldAnchor.current = null;
     rememberReadPosition(sessionKey, { top, pinned: true });
-    chatViewState.set(sessionKey, READING_FROM, undefined);
+    chatViewState.set(sessionKey, READING_BACK, undefined);
   }, [toNewest, sessionKey]);
 
   // A jump to an entry (search, a reply card) whose row was not mounted: it is
@@ -2191,7 +2181,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     const target = place(el, top, pin);
     const anchor = pin ? undefined : viewAnchor.current?.anchor;
     rememberReadPosition(sessionKey, { top: target, pinned: pin, anchor });
-    chatViewState.set(sessionKey, READING_FROM, anchor?.entryId);
+    chatViewState.set(sessionKey, READING_BACK, pin ? undefined : true);
   }, [place, sessionKey]);
 
   const subscribe = useCallback((listener: () => void) => {
@@ -2236,7 +2226,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     viewAnchor.current = reading ? { anchor: reading, top: el.scrollTop } : null;
     const anchor = pinned.current ? undefined : reading;
     rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: pinned.current, anchor });
-    chatViewState.set(sessionKey, READING_FROM, anchor?.entryId);
+    chatViewState.set(sessionKey, READING_BACK, pinned.current ? undefined : true);
     askAbove(el);
   }}><ScrollerContext.Provider value={handle}>{children}</ScrollerContext.Provider></div>
   {/* A sibling of the scroller, not a child: it holds still while the
@@ -3060,14 +3050,14 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
     : null;
   // An absorbed worker row can still be its turn's last row; the turn's end
   // (changes card and turn line) keeps its place instead of vanishing with it.
-  if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.item.entryId}>{trailingEnd}</TranscriptRow> : null;
+  if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant} rowKey={entry.key}>{trailingEnd}</TranscriptRow> : null;
   // A group names its first entry for retention: a collapsed group draws
   // none of its own.
-  if (entry.kind === "group") return <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.items.find(item => item.entryId)?.entryId}>
+  if (entry.kind === "group") return <TranscriptRow instant={instant} rowKey={entry.key}>
     <ActivityGroup items={entry.items} turnActive={itemProps.turnActive} openRun={itemProps.openRun} autoExpandEditActivity={itemProps.autoExpandEditActivity}/>
     {trailingEnd}
   </TranscriptRow>;
-  if (entry.kind === "raw-group") return <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.items.find(item => item.entryId)?.entryId}><RawEventGroup items={entry.items}/></TranscriptRow>;
+  if (entry.kind === "raw-group") return <TranscriptRow instant={instant} rowKey={entry.key}><RawEventGroup items={entry.items}/></TranscriptRow>;
   return <TranscriptRow
     instant={instant}
     isMessage={entry.item.type === "message"}
