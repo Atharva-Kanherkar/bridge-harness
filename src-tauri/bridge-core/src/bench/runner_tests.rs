@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use super::super::fixtures::{agreeable, broken_double, can_isolate, event, installed, says, seed_chat, used, Repo, Scripted};
+use super::super::fixtures::{agreeable, broken_double, can_isolate, event, installed, says, seed_chat, task_in, used, Repo, Scripted};
 use super::*;
 use crate::agent::NormalizedEvent;
 
@@ -77,6 +77,16 @@ impl World {
         panic!("the run never ended");
     }
 
+    /// Waits for the agent to get its first message. A run that ends before
+    /// that fails here at once.
+    fn agent_heard(&self, heard: &Mutex<Vec<String>>) {
+        let began = Instant::now();
+        while heard.lock().unwrap().is_empty() {
+            assert!(self.core.bench.running().is_some() && began.elapsed() < Duration::from_secs(60), "no agent was started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn copies(&self) -> usize {
         std::fs::read_dir(replay::copies_root(&self.core.database_path)).map_or(0, Iterator::count)
     }
@@ -90,7 +100,23 @@ impl Drop for World {
 
 fn fixes(folder: &Path, _turn: usize, _message: &str) -> Vec<NormalizedEvent> {
     std::fs::write(folder.join("double.js"), "export const double = (n) => n + n;\n").unwrap();
-    vec![says("Fixed."), used(1_000, 100), event("turn.completed", json!({}))]
+    vec![says("Fixed."), used(100_000, 100), event("turn.completed", json!({}))]
+}
+
+/// A run of one task as the store holds it, that nothing drives.
+fn stored(task: &str) -> store::NewRun {
+    store::NewRun {
+        id: "r".into(),
+        model: BenchModel { harness: "codex".into(), model: "gpt-5.1-codex".into() },
+        effort: None,
+        judge: None,
+        tiers: BenchTier::ALL.to_vec(),
+        grader_version: grade::GRADER_VERSION,
+        budget_cents: 100,
+        task_set_key: "k".into(),
+        comparison_key: "k".into(),
+        task_ids: vec![task.to_owned()],
+    }
 }
 
 /// Mine, estimate, start, replay, grade and report, on a real repository.
@@ -111,7 +137,7 @@ fn a_finished_chat_is_replayed_graded_and_reported() {
     let detail = world.finished(&started.run_id);
     let result = &detail.results[0];
     assert_eq!((detail.run.status, result.verdict, result.tier), (BenchRunStatus::Completed, Some(BenchVerdict::Resolved), Some(BenchTier::ReferenceReview)), "{detail:#?}");
-    assert_eq!(result.tokens_in, 1_000, "the model's own tokens only");
+    assert_eq!(result.tokens_in, 100_000, "the model's own tokens only");
     assert_eq!((detail.run.spent_microusd, detail.run.report.cost_microusd), (result.cost_microusd, result.cost_microusd), "and everyone's cost, once");
     assert!(result.cost_microusd > 0);
     let all = super::result(&world.core, &wire::BenchResultParams { run_id: started.run_id.clone(), task_id: params.task_ids[0].clone() }).unwrap();
@@ -145,10 +171,11 @@ fn a_run_that_could_not_work_is_refused_before_it_starts() {
     assert!(start(&opencode.core, &unlisted).unwrap_err().to_string().contains("No provider signed in"));
     let good = world.params();
     type Change = fn(&mut wire::StartBenchParams);
-    let refusals: [(&str, Change); 10] = [
+    let refusals: [(&str, Change); 11] = [
         ("at least one chat", |params| params.task_ids.clear()),
         ("at most 50", |params| params.task_ids = (0..51).map(|index| index.to_string()).collect()),
         ("no longer available", |params| params.task_ids.push("nobody".into())),
+        ("no longer available", |params| params.task_ids = (0..50).map(|index| index.to_string()).collect()),
         ("cannot run isolated", |params| params.harness = "cursor".into()),
         ("Sign in to OpenCode", |params| params.harness = "opencode".into()),
         ("budget above zero", |params| params.budget_cents = 0),
@@ -186,8 +213,10 @@ impl Harnesses for LateCatalog {
 #[test]
 fn a_judge_is_named_by_its_version() {
     let model = BenchModel { harness: "codex".into(), model: "gpt-5.1-codex".into() };
+    let began = Instant::now();
     let judge = choose_judge(&LateCatalog(0.into()), &model).unwrap();
     assert_eq!(judge.model, "claude-sonnet-5-5");
+    assert!(began.elapsed() < CATALOG_WAIT, "it waits no longer than the list takes");
 }
 
 struct AdapterDescriptorOff;
@@ -211,11 +240,11 @@ fn a_cancel_stops_the_agent_within_seconds_and_frees_the_next_run() {
     let scripted = Scripted::new(hangs, agreeable);
     let (heard, stopped) = (scripted.heard.clone(), scripted.stopped.clone());
     let world = World::new(scripted);
-    let params = world.params();
+    let params = wire::StartBenchParams { effort: Some("high".into()), ..world.params() };
     let started = start(&world.core, &params).unwrap();
-    while heard.lock().unwrap().is_empty() {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert_eq!(started.effort.as_deref(), Some("high"));
+    assert!(format!("{:?}", world.core.bench).contains(&started.run_id), "a log line of the core names the run");
+    world.agent_heard(&heard);
     assert!(start(&world.core, &params).unwrap_err().to_string().contains("already running"));
     let began = Instant::now();
     cancel(&world.core, &started.run_id).unwrap();
@@ -228,10 +257,64 @@ fn a_cancel_stops_the_agent_within_seconds_and_frees_the_next_run() {
     assert_eq!(world.copies(), 0);
     assert_eq!(cancel(&world.core, &started.run_id).unwrap().status, BenchRunStatus::Cancelled, "twice is fine");
     assert!(cancel(&world.core, "nobody").is_err());
-    start(&world.core, &params).unwrap();
-    let again = world.core.bench.running().as_ref().unwrap().0.clone();
-    cancel(&world.core, &again).unwrap();
-    world.finished(&again);
+    let again = start(&world.core, &wire::StartBenchParams { effort: Some(" ".into()), ..params }).unwrap();
+    assert_eq!(again.effort, None, "a blank effort is the model's own");
+    cancel(&world.core, &again.run_id).unwrap();
+    world.finished(&again.run_id);
+}
+
+#[test]
+fn a_run_nothing_drives_can_still_be_cancelled() {
+    let world = World::new(Scripted::new(fixes, agreeable));
+    let run = stored(&world.task());
+    store::insert_run(&lock_db(&world.core), &run, "now").unwrap();
+    assert_eq!(cancel(&world.core, "r").unwrap().status, BenchRunStatus::Cancelled);
+}
+
+/// The volume to look at comes from the environment of the whole process, so
+/// this test runs itself again with one that is full.
+#[test]
+fn a_full_disk_refuses_the_run() {
+    if std::env::var_os("BRIDGE_TEST_FULL_DISK").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "bench::runner::tests::a_full_disk_refuses_the_run", "--nocapture"])
+            .env("BRIDGE_TEST_FULL_DISK", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&child.stderr));
+        return;
+    }
+    let world = World::new(Scripted::new(fixes, agreeable));
+    let params = world.params();
+    // A file system of the kernel's own, with no space at all.
+    std::env::set_var("TMPDIR", if cfg!(target_os = "macos") { "/dev" } else { "/proc" });
+    let refused = start(&world.core, &params).unwrap_err().to_string();
+    assert!(refused.contains("5 GB"), "{refused}");
+}
+
+#[test]
+fn an_accepted_change_of_a_few_megabytes_is_graded() {
+    let repo = Repo::new();
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("table.txt", &"0123456789abcdef\n".repeat(160_000));
+    let after = repo.commit("feat: a table");
+    let task = task_in(&repo, &before, &after, &["Add the table"]);
+    assert!(replay::accepted_change(&task, MAX_ACCEPTED_BYTES).unwrap().is_some());
+}
+
+#[test]
+fn every_checkout_bridge_knows_is_hidden_from_the_replay() {
+    let world = World::new(Scripted::new(fixes, agreeable));
+    let other = tempfile::tempdir().unwrap();
+    lock_db(&world.core)
+        .execute("INSERT INTO projects(id,name,path,created_at) VALUES('other','other',?1,'now'),('blank','blank','','now')", [other.path().to_string_lossy()])
+        .unwrap();
+    let (run, pricing, cancel) = (stored("t"), Pricing::bundled_only(), CancelToken::new());
+    let harnesses = world.core.bench.harnesses(&world.core);
+    let driver = Driver { core: &world.core, run: &run, pricing: &pricing, harnesses: &*harnesses, cancel: &cancel, spent: Cell::new(0) };
+    let hidden = driver.hidden(&world.repo.path()).unwrap();
+    assert!(hidden.contains(&other.path().to_path_buf()) && hidden.contains(&world.repo.path()), "{hidden:?}");
 }
 
 #[test]
@@ -275,9 +358,7 @@ fn quitting_bridge_stops_the_agent_and_the_next_start_says_interrupted() {
     let (heard, stopped) = (scripted.heard.clone(), scripted.stopped.clone());
     let world = World::new(scripted);
     let started = start(&world.core, &world.params()).unwrap();
-    while heard.lock().unwrap().is_empty() {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    world.agent_heard(&heard);
     world.core.retire();
     let began = Instant::now();
     while stopped.lock().unwrap().is_empty() || world.copies() > 0 {
@@ -294,19 +375,7 @@ fn quitting_bridge_stops_the_agent_and_the_next_start_says_interrupted() {
 fn a_bridge_that_stopped_mid_run_says_so_and_deletes_the_copies() {
     let world = World::new(Scripted::new(fixes, agreeable));
     let task = world.task();
-    let new = store::NewRun {
-        id: "r".into(),
-        model: BenchModel { harness: "codex".into(), model: "gpt-5.1-codex".into() },
-        effort: None,
-        judge: None,
-        tiers: BenchTier::ALL.to_vec(),
-        grader_version: grade::GRADER_VERSION,
-        budget_cents: 100,
-        task_set_key: "k".into(),
-        comparison_key: "k".into(),
-        task_ids: vec![task.clone()],
-    };
-    store::insert_run(&lock_db(&world.core), &new, "now").unwrap();
+    store::insert_run(&lock_db(&world.core), &stored(&task), "now").unwrap();
     store::set_phase(&lock_db(&world.core), "r", &task, BenchPhase::Replaying).unwrap();
     let left = replay::copies_root(&world.core.database_path).join("left/output/demo");
     std::fs::create_dir_all(&left).unwrap();
