@@ -7,7 +7,7 @@
 //!
 //! A chat's keys are the pull requests attached to it and the pull requests
 //! and issues its first message names. The first message is what a chat is
-//! about; later ones wander. A first message naming more than
+//! about; later ones wander. A first message naming more real records than
 //! [`MAX_SUBJECT_LINKS`] is a list, not a subject, so it gives no key.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -130,10 +130,28 @@ pub fn subject(text: &str) -> Subject {
     let mut links: BTreeSet<String> = found(&LINK, text).map(|link| key(&link[1], &link[2], &link[3], &link[4])).collect();
     links.extend(found(&SHORT, text).map(|link| key("github.com", &link[1], &link[2], &link[3])));
     let bare: BTreeSet<String> = found(&BARE, text).map(|number| number[1].trim_start_matches('0').to_owned()).filter(|number| !number.is_empty()).collect();
-    if links.len() + bare.len() > MAX_SUBJECT_LINKS {
+    if links.len() > MAX_SUBJECT_LINKS {
         return Subject { text: text.to_owned(), ..Subject::default() };
     }
     Subject { text: text.to_owned(), links, bare }
+}
+
+/// The records a first message is about, once it is known which of its bare
+/// numbers are real. A list of real records is no subject. A run of numbers of
+/// which only some are real is a backtrace or a numbered list: they count for
+/// nothing, and the links beside them still do.
+fn records(said: &Subject, repository: Option<&str>, known: &HashSet<String>) -> BTreeSet<String> {
+    let mut keys = said.links.clone();
+    let real: Vec<String> = repository
+        .map(|repository| said.bare.iter().map(|number| format!("{repository}#{number}")).filter(|key| known.contains(key)).collect())
+        .unwrap_or_default();
+    if keys.len() + real.len() > MAX_SUBJECT_LINKS {
+        return BTreeSet::new();
+    }
+    if said.bare.len() <= MAX_SUBJECT_LINKS {
+        keys.extend(real);
+    }
+    keys
 }
 
 /// The most of a first message kept once its links are read.
@@ -410,10 +428,7 @@ pub fn prepare(db: &Connection, subjects: &mut Subjects, now: DateTime<Utc>) -> 
     let keys_of = |id: &str, project: Option<&str>, fork_parent: Option<&str>| -> BTreeSet<String> {
         let mut keys = attached.get(id).cloned().unwrap_or_default();
         if let Some(said) = said.get(id) {
-            keys.extend(said.links.iter().cloned());
-            if let Some(repository) = project.and_then(|project| home.get(project)) {
-                keys.extend(said.bare.iter().map(|number| format!("{repository}#{number}")).filter(|key| known.contains(key)));
-            }
+            keys.extend(records(said, project.and_then(|project| home.get(project)).copied(), &known));
         }
         keys.insert(format!("chat:{id}"));
         keys.extend(fork_parent.map(|parent| format!("chat:{parent}")));
@@ -715,11 +730,23 @@ pub(super) mod tests {
 
     #[test]
     fn a_list_of_records_is_not_a_subject() {
+        let known: HashSet<String> = (1..=9).map(|number| format!("github.com/a/b#{number}")).collect();
+        let count = |text: &str| records(&subject(text), Some("github.com/a/b"), &known).len();
         let three = "https://github.com/a/b/pull/1 https://github.com/a/b/pull/2 #3";
-        assert_eq!(subject(three).links.len() + subject(three).bare.len(), 3);
-        let four = subject(&format!("{three} a/b#4"));
-        assert!(four.links.is_empty() && four.bare.is_empty());
-        assert!(!four.text.is_empty(), "the words still say what the chat is about");
+        assert_eq!(count(three), 3);
+        assert_eq!(count(&format!("{three} a/b#4")), 0);
+        assert_eq!(count(&format!("{three} #5")), 0);
+        assert_eq!(count("a/b#1 a/b#2 a/b#3 a/b#4"), 0);
+        assert!(!subject("a/b#1 a/b#2 a/b#3 a/b#4").text.is_empty(), "the words still say what the chat is about");
+    }
+
+    #[test]
+    fn a_backtrace_or_a_numbered_list_does_not_hide_the_link_beside_it() {
+        let known: HashSet<String> = ["github.com/a/b#2".to_owned(), "github.com/a/b#70".to_owned()].into();
+        let keys = |text: &str| records(&subject(text), Some("github.com/a/b"), &known).into_iter().collect::<Vec<_>>();
+        let trace = "https://github.com/a/b/pull/70 panics:\n#0 rust_panic\n#1 begin\n#2 unwrap\n#3 parse\n#4 main";
+        assert_eq!(keys(trace), ["github.com/a/b#70"], "frame #2 is not pull request #2");
+        assert_eq!(keys("a/b#70 went with option #5, not #2"), ["github.com/a/b#2", "github.com/a/b#70"]);
     }
 
     #[test]
