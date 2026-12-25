@@ -547,6 +547,30 @@ async fn list_trail_candidates(trail_id: String, kind: wire::TrailMemberKind, qu
 }
 
 #[tauri::command]
+async fn get_trail_grouping(preview: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::GetTrailGroupingResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read trail grouping", move || api::get_trail_grouping(&core, preview.unwrap_or_default())).await
+}
+
+#[tauri::command]
+async fn set_trail_grouping(enabled: bool, state: State<'_, Arc<BridgeCore>>) -> Result<wire::SetTrailGroupingResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("set trail grouping", move || api::set_trail_grouping(&core, enabled)).await
+}
+
+#[tauri::command]
+async fn answer_trail_suggestion(session_id: String, accept: bool, state: State<'_, Arc<BridgeCore>>) -> Result<wire::AnswerTrailSuggestionResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("answer a trail question", move || api::answer_trail_suggestion(&core, &session_id, accept)).await
+}
+
+#[tauri::command]
+async fn dissolve_trail(trail_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::DissolveTrailResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ungroup a trail", move || api::dissolve_trail(&core, &trail_id)).await
+}
+
+#[tauri::command]
 async fn list_outgoing(session_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ListOutgoingResult, BridgeError> {
     let core = state.inner().clone();
     blocking("drafted messages", move || api::list_outgoing(&core, &session_id)).await
@@ -5953,6 +5977,10 @@ pub fn run() -> i32 {
             preview_trail_brief,
             carry_trail_brief,
             list_trail_candidates,
+            get_trail_grouping,
+            set_trail_grouping,
+            answer_trail_suggestion,
+            dissolve_trail,
             list_outgoing,
             update_outgoing,
             copy_outgoing,

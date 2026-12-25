@@ -269,6 +269,22 @@ pub fn dispatch(
             let p: wire::ListTrailCandidatesParams = decode(method, params)?;
             reply(api::list_trail_candidates(core, &p))
         }
+        MethodName::GetTrailGrouping => {
+            let p: wire::GetTrailGroupingParams = decode(method, params)?;
+            reply(api::get_trail_grouping(core, p.preview))
+        }
+        MethodName::SetTrailGrouping => {
+            let p: wire::SetTrailGroupingParams = decode(method, params)?;
+            reply(api::set_trail_grouping(core, p.enabled))
+        }
+        MethodName::AnswerTrailSuggestion => {
+            let p: wire::AnswerTrailSuggestionParams = decode(method, params)?;
+            reply(api::answer_trail_suggestion(core, &p.session_id, p.accept))
+        }
+        MethodName::DissolveTrail => {
+            let p: wire::DissolveTrailParams = decode(method, params)?;
+            reply(api::dissolve_trail(core, &p.trail_id))
+        }
         MethodName::ListOutgoing => {
             let p: wire::ListOutgoingParams = decode(method, params)?;
             reply(api::list_outgoing(core, &p.session_id))
@@ -2458,6 +2474,11 @@ mod tests {
         assert!(preview["budgetTokens"].as_u64().unwrap() > 0);
         let missing = dispatch(&core, MethodName::AddTrailMember, Some(json!({"trailId": id, "member": {"kind": "session", "ref": "nope"}})));
         assert!(missing.is_err());
+        assert_eq!(dispatch(&core, MethodName::GetTrailGrouping, Some(json!({}))).unwrap(), json!({"enabled": false}));
+        assert_eq!(dispatch(&core, MethodName::SetTrailGrouping, Some(json!({"enabled": true}))).unwrap(), json!({"enabled": true}));
+        assert_eq!(dispatch(&core, MethodName::AnswerTrailSuggestion, Some(json!({"sessionId": "nope", "accept": true}))).unwrap(), json!({}));
+        let made = dispatch(&core, MethodName::CreateTrail, Some(json!({"title": "Short lived"}))).unwrap();
+        assert_eq!(dispatch(&core, MethodName::DissolveTrail, Some(json!({"trailId": made["trail"]["id"]}))).unwrap(), json!({"chats": 0}));
         let refused = dispatch(&core, MethodName::ListTrails, Some(json!({"bogus": true})));
         assert!(refused.is_err(), "unknown fields are refused");
     }

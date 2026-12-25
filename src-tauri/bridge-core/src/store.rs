@@ -114,6 +114,9 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
         crate::screen_time::skip_waiting_agents(&transaction)?;
         transaction.commit()?;
     }
+    // Trails that make themselves: what a person kept apart, open questions,
+    // and which chats a model has read. See `trails::grouping`.
+    crate::trails::grouping::install_store(&connection)?;
     // Why a chat stopped when nobody stopped it. See `session_interruption`.
     crate::session_interruption::install_store(&mut connection)?;
     // Auto mode chat flags and plan proposal history. See `auto_run`.
