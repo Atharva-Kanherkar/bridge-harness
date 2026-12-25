@@ -90,6 +90,17 @@ function machine() {
   return { load, gpu: gpuPercent(execFileSync("ioreg", ["-r", "-d", "1", "-c", "IOAccelerator"], { encoding: "utf8" })) };
 }
 
+/** The machine once it is quiet, or as it is after `seconds`. macOS goes on
+ *  reporting the GPU use of an app for some seconds after it quit. */
+export async function whenQuiet(seconds, read = machine, wait = sleep) {
+  let now = read();
+  for (let waited = 0; busy(now) && waited < seconds; waited += 2) {
+    await wait(2);
+    now = read();
+  }
+  return now;
+}
+
 async function measure(tool, app, options) {
   const probe = (...args) => JSON.parse(spawnSync(tool, args, { encoding: "utf8" }).stdout);
   const before = machine();
@@ -112,7 +123,7 @@ async function measure(tool, app, options) {
     if (quit.running) throw new Error(`${app.name} did not quit within 20 s. Close it, then run this again.`);
   }
   await sleep(3);
-  return { ...row, after: machine() };
+  return { ...row, after: await whenQuiet(20) };
 }
 
 async function main() {
@@ -127,7 +138,7 @@ async function main() {
       const { pids } = JSON.parse(execFileSync(tool, ["running", app.path], { encoding: "utf8" }));
       if (pids.length) throw new Error(`${app.name} is already open. Quit it first, so its own work is not counted.`);
     }
-    const reason = busy(machine());
+    const reason = busy(await whenQuiet(20));
     if (reason) throw new Error(`This Mac is too busy to measure on: ${reason}.`);
     for (let round = 0; round < options.rounds; round++) {
       for (const app of turnOrder(options.apps, round)) {

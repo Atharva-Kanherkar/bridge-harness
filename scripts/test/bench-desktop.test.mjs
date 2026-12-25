@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { busy, gpuPercent, parseArgs, summary, table, turnOrder } from "../bench-desktop.mjs";
+import { busy, gpuPercent, parseArgs, summary, table, turnOrder, whenQuiet } from "../bench-desktop.mjs";
 
 test("apps and their environments are read from the command line", () => {
   const options = parseArgs(["--app", "Bridge=/Applications/Bridge.app/", "--app", "T3 Code=/Applications/T3 Code.app",
@@ -28,6 +28,15 @@ test("a busy machine is named, a quiet one is not", () => {
   assert.match(busy({ load: 1, gpu: 80 }), /GPU is 80 %/);
   assert.equal(gpuPercent('{"Tiler Utilization %"=9,"Device Utilization %"=41}\n{"Device Utilization %"=7}'), 41);
   assert.equal(gpuPercent(""), 0);
+});
+
+test("the GPU use of an app that just quit is waited out, another program's is not", async () => {
+  const wait = async () => {};
+  const fading = [19, 19, 1];
+  assert.deepEqual(await whenQuiet(20, () => ({ load: 1, gpu: fading.shift() }), wait), { load: 1, gpu: 1 });
+  let reads = 0;
+  assert.deepEqual(await whenQuiet(20, () => ({ load: 1, gpu: (reads++, 80) }), wait), { load: 1, gpu: 80 });
+  assert.equal(reads, 11);
 });
 
 test("every round starts with another app", () => {
