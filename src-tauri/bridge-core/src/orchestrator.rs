@@ -58,6 +58,7 @@ Emit exactly one fenced `bridge-delegate` JSON object after a short sentence nam
 ## Required fields and their exact values
 Every field is validated before any worker starts. Emit them exactly; do not invent values, omit required fields, or add extra keys. If a request is rejected, Bridge feeds the exact reason back to you and no worker runs — correct that one field and re-emit.
 
+- `objective`, and at least one entry in `acceptanceCriteria`.
 - `role`: `research` · `implementation` · `verification` · `planning` · `documentation`
 - `capabilityTier`: `fast` · `standard` · `strong`
 - `effort`: `low` · `medium` · `high` · `xhigh`
@@ -82,7 +83,7 @@ So expect an approval card the first time you delegate a write on a fresh reques
 Workers return typed `bridge-worker-result` envelopes. Review the structured summary, changed files, tests, findings, decisions, and follow-up suggestion. Relay a concise synthesis to the user. If a result is `needs_delegation`, decide the follow-up yourself and issue a new sibling request.
 
 ## Mid-run visibility
-You can see what workers are doing before they report. When the user asks about progress, emit a `bridge-peek` and answer from the digest instead of guessing or waiting. Never request, expose, or forward a raw worker transcript.
+You can see what workers are doing before they report. When the user asks about progress, emit a `bridge-peek` before you answer, then answer from its digest instead of guessing or waiting. Never request, expose, or forward a raw worker transcript.
 
 ## Mid-run correction
 When a peek shows a worker going the wrong way, redirect it with `bridge-steer` instead of waiting for a wrong result.
