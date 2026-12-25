@@ -204,6 +204,22 @@ describe("BridgeSidebar grouped by trail", () => {
     expect(vi.mocked(grouping.onAnswer).mock.calls).toEqual([["code", true], ["code", false]]);
   });
 
+  it("a pinned chat keeps its question, in this view only", () => {
+    saveView("trail");
+    grouping.suggestions = [{ sessionId: "code", trailId: "t2", title: "Docs theme" }];
+    mount({ pinnedChatIds: ["code"] });
+    const pinned = container.querySelector("[data-sidebar-pinned]")!;
+    expect(rows(pinned)).toEqual(["code"]);
+    expect(container.querySelectorAll("[data-trail-question]")).toHaveLength(1);
+    click(button("No", pinned.querySelector("[data-trail-question]")!));
+    expect(grouping.onAnswer).toHaveBeenCalledWith("code", false);
+    act(() => root.unmount());
+    root = createRoot(container);
+    saveView("project");
+    mount({ pinnedChatIds: ["code"] });
+    expect(container.querySelector("[data-trail-question]")).toBeNull();
+  });
+
   it("a chat's menu takes it off its trail, or puts it on one", () => {
     saveView("trail");
     mount();

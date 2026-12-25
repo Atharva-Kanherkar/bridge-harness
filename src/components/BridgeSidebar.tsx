@@ -15,11 +15,11 @@ import { NO_SIDEBAR_SELECTION, treeSelectionFrom, type SidebarSelection } from "
 
 export type { SidebarSelection };
 import { SidebarTrailButton } from "./trails/SidebarTrailButton";
-import { SidebarTrailBoard, type TrailBoardActions } from "./trails/SidebarTrailBoard";
+import { SidebarTrailBoard, TrailQuestion, type TrailBoardActions } from "./trails/SidebarTrailBoard";
 import { TrailGroupingHint } from "./trails/TrailGroupingHint";
 import { GroupLabel } from "./SidebarGroupLabel";
 import { trailsBySession } from "../trails";
-import { trailBoard } from "../trailBoard";
+import { questionText, trailBoard } from "../trailBoard";
 import { PullRequestGlyph, type SidebarPullRequests } from "./ChatPullRequests";
 import { SHELF_TONE } from "./WorkShelf";
 import { sidebarPrChip } from "../workSummary";
@@ -1662,7 +1662,17 @@ export function BridgeSidebar({
           {pinnedRows.length > 0 && (
             <section aria-label="Pinned chats" className="mb-2 flex flex-col gap-0.5" data-sidebar-pinned="">
               <SectionLabel icon={Pinned}>Pinned</SectionLabel>
-              {pinnedRows.map((chat, index) => renderChat(chat, PINNED_SECTION, index, pinnedRows.length, false))}
+              {pinnedRows.map((chat, index) => {
+                const row = renderChat(chat, PINNED_SECTION, index, pinnedRows.length, false);
+                // A pin takes the chat out of the trail list, not its question.
+                const question = byTrail ? trailGrouping?.suggestions.find(asked => asked.sessionId === chat.id) : undefined;
+                return question ? (
+                  <div key={chat.id} className="flex flex-col">
+                    {row}
+                    <TrailQuestion text={questionText(question, chatTitle)} onAnswer={accept => boardActions.answer(chat.id, accept)} />
+                  </div>
+                ) : row;
+              })}
             </section>
           )}
           <SectionLabel icon={byTrail ? APP_GLYPHS.trails : Folder} action={

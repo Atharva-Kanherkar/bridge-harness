@@ -89,7 +89,7 @@ function TrailRow({ item, open, onToggle, actions, renderChat }: {
 }
 
 /** A likely match, asked in one line under the chat. */
-function Question({ text, onAnswer }: { text: string; onAnswer: (accept: boolean) => void }) {
+export function TrailQuestion({ text, onAnswer }: { text: string; onAnswer: (accept: boolean) => void }) {
   return (
     <div className="flex flex-col gap-1 pb-1.5 pl-2 pr-1 text-caption text-muted-foreground" role="group" aria-label={text} data-trail-question="">
       <span className="line-clamp-2 leading-snug">{text}</span>
@@ -147,7 +147,7 @@ export function SidebarTrailBoard({ sections, filtering, activeSessionId, chatTi
               return (
                 <div key={item.key} className="flex flex-col">
                   {renderChat(item.chat, section.key, index, items.length, false)}
-                  {item.question && <Question text={questionText(item.question, chatTitle)} onAnswer={accept => actions.answer(item.chat.id, accept)} />}
+                  {item.question && <TrailQuestion text={questionText(item.question, chatTitle)} onAnswer={accept => actions.answer(item.chat.id, accept)} />}
                 </div>
               );
             }
