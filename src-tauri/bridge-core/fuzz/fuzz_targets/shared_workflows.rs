@@ -57,6 +57,7 @@ fn definition(name: &str) -> wire::WorkflowDefinition {
             action: None,
         }],
         trigger: wire::WorkflowTrigger::Manual,
+        chain: None,
         grants: vec![wire::WorkflowGrant { server: "claude_ai_Slack".into(), read: true, write: wire::WorkflowWriteAccess::Ask }],
         always_allow: vec![],
         files: wire::WorkflowFiles::None,

@@ -47,6 +47,7 @@ fn definition(grants: Vec<wire::WorkflowGrant>) -> wire::WorkflowDefinition {
             action: None,
         }],
         trigger: wire::WorkflowTrigger::Schedule { cron: "0 9 * * 1-5".into(), timezone: "UTC".into() },
+        chain: None,
         grants,
         always_allow: vec![],
         files: wire::WorkflowFiles::None,

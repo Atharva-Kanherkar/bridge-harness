@@ -75,6 +75,7 @@ pub fn step_view(definition: &wire::WorkflowDefinition, index: usize, budget: wi
     step.files = None;
     let last = index + 1 >= definition.steps.len();
     wire::WorkflowDefinition {
+        chain: None,
         name: definition.name.clone(),
         project_id: definition.project_id.clone(),
         steps: vec![step],

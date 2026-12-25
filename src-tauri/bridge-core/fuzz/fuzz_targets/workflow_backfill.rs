@@ -41,6 +41,7 @@ fn definition() -> wire::WorkflowDefinition {
             action: None,
         }],
         trigger: wire::WorkflowTrigger::Schedule { cron: "0 9 * * 1-5".into(), timezone: "UTC".into() },
+        chain: None,
         grants: vec![wire::WorkflowGrant { server: "claude_ai_Slack".into(), read: true, write: wire::WorkflowWriteAccess::Ask }],
         always_allow: vec![],
         files: wire::WorkflowFiles::None,
