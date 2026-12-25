@@ -18,6 +18,7 @@
 //! there for orchestrator wait conditions, which will route worker outcomes to
 //! an agent instead.
 
+use crate::cached_sql::CachedSql;
 use crate::BridgeError;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -387,7 +388,7 @@ fn bump(db: &Connection) -> Result<(), BridgeError> {
 /// closes and seen stamps that leave the newest sequence where it was.
 pub fn revision(db: &Connection) -> Result<i64, BridgeError> {
     Ok(db
-        .query_row("SELECT revision FROM attention_meta WHERE id=1", [], |row| row.get(0))
+        .cached_row("SELECT revision FROM attention_meta WHERE id=1", [], |row| row.get(0))
         .optional()?
         .unwrap_or(0))
 }
@@ -541,7 +542,7 @@ fn escalate_stranded_in(
 ) -> Result<bool, BridgeError> {
     let at = now.to_rfc3339();
     let stranded: Vec<(String, i64)> = {
-        let mut statement = db.prepare(
+        let mut statement = db.prepare_cached(
             "SELECT q.session_id, COUNT(*) FROM queued_session_input q
              JOIN sessions s ON s.id=q.session_id
              WHERE q.state='queued' AND s.archived_at IS NULL

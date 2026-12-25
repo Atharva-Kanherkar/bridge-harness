@@ -293,16 +293,26 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   }, [workspace.dirtyFiles, workspace.additions, workspace.deletions, workspace.branch, chatSignal, reload]);
 
   // While on screen, reread on a slow serial clock. A failed poll keeps the
-  // last good list.
+  // last good list. A hidden window skips the reread and catches up on return.
   useEffect(() => {
     if (!visible) return;
     let timer: number | undefined;
     let live = true;
+    let missed = false;
     const next = () => {
-      timer = window.setTimeout(() => void reload().finally(() => { if (live) next(); }), CHANGES_POLL_MS);
+      timer = window.setTimeout(() => {
+        if (document.visibilityState === "hidden") { missed = true; next(); return; }
+        void reload().finally(() => { if (live) next(); });
+      }, CHANGES_POLL_MS);
     };
+    const onVisible = () => {
+      if (!missed || document.visibilityState !== "visible") return;
+      missed = false;
+      void reload();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     next();
-    return () => { live = false; window.clearTimeout(timer); };
+    return () => { live = false; window.clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [visible, reload]);
 
   const handleSaved = useCallback(() => {

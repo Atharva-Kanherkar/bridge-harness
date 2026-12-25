@@ -67,6 +67,7 @@ pub(crate) const STAYS_LOCAL: &[(&str, &str, &str)] = &[
     ("app_preferences", "allowOpencodeAppCourier", "lets personal apps reach servers only OpenCode connects to: a security choice made per Mac"),
     ("app_preferences", "benchProof", "makes benchmarks on this Mac spend more: a cost choice made per Mac"),
     ("app_preferences", "warmStart", "names agents installed on this Mac"),
+    ("app_preferences", "folderTrust", "lets a folder on this Mac run its own hooks: a security choice made per Mac"),
     ("chat_defaults", "target", "can name an agent defined only on this Mac"),
     ("chat_defaults", "model", "names this Mac's model install and login"),
     ("chat_defaults", "effort", "belongs to the model, which stays local"),

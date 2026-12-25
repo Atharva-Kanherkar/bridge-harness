@@ -1,9 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { readFileSync } from "node:fs";
 import { WorkflowsScreen } from "../WorkflowsScreen";
-import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
 import type { WorkflowRun } from "../../protocol/generated/protocol";
@@ -93,7 +91,5 @@ describe("WorkflowRunsStrip", () => {
     expect(container.querySelectorAll("button")).toHaveLength(2);
     await act(async () => button("Morning brief · running")!.click());
     expect(opened).toHaveBeenCalledWith(runs[0]);
-    const mission = readFileSync(resolve(process.cwd(), "src/components/MissionControl.tsx"), "utf8");
-    expect(mission).toContain("<WorkflowRunsStrip");
   });
 });

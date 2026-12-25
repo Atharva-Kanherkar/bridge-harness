@@ -134,8 +134,8 @@ export function ChatSearchResults({
         })}
       </ul>}
       {hits.length > 0 && <div aria-hidden="true" className="flex items-center justify-between gap-2 px-2 pt-1.5 text-caption text-muted-foreground">
-        <span className="flex items-center gap-1"><Kbd look="app"><ArrowUp /></Kbd><Kbd look="app"><ArrowDown /></Kbd><span className="pl-0.5">Select</span></span>
-        <span className="flex items-center gap-1"><Kbd look="app"><CornerDownLeft /></Kbd><span className="pl-0.5">Open</span></span>
+        <span className="flex items-center gap-1"><Kbd><ArrowUp /></Kbd><Kbd><ArrowDown /></Kbd><span className="pl-0.5">Select</span></span>
+        <span className="flex items-center gap-1"><Kbd><CornerDownLeft /></Kbd><span className="pl-0.5">Open</span></span>
       </div>}
       {/* One status for the wait, faded in after a beat so a fast answer
           never flashes it. The region names it once; the line and bars
@@ -152,12 +152,12 @@ export function ChatSearchResults({
       </div>}
       {error && <div role="status" className="flex flex-wrap items-center gap-x-2 px-2 py-1">
         <p className="text-caption leading-relaxed text-muted-foreground">{error}</p>
-        {!result && <Button variant="quiet" size="xs" onClick={onRetry}>Retry</Button>}
+        {!result && <Button variant="ghost" onClick={onRetry}>Retry</Button>}
       </div>}
       {!empty && !error && detail && <p role="status" className="px-2 py-1 text-caption leading-relaxed text-muted-foreground/70">{detail}</p>}
       {notice && <p role="status" className="px-2 py-1 text-caption leading-relaxed text-muted-foreground">{notice}</p>}
       {deeper && <div className="mx-2 mt-2 flex flex-col gap-2 border-t border-border pt-3">
-        <Button variant="outline" size="sm" className="w-full" onClick={onSearchDeeper} disabled={deepRunning} loading={deepRunning}>
+        <Button variant="outline" className="w-full" onClick={onSearchDeeper} disabled={deepRunning} loading={deepRunning}>
           <ScanSearch strokeWidth={1.6} aria-hidden="true" />Search deeper
         </Button>
         <p className="text-caption leading-relaxed text-muted-foreground">May use a model to find related chats.</p>

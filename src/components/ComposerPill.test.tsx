@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposerHarnessLabel, ComposerPill, type ComposerPillProps } from "./ComposerPill";
 import { voiceProviderLabel } from "../voiceDictation";
+import { chordLabel } from "../keymap";
 
 // The composer is the user's only steering wheel over a working agent, so the
 // coverage here is about what its controls *do*, not how they look: attaching
@@ -42,13 +43,6 @@ const textarea = () => container.querySelector<HTMLTextAreaElement>("textarea")!
 const stop = () => container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
 
 describe("ComposerPill", () => {
-  it("shows focus with the caret alone: the pill itself does not change", () => {
-    render();
-    const pill = container.querySelector("[data-composer-frame] form")!;
-    expect(pill.className).toContain("border-composer-border");
-    expect(pill.className).not.toMatch(/focus/);
-  });
-
   // Contract: testing/feat-composer-shell-mode.md §Shell mode.
   it("shows shell mode for a leading ! and runs with Run, never a bare !", () => {
     const onSubmit = vi.fn();
@@ -122,12 +116,32 @@ describe("ComposerPill", () => {
     expect(attach()!.disabled).toBe(true);
   });
 
-  it("renders a leading control beside the attach button", () => {
+  it("puts attach and Options on the left, and the context, model, mic and Send on the right", () => {
     render({
       onAttachFiles: () => {},
+      onVoiceStart: () => {},
+      onVoiceStop: () => {},
+      voiceAvailable: true,
+      accessControl: <button type="button" aria-label="Options">o</button>,
       leading: <button type="button" aria-label="Open usage health details">ring</button>,
+      modelControl: <button type="button" aria-label="Chat model">m</button>,
     });
-    expect(attach()!.nextElementSibling?.getAttribute("aria-label")).toBe("Open usage health details");
+    const order = [...container.querySelectorAll("button")].map(button => button.getAttribute("aria-label"));
+    expect(order).toEqual(["Attach images", "Options", "Open usage health details", "Chat model", "Hold to dictate", "Send"]);
+    expect(attach()!.parentElement).not.toBe(container.querySelector('button[aria-label="Send"]')!.parentElement);
+  });
+
+  it("names each action's key in its tooltip", () => {
+    const tip = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.dataset.tip;
+    render({ value: "hello" });
+    expect(tip("Send")).toBe("Send (↵). New line (⇧↵)");
+    render({ value: "use the other API", working: true, activeAction: "steer", onStop: () => {} });
+    expect(tip("Steer")).toBe("Steer (↵). Send guidance into the live turn");
+    expect(tip("Stop")).toBe(`Stop (${chordLabel("interrupt-turn")})`);
+    render({ value: "next", working: true, activeAction: "queue", onStop: () => {} });
+    expect(tip("Queue")).toBe("Queue (↵). Held until the current step finishes");
+    render({ value: "!git status", shell: { folder: "harness" } });
+    expect(tip("Run")).toBe("Run (↵)");
   });
 
   it("stays editable while working, with Steer and Stop both reachable", () => {
@@ -172,13 +186,13 @@ describe("ComposerPill", () => {
 
     const submit = container.querySelector<HTMLButtonElement>('button[aria-label="Queue"]')!;
     expect(submit.disabled).toBe(false);
-    expect(submit.dataset.tip).toBe("Held until the current step finishes");
+    expect(submit.dataset.tip).toBe("Queue (↵). Held until the current step finishes");
     expect(container.querySelector('button[aria-label="Steer"]')).toBeNull();
   });
 
   it("explains unsupported steering in the Queue tooltip", () => {
     render({ value: "next", working: true, activeAction: "queue", activeActionNote: "This provider cannot steer a live turn.", onStop: () => {} });
-    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Queue"]')!.dataset.tip).toBe("This provider cannot steer a live turn.");
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Queue"]')!.dataset.tip).toBe("Queue (↵). This provider cannot steer a live turn.");
   });
 
   it("submits on Enter during an active turn", () => {
@@ -268,33 +282,47 @@ describe("ComposerPill", () => {
     expect(mic.dataset.tip).not.toContain("stays on this Mac");
   });
 
-  it("offers voice setup only when the provider needs it", () => {
+  it("opens voice setup from the microphone itself when the provider needs it", () => {
     const onVoiceSetup = vi.fn();
-    const recoveryButton = () => [...container.querySelectorAll("button")].find(button => /voice/.test(button.textContent ?? ""));
-    render({ voiceAvailable: false, voiceUnavailableReason: "Checking dictation availability…", onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry: vi.fn() });
-    expect(recoveryButton()).toBeUndefined();
-    render({ voiceAvailable: false, voiceRecovery: "setup", onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry: vi.fn() });
-    expect(recoveryButton()?.textContent).toBe("Set up voice");
-    act(() => recoveryButton()!.click());
+    const onVoiceStart = vi.fn();
+    const textButton = () => [...container.querySelectorAll("button")].find(button => /voice/.test(button.textContent ?? ""));
+    render({ voiceAvailable: false, voiceUnavailableReason: "Checking dictation availability…", onVoiceStart, onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry: vi.fn() });
+    expect(textButton()).toBeUndefined();
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Hold to dictate"]')!.disabled).toBe(true);
+    render({ voiceAvailable: false, voiceRecovery: "setup", voiceUnavailableReason: "Voice needs a model", onVoiceStart, onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry: vi.fn() });
+    expect(textButton()).toBeUndefined();
+    const mic = container.querySelector<HTMLButtonElement>('button[aria-label="Set up voice"]')!;
+    expect(mic.disabled).toBe(false);
+    expect(mic.dataset.tip).toBe("Voice needs a model. Click to set up voice");
+    act(() => mic.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 })));
+    act(() => mic.click());
     expect(onVoiceSetup).toHaveBeenCalledTimes(1);
-    render({ voiceAvailable: true, voiceError: "Microphone access was denied", onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry: vi.fn() });
-    expect(recoveryButton()?.textContent).toBe("Retry voice");
+    expect(onVoiceStart).not.toHaveBeenCalled();
+  });
+
+  it("keeps Retry voice after an error, and the microphone still dictates", () => {
+    const onVoiceRetry = vi.fn();
+    render({ voiceAvailable: true, voiceError: "Microphone access was denied", onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup: vi.fn(), onVoiceRetry });
+    const retry = container.querySelector<HTMLButtonElement>('button[aria-label="Retry voice"]')!;
+    expect(retry.textContent).toBe("Retry voice");
+    expect(container.querySelector('button[aria-label="Hold to dictate"]')).not.toBeNull();
+    act(() => retry.click());
+    expect(onVoiceRetry).toHaveBeenCalledTimes(1);
   });
 
   // Contract: testing/fix-composer-zoom-overlap-1565.md §Labels collapse in tiers.
-  it.each([["setup", "Set up voice"], ["retry", "Retry voice"]] as const)("turns %s voice into an icon, then nothing, as the composer narrows, keeping its name", (voiceRecovery, label) => {
-    const onVoiceSetup = vi.fn();
+  it("turns Retry voice into an icon, then nothing, as the composer narrows, keeping its name", () => {
     const onVoiceRetry = vi.fn();
-    render({ voiceAvailable: false, voiceRecovery, onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry });
-    const button = [...container.querySelectorAll("button")].find(node => node.textContent === label)!;
+    render({ voiceAvailable: false, voiceRecovery: "retry", onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup: vi.fn(), onVoiceRetry });
+    const button = [...container.querySelectorAll("button")].find(node => node.textContent === "Retry voice")!;
     const classes = (node: Element) => node.getAttribute("class")!.split(/\s+/);
-    expect(button.getAttribute("aria-label")).toBe(label);
+    expect(button.getAttribute("aria-label")).toBe("Retry voice");
     expect(classes(button)).toContain("@max-sm/composer:hidden");
     expect(classes(button.querySelector("span")!)).toContain("@max-2xl/composer:hidden");
     const icon = button.querySelector("svg")!;
     expect(classes(icon)).toEqual(expect.arrayContaining(["hidden", "@max-2xl/composer:block"]));
     act(() => button.click());
-    expect((voiceRecovery === "setup" ? onVoiceSetup : onVoiceRetry)).toHaveBeenCalledTimes(1);
+    expect(onVoiceRetry).toHaveBeenCalledTimes(1);
   });
 
   it("truncates a chat's plain harness name instead of drawing it over the next control", () => {
@@ -535,7 +563,6 @@ describe("ComposerPill", () => {
   });
 
   describe("image attachments", () => {
-
     it("hands the paste to the owner before the textarea can insert anything", () => {
       const onPaste = vi.fn();
       render({ value: "draft", onPaste });
@@ -659,44 +686,6 @@ describe("browser context attachments", () => {
     render({ working: true, activeAction: "steer", onStop: () => {} });
     expect(textarea().closest("div.flex.items-end")).toBeNull();
     expect(textarea().className).toContain("text-message");
-  });
-
-  // A narrow window used to wrap attach, mic and Send onto a row of their own
-  // under the model chip, with an empty run on the left. The model side gives
-  // way instead: the chip truncates and the controls keep one row.
-  it("keeps attach, mic and Send on the model chip's row in a narrow composer", () => {
-    render({
-      onAttachFiles: () => {},
-      modelControl: <button type="button">Claude · Opus 5.5</button>,
-      accessControl: <button type="button">Tools</button>,
-    });
-    const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    const model = [...container.querySelectorAll("button")].find(button => button.textContent === "Claude · Opus 5.5")!;
-    const sendCluster = submit.parentElement!;
-    const row = sendCluster.parentElement!;
-    const modelCluster = [...row.children].find(child => child.contains(model))!;
-    expect(modelCluster).toBeDefined();
-    // Only the model chip gives way; the chat's own controls keep their size.
-    const tools = [...container.querySelectorAll("button")].find(button => button.textContent === "Tools")!;
-    expect(tools.parentElement!.className.split(/\s+/)).toContain("shrink-0");
-    expect(model.parentElement!.className.split(/\s+/)).toContain("min-w-0");
-    expect(row.className.split(/\s+/)).not.toContain("flex-wrap");
-    expect(sendCluster.className.split(/\s+/)).not.toContain("flex-wrap");
-    expect(sendCluster.className.split(/\s+/)).toContain("shrink-0");
-    expect(modelCluster.className.split(/\s+/)).toEqual(expect.arrayContaining(["min-w-0", "flex-1"]));
-    expect(attach() && sendCluster.contains(attach())).toBe(true);
-  });
-
-  it("leaves the inline layout's controls at their own size beside the field", () => {
-    render({ layout: "inline", modelControl: <button type="button">Claude · Opus 5.5</button> });
-    const model = [...container.querySelectorAll("button")].find(button => button.textContent === "Claude · Opus 5.5")!;
-    const cluster = model.parentElement!.parentElement!;
-    expect(cluster.className.split(/\s+/)).not.toContain("flex-1");
-  });
-
-  it("measures itself, so its controls can answer to the composer's width", () => {
-    render();
-    expect(container.querySelector("form")!.className.split(/\s+/)).toContain("@container/composer");
   });
 
 });

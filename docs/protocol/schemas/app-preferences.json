@@ -44,6 +44,16 @@
             }
           ]
         },
+        "folderTrust": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "The project folders the person answered for, by path: true to let Claude load the folder's own `CLAUDE.md`, settings and hooks, false not to. Covers the folders inside it and its linked worktrees. A save merges its folders into the record. Stays on this Mac, and never changeable by a chat's `settings_change`: an agent must not trust a folder for the person.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "showThinking": {
           "type": [
             "boolean",

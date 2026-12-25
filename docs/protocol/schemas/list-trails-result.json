@@ -58,6 +58,37 @@
         }
       ]
     },
+    "TrailSuggestion": {
+      "description": "A question for the person: does this chat belong there? Asked when a match is likely but not certain.",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "title": {
+          "description": "The trail's title, or what the new trail would be called.",
+          "type": "string"
+        },
+        "trailId": {
+          "description": "The trail it may belong to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "withSessionId": {
+          "description": "Or the chat it may share a trail with, when that chat is on none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "title"
+      ],
+      "type": "object"
+    },
     "TrailSummary": {
       "description": "One trail as a list row shows it.",
       "properties": {
@@ -144,6 +175,14 @@
     }
   },
   "properties": {
+    "suggestions": {
+      "default": [],
+      "description": "Open questions, for a person who groups the sidebar by trail.",
+      "items": {
+        "$ref": "#/definitions/TrailSuggestion"
+      },
+      "type": "array"
+    },
     "trails": {
       "description": "Needs you first, then in progress, then shipped; newest first within each.",
       "items": {

@@ -167,6 +167,34 @@ pub struct AppPreferenceValues {
     /// chat's `settings_change`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warm_start: Option<std::collections::BTreeMap<String, bool>>,
+    /// The project folders the person answered for, by path: true to let
+    /// Claude load the folder's own `CLAUDE.md`, settings and hooks, false not
+    /// to. Covers the folders inside it and its linked worktrees. A save
+    /// merges its folders into the record. Stays on this Mac, and never
+    /// changeable by a chat's `settings_change`: an agent must not trust a
+    /// folder for the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_trust: Option<std::collections::BTreeMap<String, bool>>,
+}
+
+/// A new Claude chat in a project, before it starts.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetFolderTrustParams {
+    pub workspace_id: String,
+    /// The extra Claude account the chat signs in with, by its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+/// The folder to ask about, and the project files Claude skips until it is
+/// trusted. Both are empty when there is nothing to ask.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FolderTrust {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

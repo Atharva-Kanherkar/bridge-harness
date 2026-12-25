@@ -2103,8 +2103,17 @@ fn start_session_starts_a_new_session_when_none_is_reusable() {
     assert!(warm_thread(&core, &codex_chat).is_none());
 }
 
+#[test]
+fn the_launch_context_carries_the_browser_note_once() {
+    let (dir, core, _script) = live();
+    let chat = workspace_chat(&core, dir.path(), "codex", "codex-thread");
+    let (capabilities, _) = launch_context_parts(&core, &chat, None);
+    assert_eq!(capabilities.matches(PLAIN_BROWSER_CONTEXT).count(), 1);
+}
+
 mod off_trace;
 mod prewarm;
+mod adoption;
 mod prewarm_acp;
 mod prewarm_characterization;
 mod prewarm_unopened;

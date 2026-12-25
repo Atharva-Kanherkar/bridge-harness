@@ -36,8 +36,10 @@ jobs:
           key: ubuntu-24.04
           cache-on-failure: true
       - run: bun install --frozen-lockfile
-      - run: bun run build
-      - run: bun run test
+      # ci.yml already runs every other part of `bun run test` on Linux for the
+      # same PR; only the terminal-state sidecar suite runs nowhere else. The
+      # frontend build is left to tauri's beforeBuildCommand.
+      - run: npm test --prefix sidecar/terminal-state
       - name: Build Debian and AppImage candidates
         run: bun run tauri build --config src-tauri/tauri.linux.conf.json --ci
       - name: Check package contents and checksums

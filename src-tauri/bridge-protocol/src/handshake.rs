@@ -668,22 +668,48 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// attached with both Option keys. Additive: a 1.142 client still pairs and
 /// sends no windows; a 1.142 daemon refuses a 1.143 client.
 ///
-/// **1.144 adds Bridge Bench's search for a counterexample**: the `proof` tier,
+/// **1.144 asks before a project's Claude files are left out**:
+/// `config/get_folder_trust` and `folderTrust` in the app preferences.
+/// Additive: a 1.143 client still pairs and never asks; a 1.143 daemon refuses
+/// a 1.144 client.
+///
+/// **1.145 lets the sidebar's trails make themselves**:
+/// `trails/get_trail_grouping`, `trails/set_trail_grouping`,
+/// `trails/answer_trail_suggestion`, `trails/dissolve_trail`, `suggestions` on
+/// `trails/list_trails` and `newTrail` on `trails/changed`. Additive: a 1.144
+/// client still pairs and never turns it on; a 1.144 daemon refuses a 1.145
+/// client.
+///
+/// **1.146 adds the story behind a memory**: `memory/get_memory_sources`,
+/// `memory/get_memory_story` and `memory/get_new_chat_memories`. Additive: a
+/// 1.145 client still pairs and never calls them; a 1.145 daemon refuses a
+/// 1.146 client.
+///
+/// **1.147 adds Bridge Bench's search for a counterexample**: the `proof` tier,
 /// the `counterexample` verdict and its count in a report, and `benchProof` in
-/// app preferences. Additive: a 1.143 client still pairs and never asks for the
-/// tier; a 1.143 daemon refuses a 1.144 client. The preference is off by
-/// default, so a 1.143 client meets the new words only after a newer one turned
+/// app preferences. Additive: a 1.146 client still pairs and never asks for the
+/// tier; a 1.146 daemon refuses a 1.147 client. The preference is off by
+/// default, so a 1.146 client meets the new words only after a newer one turned
 /// it on.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: BENCH_PROOF_MINOR,
 };
 
+/// The minor that added where a memory came from and what a new chat knows.
+pub const MEMORY_STORY_MINOR: u32 = 146;
+
+/// The minor that added trails that make themselves.
+pub const TRAIL_GROUPING_MINOR: u32 = 145;
+
+/// The minor that added asking whether to trust a project folder.
+pub const FOLDER_TRUST_MINOR: u32 = 144;
+
 /// The minor that added attaching another app's window to a chat.
 pub const APPSHOTS_MINOR: u32 = 143;
 
 /// The minor that added the `proof` tier, `counterexample` and `benchProof`.
-pub const BENCH_PROOF_MINOR: u32 = 144;
+pub const BENCH_PROOF_MINOR: u32 = 147;
 
 /// **1.142 adds `caret` to app preferences**: how the composer draws its
 /// caret.
@@ -1133,7 +1159,6 @@ mod tests {
             ProtocolVersion { major: 1, minor: 19 }.accepts(before_search),
             "chat search is additive: a 1.18 client still pairs with a 1.19 daemon"
         );
-        assert!(ProtocolVersion { major: 1, minor: 19 }.accepts(before_search));
     }
 
     #[test]
@@ -1144,7 +1169,6 @@ mod tests {
             ProtocolVersion { major: 1, minor: 20 }.accepts(before),
             "context windows are additive: a 1.19 client still pairs with a 1.20 daemon"
         );
-        assert!(ProtocolVersion { major: 1, minor: 20 }.accepts(before));
     }
 
     #[test]
@@ -2522,11 +2546,42 @@ mod tests {
     }
 
     #[test]
-    fn the_bench_search_is_additive_over_1_143() {
+    fn folder_trust_is_additive_over_1_143() {
         let before = ProtocolVersion { major: 1, minor: APPSHOTS_MINOR };
+        let trust = ProtocolVersion { major: 1, minor: FOLDER_TRUST_MINOR };
+        assert_eq!(FOLDER_TRUST_MINOR, APPSHOTS_MINOR + 1);
+        assert!(trust.accepts(before), "a 1.143 client never asks");
+        assert!(!before.accepts(trust), "a 1.144 client calls config/get_folder_trust");
+        assert!(MethodName::parse("config/get_folder_trust").is_some());
+    }
+
+    #[test]
+    fn trail_grouping_is_additive_over_1_144() {
+        let before = ProtocolVersion { major: 1, minor: FOLDER_TRUST_MINOR };
+        let grouping = ProtocolVersion { major: 1, minor: TRAIL_GROUPING_MINOR };
+        assert_eq!(TRAIL_GROUPING_MINOR, FOLDER_TRUST_MINOR + 1);
+        assert!(grouping.accepts(before), "a 1.144 client never asks for grouping");
+        assert!(!before.accepts(grouping), "a 1.145 client would turn on what a 1.144 daemon lacks");
+    }
+
+    #[test]
+    fn memory_stories_are_additive_over_1_145() {
+        let before = ProtocolVersion { major: 1, minor: TRAIL_GROUPING_MINOR };
+        let stories = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
+        assert_eq!(MEMORY_STORY_MINOR, TRAIL_GROUPING_MINOR + 1);
+        assert!(stories.accepts(before), "a 1.145 client never asks for a story");
+        assert!(!before.accepts(stories), "a 1.146 client reads memory/get_memory_story");
+        for method in ["memory/get_memory_sources", "memory/get_memory_story", "memory/get_new_chat_memories"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn the_bench_search_is_additive_over_1_146() {
+        let before = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
         let search = ProtocolVersion { major: 1, minor: BENCH_PROOF_MINOR };
-        assert_eq!(BENCH_PROOF_MINOR, APPSHOTS_MINOR + 1);
-        assert!(search.accepts(before), "a 1.143 client never asks for the tier");
-        assert!(!before.accepts(search), "a 1.143 daemon would refuse the tier and the preference");
+        assert_eq!(BENCH_PROOF_MINOR, MEMORY_STORY_MINOR + 1);
+        assert!(search.accepts(before), "a 1.146 client never asks for the tier");
+        assert!(!before.accepts(search), "a 1.146 daemon would refuse the tier and the preference");
     }
 }

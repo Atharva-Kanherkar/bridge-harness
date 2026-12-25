@@ -235,14 +235,14 @@ export function SessionRecallSearch({
               className="min-w-0 flex-1"
             />
             {position && <span className="shrink-0 px-1 text-meta tabular-nums text-muted-foreground" aria-live="polite">{position}</span>}
-            <Button variant="quiet" size="icon-xs" className="shrink-0"
+            <Button variant="ghost" size="icon" className="shrink-0"
               disabled={!hits.length || loadingMore}
               onClick={() => void step(-1)}
               aria-label="Previous match"
             >
               <ArrowUp size={14} strokeWidth={1.8} aria-hidden="true" />
             </Button>
-            <Button variant="quiet" size="icon-xs" className="shrink-0"
+            <Button variant="ghost" size="icon" className="shrink-0"
               disabled={!hits.length || loadingMore}
               onClick={() => void step(1)}
               aria-label="Next match"
@@ -250,7 +250,7 @@ export function SessionRecallSearch({
               <ArrowDown size={14} strokeWidth={1.8} aria-hidden="true" />
             </Button>
           </label>
-          <Button variant="quiet" size="icon-sm" className="shrink-0"
+          <Button variant="ghost" size="icon" className="shrink-0"
             onClick={onClose}
             aria-label="Close search"
           >
@@ -260,8 +260,8 @@ export function SessionRecallSearch({
         <div className="flex items-center justify-between gap-3">
           <p className="text-caption text-muted-foreground">This chat only</p>
           <span aria-hidden="true" className="flex items-center gap-1.5 text-caption text-muted-foreground">
-            <Kbd look="app"><CornerDownLeft /></Kbd><span className="pr-1.5">Next</span>
-            <Kbd look="app"><span>⇧</span><CornerDownLeft /></Kbd><span>Previous</span>
+            <Kbd><CornerDownLeft /></Kbd><span className="pr-1.5">Next</span>
+            <Kbd><span>⇧</span><CornerDownLeft /></Kbd><span>Previous</span>
           </span>
         </div>
         {error && <p className="text-meta text-destructive">{error}</p>}
@@ -293,7 +293,7 @@ export function SessionRecallSearch({
           </ul>
         )}
         {hasMore && (
-          <Button variant="quiet" size="xs" className="self-start"
+          <Button variant="ghost" className="self-start"
             disabled={loadingMore}
             loading={loadingMore}
             onClick={() => void loadMore()}

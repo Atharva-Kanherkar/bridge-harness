@@ -121,7 +121,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly, 
     setError("");
     setAttempt(count => count + 1);
   };
-  const retry = <Button size={sessionId ? "xs" : "default"} variant="outline" onClick={again}><RotateCcw aria-hidden="true" />Try again</Button>;
+  const retry = <Button size={sessionId ? "default" : "default"} variant="outline" onClick={again}><RotateCcw aria-hidden="true" />Try again</Button>;
   // A card that goes away settles the view's waiting call instead of leaving it hanging.
   useEffect(() => () => {
     const held = slot.current;
@@ -244,7 +244,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly, 
     {view}
     {review}
     <div className="flex items-center gap-2 border-t border-border px-4 py-3">
-      <Button size="sm" variant="ghost" disabled={readOnly || !actions?.ask} onClick={() => actions?.ask?.(`Revise the personal app “${app.name}” (app_id: ${app.appId}), starting from version ${app.version}. Keep its current server and tool access unless I ask to change them. `)}><Pencil aria-hidden="true" />Revise</Button>
+      <Button variant="ghost" disabled={readOnly || !actions?.ask} onClick={() => actions?.ask?.(`Revise the personal app “${app.name}” (app_id: ${app.appId}), starting from version ${app.version}. Keep its current server and tool access unless I ask to change them. `)}><Pencil aria-hidden="true" />Revise</Button>
     </div>
   </div>;
 }
