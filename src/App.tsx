@@ -832,11 +832,12 @@ function AppContent() {
   const workRefreshError = workBoard === undefined ? undefined : workBriefingError ?? workQueryError;
 
   const reloadCoalesced = useMemo(() => createCoalescedRefresh<boolean>(async (withConfig) => {
-    const [nextState, config] = await Promise.all([
-      bridgeApi.state(),
+    const [, config] = await Promise.all([
+      // Drawn as it lands: held back for a slow config read, it could replace
+      // a newer state that another read drew meanwhile.
+      bridgeApi.state().then(setState),
       withConfig ? bridgeApi.configState() : Promise.resolve(undefined),
     ]);
-    setState(nextState);
     setStateLoaded(true);
     if (config) {
       // Re-read with the state it was published alongside: `save_permission_policy`
@@ -2446,6 +2447,7 @@ function AppContent() {
   const sessionStops = useSessionStops(state.sessions, pendingStopIds,
     id => bridgeApi.interruptTurn(id),
     (_id, error) => setError(`Couldn't stop the chat. ${friendlyError(error, "")}`.trim()),
+    id => bridgeApi.getSession(id),
   );
   const stopping = sessionStops.has(session?.id);
   const requestStop = useCallback(() => {
