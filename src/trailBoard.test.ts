@@ -100,9 +100,15 @@ describe("trailBoard", () => {
     expect(section.items[0].kind === "trail" && section.items[0].chats.map(item => item.id)).toEqual(["b"]);
   });
 
+  it("counts the chats its row opens to, not every record on the trail", () => {
+    const shown = [chat("a"), chat("b")];
+    expect(shape(board({ chats: shown, trails: [trail("t", ["a", "b", "archived", "worker", "pinned"])] }, [...shown, chat("pinned")]))).toEqual({ moving: ["t: 2 chats · 1h"] });
+    expect(shape(board({ chats: [], trails: [trail("t", ["pinned"])] }, [chat("pinned")]))).toEqual({ moving: ["t: No chats here · 1h"] });
+  });
+
   it("filtering drops trails with nothing left in them, and an empty trail is listed otherwise", () => {
     expect(board({ trails: [trail("t", ["gone"])], filtering: true })).toEqual([]);
-    expect(shape(board({ trails: [trail("t", [])] }))).toEqual({ quiet: ["t: 0 chats · 41d"] });
+    expect(shape(board({ trails: [trail("t", [])] }))).toEqual({ quiet: ["t: No chats here · 41d"] });
     expect(board({ trails: [trail("t", [], { archivedAt: ago(1) })] })).toEqual([]);
   });
 

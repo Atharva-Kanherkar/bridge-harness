@@ -81,7 +81,7 @@ function TrailRow({ item, open, onToggle, actions, renderChat }: {
             ]}
           />
         </span>
-        <span className="mr-2 shrink-0 text-caption tabular-nums text-muted-foreground/60" aria-hidden="true">{trail.sessionIds.length || ""}</span>
+        <span className="mr-2 shrink-0 text-caption tabular-nums text-muted-foreground/60" aria-hidden="true">{chats.length || ""}</span>
       </div>
       {open && chats.length > 0 && <div className="flex flex-col gap-0.5 pl-3">{chats.map((chat, index) => renderChat(chat, index, chats.length))}</div>}
     </div>

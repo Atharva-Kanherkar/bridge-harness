@@ -115,7 +115,8 @@ function placeTrail(trail: TrailSummary, all: readonly Session[], shown: readonl
     unread: all.some(chat => !!input.unread?.[chat.id]),
   });
   const when = chatListTime(at, input.now);
-  const count = `${plural(trail.sessionIds.length, "chat")}${when ? ` · ${when}` : ""}`;
+  // The chats the row opens to: a member may be archived, a worker or pinned.
+  const count = `${shown.length ? plural(shown.length, "chat") : "No chats here"}${when ? ` · ${when}` : ""}`;
 
   if (asked) return { section: "needsYou", rank: asked.rank, at, item: item(asked) };
   const done = trail.archivedAt ? "Archived" : trail.state === "shipped" ? "Merged" : null;
