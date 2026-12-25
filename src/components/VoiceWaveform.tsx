@@ -59,7 +59,9 @@ export function VoiceWaveform({ meter, live }: { meter: VoiceMeter; live: boolea
       for (const bar of waveBars(meter, head, width, height, settle)) {
         context.globalAlpha = bar.alpha;
         context.beginPath();
-        context.roundRect(bar.x, (height - bar.height) / 2, BAR, bar.height, BAR / 2);
+        // WebKit before macOS 13 has no roundRect: square ends there.
+        if (context.roundRect) context.roundRect(bar.x, (height - bar.height) / 2, BAR, bar.height, BAR / 2);
+        else context.rect(bar.x, (height - bar.height) / 2, BAR, bar.height);
         context.fill();
       }
     };
