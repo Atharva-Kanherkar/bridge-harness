@@ -6,8 +6,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, OnceLock},
-    time::SystemTime,
+    sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
+    time::{Instant, SystemTime},
 };
 
 /// Where a person's tools live, as far as lookup needs to know. Read from the
@@ -380,42 +380,57 @@ struct VersionCacheState {
 
 /// Shared by agent and Node probes. No process runs under the cache lock, and
 /// a probe begun before a refresh cannot overwrite the refreshed observation.
+/// Callers that meet a probe in flight wait for its answer.
 #[derive(Default)]
-pub(crate) struct VersionCache(Mutex<VersionCacheState>);
+pub(crate) struct VersionCache {
+    state: Mutex<VersionCacheState>,
+    changed: Condvar,
+}
 
 impl VersionCache {
     pub(crate) fn read_with(&self, binary: &Path, probe: impl FnOnce(&Path) -> Option<String>) -> Option<String> {
         let fingerprint = file_fingerprint(binary)?;
-        let generation = {
-            let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(cached) = state.probes.get(binary).filter(|cached| cached.fingerprint == fingerprint) {
-                if let Some(version) = &cached.version {
-                    return version.clone();
-                }
-                cached.generation
-            } else {
+        let waiting_since = Instant::now();
+        let mut state = self.lock();
+        let generation = loop {
+            let Some(cached) = state.probes.get(binary).filter(|cached| cached.fingerprint == fingerprint) else {
                 state.generation = state.generation.wrapping_add(1);
                 let generation = state.generation;
                 state.probes.insert(binary.to_path_buf(), VersionProbe { fingerprint, generation, version: None });
-                generation
+                break generation;
+            };
+            if let Some(version) = &cached.version {
+                return version.clone();
             }
+            let left = VERSION_PROBE_TIMEOUT.saturating_sub(waiting_since.elapsed());
+            if left.is_zero() {
+                break cached.generation;
+            }
+            state = self.changed.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
         };
+        drop(state);
         let version = probe(binary);
-        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.lock();
         if let Some(cached) = state.probes.get_mut(binary).filter(|cached| cached.generation == generation) {
             cached.version = Some(version.clone());
         }
+        drop(state);
+        self.changed.notify_all();
         version
     }
 
+    fn lock(&self) -> MutexGuard<'_, VersionCacheState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn forget(&self, binary: &Path) {
-        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.probes.remove(binary);
+        self.lock().probes.remove(binary);
+        self.changed.notify_all();
     }
 
     pub(crate) fn clear(&self) {
-        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.probes.clear();
+        self.lock().probes.clear();
+        self.changed.notify_all();
     }
 }
 
@@ -607,6 +622,52 @@ mod tests {
         assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 1.0.0"));
         forget_version(&binary);
         assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 2.0.0"));
+    }
+
+    #[test]
+    fn callers_that_meet_a_probe_in_flight_share_its_answer() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cache = VersionCache::default();
+        let probes = std::sync::atomic::AtomicUsize::new(0);
+        let started = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    started.wait();
+                    let version = cache.read_with(file.path(), |_| {
+                        probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        Some("1.0.0".into())
+                    });
+                    assert_eq!(version.as_deref(), Some("1.0.0"));
+                });
+            }
+        });
+        assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_refresh_sends_a_waiting_caller_to_a_probe_of_its_own() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cache = VersionCache::default();
+        std::thread::scope(|scope| {
+            let (inside, reached) = std::sync::mpsc::channel();
+            let (finish, may_finish) = std::sync::mpsc::channel::<()>();
+            let cache = &cache;
+            let path = file.path();
+            let old = scope.spawn(move || cache.read_with(path, |_| {
+                inside.send(()).unwrap();
+                may_finish.recv().unwrap();
+                Some("old".into())
+            }));
+            reached.recv().unwrap();
+            let waiting = scope.spawn(move || cache.read_with(path, |_| Some("new".into())));
+            cache.forget(path);
+            assert_eq!(waiting.join().unwrap().as_deref(), Some("new"), "answered while the old probe still runs");
+            finish.send(()).unwrap();
+            assert_eq!(old.join().unwrap().as_deref(), Some("old"));
+        });
+        assert_eq!(cache.read_with(file.path(), |_| panic!("the newer answer stays")).as_deref(), Some("new"));
     }
 
     #[test]
