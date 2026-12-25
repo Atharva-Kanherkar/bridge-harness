@@ -2113,6 +2113,7 @@ fn the_launch_context_carries_the_browser_note_once() {
 
 mod off_trace;
 mod prewarm;
+mod adoption;
 mod prewarm_acp;
 mod prewarm_characterization;
 mod prewarm_unopened;
