@@ -13,6 +13,8 @@ const POLL: Duration = Duration::from_millis(300);
 /// A provider that just started may not be in the list of processes yet.
 const START_GRACE: Duration = Duration::from_secs(5);
 const DETAIL_CHARS: usize = 80;
+/// Slack keeps a card's id in a block id of at most 255 characters.
+const ID_CHARS: usize = 200;
 
 /// What Slack needs to reach a turn that runs now.
 #[derive(Default)]
@@ -40,10 +42,30 @@ pub(super) enum Agent {
     Chat,
 }
 
+/// What a step of the agent is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Words {
+    /// What anybody may read: no file, search or command.
+    pub plain: String,
+    /// With the file, search or command, for the owner alone.
+    pub detail: String,
+    /// The plain words for several steps alike, `{}` their number.
+    pub many: Option<&'static str>,
+}
+
+/// A step of the agent, such as a tool call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Step {
+    Started { id: String, words: Words },
+    Ended { id: String, failed: bool },
+}
+
+const APPROVAL: &str = "approval";
+
 /// What Slack is told while a turn runs.
 pub(super) trait Watch {
-    /// What the agent does now, each time that changes.
-    fn doing(&mut self, doing: &str);
+    /// A step started or ended. Each comes once, in order.
+    fn step(&mut self, step: &Step);
     /// Text the agent wrote just now in its message `message`.
     fn said(&mut self, _message: &str, _text: &str) {}
     /// Some of the agent's text never arrived.
@@ -52,9 +74,9 @@ pub(super) trait Watch {
     fn looked(&mut self) {}
 }
 
-impl<F: FnMut(&str)> Watch for F {
-    fn doing(&mut self, doing: &str) {
-        self(doing);
+impl<F: FnMut(&Step)> Watch for F {
+    fn step(&mut self, step: &Step) {
+        self(step);
     }
 }
 
@@ -94,14 +116,27 @@ fn watch(
     let mut live = core.events.subscribe();
     submit(core, session_id, text, agent)?;
     let started = Instant::now();
-    let mut shown = String::new();
+    let (mut read, mut waiting) = (baseline, false);
     loop {
         heard(&mut live, session_id, progress);
-        progress.looked();
-        let (completed, status, doing) = {
+        let (completed, status, steps) = {
             let db = database(core);
-            (completed(&db, session_id, baseline)?, chats::status_of(&db, session_id)?, doing(&db, session_id, baseline)?)
+            (completed(&db, session_id, baseline)?, chats::status_of(&db, session_id)?, steps(&db, session_id, read)?)
         };
+        for (sequence, step) in steps {
+            read = sequence;
+            progress.step(&step);
+        }
+        if waiting != (status.as_deref() == Some("waiting")) {
+            waiting = !waiting;
+            progress.step(&if waiting {
+                let plain = "Waiting for your approval in Bridge".to_owned();
+                Step::Started { id: APPROVAL.into(), words: Words { detail: plain.clone(), plain, many: None } }
+            } else {
+                Step::Ended { id: APPROVAL.into(), failed: false }
+            });
+        }
+        progress.looked();
         if let Some(status) = completed {
             let said = crate::workflow_run::last_message(&database(core), session_id, baseline)?;
             if stop.load(Ordering::SeqCst) {
@@ -129,11 +164,6 @@ fn watch(
             let db = database(core);
             let said = crate::workflow_run::last_message(&db, session_id, baseline)?;
             return Ok(End::Failed(said.or(reason(&db, session_id, baseline)?)));
-        }
-        let doing = if status.as_deref() == Some("waiting") { Some("Waiting for your approval in Bridge".to_owned()) } else { doing };
-        if let Some(doing) = doing.filter(|doing| *doing != shown) {
-            progress.doing(&doing);
-            shown = doing;
         }
         std::thread::sleep(POLL);
     }
@@ -209,20 +239,27 @@ fn reason(db: &Connection, session_id: &str, baseline: i64) -> Result<Option<Str
         .optional()?)
 }
 
-fn doing(db: &Connection, session_id: &str, baseline: i64) -> Result<Option<String>, BridgeError> {
-    let payload: Option<String> = db
-        .query_row(
-            "SELECT payload FROM session_entries WHERE session_id=?1 AND sequence>?2 AND kind IN ('tool.started','command.started','file_change.started')
-             ORDER BY sequence DESC LIMIT 1",
-            params![session_id, baseline],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(payload.and_then(|payload| serde_json::from_str(&payload).ok()).map(|payload: Value| describe(&payload)))
+/// The steps that started or ended after `after`, with the sequence of each.
+fn steps(db: &Connection, session_id: &str, after: i64) -> Result<Vec<(i64, Step)>, BridgeError> {
+    let mut query = db.prepare(
+        "SELECT sequence, kind, payload FROM session_entries WHERE session_id=?1 AND sequence>?2
+         AND kind IN ('tool.started','command.started','file_change.started','tool.completed','command.completed','file_change.completed')
+         ORDER BY sequence",
+    )?;
+    let rows = query.query_map(params![session_id, after], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
+    let mut steps = Vec::new();
+    for row in rows {
+        let (sequence, kind, payload) = row?;
+        let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+        let id = payload["itemId"].as_str().filter(|id| !id.is_empty() && id.len() <= ID_CHARS).map_or_else(|| format!("step-{sequence}"), str::to_owned);
+        let step = if kind.ends_with(".started") { Step::Started { id, words: describe(&payload) } } else { Step::Ended { id, failed: payload["status"] == "failed" } };
+        steps.push((sequence, step));
+    }
+    Ok(steps)
 }
 
 /// A tool call in words a person outside Bridge understands.
-fn describe(event: &Value) -> String {
+fn describe(event: &Value) -> Words {
     let title = event["title"].as_str().unwrap_or_default();
     let name = title.rsplit("__").next().unwrap_or(title);
     let input = &event["data"]["input"];
@@ -232,26 +269,31 @@ fn describe(event: &Value) -> String {
         let cut: String = line.chars().take(DETAIL_CHARS).collect();
         if cut.len() < line.len() { format!("{cut}…") } else { cut }
     };
-    let with = |verb: &str, detail: String, plain: &str| if detail.is_empty() { plain.to_owned() } else { format!("{verb} {detail}") };
+    let same = |plain: &str| Words { plain: plain.into(), detail: plain.into(), many: None };
+    let with = |verb: &str, detail: String, plain: &str, many: &'static str| Words {
+        plain: plain.into(),
+        detail: if detail.is_empty() { plain.to_owned() } else { format!("{verb} {detail}") },
+        many: Some(many),
+    };
     let file = || detail("file_path").rsplit('/').next().unwrap_or_default().to_owned();
     match name {
-        "slack_thread" | "slack_messages" => "Reading Slack messages".into(),
-        "slack_search" => with("Searching Slack for", detail("query"), "Searching Slack"),
-        "slack_channels" => "Looking at the Slack channels".into(),
-        "project_list" | "project_files" => "Looking through the project".into(),
-        "project_search" => with("Searching the project for", detail("query"), "Searching the project"),
-        "project_read" => with("Reading", detail("path"), "Reading a file"),
-        "project_log" => "Reading the project's history".into(),
-        "notes_search" | "notes_read" => "Reading your notes".into(),
-        "memory_search" => "Checking your Bridge memory".into(),
-        "chats_search" | "chats_read" => "Reading your earlier chats".into(),
-        "work_status" => "Checking what runs in Bridge".into(),
-        "work_plan" => "Writing a plan".into(),
-        "Read" => with("Reading", file(), "Reading a file"),
-        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => with("Editing", file(), "Editing files"),
-        "Grep" | "Glob" => with("Searching for", detail("pattern"), "Searching the project"),
-        "Bash" => with("Running", detail("command"), "Running a command"),
-        _ => "Working on it".into(),
+        "slack_thread" | "slack_messages" => same("Reading Slack messages"),
+        "slack_search" => with("Searching Slack for", detail("query"), "Searching Slack", "Searching Slack {} times"),
+        "slack_channels" => same("Looking at the Slack channels"),
+        "project_list" | "project_files" => same("Looking through the project"),
+        "project_search" => with("Searching the project for", detail("query"), "Searching the project", "Searching the project {} times"),
+        "project_read" => with("Reading", detail("path"), "Reading a file", "Reading {} files"),
+        "project_log" => same("Reading the project's history"),
+        "notes_search" | "notes_read" => same("Reading your notes"),
+        "memory_search" => same("Checking your Bridge memory"),
+        "chats_search" | "chats_read" => same("Reading your earlier chats"),
+        "work_status" => same("Checking what runs in Bridge"),
+        "work_plan" => same("Writing a plan"),
+        "Read" => with("Reading", file(), "Reading a file", "Reading {} files"),
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => with("Editing", file(), "Editing a file", "Editing {} files"),
+        "Grep" | "Glob" => with("Searching for", detail("pattern"), "Searching the project", "Searching the project {} times"),
+        "Bash" => with("Running", detail("command"), "Running a command", "Running {} commands"),
+        _ => same("Working on it"),
     }
 }
 
@@ -263,11 +305,47 @@ mod tests {
     #[test]
     fn progress_names_the_work_and_not_the_tool() {
         let say = |title: &str, input: Value| describe(&json!({ "title": title, "data": { "input": input } }));
-        assert_eq!(say("mcp__bridge__project_search", json!({ "query": "claim limit" })), "Searching the project for claim limit");
-        assert_eq!(say("mcp__bridge__project_read", json!({ "path": "src/a.rs" })), "Reading src/a.rs");
-        assert_eq!(say("mcp__bridge__project_read", json!({})), "Reading a file");
-        assert_eq!(say("Edit", json!({ "file_path": "/Users/me/work/src/a.rs" })), "Editing a.rs");
-        assert_eq!(say("Bash", json!({ "command": "cargo test\nrm x" })), "Running cargo test");
-        assert_eq!(say("mcp__other__thing", json!({})), "Working on it");
+        let detail = |title: &str, input: Value| say(title, input).detail;
+        assert_eq!(detail("mcp__bridge__project_search", json!({ "query": "claim limit" })), "Searching the project for claim limit");
+        assert_eq!(detail("mcp__bridge__project_read", json!({ "path": "src/a.rs" })), "Reading src/a.rs");
+        assert_eq!(detail("mcp__bridge__project_read", json!({})), "Reading a file");
+        assert_eq!(detail("Edit", json!({ "file_path": "/Users/me/work/src/a.rs" })), "Editing a.rs");
+        assert_eq!(detail("Bash", json!({ "command": "cargo test\nrm x" })), "Running cargo test");
+        assert_eq!(say("mcp__other__thing", json!({})), Words { plain: "Working on it".into(), detail: "Working on it".into(), many: None });
+        let search = say("Grep", json!({ "pattern": "ghp_abcdefghijklmnopqrstuvwxyz0123456789" }));
+        assert!(!search.detail.contains("abcdefgh"), "a secret in a search is blanked: {}", search.detail);
+        assert_eq!((search.plain.as_str(), search.many), ("Searching the project", Some("Searching the project {} times")));
+        assert_eq!(say("Bash", json!({ "command": "rm -rf build" })).plain, "Running a command", "the plain words name no command");
+    }
+
+    #[test]
+    fn every_step_since_the_question_is_read_once_and_in_order() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE session_entries(session_id TEXT, sequence INTEGER, kind TEXT, payload TEXT)").unwrap();
+        let rows = [
+            (1, "tool.started", json!({ "itemId": "old", "title": "Read" })),
+            (2, "tool.started", json!({ "itemId": "a", "title": "Read", "data": { "input": { "file_path": "/x/a.rs" } } })),
+            (3, "assistant.message", json!({ "text": "hi" })),
+            (4, "command.started", json!({ "title": "Bash" })),
+            (5, "tool.completed", json!({ "itemId": "a", "status": "failed", "data": { "content": "the file's text" } })),
+            (6, "command.completed", json!({ "status": "completed" })),
+            (7, "file_change.completed", json!({ "itemId": "b", "status": "stopped" })),
+            (8, "tool.started", json!({ "itemId": "x".repeat(ID_CHARS + 1), "title": "Write" })),
+        ];
+        for (sequence, kind, payload) in rows {
+            db.execute("INSERT INTO session_entries VALUES('s',?1,?2,?3)", params![sequence, kind, payload.to_string()]).unwrap();
+        }
+        db.execute("INSERT INTO session_entries VALUES('other',9,'tool.started','{}')", []).unwrap();
+        let found = steps(&db, "s", 1).unwrap();
+        let sequences: Vec<i64> = found.iter().map(|(sequence, _)| *sequence).collect();
+        assert_eq!(sequences, [2, 4, 5, 6, 7, 8]);
+        let read = Words { plain: "Reading a file".into(), detail: "Reading a.rs".into(), many: Some("Reading {} files") };
+        assert_eq!(found[0].1, Step::Started { id: "a".into(), words: read });
+        assert!(matches!(&found[1].1, Step::Started { id, .. } if id == "step-4"), "a row without an id gets one: {:?}", found[1]);
+        assert_eq!(found[2].1, Step::Ended { id: "a".into(), failed: true });
+        assert_eq!(found[3].1, Step::Ended { id: "step-6".into(), failed: false });
+        assert_eq!(found[4].1, Step::Ended { id: "b".into(), failed: false }, "only a failure fails");
+        assert!(matches!(&found[5].1, Step::Started { id, .. } if id == "step-8"), "an id too long for Slack is replaced");
+        assert!(steps(&db, "s", 8).unwrap().is_empty());
     }
 }

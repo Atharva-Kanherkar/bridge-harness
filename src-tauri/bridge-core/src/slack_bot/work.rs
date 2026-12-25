@@ -4,7 +4,8 @@
 use super::answers::{insist, whole, Call};
 use super::event::{Choice, Press};
 use super::links::{self, Plan, PlanKind};
-use super::turn::{self, Agent, End};
+use super::answers::{Newest, Pace};
+use super::turn::{self, Agent, End, Words};
 use super::web::SlackError;
 use super::{chats, format, store};
 use crate::auto::host_delivery::{default_base_branch, git_stdout};
@@ -170,13 +171,10 @@ fn carry_out(core: &Arc<BridgeCore>, call: &Call<'_>, plan: &Plan) -> Result<(),
     call.say_in(plan, &finish.message)
 }
 
-fn progress<'a>(core: &'a Arc<BridgeCore>, call: &'a Call<'_>, plan: &'a Plan) -> impl FnMut(&str) + 'a {
-    let mut pace = super::answers::Pace::default();
-    move |doing| {
-        if pace.may_show() {
-            redraw(core, call, plan, &format!("Approved. {}…", format::escape(doing)), &[Choice::Stop]).ok();
-        }
-    }
+fn progress<'a>(core: &'a Arc<BridgeCore>, call: &'a Call<'_>, plan: &'a Plan) -> Newest<impl FnMut(&Words) + 'a> {
+    Newest::new(Pace::default(), move |words: &Words| {
+        redraw(core, call, plan, &format!("Approved. {}…", format::escape(&words.plain)), &[Choice::Stop]).ok();
+    })
 }
 
 fn message(core: &Arc<BridgeCore>, call: &Call<'_>, plan: &Plan) -> Result<Finish, BridgeError> {

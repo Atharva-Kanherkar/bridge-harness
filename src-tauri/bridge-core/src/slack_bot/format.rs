@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 
 /// Slack cuts a message at 40,000 characters and advises 4,000.
 const MESSAGE_CHARS: usize = 3500;
+/// Slack takes 12,000 characters of Markdown in one message.
+const MARKDOWN_CHARS: usize = 11_000;
 const FENCE: &str = "```";
 
 /// Slack reads `<…>` as a mention, a link or a call to everybody. Escaped, text
@@ -22,6 +24,12 @@ pub(super) fn messages(markdown: &str) -> Vec<String> {
     let clean = crate::history_tools::scrub(markdown.trim());
     let quoted = escape(&clean).lines().map(unquote).collect::<Vec<_>>().join("\n");
     split(&link(&render(&quoted, OutgoingFormat::Slack)), MESSAGE_CHARS)
+}
+
+/// `markdown` in pieces that Slack's Markdown takes, as a stream shows it.
+/// Secrets are blanked first.
+pub(super) fn markdown(markdown: &str) -> Vec<String> {
+    split(&live(&crate::history_tools::scrub(markdown.trim())), MARKDOWN_CHARS)
 }
 
 /// `text` for a stream, which Slack reads as Markdown. Prose is escaped, so it

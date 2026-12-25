@@ -1,8 +1,9 @@
 //! An answer that Slack shows while the agent writes it.
 
-use super::answers::{deliver, insist, Call, Pace};
+use super::answers::{deliver, insist, Call};
+use super::steps::Cards;
 use super::stream::{Next, Text};
-use super::turn::Watch;
+use super::turn::{Step, Watch};
 use super::web::SlackError;
 use crate::runtime::BridgeCore;
 use serde_json::json;
@@ -19,9 +20,7 @@ pub(super) struct Reply<'a> {
     /// still be written to.
     messages: Vec<String>,
     open: bool,
-    doing: String,
-    shown: String,
-    pace: Pace,
+    cards: Cards,
 }
 
 /// How an answer ends in Slack.
@@ -31,10 +30,10 @@ pub(super) enum Outcome {
     Failed,
 }
 
-/// Slack shows a card's title as written: it reads no mention there, and an
-/// escape would show.
-fn card(title: &str, status: &str) -> serde_json::Value {
-    json!({ "type": "task_update", "id": CARD, "title": title, "status": status })
+/// The card above the steps, there from the start. Slack shows a card's title
+/// as written: it reads no mention there, and an escape would show.
+fn card(status: &str) -> serde_json::Value {
+    json!({ "type": "task_update", "id": CARD, "title": WORKING, "status": status })
 }
 
 fn markdown(text: &str) -> serde_json::Value {
@@ -45,7 +44,8 @@ impl<'a> Reply<'a> {
     /// Start the answer's message in the question's thread. `Ok(Err(code))`
     /// when Slack refuses to stream here: the answer then shows once it is done.
     pub fn start(core: &'a BridgeCore, call: &'a Call<'a>) -> Result<Result<Self, String>, SlackError> {
-        let mut reply = Self { core, call, text: Text::default(), messages: Vec::new(), open: false, doing: WORKING.into(), shown: WORKING.into(), pace: Pace::default() };
+        let private = call.ask.direct && call.ask.user == call.owner();
+        let mut reply = Self { core, call, text: Text::default(), messages: Vec::new(), open: false, cards: Cards::new(private) };
         match reply.open_message() {
             Ok(()) => Ok(Ok(reply)),
             Err(SlackError::Refused(code)) => Ok(Err(code)),
@@ -67,7 +67,9 @@ impl<'a> Reply<'a> {
     fn started(&self) -> Result<String, SlackError> {
         let ask = self.call.ask;
         let asker = (!ask.direct).then_some((ask.user.as_str(), ask.team_id.as_str()));
-        let chunks = json!([card(&self.shown, "in_progress")]).to_string();
+        let mut chunks = vec![card("in_progress")];
+        chunks.extend(self.cards.running());
+        let chunks = serde_json::Value::from(chunks).to_string();
         self.call.web.start_stream(self.call.token, &ask.channel, ask.thread(), asker, &chunks)
     }
 
@@ -87,12 +89,16 @@ impl<'a> Reply<'a> {
 
     fn close_message(&mut self, status: &str) -> Result<(), SlackError> {
         self.open = false;
-        self.stopped(status)
+        self.stopped(status)?;
+        self.cards.took();
+        Ok(())
     }
 
+    /// End Slack's current message. No card is left in progress there.
     fn stopped(&self, status: &str) -> Result<(), SlackError> {
-        let chunks = json!([card(&self.shown, status)]).to_string();
-        self.call.web.stop_stream(self.call.token, &self.call.ask.channel, self.last(), Some(&chunks))
+        let mut chunks = self.cards.closing();
+        chunks.push(card(status));
+        self.call.web.stop_stream(self.call.token, &self.call.ask.channel, self.last(), Some(&serde_json::Value::from(chunks).to_string()))
     }
 
     /// Go on in a new message of the same thread.
@@ -114,24 +120,18 @@ impl<'a> Reply<'a> {
             }
             next = self.text.next(now);
         }
-        let step = self.doing != self.shown && self.pace.may_show();
         let piece = match next {
             Next::Send(piece) => Some(piece),
             Next::Nothing | Next::Roll => None,
         };
-        if (piece.is_none() && !step) || !self.core.slack.appends.admit(now) {
+        let mut chunks = self.cards.changed();
+        if (piece.is_none() && chunks.is_empty()) || !self.core.slack.appends.admit(now) {
             return;
-        }
-        let mut chunks = Vec::new();
-        if step {
-            chunks.push(card(&self.doing, "in_progress"));
         }
         chunks.extend(piece.as_deref().map(markdown));
         match self.append(&chunks) {
             Ok(()) => {
-                if step {
-                    self.shown = self.doing.clone();
-                }
+                self.cards.took();
                 if let Some(piece) = piece {
                     self.text.took(&piece);
                 }
@@ -156,7 +156,9 @@ impl<'a> Reply<'a> {
         for extra in &self.messages[1..] {
             insist(self.core, || self.call.web.delete(self.call.token, &self.call.ask.channel, extra)).ok();
         }
-        deliver(self.core, self.call, self.first(), answer)
+        let mut cards = vec![json!({ "type": "task_card", "task_id": CARD, "title": WORKING, "status": status })];
+        cards.extend(self.cards.blocks());
+        deliver(self.core, self.call, self.first(), answer, &cards)
     }
 
     /// Send what Slack does not show yet.
@@ -181,8 +183,8 @@ impl<'a> Reply<'a> {
 }
 
 impl Watch for Reply<'_> {
-    fn doing(&mut self, doing: &str) {
-        doing.clone_into(&mut self.doing);
+    fn step(&mut self, step: &Step) {
+        self.cards.heard(step);
     }
 
     fn said(&mut self, message: &str, text: &str) {

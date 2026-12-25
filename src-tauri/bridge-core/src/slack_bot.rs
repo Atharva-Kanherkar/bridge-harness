@@ -18,6 +18,7 @@ pub(crate) mod settings;
 pub(crate) mod store;
 pub(crate) mod tools;
 mod reply;
+mod steps;
 mod stream;
 mod turn;
 mod web;
