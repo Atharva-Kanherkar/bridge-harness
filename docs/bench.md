@@ -81,3 +81,10 @@ did it, how it went, and what it took.
 conversation alone, without making the copy or grading. Both are only final on
 the line that has a verdict. The labels are there to help a person choose a
 model for a kind of work. Bridge's own router does not read them.
+
+## Checking the whole flow
+
+`src-tauri/bridge-client/tests/bench.rs` runs the daemon and this command over
+planted chats with fake models (`testing/fixtures/bench-e2e/`), Claude Code
+judged by Codex and the other way round, three times each. Any other verdict or
+tier fails the build. It costs nothing.
