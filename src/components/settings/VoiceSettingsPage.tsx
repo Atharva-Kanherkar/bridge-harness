@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, CircleAlert, Cloud, Cpu, Download, KeyRound, Mic, RotateCcw, Trash2, Zap } from "lucide-react";
+import { Check, CircleAlert, Cpu, Download, Mic, RotateCcw, Trash2 } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import type {
@@ -13,7 +13,6 @@ import { VoiceMicrophoneTest } from "./VoiceMicrophoneTest";
 import {
   Field,
   GhostButton,
-  PrimaryButton,
   Segmented,
   Select,
   SettingsBlockRow,
@@ -24,8 +23,9 @@ import {
   TextButton,
   type PillTone,
 } from "./kit";
-import { RowButton } from "@/components/ui/row";
+import { Button } from "@/components/ui/button";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 import { useLatest } from "../../useLatest";
 
 const ACTIVE = new Set<VoiceLocalSetupState>(["downloadingRuntime", "downloadingModel", "installing"]);
@@ -66,11 +66,16 @@ function bytes(value: number): string {
   return `${mib >= 100 ? Math.round(mib) : mib.toFixed(1)} MiB`;
 }
 
-function languageBadge(languages: readonly string[]): string {
-  if (languages.length > 2) return "Multilingual";
-  if (languages.length === 2) return languages.map(l => l.toUpperCase()).join(" · ");
-  return (languages[0] ?? "EN").toUpperCase();
+function languageLabel(languages: readonly string[]): string {
+  if (languages.length > 1) return "Multilingual";
+  const code = languages[0] ?? "en";
+  return LANGUAGE_OPTIONS.find(option => option.value === code)?.label ?? code.toUpperCase();
 }
+
+/** Name, mode, language, size, remove, action. Header and rows share it, so every row lines up. */
+const MODEL_GRID = "grid-cols-[minmax(0,1fr)_2rem_6.5rem] items-center gap-x-3 @min-[600px]/settings:grid-cols-[minmax(0,1fr)_4.75rem_5.75rem_4rem_2rem_6.5rem]";
+/** The one width of the provider, model and key controls. */
+const CLOUD_CONTROL = "w-full @min-[440px]/settings:w-75";
 
 export function VoiceSettingsPage({ onError, onChanged }: {
   onError: (message: string) => void;
@@ -310,56 +315,52 @@ export function VoiceSettingsPage({ onError, onChanged }: {
     {config && config.localModels.length > 0 && (
       <SettingsGroup
         anchor="local-models"
-        label="Local model catalog"
-        note={`${installedCount} of ${config.localModels.length} installed · pre-warmed for instant start`}
+        label="Local models"
+        note={`${installedCount} of ${config.localModels.length} installed`}
       >
+        <div aria-hidden="true" className={cn(MODEL_GRID, "hidden py-1.5 text-meta text-foreground/65 @min-[600px]/settings:grid")}>
+          <span>Model</span><span>Mode</span><span>Language</span><span className="text-right">Size</span>
+        </div>
         {config.localModels.map(model => {
           const isDownloading = active && status?.modelId === model.id;
           const rowFailed = status?.state === "failed" && status.modelId === model.id && !!status.reason;
-          return <SettingsRow
-            key={model.id}
-            label={model.name}
-            description={rowFailed
-              ? <span role="alert" className="text-destructive">{friendlyError(status.reason, "Install failed. Try again.")}</span>
-              : isDownloading && status
-                ? `${STATE_LABEL[status.state]} · ${progress}% (${bytes(status.downloadedBytes)} / ${bytes(status.downloadBytes)})`
-                : `${model.description} · ${bytes(model.downloadBytes)}`}
-            adornment={
-              <span className="inline-flex items-center gap-1">
-                {model.streaming
-                  ? <StatusPill tone="info"><Zap size={10} aria-hidden="true" />Streaming</StatusPill>
-                  : <StatusPill tone="neutral">Fast</StatusPill>}
-                <StatusPill tone="neutral">{languageBadge(model.languages)}</StatusPill>
+          const facts = [model.streaming ? "Streaming" : "Fast", languageLabel(model.languages), bytes(model.downloadBytes)];
+          return <div key={model.id} className={cn(MODEL_GRID, "grid min-h-[62px] py-3")}>
+            <div className="min-w-0">
+              <span className="block text-ui font-medium text-foreground">{model.name}</span>
+              <span className="mt-1 block text-meta leading-relaxed text-foreground/65">
+                {rowFailed
+                  ? <span role="alert" className="text-destructive">{friendlyError(status.reason, "Install failed. Try again.")}</span>
+                  : isDownloading && status
+                    ? `${STATE_LABEL[status.state]} · ${progress}% (${bytes(status.downloadedBytes)} / ${bytes(status.downloadBytes)})`
+                    : model.description}
               </span>
-            }
-            control={
-              <div className="flex items-center gap-1.5">
-                {model.installed ? (
-                  <>
-                    {model.active ? (
-                      <StatusPill tone="success"><Check size={11} aria-hidden="true" />Active</StatusPill>
-                    ) : (
-                      <GhostButton disabled={savingConfig || busy || testing} onClick={() => void updateConfig({ provider: "local", localModelId: model.id })}>
-                        Use
-                      </GhostButton>
-                    )}
-                    <TextButton tone="destructive" disabled={busy || active || testing} ariaLabel={`Remove ${model.name}`} onClick={() => void mutateLocal("remove", model.id)}>
-                      <Trash2 size={12} aria-hidden="true" />
-                    </TextButton>
-                  </>
-                ) : (
-                  <GhostButton
+              {/* Too narrow for columns: the same facts, on one line. */}
+              <span className="mt-0.5 block text-meta text-foreground/65 @min-[600px]/settings:hidden">{facts.join(" · ")}</span>
+            </div>
+            {facts.map((fact, index) => <span key={index} className={cn("hidden text-meta text-foreground/65 @min-[600px]/settings:block", index === 2 && "text-right tabular-nums")}>{fact}</span>)}
+            <span className="flex justify-end">
+              {model.installed && <Button variant="ghost" size="icon" tooltip={`Remove ${model.name}`} disabled={busy || active || testing} onClick={() => void mutateLocal("remove", model.id)}>
+                <Trash2 aria-hidden="true" />
+              </Button>}
+            </span>
+            {/* A grid, so every action fills the column. */}
+            <div className="grid">
+              {model.installed
+                ? model.active
+                  ? <span className="flex h-control items-center justify-center gap-1.5 text-ui font-medium text-success"><Check size={14} strokeWidth={1.6} aria-hidden="true" />In use</span>
+                  : <GhostButton disabled={savingConfig || busy || testing} ariaLabel={`Use ${model.name}`} onClick={() => void updateConfig({ provider: "local", localModelId: model.id })}>Use</GhostButton>
+                : <GhostButton
                     busy={isDownloading}
                     disabled={busy || active || testing}
+                    ariaLabel={`${isDownloading ? "Installing" : rowFailed ? "Retry" : "Install"} ${model.name}`}
                     onClick={() => void mutateLocal("setup", model.id)}
                   >
-                    {rowFailed ? <RotateCcw size={12} aria-hidden="true" /> : <Download size={12} aria-hidden="true" />}
-                    {isDownloading ? "Downloading" : rowFailed ? "Retry" : "Install"}
-                  </GhostButton>
-                )}
-              </div>
-            }
-          />;
+                    {rowFailed ? <RotateCcw aria-hidden="true" /> : <Download aria-hidden="true" />}
+                    {isDownloading ? "Installing" : rowFailed ? "Retry" : "Install"}
+                  </GhostButton>}
+            </div>
+          </div>;
         })}
       </SettingsGroup>
     )}
@@ -369,66 +370,37 @@ export function VoiceSettingsPage({ onError, onChanged }: {
     <SettingsGroup
       anchor="cloud-dictation"
       label="Cloud transcription"
-      note={`${savedCloudCount} key${savedCloudCount === 1 ? "" : "s"} saved in Keychain`}
+      note={savedCloudCount === 0 ? "No keys saved" : `${savedCloudCount} key${savedCloudCount === 1 ? "" : "s"} saved`}
     >
-      <SettingsBlockRow
-        label="Cloud provider"
-        description={selectedCloudProvider?.description ?? "Bring your own API key for cloud STT"}
-        action={
+      <SettingsRow
+        label="Provider"
+        description={selectedCloudProvider?.description ?? "Bring your own API key"}
+        control={
           <Select
-            label="Cloud STT provider"
+            label="Cloud provider"
+            width={CLOUD_CONTROL}
             value={config.cloudProvider}
             disabled={savingConfig || testing}
             onChange={cloudProvider => {
               setApiKeyDraft("");
               void updateConfig({ cloudProvider: cloudProvider as VoiceCloudProviderId });
             }}
-            options={config.cloudProviders.map(p => ({
-              value: p.id,
-              label: `${p.name}${p.streaming ? " · Streaming" : ""}`,
+            options={config.cloudProviders.map(provider => ({
+              value: provider.id,
+              label: provider.name,
+              description: [provider.streaming ? "Streaming" : "After you finish", provider.hasApiKey && "Key saved"].filter(Boolean).join(" · "),
             }))}
           />
         }
-      >
-        <div role="radiogroup" aria-label="Cloud transcription providers" className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-          {config.cloudProviders.map(provider => {
-            const chosen = provider.id === config.cloudProvider;
-            return (
-              <RowButton
-                key={provider.id}
-                tone="choice"
-                size="sm"
-                shape="rounded"
-                role="radio"
-                aria-checked={chosen}
-                active={chosen}
-                disabled={savingConfig || testing}
-                onClick={() => {
-                  if (chosen) return;
-                  setApiKeyDraft("");
-                  void updateConfig({ cloudProvider: provider.id });
-                }}
-              >
-                <span className="flex min-w-0 flex-1 items-center gap-2">
-                  <Cloud size={13} strokeWidth={1.7} aria-hidden="true" className="shrink-0 text-muted-foreground" />
-                  <span className="truncate font-medium text-foreground">{provider.name}</span>
-                </span>
-                <span className="flex shrink-0 items-center gap-1">
-                  {provider.streaming && <StatusPill tone="info">Live</StatusPill>}
-                  {provider.hasApiKey && <StatusPill tone="success"><KeyRound size={10} aria-hidden="true" />Key</StatusPill>}
-                </span>
-              </RowButton>
-            );
-          })}
-        </div>
-      </SettingsBlockRow>
+      />
       {selectedCloudProvider && (
         <SettingsRow
-          label="Cloud model"
+          label="Model"
           description={selectedCloudProvider.models.find(m => m.id === config.cloudModelId)?.description}
           control={
             <Select
-              label="Cloud STT model"
+              label="Cloud model"
+              width={CLOUD_CONTROL}
               value={config.cloudModelId}
               disabled={savingConfig || testing}
               onChange={cloudModelId => void updateConfig({ cloudModelId })}
@@ -438,47 +410,31 @@ export function VoiceSettingsPage({ onError, onChanged }: {
         />
       )}
       {selectedCloudProvider && (
-        <SettingsBlockRow
-          label={`${selectedCloudProvider.name} API key`}
-          description={selectedCloudProvider.hasApiKey
-            ? "Saved securely in Keychain. Enter a new key to replace it or remove it."
-            : `Paste your ${selectedCloudProvider.name} API key to enable cloud dictation.`}
-          action={selectedCloudProvider.hasApiKey ? <StatusPill tone="success"><KeyRound size={11} aria-hidden="true" />Saved</StatusPill> : undefined}
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <Field
-              label={`${selectedCloudProvider.name} API key`}
-              type="password"
-              mono
-              value={apiKeyDraft}
-              onChange={setApiKeyDraft}
-              placeholder={selectedCloudProvider.hasApiKey ? "••••••••••••••••" : "Paste API key…"}
-              disabled={savingKey}
-              width="min-w-0 flex-1"
-              onKeyDown={event => {
-                if (event.key === "Enter" && apiKeyDraft.trim()) {
-                  void saveCloudKey(selectedCloudProvider.id, apiKeyDraft.trim());
-                }
-              }}
-            />
-            <PrimaryButton
-              busy={savingKey}
-              disabled={savingKey || !apiKeyDraft.trim()}
-              onClick={() => void saveCloudKey(selectedCloudProvider.id, apiKeyDraft.trim())}
-            >
-              Save key
-            </PrimaryButton>
-            {selectedCloudProvider.hasApiKey && (
-              <TextButton
-                tone="destructive"
+        <SettingsRow
+          label="API key"
+          description={selectedCloudProvider.hasApiKey ? "Saved in Keychain" : "Kept in Keychain"}
+          control={
+            <div className={cn(CLOUD_CONTROL, "flex shrink-0 items-center gap-2")}>
+              <Field
+                label={`${selectedCloudProvider.name} API key`}
+                type="password"
+                value={apiKeyDraft}
+                onChange={setApiKeyDraft}
+                placeholder={selectedCloudProvider.hasApiKey ? "Replace the saved key" : `Paste ${selectedCloudProvider.name} key`}
                 disabled={savingKey}
-                onClick={() => void saveCloudKey(selectedCloudProvider.id, undefined)}
-              >
-                Clear
-              </TextButton>
-            )}
-          </div>
-        </SettingsBlockRow>
+                width="min-w-0 flex-1"
+                onKeyDown={event => {
+                  if (event.key === "Enter" && apiKeyDraft.trim()) {
+                    void saveCloudKey(selectedCloudProvider.id, apiKeyDraft.trim());
+                  }
+                }}
+              />
+              {selectedCloudProvider.hasApiKey && !apiKeyDraft.trim()
+                ? <TextButton tone="destructive" disabled={savingKey} onClick={() => void saveCloudKey(selectedCloudProvider.id, undefined)}>Remove</TextButton>
+                : <GhostButton busy={savingKey} disabled={savingKey || !apiKeyDraft.trim()} onClick={() => void saveCloudKey(selectedCloudProvider.id, apiKeyDraft.trim())}>Save</GhostButton>}
+            </div>
+          }
+        />
       )}
       {cloudReady && (
         <VoiceMicrophoneTest

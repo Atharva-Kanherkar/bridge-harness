@@ -1479,6 +1479,27 @@
       "resultSchema": "memory-topics.json"
     },
     {
+      "command": "get_memory_sources",
+      "domain": "memory",
+      "method": "memory/get_memory_sources",
+      "paramsSchema": null,
+      "resultSchema": "memory-sources.json"
+    },
+    {
+      "command": "get_memory_story",
+      "domain": "memory",
+      "method": "memory/get_memory_story",
+      "paramsSchema": "get-memory-story-params.json",
+      "resultSchema": "memory-story.json"
+    },
+    {
+      "command": "get_new_chat_memories",
+      "domain": "memory",
+      "method": "memory/get_new_chat_memories",
+      "paramsSchema": null,
+      "resultSchema": "new-chat-memories.json"
+    },
+    {
       "command": "list_memory_projects",
       "domain": "memory",
       "method": "memory/list_memory_projects",
@@ -2058,6 +2079,34 @@
       "method": "trails/list_trail_candidates",
       "paramsSchema": "list-trail-candidates-params.json",
       "resultSchema": "list-trail-candidates-result.json"
+    },
+    {
+      "command": "get_trail_grouping",
+      "domain": "trails",
+      "method": "trails/get_trail_grouping",
+      "paramsSchema": "get-trail-grouping-params.json",
+      "resultSchema": "get-trail-grouping-result.json"
+    },
+    {
+      "command": "set_trail_grouping",
+      "domain": "trails",
+      "method": "trails/set_trail_grouping",
+      "paramsSchema": "set-trail-grouping-params.json",
+      "resultSchema": "set-trail-grouping-result.json"
+    },
+    {
+      "command": "answer_trail_suggestion",
+      "domain": "trails",
+      "method": "trails/answer_trail_suggestion",
+      "paramsSchema": "answer-trail-suggestion-params.json",
+      "resultSchema": "answer-trail-suggestion-result.json"
+    },
+    {
+      "command": "dissolve_trail",
+      "domain": "trails",
+      "method": "trails/dissolve_trail",
+      "paramsSchema": "dissolve-trail-params.json",
+      "resultSchema": "dissolve-trail-result.json"
     },
     {
       "command": "initiative_create",
@@ -4092,7 +4141,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 144
+    "minor": 146
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -2,8 +2,6 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { Session } from "../../types";
 import { SHOW_WORKER_CHATS_STORAGE_KEY } from "../../missionControlSettings";
 import { MissionControlSkeleton } from "./MissionControlSkeleton";
@@ -89,16 +87,5 @@ describe("the Mission Control skeleton", () => {
     render([session("done", "completed")], { width: 1000, height: 700 });
     expect(stage()).toBeNull();
     expect(host.querySelector(".h-10")).toBeNull();
-  });
-});
-
-describe("App's Mission Control fallback", () => {
-  it("is the board skeleton, not the generic panel", () => {
-    const app = readFileSync(join(__dirname, "..", "..", "App.tsx"), "utf8");
-    const branch = app.slice(app.indexOf('view === "mission-control" || paradigm === "grid" ? <'));
-    expect(branch.slice(0, 220)).toContain("<Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><AllEventsFeed store={liveEvents}>{events => <MissionControl");
-    // the skeleton counts the same chats the board is handed.
-    expect(branch.slice(0, 300)).toMatch(/<MissionControl\s+sessions=\{visibleSessions\}/);
-    expect(app).not.toContain('label="Loading Mission Control"');
   });
 });

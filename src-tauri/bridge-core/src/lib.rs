@@ -83,6 +83,7 @@ pub(crate) mod test_exec;
 #[cfg(target_os = "macos")]
 pub mod clone_orchestrator;
 pub mod builtin_compatibility;
+mod cached_sql;
 pub mod capability_projection;
 pub mod chat_changes;
 pub mod chat_search;
@@ -187,6 +188,7 @@ pub mod memory_insights;
 pub mod memory_packet;
 pub mod memory_retention;
 pub mod memory_similarity;
+pub mod memory_story;
 pub mod memory_topics;
 pub mod memory_tools;
 #[cfg(test)]

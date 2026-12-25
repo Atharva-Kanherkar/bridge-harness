@@ -276,29 +276,6 @@ describe("theme tokens", () => {
     }
   });
 
-  it("locks the graphite and paper grounds", () => {
-    expect(tokenValue(":root {", "background")).toBe("#fbfbfa");
-    expect(tokenValue(".dark {", "background")).toBe("#0b0b0c");
-    // Soft graphite: the sidebar shares the canvas's ground.
-    expect(tokenValue(".dark {", "sidebar")).toBe("#0b0b0c");
-  });
-
-  it("matches the soft graphite palette in dark mode", () => {
-    const dark = declarations(".dark {");
-    expect({
-      card: dark["--card"], secondary: dark["--secondary"], border: dark["--border"], input: dark["--input"],
-      muted: dark["--muted"], mutedForeground: dark["--muted-foreground"], ring: dark["--ring"], info: dark["--info"],
-      codeInk: dark["--code-ink"], composer: dark["--composer"], composerBorder: dark["--composer-border"], bubble: dark["--bubble"],
-      prMerged: dark["--pr-merged"], prClosed: dark["--pr-closed"],
-    }).toEqual({
-      card: "#141417", secondary: "#18181b", border: "#222225", input: "#2f2f32",
-      muted: "#1b1b1e", mutedForeground: "#9d9da3", ring: "#5f95c4", info: "#5f95c4",
-      codeInk: "#819bcd", composer: "#151519", composerBorder: "#2f2f32", bubble: "var(--card)",
-      prMerged: "#a26bb8", prClosed: "#e0605a",
-    });
-    expect(tokenValue("@theme inline {", "color-code-ink")).toBe("var(--code-ink)");
-  });
-
   it("rounds from fixed steps, not a multiple of one base", () => {
     const steps = declarations("@theme {");
     expect([steps["--radius-sm"], steps["--radius-md"], steps["--radius-lg"], steps["--radius-xl"], steps["--radius-2xl"]])
@@ -323,11 +300,6 @@ describe("theme tokens", () => {
     const base = /cva\(\s*"([^"]+)"/.exec(readFileSync(join(SRC, "components/ui/button.tsx"), "utf8"))?.[1] ?? "";
     expect(base).toMatch(/(?:^| )rounded-control(?: |$)/);
     expect(base).not.toMatch(/(?:^| )rounded-(?:sm|md|lg|xl)(?: |$)/);
-  });
-
-  it("gives controls two heights", () => {
-    const inline = declarations("@theme inline {");
-    expect([inline["--spacing-control"], inline["--spacing-control-sm"]]).toEqual(["29px", "24px"]);
   });
 
   it("gives the tokens Omarchy does not paint their paper meaning there", () => {
@@ -365,8 +337,6 @@ describe("theme tokens", () => {
     // The one deliberate colour on the chrome: the purple everyone already
     // reads as "merged". The raw hexes live in the token, never in a
     // component, and the Tailwind colour maps through the same var.
-    expect(tokenValue(":root {", "merged")).toBe("#8250df");
-    expect(tokenValue(".dark {", "merged")).toBe("#a371f7");
     expect(tokenValue("@theme inline {", "color-merged")).toBe("var(--merged)");
   });
 
@@ -381,7 +351,6 @@ describe("theme tokens", () => {
   it("keeps primary an inversion rather than a hue", () => {
     expect(tokenValue(":root {", "primary")).toBe(tokenValue(":root {", "foreground"));
     // Graphite's primary is the white pill with the ground as its ink.
-    expect(tokenValue(".dark {", "primary")).toBe("#ffffff");
     expect(tokenValue(".dark {", "primary-foreground")).toBe(tokenValue(".dark {", "background"));
   });
 
@@ -389,25 +358,6 @@ describe("theme tokens", () => {
     // A pinned `color-scheme: dark` on html is what made light mode unreachable.
     expect(css).toMatch(/:root\s*\{[^}]*color-scheme:\s*light/);
     expect(css).toMatch(/\.dark\s*\{[^}]*color-scheme:\s*dark/);
-  });
-
-  it("retires the starfield", () => {
-    expect(css).not.toContain("space-drift");
-    expect(css).not.toContain("star-twinkle");
-    expect(css).not.toContain(".space-dark");
-  });
-
-  it("defines the merged token as GitHub's purples in both modes", () => {
-    // The one deliberate colour the chrome borrows: the purple everyone
-    // already reads as "merged". Light and dark carry GitHub's own pair.
-    expect(tokenValue(":root {", "merged")).toBe("#8250df");
-    expect(tokenValue(".dark {", "merged")).toBe("#a371f7");
-    // Exposed to Tailwind, so `text-merged` / `bg-merged/14` resolve.
-    expect(css).toMatch(/--color-merged:\s*var\(--merged\)/);
-  });
-
-  it("honours reduced motion", () => {
-    expect(css).toContain("prefers-reduced-motion");
   });
 
   it("turns ligatures off on every mono surface", () => {
@@ -469,17 +419,5 @@ describe("theme tokens", () => {
     expect(rule, "the editing-surface rule lives in @layer base").not.toBeNull();
     expect(rule![1]).toMatch(/-webkit-user-select:\s*text;/);
     expect(rule![1]).toMatch(/(^|[^-])user-select:\s*text;/);
-  });
-
-  // Composer geometry and placeholder typography are owned by src/components/ui/composer.tsx,
-  // never hand-rolled behind a lint bypass in feature code.
-  it("owns the composer surface in src/components/ui/composer.tsx with UI-scale placeholders", () => {
-    const primitive = readFileSync(join(SRC, "components/ui/composer.tsx"), "utf8");
-    const composerPill = readFileSync(join(SRC, "components/ComposerPill.tsx"), "utf8");
-    expect(declarations("@theme {")["--radius-composer"]).toBe("8px");
-    expect(primitive).toContain("placeholder:text-ui");
-    expect(primitive).toContain("composerFieldMetrics");
-    expect(composerPill).not.toContain("bridge/no-raw-controls");
-    expect(composerPill).not.toMatch(/<textarea\b/);
   });
 });

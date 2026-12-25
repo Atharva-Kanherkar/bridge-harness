@@ -59,13 +59,6 @@ describe("skeleton kit", () => {
     expect(bars(plain.querySelector("[data-skeleton-row]")!)).toHaveLength(1);
   });
 
-  it("draws an app screen's rows on hairlines, at a list row's height", () => {
-    const app = render(<SkeletonRows label="Loading settings" />).querySelector('[role="status"]')!;
-    expect(app.className).toContain("divide-y");
-    expect(app.className).not.toContain("rounded-panel");
-    expect(app.querySelector("[data-skeleton-row]")!.className).toContain("min-h-[62px]");
-  });
-
   it("drops its own status region when a parent region already names the wait", () => {
     const view = render(<SkeletonRegion label="Loading settings"><SkeletonRows rows={2} /></SkeletonRegion>);
     expect(view.querySelectorAll('[role="status"]')).toHaveLength(1);

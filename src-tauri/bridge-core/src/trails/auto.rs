@@ -12,14 +12,15 @@
 //! 5. an issue P closes,
 //! 6. a pull request attached to any chat that closes I,
 //!
-//! joins the trail, unless it sits on another trail or the person took it off
-//! this one. Rules repeat until nothing new joins, so a fork of a fork follows.
+//! joins the trail, unless it sits on another trail, the person took it off
+//! this one, or it is a chat they separated from one that is here. Rules repeat until nothing new joins, so a fork of a fork follows.
 
 use std::collections::HashSet;
 
 use bridge_protocol::messages::{TrailAddedBy, TrailMemberAdded, TrailMemberKind, TrailMemberRef};
 use rusqlite::{params_from_iter, Connection};
 
+use super::grouping::{self, Apart};
 use super::store;
 use super::timeline::{pull_facts, session_facts, NoteFacts, NoteSource};
 use crate::BridgeError;
@@ -32,6 +33,7 @@ pub fn sweep(db: &Connection, notes: &dyn NoteSource, now: &str) -> Result<Vec<T
         return Ok(Vec::new());
     }
     let all_notes = notes.all_notes();
+    let apart = Apart::read(db)?;
     let mut added = Vec::new();
     for trail in trails {
         loop {
@@ -43,7 +45,7 @@ pub fn sweep(db: &Connection, notes: &dyn NoteSource, now: &str) -> Result<Vec<T
             }
             let mut joined = 0;
             for candidate in candidates(db, &sessions, &all_notes)?.into_iter().chain(issue_links(db, &pulls, &issues)?) {
-                if store::trail_of(db, &candidate)?.is_some() || store::is_dismissed(db, &trail.id, &candidate)? {
+                if store::trail_of(db, &candidate)?.is_some() || grouping::kept_off(db, &apart, &trail.id, &candidate)? {
                     continue;
                 }
                 if store::add_member(db, &trail.id, &candidate, TrailAddedBy::Auto, now)? {
@@ -52,6 +54,7 @@ pub fn sweep(db: &Connection, notes: &dyn NoteSource, now: &str) -> Result<Vec<T
                         trail_id: trail.id.clone(),
                         trail_title: trail.title.clone(),
                         label: label(db, notes, &candidate)?,
+                        new_trail: false,
                         member: candidate,
                     });
                 }
@@ -75,6 +78,7 @@ pub fn has_pending(db: &Connection, notes: &dyn NoteSource) -> Result<bool, Brid
         return Ok(false);
     }
     let all_notes = notes.all_notes();
+    let apart = Apart::read(db)?;
     for trail in trails {
         let members = store::members(db, &trail.id)?;
         let of = |kind: TrailMemberKind| members.iter().filter(|member| member.kind == kind).map(|member| member.reference.clone()).collect::<Vec<_>>();
@@ -83,7 +87,7 @@ pub fn has_pending(db: &Connection, notes: &dyn NoteSource) -> Result<bool, Brid
             continue;
         }
         for candidate in candidates(db, &sessions, &all_notes)?.into_iter().chain(issue_links(db, &pulls, &issues)?) {
-            if store::trail_of(db, &candidate)?.is_none() && !store::is_dismissed(db, &trail.id, &candidate)? {
+            if store::trail_of(db, &candidate)?.is_none() && !grouping::kept_off(db, &apart, &trail.id, &candidate)? {
                 return Ok(true);
             }
         }
@@ -318,6 +322,25 @@ mod tests {
         // A trail with no chats has nothing to follow.
         store::create(&db, "Empty", None, "t0").unwrap();
         assert!(checked_sweep(&db, &notes, "t1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_fork_split_from_its_chat_does_not_follow_it_but_a_worker_does() {
+        let db = database();
+        for id in ["s1", "fork", "worker"] {
+            add_session(&db, id, "claude", id, Some("2026-11-10T00:00:00Z"));
+        }
+        db.execute("UPDATE sessions SET fork_parent_session_id='s1' WHERE id='fork'", []).unwrap();
+        db.execute("UPDATE sessions SET parent_session_id='s1' WHERE id='worker'", []).unwrap();
+        let first = store::create(&db, "First", None, "t0").unwrap();
+        store::add_member(&db, &first.id, &session("s1"), TrailAddedBy::Person, "t0").unwrap();
+        assert_eq!(checked_sweep(&db, &FakeNotes::default(), "t1").unwrap().len(), 2);
+        grouping::dissolve(&db, &first.id, "t2").unwrap();
+
+        let second = store::create(&db, "Second", None, "t3").unwrap();
+        store::add_member(&db, &second.id, &session("s1"), TrailAddedBy::Person, "t3").unwrap();
+        assert_eq!(refs(&checked_sweep(&db, &FakeNotes::default(), "t4").unwrap()), [(TrailMemberKind::Session, "worker".to_owned())]);
+        assert_eq!(store::trail_of(&db, &session("fork")).unwrap(), None);
     }
 
     #[test]

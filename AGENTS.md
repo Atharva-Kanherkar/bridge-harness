@@ -67,6 +67,13 @@ to the executable, then the in-repo path.
 
 Always run `bun run build`, `bun run lint` and `bun run test` before opening or merging a PR; all three must be green.
 
+**Share the machine.** Several agents often work on one 15-core, 24 GB Mac. Full runs started together pushed the load to 35, took `bridge-core` tests from about 12 to 44 minutes, and made Vitest files fail only under load, so the reruns added more load.
+
+- While you iterate, run the narrowest test that covers your change (see "Narrower runs" in `CLAUDE.md`). Run the full `bun run test` once, when the change is done.
+- Before a full `bun run test` or `cargo test --workspace`, run `pgrep -fl 'cargo test|node \(vitest\)'` (Vitest renames its process to `node (vitest)`). If another full run is going, run your narrow tests and wait for it.
+- Do not set a new `CARGO_TARGET_DIR` for a scratch build. Bridge already gives each repository one shared target dir, and a new one is a cold build of about 12 GB.
+- When a test fails only in the full run, rerun that file alone before you change code. A pass alone under high `uptime` load is a load flake. Report it; do not loop the suite.
+
 ## Pre-PR testing: mutation testing and fuzzing only where they pay off
 
 Every PR needs tests for the change plus green `bun run build`, `bun run lint` and `bun run test`. E2E tests alone are not enough: they check happy paths and wiring, not edge cases. Mutation testing and fuzzing are slow and are not required on every PR. Run them only when the change calls for it:

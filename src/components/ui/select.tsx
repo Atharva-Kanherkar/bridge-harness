@@ -20,7 +20,7 @@ const selectTrigger = cva(
 );
 
 function SelectMark(): React.ReactElement {
-  return <ChevronDownIcon className="-me-0.5 size-3.25 text-foreground/60" />;
+  return <ChevronDownIcon className="-me-0.5 size-3.25 text-foreground/60 transition-[rotate] duration-150 ease-out-bridge in-data-popup-open:rotate-180" />;
 }
 
 export interface SelectButtonProps extends useRender.ComponentProps<"button"> {
@@ -129,7 +129,12 @@ export function SelectPopup({
         sideOffset={sideOffset}
       >
         <SelectPrimitive.Popup
-          className="origin-(--transform-origin) text-foreground outline-none"
+          // Laid over its trigger, the popup is measured against it, so only a
+          // popup beside the trigger moves.
+          className={cn(
+            "origin-(--transform-origin) text-foreground outline-none",
+            !alignItemWithTrigger && "transition-[opacity,scale,translate] duration-150 ease-out-bridge data-ending-style:-translate-y-1 data-ending-style:scale-98 data-ending-style:opacity-0 data-starting-style:-translate-y-1 data-starting-style:scale-98 data-starting-style:opacity-0",
+          )}
           data-slot="select-popup"
           {...props}
         >

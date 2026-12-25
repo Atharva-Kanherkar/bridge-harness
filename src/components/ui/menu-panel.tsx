@@ -203,12 +203,30 @@ export function MenuPanel<T extends HTMLElement>({
     };
   }, [open, openSeq, panelRef, isOrigin]);
 
-  if (!controller.open) return null;
+  // A menu leaves the way it came, so it is drawn a moment longer than
+  // it is open. Where nothing animates it goes at once.
+  const [leaving, setLeaving] = useState(false);
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    setLeaving(!open);
+  }
+  useLayoutEffect(() => {
+    if (!leaving) return;
+    const seconds = panelRef.current ? Number.parseFloat(getComputedStyle(panelRef.current).animationDuration) : 0;
+    // oxlint-disable-next-line react/set-state-in-effect -- only the drawn panel knows whether it animates
+    if (!(seconds > 0.001)) return setLeaving(false);
+    const timer = window.setTimeout(() => setLeaving(false), seconds * 1000);
+    return () => window.clearTimeout(timer);
+  }, [leaving, panelRef]);
+
+  if (!open && !leaving) return null;
   return createPortal(
     <div
       ref={controller.panelRef}
       role="menu"
       aria-label={label}
+      aria-hidden={open ? undefined : true}
       onClickCapture={event => {
         const item = (event.target as Element).closest<HTMLElement>('[role^="menuitem"]');
         if (!item || item.hasAttribute("disabled")) return;
@@ -246,7 +264,8 @@ export function MenuPanel<T extends HTMLElement>({
         maxHeight: anchor.room !== undefined ? Math.min(controller.height, anchor.room) : "min(26rem, calc(100dvh - 1rem))",
       }}
       className={cn(
-        "fixed z-50 max-w-[calc(100vw-1rem)] animate-menu-in overflow-y-auto rounded-float border border-foreground/12 bg-menu p-1.5 text-ui font-normal text-popover-foreground shadow-xl",
+        "fixed z-50 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-float border border-foreground/12 bg-menu p-1.5 text-ui font-normal text-popover-foreground shadow-xl",
+        open ? "animate-menu-in" : "pointer-events-none animate-menu-out",
         className,
       )}
     >

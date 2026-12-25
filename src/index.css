@@ -57,7 +57,9 @@
     /* App chrome: a toolbar menu drops in from its trigger; list rows rise once
        on first load, staggered by an inline delay. */
     --animate-menu-in: menu-in 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    --animate-menu-out: menu-in 110ms cubic-bezier(0.4, 0, 1, 1) reverse both;
     --animate-row-rise: row-rise 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    --animate-drain: drain 5s linear both;
     /* Shared desktop hierarchy: reading, controls, metadata, and page titles. */
     --container-conversation: 50rem;
     --container-conversation-frame: 54rem;
@@ -1177,6 +1179,23 @@ html[data-native-fullscreen] .u-traffic-inset {
 @keyframes row-rise {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
+}
+
+@keyframes drain {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+/* Text that reads heavier while its row is open or current. Medium weight is
+   wider, so switching to it rewraps the line; a stroke adds ink and leaves
+   every letter where it was. */
+.u-emphasis {
+  -webkit-text-stroke: 0 currentColor;
+  transition: -webkit-text-stroke-width var(--duration-base) var(--ease-out-bridge);
+}
+
+:is([aria-expanded="true"], [aria-selected="true"], [data-active="true"]) > .u-emphasis {
+  -webkit-text-stroke-width: 0.35px;
 }
 
 @keyframes page-enter {

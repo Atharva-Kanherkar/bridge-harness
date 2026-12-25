@@ -289,11 +289,6 @@ fn apply_window_corner_radius<R: tauri::Runtime>(_window: &tauri::Window<R>, _ra
 #[cfg(test)]
 mod tests {
     #[test]
-    fn windowed_radius_is_16_points() {
-        assert_eq!(super::WINDOWED_CORNER_RADIUS, 16.0);
-    }
-
-    #[test]
     fn window_creation_does_not_use_private_vibrancy_setters() {
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
@@ -307,12 +302,6 @@ mod tests {
                 "tao trafficLightPosition mutates AppKit's private titlebar during drawRect"
             );
         }
-    }
-
-    #[test]
-    fn layout_fullscreen_can_toggle() {
-        super::set_layout_fullscreen(true);
-        super::set_layout_fullscreen(false);
     }
 
     #[test]

@@ -467,7 +467,14 @@ impl CredentialBroker {
         let Some(endpoint) = self.endpoint() else {
             return format!("{protection} Bridge's key proxy is not running in this session, so keys cannot be used to call APIs.");
         };
+        let chat_has_key =
+            self.chat_keys.lock().unwrap_or_else(PoisonError::into_inner).values().any(|key| key.session_id == session_id);
         let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        // Nothing to call with yet. The turn that brings a key brings the rest
+        // of these rules with it, see `turn_context`.
+        if saved.is_empty() && !chat_has_key {
+            return format!("{protection} The user has no saved keys yet. A key they paste into this chat becomes a placeholder, and Bridge then tells you how to call an API with it.");
+        }
         let mut names: Vec<(&String, &SavedKey)> = saved.iter().collect();
         names.sort_by(|left, right| left.0.cmp(right.0));
         let listing = if names.is_empty() {
@@ -1266,6 +1273,31 @@ mod tests {
         let refreshed = broker.turn_context("owner", "ordinary prompt").unwrap();
         assert!(refreshed.contains("[secret:TURN_CONTEXT_KEY] (api.openai.com)"));
         assert!(broker.turn_context("owner", "ordinary prompt").is_none(), "told once per change");
+    }
+
+    #[test]
+    fn a_chat_with_no_key_gets_the_calling_rules_with_its_first_one() {
+        let broker = CredentialBroker::with_scheme("http").unwrap();
+        broker.set_endpoint("127.0.0.1:4317".parse().unwrap());
+        let before = broker.instructions("chat");
+        assert!(before.contains("You never see a key's value") && before.contains("no saved keys yet"), "{before}");
+        assert!(!before.contains(PROXY_PREFIX) && !before.contains(PROXY_AUTH_HEADER), "{before}");
+        assert!(broker.turn_context("chat", "ordinary prompt").is_none());
+        // Pasted: the turn that carries the placeholder carries the rules.
+        let intercepted = secret_interception::intercept(&format!("use {GITHUB}"));
+        let reference = intercepted.sanitized.interceptions[0].reference.clone();
+        broker.register("chat", intercepted.captured);
+        let turn = broker.turn_context("chat", &format!("use [secret:{reference}]")).unwrap();
+        assert!(turn.contains(PROXY_PREFIX) && turn.contains(PROXY_AUTH_HEADER), "{turn}");
+        assert!(broker.instructions("chat").contains(PROXY_PREFIX), "and so does the chat's next launch");
+        // Another chat still has none, until one is saved for every chat.
+        assert!(!broker.instructions("other").contains(PROXY_PREFIX));
+        broker.put_saved(
+            "FIRST_KEY",
+            api_keys::Metadata { kind: "openai".into(), hosts: vec!["api.openai.com".into()], aliases: vec![] },
+            None,
+        );
+        assert!(broker.turn_context("other", "ordinary prompt").unwrap().contains(PROXY_PREFIX));
     }
 
     #[test]

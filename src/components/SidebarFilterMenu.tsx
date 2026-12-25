@@ -21,12 +21,11 @@ type Option = { id: string; label: string };
 
 const STATUS_OPTIONS: Option[] = (["all", "active", "waiting", "failed"] as ChatStatusFilter[]).map(id => ({ id, label: CHAT_STATUS_LABELS[id] }));
 
-function groupByOptions(allowProject: boolean): Option[] {
-  const ids: ChatGroupBy[] = allowProject
-    ? ["date", "project", "agent", "status", "none"]
-    // Nothing in Home has a project, so grouping by one would offer a single
-    // "No project" bucket and call it a grouping.
-    : ["date", "agent", "status", "none"];
+function groupByOptions(allowProject: boolean, allowTrail: boolean): Option[] {
+  const every: ChatGroupBy[] = ["date", "project", "trail", "agent", "status", "none"];
+  // Nothing in Home has a project, so grouping by one would offer a single
+  // "No project" bucket and call it a grouping.
+  const ids = every.filter(id => (id !== "project" || allowProject) && (id !== "trail" || allowTrail));
   return ids.map(id => ({ id, label: CHAT_GROUP_BY_LABELS[id] }));
 }
 const SORT_BY_OPTIONS: Option[] = (["recency", "name", "manual"] as ChatSortBy[]).map(id => ({ id, label: CHAT_SORT_BY_LABELS[id] }));
@@ -34,8 +33,8 @@ const SORT_BY_OPTIONS: Option[] = (["recency", "name", "manual"] as ChatSortBy[]
 const ALL_LABEL = "All";
 
 const MENU_WIDTH = 190;
-/** Enough to keep the tallest panel (Group by, five options) on screen. */
-const MENU_HEIGHT_ESTIMATE = 210;
+/** Enough to keep the tallest panel (Group by, six options) on screen. */
+const MENU_HEIGHT_ESTIMATE = 238;
 
 export type SidebarFilterMenuProps = {
   view: ChatView;
@@ -43,10 +42,12 @@ export type SidebarFilterMenuProps = {
   agents: Option[];
   /** False in Home, where no chat has a project to group by. */
   allowProjectGrouping: boolean;
+  /** False where the host cannot make trails. */
+  allowTrailGrouping?: boolean;
   onChange: (view: ChatView) => void;
 };
 
-export function SidebarFilterMenu({ view, agents, allowProjectGrouping, onChange }: SidebarFilterMenuProps) {
+export function SidebarFilterMenu({ view, agents, allowProjectGrouping, allowTrailGrouping = false, onChange }: SidebarFilterMenuProps) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: MENU_WIDTH, height: MENU_HEIGHT_ESTIMATE });
   const [panel, setPanel] = useState<Panel>("root");
 
@@ -61,13 +62,14 @@ export function SidebarFilterMenu({ view, agents, allowProjectGrouping, onChange
     { panel: "status", label: "Status", value: CHAT_STATUS_LABELS[view.status], group: 1 },
     { panel: "agent", label: "Agent", value: agentLabel, group: 1 },
     { panel: "groupBy", label: "Group by", value: CHAT_GROUP_BY_LABELS[view.groupBy], group: 2 },
-    { panel: "sortBy", label: "Sort by", value: CHAT_SORT_BY_LABELS[view.sortBy], group: 2 },
+    // Trails are ordered by what needs the person.
+    ...(view.groupBy === "trail" ? [] : [{ panel: "sortBy" as const, label: "Sort by", value: CHAT_SORT_BY_LABELS[view.sortBy], group: 2 as const }]),
   ];
 
   const panels: Record<Exclude<Panel, "root">, { title: string; options: Option[]; current: string; apply: (id: string) => ChatView }> = {
     status: { title: "Status", options: STATUS_OPTIONS, current: view.status, apply: id => ({ ...view, status: id as ChatStatusFilter }) },
     agent: { title: "Agent", options: [{ id: "all", label: ALL_LABEL }, ...agents], current: view.agent, apply: id => ({ ...view, agent: id }) },
-    groupBy: { title: "Group by", options: groupByOptions(allowProjectGrouping), current: view.groupBy, apply: id => ({ ...view, groupBy: id as ChatGroupBy }) },
+    groupBy: { title: "Group by", options: groupByOptions(allowProjectGrouping, allowTrailGrouping), current: view.groupBy, apply: id => ({ ...view, groupBy: id as ChatGroupBy }) },
     sortBy: { title: "Sort by", options: SORT_BY_OPTIONS, current: view.sortBy, apply: id => ({ ...view, sortBy: id as ChatSortBy }) },
   };
 
