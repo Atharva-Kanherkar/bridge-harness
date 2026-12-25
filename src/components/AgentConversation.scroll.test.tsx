@@ -498,6 +498,14 @@ describe("AgentConversation scroll placement", () => {
         expect(el.scrollTop).toBe(reading - 75);
       });
 
+      it("lets a jump to the top go through when a commit lands before its scroll event", async () => {
+        const el = await longer(chat("cut-jump"), "cut-jump", 20);
+        expect(el.scrollTop).toBeGreaterThan(el.clientHeight);
+        await cutBy(el, el.scrollTop);
+        expect(el.scrollTop).toBe(0);
+        expect(jumpButton()).not.toBeNull();
+      });
+
       const tall = (row: Element, height: number) => {
         row.getBoundingClientRect = () => ({ top: 0, bottom: height, height, left: 0, right: 800, width: 800, x: 0, y: 0, toJSON: () => ({}) });
       };
