@@ -70,6 +70,7 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     connection.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
     )?;
+    connection.set_prepared_statement_cache_capacity(crate::cached_sql::STATEMENTS);
     // Per-frame lookups ask "does this session have any compaction marker?"
     // and "which entries of this kind exist?"; without this index each one
     // walked every entry of the session. Idempotent and cheap to build, so it
@@ -113,6 +114,9 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
         crate::screen_time::skip_waiting_agents(&transaction)?;
         transaction.commit()?;
     }
+    // Trails that make themselves: what a person kept apart, open questions,
+    // and which chats a model has read. See `trails::grouping`.
+    crate::trails::grouping::install_store(&connection)?;
     // Why a chat stopped when nobody stopped it. See `session_interruption`.
     crate::session_interruption::install_store(&mut connection)?;
     // Auto mode chat flags and plan proposal history. See `auto_run`.

@@ -45,10 +45,18 @@ impl Store {
         self.machines.iter().find(|machine| machine.id == id)
     }
 
+    pub fn has(&self, address: &str) -> bool {
+        Target::parse(address).is_ok_and(|target| self.at(&target).is_some())
+    }
+
+    fn at(&self, target: &Target) -> Option<&Machine> {
+        self.machines.iter().find(|machine| Target::parse(&machine.address).as_ref() == Ok(target))
+    }
+
     /// Add a machine. The same address twice answers the one already there.
     pub fn add(&mut self, name: &str, address: &str) -> Result<Machine, String> {
         let target = Target::parse(address)?;
-        if let Some(known) = self.machines.iter().find(|machine| Target::parse(&machine.address).as_ref() == Ok(&target)) {
+        if let Some(known) = self.at(&target) {
             return Ok(known.clone());
         }
         let name: String = name.trim().chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();

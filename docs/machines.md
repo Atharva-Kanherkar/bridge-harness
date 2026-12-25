@@ -6,7 +6,7 @@ Bridge can show any Linux machine you reach with SSH, instead of this Mac. Agent
 
 1. Make sure `ssh user@host` works in a terminal without asking for a password.
 2. In Bridge, click **This Mac** at the bottom of the sidebar, then **Add a machine**.
-3. Type the address. Bridge installs its server there and shows that machine.
+3. Type the address, or pick a host from your SSH config. Bridge installs its server there and shows that machine.
 4. Sign in to Claude Code, Codex or another agent, as on a new Mac.
 5. **Add project** takes a folder on that machine, or a GitHub repository to clone there.
 

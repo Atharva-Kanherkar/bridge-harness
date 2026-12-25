@@ -101,7 +101,8 @@ SOFTWARE.
 
 Connecting to another machine (`src-tauri/src/machines/`) follows T3 Code's SSH
 environments, https://github.com/pingdotgg/t3code at commit `9f19d7c6`:
-`packages/ssh/src/command.ts` and `packages/ssh/src/tunnel.ts`.
+`packages/ssh/src/command.ts`, `packages/ssh/src/config.ts` and
+`packages/ssh/src/tunnel.ts`.
 
 MIT License
 

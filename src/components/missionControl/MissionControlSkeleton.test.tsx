@@ -96,7 +96,7 @@ describe("App's Mission Control fallback", () => {
   it("is the board skeleton, not the generic panel", () => {
     const app = readFileSync(join(__dirname, "..", "..", "App.tsx"), "utf8");
     const branch = app.slice(app.indexOf('view === "mission-control" || paradigm === "grid" ? <'));
-    expect(branch.slice(0, 220)).toContain("<Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><MissionControl");
+    expect(branch.slice(0, 220)).toContain("<Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><AllEventsFeed store={liveEvents}>{events => <MissionControl");
     // the skeleton counts the same chats the board is handed.
     expect(branch.slice(0, 300)).toMatch(/<MissionControl\s+sessions=\{visibleSessions\}/);
     expect(app).not.toContain('label="Loading Mission Control"');

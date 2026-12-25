@@ -67,6 +67,30 @@ pub fn overrides(servers: &[String], scope: &[String]) -> Vec<String> {
     values
 }
 
+/// What Codex adds to a request beside its tools: notes on permissions, the
+/// environment, apps, skills and modes, the project's AGENTS.md, and the rules
+/// for running a team of agents.
+const NOTES_OFF: &[&str] = &[
+    "include_permissions_instructions=false",
+    "include_environment_context=false",
+    "include_apps_instructions=false",
+    "include_collaboration_mode_instructions=false",
+    "skills.include_instructions=false",
+    "project_doc_max_bytes=0",
+    "agents.enabled=false",
+    "features.sleep_tool=false",
+    "features.deferred_tool_world_state=false",
+];
+
+/// The root `-c` values of a text completion: every server of `servers`, every
+/// tool a lookup turns off and [`NOTES_OFF`]. They keep the request small; a
+/// completion is held to text by its caller, which ends it on any tool.
+pub fn text_only(servers: &[String]) -> Vec<String> {
+    let mut values = overrides(servers, &[]);
+    values.extend(NOTES_OFF.iter().map(|value| (*value).to_owned()));
+    values
+}
+
 /// Does the launched process's own config show the lookup's switches? Every
 /// server outside the scope off, each server in it present and on, every
 /// feature of [`features_off`] off, and web search disabled.
@@ -143,6 +167,18 @@ mod tests {
 
     fn config(value: Value) -> Value {
         json!({ "config": value, "layers": [] })
+    }
+
+    #[test]
+    fn a_text_completion_turns_off_every_server_every_tool_and_every_note() {
+        let values = text_only(&["github".to_owned(), "linear".to_owned()]);
+        for wanted in ["mcp_servers.github.enabled=false", "mcp_servers.linear.enabled=false", "agents.enabled=false", WEB_SEARCH_OFF] {
+            assert!(values.iter().any(|value| value == wanted), "{wanted}");
+        }
+        for feature in features_off() {
+            assert!(values.contains(&format!("features.{feature}=false")), "{feature}");
+        }
+        assert!(NOTES_OFF.iter().all(|note| values.iter().any(|value| value == note)));
     }
 
     fn all_off(scope_on: &[&str], others_off: &[&str]) -> Value {
