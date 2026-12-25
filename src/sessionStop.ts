@@ -6,12 +6,17 @@ type StopSession = Pick<Session, "id" | "status" | "activeTurnId">;
 const delivered = (session: StopSession) => !!session.activeTurnId || ["working", "waiting", "checkpointing"].includes(session.status);
 
 /** Requests belong to session IDs, including requests made before launch has
- * acknowledged a turn. Switching the selected chat never retargets a stop. */
-export function createSessionStops(interrupt: (id: string) => Promise<void>, changed: () => void, failed: (id: string, error: unknown) => void) {
-  type Send = { cancelled: boolean; finished: boolean; phase: "preparing" | "starting" | "submitted"; withdrawn?: () => void };
+ * acknowledged a turn. Switching the selected chat never retargets a stop.
+ *
+ * `read` answers with the host's current copy of a session. An interrupt can
+ * overtake a message still on its way, which then starts a turn after the stop.
+ * Only a read made once both have answered can tell. */
+export function createSessionStops(interrupt: (id: string) => Promise<void>, changed: () => void, failed: (id: string, error: unknown) => void, read: (id: string) => Promise<StopSession | null>) {
+  type Send = { cancelled: boolean; finished: boolean; returned: boolean; phase: "preparing" | "starting" | "submitted"; withdrawn?: () => void };
   // `stale`: the chat was already `stopped` when Stop was pressed — its last
   // turn's state, not news about this request — and has not been seen live since.
-  type Request = { sent: boolean; acknowledged: boolean; stale: boolean; captured: Set<Send>; settled: Promise<void>; release: () => void };
+  // `overtook`: the interrupt left while a captured message was still on its way.
+  type Request = { sent: boolean; acknowledged: boolean; overtook: boolean; stale: boolean; captured: Set<Send>; settled: Promise<void>; release: () => void };
   const requests = new Map<string, Request>();
   const sends = new Map<string, Set<Send>>();
   let disposed = false;
@@ -20,23 +25,39 @@ export function createSessionStops(interrupt: (id: string) => Promise<void>, cha
     const request = requests.get(id);
     if (!request || request.sent) return;
     request.sent = true;
+    request.acknowledged = false;
+    request.overtook = [...request.captured].some(item => item.phase !== "preparing" && !item.returned);
     void interrupt(id).then(() => {
       if (disposed || requests.get(id) !== request) return;
       request.acknowledged = true;
+      confirm(id, request);
       changed();
-    }, error => {
+    }, error => giveUp(id, request, error));
+  }
+  function giveUp(id: string, request: Request, error: unknown) {
+    if (disposed || requests.get(id) !== request) return;
+    remove(id);
+    failed(id, error);
+    changed();
+  }
+  function confirm(id: string, request: Request) {
+    if (!request.overtook || !request.acknowledged || [...request.captured].some(item => !item.finished)) return;
+    void read(id).then(session => {
       if (disposed || requests.get(id) !== request) return;
-      remove(id);
-      failed(id, error);
+      request.overtook = false;
+      if (session && delivered(session)) {
+        request.sent = false;
+        send(id);
+      }
       changed();
-    });
+    }, error => giveUp(id, request, error));
   }
   return {
     has: (id?: string) => !!id && requests.has(id),
     /** `withdrawn` runs synchronously when Stop lands before submission: the
      * words never reached the backend, so the sender can hand them back. */
     beginSend(id: string, withdrawn?: () => void) {
-      const entry: Send = { cancelled: false, finished: false, phase: "preparing", withdrawn };
+      const entry: Send = { cancelled: false, finished: false, returned: false, phase: "preparing", withdrawn };
       const active = sends.get(id) ?? new Set<Send>();
       active.add(entry); sends.set(id, active);
       return {
@@ -46,12 +67,17 @@ export function createSessionStops(interrupt: (id: string) => Promise<void>, cha
         starting() { entry.phase = "starting"; },
         submitted() { entry.phase = "submitted"; },
         stopIfCancelled() {
+          entry.returned = true;
           if (entry.cancelled && requests.get(id)?.captured.has(entry)) send(id);
         },
         finish() {
-          entry.finished = true; active.delete(entry);
+          if (entry.finished) return;
+          entry.finished = entry.returned = true; active.delete(entry);
           if (!active.size) sends.delete(id);
-          if (!disposed) changed();
+          if (disposed) return;
+          const request = requests.get(id);
+          if (request?.captured.has(entry)) confirm(id, request);
+          changed();
         },
       };
     },
@@ -69,7 +95,7 @@ export function createSessionStops(interrupt: (id: string) => Promise<void>, cha
       }
       let release!: () => void;
       const settled = new Promise<void>(resolve => { release = resolve; });
-      requests.set(session.id, { sent: false, acknowledged: false, stale: session.status === "stopped", captured, settled, release });
+      requests.set(session.id, { sent: false, acknowledged: false, overtook: false, stale: session.status === "stopped", captured, settled, release });
       changed();
       if (delivered(session)) send(session.id);
     },
@@ -79,6 +105,7 @@ export function createSessionStops(interrupt: (id: string) => Promise<void>, cha
         const session = sessions.find(session => session.id === id);
         if (session && session.status !== "stopped") request.stale = false;
         if (session && delivered(session)) { send(id); continue; }
+        if (request.overtook) continue;
         // A captured send still starting owns this request: when its launch
         // returns, it stops what it launched and only then may Stop settle.
         if ([...request.captured].some(item => !item.finished)) continue;
@@ -96,10 +123,10 @@ export function createSessionStops(interrupt: (id: string) => Promise<void>, cha
   };
 }
 
-export function useSessionStops(sessions: Session[], pendingIds: ReadonlySet<string>, interrupt: (id: string) => Promise<void>, failed: (id: string, error: unknown) => void) {
+export function useSessionStops(sessions: Session[], pendingIds: ReadonlySet<string>, interrupt: (id: string) => Promise<void>, failed: (id: string, error: unknown) => void, read: (id: string) => Promise<StopSession | null>) {
   const [revision, changed] = useReducer(value => value + 1, 0);
-  const callbacks = useLatest({ interrupt, failed });
-  const [controller] = useState(() => createSessionStops(id => callbacks.current.interrupt(id), changed, (id, error) => callbacks.current.failed(id, error)));
+  const callbacks = useLatest({ interrupt, read, failed });
+  const [controller] = useState(() => createSessionStops(id => callbacks.current.interrupt(id), changed, (id, error) => callbacks.current.failed(id, error), id => callbacks.current.read(id)));
   useEffect(() => controller.reconcile(sessions, pendingIds), [controller, sessions, pendingIds, revision]);
   // Requests are scoped to this mounted app. Promise callbacks never touch a
   // newer controller after teardown.

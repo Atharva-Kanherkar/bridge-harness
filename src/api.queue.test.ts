@@ -20,15 +20,15 @@ describe("native invoke scheduling", () => {
       if (active > 24) return Promise.reject("The Bridge daemon is busy; try again");
       return new Promise(resolve => queueMicrotask(() => {
         active -= 1;
-        resolve({ revision: "r1", full: { projects: [], workspaces: [], sessions: [], events: [] }, sessions: [], removedSessionIds: [] });
+        resolve({ session: null });
       }));
     });
 
-    const reads = Array.from({ length: 60 }, () => bridgeApi.state());
+    const reads = Array.from({ length: 60 }, () => bridgeApi.getSession("session"));
     expect(invoke).toHaveBeenCalledTimes(4);
     const results = await Promise.all(reads);
     expect(results).toHaveLength(60);
-    expect(results.every(result => result.sessions.length === 0)).toBe(true);
+    expect(results.every(result => result === null)).toBe(true);
     expect(peak).toBe(4);
     expect(invoke).toHaveBeenCalledTimes(60);
   });
@@ -67,9 +67,11 @@ describe("native invoke scheduling", () => {
   it("routes state(), getSession() and listSessions() to the app-state delta and on-demand session commands", async () => {
     invoke
       .mockResolvedValueOnce({ revision: "r1", full: { projects: [], workspaces: [], sessions: [], events: [] }, sessions: [], removedSessionIds: [] })
+      .mockResolvedValueOnce({ revision: "r1", since: "r1", sessions: [], removedSessionIds: [] })
       .mockResolvedValueOnce({ session: { id: "wf-1", kind: "workflow" } })
       .mockResolvedValueOnce({ sessions: [{ id: "wf-1", kind: "workflow" }], total: 1 });
 
+    await bridgeApi.state();
     await bridgeApi.state();
     await expect(bridgeApi.getSession("wf-1")).resolves.toEqual({ id: "wf-1", kind: "workflow" });
     await expect(bridgeApi.listSessions({ kind: "workflow", limit: 20 })).resolves.toEqual({
@@ -78,7 +80,7 @@ describe("native invoke scheduling", () => {
     });
 
     expect(invoke.mock.calls).toEqual([
-      // The reader is shared by the module: an earlier test's read left it a revision.
+      ["get_app_state_delta", {}],
       ["get_app_state_delta", { since: "r1" }],
       ["get_session", { sessionId: "wf-1" }],
       ["list_sessions", { kind: "workflow", limit: 20 }],
