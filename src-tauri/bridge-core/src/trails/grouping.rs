@@ -540,27 +540,35 @@ fn announced(trail: &store::TrailRow, chat: &Chat, new_trail: bool) -> TrailMemb
     }
 }
 
-/// Put a chat on an open trail, unless it found a place or was refused since.
+/// Put a chat on an open trail, unless it found a place since, or the person
+/// said it does not belong there and nobody but them is putting it back.
 pub fn join(db: &Connection, chat_id: &str, trail_id: &str, by: TrailAddedBy, now: &str) -> Result<Option<TrailMemberAdded>, BridgeError> {
     let member = session(chat_id);
     let Some(trail) = store::get(db, trail_id)?.filter(|trail| trail.archived_at.is_none()) else { return Ok(None) };
     let Some(chat) = chat(db, chat_id)? else { return Ok(None) };
-    if store::trail_of(db, &member)?.is_some() || (by == TrailAddedBy::Auto && store::is_dismissed(db, trail_id, &member)?) {
+    if store::trail_of(db, &member)?.is_some() || (by == TrailAddedBy::Auto && kept_off(db, &Apart::read(db)?, trail_id, &member)?) {
         return Ok(None);
     }
     Ok(store::add_member(db, trail_id, &member, by, now)?.then(|| announced(&trail, &chat, false)))
 }
 
-/// Make a trail of chats that are still on none. Fewer than two is no trail.
+/// Make a trail of chats that are still on none. Fewer than two is no trail,
+/// and neither are chats the person separated, unless they make it.
 pub fn form(db: &Connection, ids: &[String], title: Option<&str>, by: TrailAddedBy, now: &str) -> Result<Vec<TrailMemberAdded>, BridgeError> {
-    let mut free = Vec::with_capacity(ids.len());
+    let mut free: Vec<Chat> = Vec::with_capacity(ids.len());
     for id in ids {
-        if store::trail_of(db, &session(id))?.is_none() {
+        if !free.iter().any(|chat| chat.id == *id) && store::trail_of(db, &session(id))?.is_none() {
             free.extend(chat(db, id)?);
         }
     }
     if free.len() < 2 {
         return Ok(Vec::new());
+    }
+    if by == TrailAddedBy::Auto {
+        let apart = Apart::read(db)?;
+        if free.iter().enumerate().any(|(index, left)| free[index + 1..].iter().any(|right| apart.holds(&left.id, &right.id))) {
+            return Ok(Vec::new());
+        }
     }
     let refs: Vec<&Chat> = free.iter().collect();
     let title = match title {
@@ -878,6 +886,31 @@ pub(super) mod tests {
         assert_eq!(held, 2, "a new chat goes with one of them, never with both");
         store::remove_member(&db, &trail, &session("c"), "t2").unwrap();
         assert!(run(&db).is_empty(), "a chat taken off stays off");
+    }
+
+    #[test]
+    fn an_answer_given_after_the_plan_was_read_still_counts() {
+        let db = database();
+        for id in ["a", "b", "c"] {
+            chat_saying(&db, id, id, 20, if id == "c" { "o/r#9" } else { "o/r#5" });
+        }
+        let trail = store::create(&db, "Nine", None, "t0").unwrap();
+        chat_saying(&db, "on", "on", 20, "o/r#9");
+        store::add_member(&db, &trail.id, &session("on"), TrailAddedBy::Person, "t0").unwrap();
+        let plan = prepare(&db, &mut Subjects::default(), now()).unwrap();
+        assert_eq!((plan.joins.len(), plan.forms.len()), (1, 1));
+        separate(&db, "a", "b", "t1").unwrap();
+        separate(&db, "c", "on", "t1").unwrap();
+        assert!(apply(&db, &plan, "t2").unwrap().is_empty());
+        assert_eq!(store::list(&db, false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn one_chat_named_twice_is_no_trail() {
+        let db = database();
+        chat_saying(&db, "a", "A", 20, "o/r#5");
+        assert!(form(&db, &["a".into(), "a".into()], None, TrailAddedBy::Auto, "t").unwrap().is_empty());
+        assert!(store::list(&db, true).unwrap().is_empty());
     }
 
     #[test]
