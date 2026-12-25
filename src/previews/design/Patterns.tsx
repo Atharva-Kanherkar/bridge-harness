@@ -57,7 +57,8 @@ export function Folds() {
   const [open, setOpen] = useState<number | null>(0);
   const [removed, setRemoved] = useState<number>();
   const [notice, setNotice] = useState<UndoNotice>();
-  return <div className="grid gap-x-12 @min-[760px]/main:grid-cols-[208px_minmax(0,1fr)]">
+  // Rows and sections reach 12px past their text, into a screen's own margin.
+  return <div className="grid grid-cols-[minmax(0,1fr)] gap-x-12 px-3 @min-[760px]/main:grid-cols-[208px_minmax(0,1fr)]">
     <SectionRail label="Note sections" value={section} onChange={setSection}
       groups={[{ items: [{ value: "all", label: "All notes", count: 2 }] }, { label: "Older", items: [{ value: "done", label: "Done" }] }]} />
     <div>
