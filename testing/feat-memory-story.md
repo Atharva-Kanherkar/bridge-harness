@@ -34,8 +34,8 @@ Protocol 1.144, additive over 1.143.
   About you, About your projects, Retired. Under 760 px the rail is a dropdown.
 - One memory opens at a time, in place. Its story loads when it opens.
 - A chat name in a story opens that chat.
-- Search covers every loaded memory in the section, reads the remaining pages
-  first, and matches the text and the name of the source chat.
+- Search covers every saved and waiting memory, yours and every project's, on
+  every page, and matches the text and the name of the source chat.
 - Forget hides the row at once and offers Undo for 5 seconds. The delete is
   sent when the time ends, when another memory is forgotten, or when the
   screen closes. Undo sends nothing.
@@ -58,6 +58,6 @@ Protocol 1.144, additive over 1.143.
 
 - Rust: `memory_story.rs`, the 1.144 handshake test, the protocol drift test.
 - Frontend: `MemoryDialog.test.tsx`, `TasteRules.test.tsx`,
-  `MemorySessions.test.tsx`, `ui/disclosure.test.tsx`, `designSystem.test.ts`.
+  `MemorySessions.test.tsx`, `ui/disclosure.test.tsx`, `useUndo.test.tsx`, `designSystem.test.ts`.
 - Live: Playwright at the four widths, dark and light, measuring that a row's
   title keeps its box when it opens and that carets share one column.
