@@ -741,7 +741,11 @@ function AppContent() {
     setView("bench");
   }, []);
   const clearBenchRequest = useCallback(() => setBenchRequest(null), []);
-  const benchmarkModel = useCallback((harness: Harness, model: string, effort: string | null) => openBench({ harness, model, effort: effort ?? undefined }), [openBench]);
+  const benchmarkModel = useCallback((harness: Harness, model: string, effort: string | null, workspaceId?: string) => openBench({ harness, model, effort: effort ?? undefined, workspaceId }), [openBench]);
+  const benchProjectName = useCallback((workspaceId: string) => {
+    const workspace = state.workspaces.find(item => item.id === workspaceId);
+    return state.projects.find(project => project.id === workspace?.projectId)?.name ?? workspace?.title;
+  }, [state.workspaces, state.projects]);
 
   // Sidebar "Fork chat…": the dialog needs an entry to fork at, so resolve the
   // chat's head first. A chat with no messages has nothing to fork.
@@ -5228,7 +5232,7 @@ function AppContent() {
           else setView("workspace");
         }}
         onError={setError}
-      /> : view === "workflows" ? <Suspense fallback={<AppScreenLoading app="workflows" />}><WorkflowsScreen projects={state.projects} onContinueInChat={result => { setState(result.state); openSession(result.sessionId); }} initialDraft={workflowDraft} onDraftOpened={clearWorkflowDraft} focusRun={focusWorkflowRun} onRunFocused={clearFocusWorkflowRun} /></Suspense> : view === "marketplace" ? <Suspense fallback={<AppScreenLoading app="store" />}><MarketplaceScreen onOpenApp={openApp} /></Suspense> : view === "personal-app" && personalAppId ? <PersonalAppSurface key={personalAppId} appId={personalAppId} onOpenSettings={() => { setSettingsSection("permissions"); setView("settings"); }} /> : view === "usage" ? <Suspense fallback={<AppScreenLoading app="usage" />}><UsageScreen onError={setError} onOpenMeter={openMeter} insightRequest={insightRequest} /></Suspense> : view === "reviews" ? <Suspense fallback={<AppScreenLoading app="reviews" />}><ReviewsScreen focusJob={reviewFocus} onJobFocused={clearReviewFocus} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "bench" ? <Suspense fallback={<AppScreenLoading app="bench" />}><BenchPage adapters={adapters} request={benchRequest} onRequestOpened={clearBenchRequest} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "pulls" ? <PullsScreen
+      /> : view === "workflows" ? <Suspense fallback={<AppScreenLoading app="workflows" />}><WorkflowsScreen projects={state.projects} onContinueInChat={result => { setState(result.state); openSession(result.sessionId); }} initialDraft={workflowDraft} onDraftOpened={clearWorkflowDraft} focusRun={focusWorkflowRun} onRunFocused={clearFocusWorkflowRun} /></Suspense> : view === "marketplace" ? <Suspense fallback={<AppScreenLoading app="store" />}><MarketplaceScreen onOpenApp={openApp} /></Suspense> : view === "personal-app" && personalAppId ? <PersonalAppSurface key={personalAppId} appId={personalAppId} onOpenSettings={() => { setSettingsSection("permissions"); setView("settings"); }} /> : view === "usage" ? <Suspense fallback={<AppScreenLoading app="usage" />}><UsageScreen onError={setError} onOpenMeter={openMeter} insightRequest={insightRequest} /></Suspense> : view === "reviews" ? <Suspense fallback={<AppScreenLoading app="reviews" />}><ReviewsScreen focusJob={reviewFocus} onJobFocused={clearReviewFocus} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "bench" ? <Suspense fallback={<AppScreenLoading app="bench" />}><BenchPage adapters={adapters} projectName={benchProjectName} request={benchRequest} onRequestOpened={clearBenchRequest} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "pulls" ? <PullsScreen
         workspaces={state.workspaces}
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
@@ -5635,7 +5639,7 @@ function AppContent() {
                     header={<ChatWorkShelf sessionId={session.id} harness={session.harness} prs={chatPrs.prs} onOpen={showWorkInDock} onFix={draftPullRequestFix} />}
                     leading={contextRing}
                     modelControl={composerHasModelPicker
-                      ? <ChatModelControl adapters={adapters} accounts={providerAccounts} account={session.account ?? null} harness={session.harness} model={session.model ?? null} disabled={busy || turnActive} disabledReason={turnActive ? "Wait for the current response before switching models" : undefined} onChange={(harness, model, account) => void changeChatModel(harness, model, account)} compact roleLabel={session.kind === "orchestrator" ? "Orchestrator" : "Chat"} effort={session.effort} onEffortChange={effort => void changeChatEffort(effort)} speed={session.speed ?? null} onSpeedChange={speed => void changeChatSpeed(speed)} onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); await invalidateHealth(); }} accessControl={accessModeControl} onBenchmark={benchmarkModel} />
+                      ? <ChatModelControl adapters={adapters} accounts={providerAccounts} account={session.account ?? null} harness={session.harness} model={session.model ?? null} disabled={busy || turnActive} disabledReason={turnActive ? "Wait for the current response before switching models" : undefined} onChange={(harness, model, account) => void changeChatModel(harness, model, account)} compact roleLabel={session.kind === "orchestrator" ? "Orchestrator" : "Chat"} effort={session.effort} onEffortChange={effort => void changeChatEffort(effort)} speed={session.speed ?? null} onSpeedChange={speed => void changeChatSpeed(speed)} onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); await invalidateHealth(); }} accessControl={accessModeControl} onBenchmark={(harness, model, effort) => benchmarkModel(harness, model, effort, hasRepo ? workspace?.id : undefined)} />
                       : <ComposerHarnessLabel harness={session.harness} />}
                     accessControl={accessControl}
                     footer={<ComposerContextStrip

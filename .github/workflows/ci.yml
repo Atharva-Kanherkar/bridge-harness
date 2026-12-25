@@ -77,6 +77,10 @@ jobs:
           bunx playwright install --with-deps chromium --only-shell
           bun run test:design
 
+      - name: Bench smoke (picker to share card, and keyboard only)
+        timeout-minutes: 5
+        run: node scripts/smoke-bridge-bench.mjs
+
       - name: Web tests (vitest)
         run: bunx vitest run
 

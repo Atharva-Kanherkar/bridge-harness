@@ -25,8 +25,9 @@ const UNKNOWN_LIMIT_CENTS = 500;
 export type BenchProgress = { runId: string; taskId?: string | null; phase: BenchPhase; verdict?: BenchVerdict | null; tier?: BenchTier | null };
 
 /** What opens the Bench app on its setup: a model from the picker, or chats
- *  from the sidebar. `key` makes two equal requests two requests. */
-export type BenchRequest = { key: number; harness?: string; model?: string; effort?: string; sessionIds?: string[] };
+ *  from the sidebar. `key` makes two equal requests two requests.
+ *  `workspaceId` keeps the chats offered to that workspace's project. */
+export type BenchRequest = { key: number; harness?: string; model?: string; effort?: string; sessionIds?: string[]; workspaceId?: string };
 
 export const PHASE_LABEL: Record<BenchPhase, string> = {
   queued: "Waiting",
@@ -48,6 +49,15 @@ export const TIER_LABEL: Record<BenchTier, string> = {
   hidden_tests: "Tests from the accepted change",
   reference_review: "Compared with the accepted change",
 };
+
+export const STRONGEST_FIRST = ["reference_review", "hidden_tests", "checks"] as const satisfies readonly BenchTier[];
+
+/** The tier a verdict comes from. `tier` on a result is the strongest one that
+ *  ran, which on a failure can be one that passed: any failed tier fails it. */
+export function decidingTier({ verdict, tier, tiers }: Pick<BenchResult, "verdict" | "tier" | "tiers">): BenchTier | null {
+  if (verdict !== "unresolved") return tier ?? null;
+  return STRONGEST_FIRST.find(name => tiers.some(entry => entry.tier === name && entry.status === "failed")) ?? null;
+}
 
 /** The same evidence where a row has no room for a sentence. */
 export const TIER_SHORT: Record<BenchTier, string> = {
@@ -156,7 +166,7 @@ export function suggestedLimitCents(estimate: BenchEstimate | undefined, tasks: 
   return Math.max(MIN_LIMIT_CENTS, Math.ceil(estimate.costMicrousd * 1.5 / 1_000_000) * 100);
 }
 
-/** Cents from what was typed, or null when it is not an amount of at least $1. */
+/** Cents from what was typed, or null when it is not an amount from $1 to $10,000. */
 export function parseLimit(text: string): number | null {
   const typed = text.trim().replace(/^\$/, "");
   if (!/^\d+(\.\d{1,2})?$/.test(typed)) return null;

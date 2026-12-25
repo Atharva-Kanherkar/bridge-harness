@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
-import { resetMockBench, mockBenchRun } from "../benchMock";
+import { mockBenchResult, mockBenchRun, resetMockBench } from "../benchMock";
 import type { BenchProgress } from "../bench";
 import type { BenchEstimate, BenchPhase, BenchRunDetail } from "../protocol/generated/protocol";
 import type { AdapterDescriptor } from "../types";
@@ -120,8 +120,31 @@ describe("setting up a benchmark", () => {
     const limit = document.querySelector<HTMLInputElement>("#bench-limit")!;
     expect(limit.value).toBe("18");
     await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(limit, "0.5"); limit.dispatchEvent(new Event("input", { bubbles: true })); });
-    await says("Enter at least $1.");
+    await says("Enter an amount from $1 to $10,000.");
     expect(button("Start benchmark")?.disabled).toBe(true);
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(limit, "20000"); limit.dispatchEvent(new Event("input", { bubbles: true })); });
+    await says("Enter an amount from $1 to $10,000.");
+    expect(button("Start benchmark")?.disabled).toBe(true);
+  });
+
+  it("looks only in the project it was opened from, until told to look everywhere", async () => {
+    const candidates = vi.spyOn(bridgeApi, "benchCandidates");
+    await open({ projectName: () => "Atlas", request: { key: 1, workspaceId: "demo-1" } });
+    await says("From chats in Atlas.");
+    expect(candidates).toHaveBeenLastCalledWith({ workspaceId: "demo-1" });
+    expect(document.querySelector('[aria-label="Chats"] li')?.textContent).not.toContain("Atlas");
+    await press("All projects");
+    await until(() => document.querySelector('[aria-label="Chats"] li')?.textContent?.includes("Atlas"), "the project on each chat");
+    expect(candidates).toHaveBeenLastCalledWith({});
+    expect(button("All projects")).toBeUndefined();
+  });
+
+  it("offers every project when this one has nothing to use", async () => {
+    vi.spyOn(bridgeApi, "benchCandidates").mockResolvedValueOnce({ tasks: [], excluded: [] });
+    await open({ projectName: () => "Atlas", request: { key: 1, workspaceId: "demo-1" } });
+    await says("No finished chats to use in Atlas yet");
+    await press("All projects");
+    await says("$11.56");
   });
 
   it("says why when there is nothing to use, when reading fails and when the start is refused", async () => {
@@ -210,6 +233,49 @@ describe("a running benchmark", () => {
     await says("Not graded");
   });
 
+  it("says a chat the run never reached was not graded, and stops asking", async () => {
+    resetMockBench(40);
+    await open({ request: { key: 1, harness: "codex", model: "gpt-5.6-terra" } });
+    await press("Start benchmark");
+    await until(() => document.querySelector("[data-bench-task] [data-verdict]"), "a verdict");
+    await press("Stop");
+    await says("You stopped this run.");
+    const left = await until(() => [...document.querySelectorAll<HTMLElement>("[data-bench-task]")].find(row => row.textContent?.includes("Not graded")), "a chat that was never started");
+    const read = vi.spyOn(bridgeApi, "benchResult");
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await act(async () => left.querySelector("button")!.click());
+      await until(() => document.querySelector('[aria-label="Request"]'), "its request");
+      await until(() => document.querySelector("[data-phase]")?.textContent === "Not graded", "that it was not graded");
+      expect(document.body.textContent).toContain("This chat was not graded.");
+      // A read sent before the run was known to be over may still be followed by one more.
+      const tick = async () => { await act(async () => { vi.advanceTimersByTime(5_000); }); await wait(5); };
+      await tick();
+      const reads = read.mock.calls.length;
+      for (let ticks = 0; ticks < 4; ticks += 1) await tick();
+      expect(read).toHaveBeenCalledTimes(reads);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("says a chat still to come is waiting, whatever other runs have finished", async () => {
+    resetMockBench(200);
+    await open({ request: { key: 1, harness: "codex", model: "gpt-5.6-terra" } });
+    await press("Start benchmark");
+    const next = await until(() => [...document.querySelectorAll<HTMLElement>("[data-bench-task]")].at(-1), "the last chat");
+    await act(async () => next.querySelector("button")!.click());
+    await until(() => document.querySelector('[aria-label="Request"]'), "its request");
+    expect(document.querySelector("[data-phase]")?.textContent).toBe("Waiting");
+    expect(document.body.textContent).toContain("Nothing to show until this chat is graded.");
+  });
+
+  it("keeps each chat's evidence on a narrow screen", async () => {
+    await open();
+    await openRun("run-opus");
+    const cell = document.querySelector('[data-bench-task="task-5"] [data-narrow-tier]');
+    expect(cell?.textContent).toBe(" · Review");
+    expect(cell?.className).toContain("@min-[760px]/main:hidden");
+  });
+
   it("keeps the run on screen when a reread fails", async () => {
     await open();
     await openRun("run-opus");
@@ -246,6 +312,16 @@ describe("what a result rests on", () => {
     expect(openChat).toHaveBeenCalledWith("session-bench-5");
   });
 
+  it("names the commit it started from, the replay that was graded and what decided it", async () => {
+    await open();
+    await openRun("run-opus");
+    await act(async () => document.querySelector<HTMLElement>('[data-bench-task="task-5"] button')!.click());
+    const { result } = mockBenchResult("run-opus", "task-5");
+    await says(`Started from commit ${result.task.startCommit.slice(0, 10)}.`);
+    await says(`Graded at commit ${result.repositoryHead!.slice(0, 10)}, content ${result.dirtyDigest!.slice(0, 10)}.`);
+    expect([...document.querySelectorAll<HTMLElement>("[data-tier]")].filter(row => row.textContent?.includes("Decided the result")).map(row => row.dataset.tier)).toEqual(["reference_review"]);
+  });
+
   it("warns when the model looked things up", async () => {
     await open();
     await openRun("run-opus");
@@ -267,6 +343,29 @@ describe("comparing", () => {
     const bars = [...document.querySelectorAll<HTMLElement>('[data-compared-run="run-opus"] [data-bar]')].map(bar => Math.round(parseFloat(bar.style.width)));
     expect(bars).toEqual([86, 100, 100]);
     expect(document.querySelector('[data-compared-run="run-opus"]')?.textContent).toContain("6 of 7");
+  });
+
+  it("reads a benchmark again when asked, and drops the failure with the run that caused it", async () => {
+    const read = bridgeApi.benchRun;
+    let broken = true;
+    vi.spyOn(bridgeApi, "benchRun").mockImplementation(id => broken && id === "run-terra" ? Promise.reject(new Error("The daemon went away.")) : read(id));
+    await open();
+    await openRun("run-opus");
+    await press("Compare");
+    await until(() => document.querySelector('[data-compared-run="run-sonnet"]'), "the comparison");
+    const terra = () => [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')].find(box => box.getAttribute("aria-label")?.includes("Terra"))!;
+    await act(async () => terra().click());
+    await says("The daemon went away.");
+    // The two left are already read, so no later read is there to clear it.
+    await act(async () => terra().click());
+    await until(() => document.querySelector('[data-compared-run="run-sonnet"]'), "the first comparison again");
+    expect(document.body.textContent).not.toContain("The daemon went away.");
+    await act(async () => terra().click());
+    await says("The daemon went away.");
+    broken = false;
+    await press("Try again");
+    await until(() => document.querySelector('[data-compared-run="run-terra"]'), "the comparison");
+    expect(document.body.textContent).not.toContain("The daemon went away.");
   });
 
   it("compares tests only across reviewers, and says so", async () => {

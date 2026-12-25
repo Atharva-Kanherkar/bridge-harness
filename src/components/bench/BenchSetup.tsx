@@ -33,9 +33,11 @@ function firstPick(adapters: readonly AdapterDescriptor[], request: BenchRequest
   return adapter && model ? { harness: adapter.id, model, effort: adapter.id === request.harness ? request.effort ?? null : null } : null;
 }
 
-export function BenchSetup({ adapters, request, running, onBack, onStarted, onOpenRun }: {
+export function BenchSetup({ adapters, request, projectName, running, onBack, onStarted, onOpenRun }: {
   adapters: AdapterDescriptor[];
   request: BenchRequest;
+  /** What the project of a chat's workspace is called. */
+  projectName?: (workspaceId: string) => string | undefined;
   /** The run in progress: Bridge runs one at a time. */
   running?: BenchRun;
   onBack: () => void;
@@ -51,18 +53,22 @@ export function BenchSetup({ adapters, request, running, onBack, onStarted, onOp
   const [estimate, setEstimate] = useState<{ key: string; value?: BenchEstimate; error?: string }>();
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string>();
+  const [everywhere, setEverywhere] = useState(false);
   const { sessionIds } = request;
+  const workspaceId = everywhere ? undefined : request.workspaceId;
+  const scope = workspaceId && (projectName?.(workspaceId) ?? "this project");
 
   useEffect(() => {
     let active = true;
-    bridgeApi.benchCandidates(sessionIds ? { sessionIds } : {}).then(found => {
+    bridgeApi.benchCandidates({ ...(sessionIds && { sessionIds }), ...(workspaceId && { workspaceId }) }).then(found => {
       if (!active) return;
       setCandidates(found);
       setPicked(new Set(found.tasks.slice(0, sessionIds ? MAX_PICKED : DEFAULT_PICKED).map(task => task.taskId)));
     }, cause => { if (active) setReadError(friendlyError(cause, "Couldn't read your finished chats.")); });
     return () => { active = false; };
-  }, [sessionIds, attempt]);
+  }, [sessionIds, workspaceId, attempt]);
   const retry = () => { setReadError(undefined); setAttempt(count => count + 1); };
+  const lookEverywhere = () => { setCandidates(undefined); setEverywhere(true); };
 
   const wanted = choice ?? firstPick(adapters, request);
   const pick = wanted && { ...wanted, effort: effortFor(adapters, wanted, wanted.effort) };
@@ -116,7 +122,7 @@ export function BenchSetup({ adapters, request, running, onBack, onStarted, onOp
     {!candidates && !readError && <SkeletonRows label="Finding chats that can be replayed" rows={6} lead="icon" trailing />}
 
     {candidates && tasks.length === 0 && <>
-      <PaneState icon={MessagesSquare} title={sessionIds ? "None of these chats can be used" : "No finished chats to use yet"} action={sessionIds && <Button variant="outline" onClick={onBack}>All benchmarks</Button>}>
+      <PaneState icon={MessagesSquare} title={sessionIds ? "None of these chats can be used" : `No finished chats to use ${scope ? `in ${scope} ` : ""}yet`} action={scope ? <Button variant="outline" onClick={lookEverywhere}>All projects</Button> : sessionIds && <Button variant="outline" onClick={onBack}>All benchmarks</Button>}>
         A benchmark needs a chat that started from a known commit and ended in a change you kept, such as a merged pull request.
       </PaneState>
       <Excluded excluded={candidates.excluded} asked={sessionIds} found={0} open />
@@ -142,7 +148,7 @@ export function BenchSetup({ adapters, request, running, onBack, onStarted, onOp
             <InputGroupInput id="bench-limit" inputMode="decimal" value={typedLimit ?? suggested} aria-invalid={limit === null || undefined} aria-describedby={limit === null ? "bench-limit-error" : undefined} onChange={event => setTypedLimit(event.currentTarget.value)} />
           </InputGroup>
         </div>
-        {limit === null && <p id="bench-limit-error" role="alert" className="pb-1.5 text-meta text-destructive">Enter at least $1.</p>}
+        {limit === null && <p id="bench-limit-error" role="alert" className="pb-1.5 text-meta text-destructive">Enter an amount from $1 to $10,000.</p>}
       </div>
 
       <Tiles label="Estimate">
@@ -156,8 +162,9 @@ export function BenchSetup({ adapters, request, running, onBack, onStarted, onOp
       {current?.error && <Alert role="alert" variant="error" className="mt-4"><CircleAlert aria-hidden="true" /><AlertTitle>{current.error}</AlertTitle></Alert>}
 
       <section aria-label="Chats" className="mt-9">
-        <SectionHeading ruled title="Chats" count={taskIds.length} description={full ? `A benchmark takes at most ${MAX_PICKED} chats.` : undefined}
+        <SectionHeading ruled title="Chats" count={taskIds.length} description={[scope && `From chats in ${scope}.`, full && `A benchmark takes at most ${MAX_PICKED} chats.`].filter(Boolean).join(" ") || undefined}
           action={<>
+            {scope && <Button variant="ghost" onClick={lookEverywhere}>All projects</Button>}
             <Button variant="ghost" disabled={taskIds.length === Math.min(tasks.length, MAX_PICKED)} onClick={() => setPicked(new Set(tasks.slice(0, MAX_PICKED).map(task => task.taskId)))}>Select all</Button>
             <Button variant="ghost" disabled={taskIds.length === 0} onClick={() => setPicked(new Set())}>Clear</Button>
           </>} />
@@ -170,7 +177,7 @@ export function BenchSetup({ adapters, request, running, onBack, onStarted, onOp
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-ui font-medium text-foreground">{task.title}</span>
                   <span className="mt-0.5 block text-meta text-foreground/65">
-                    {[FAMILY_LABEL[task.family], plural(task.changedFiles, "file"), task.pullRequest ? `#${task.pullRequest}` : null, task.original && modelName(adapters, task.original)].filter(Boolean).join(" · ")}
+                    {[!scope && projectName?.(task.workspaceId), FAMILY_LABEL[task.family], plural(task.changedFiles, "file"), task.pullRequest ? `#${task.pullRequest}` : null, task.original && modelName(adapters, task.original)].filter(Boolean).join(" · ")}
                   </span>
                 </span>
               </label>

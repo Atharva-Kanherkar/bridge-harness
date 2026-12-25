@@ -17,15 +17,13 @@ import { harnessLabel } from "../../utils";
 import { formatUsd } from "../../usageReport";
 import type { AdapterDescriptor, Harness } from "../../types";
 import type { BenchResult, BenchRunDetail } from "../../protocol/generated/protocol";
-import { FAMILY_LABEL, isSettled, isTerminal, modelName, plural, RUN_STATUS_NOTE, seconds, successWords, TIER_LABEL, TIER_SHORT } from "../../bench";
+import { FAMILY_LABEL, isSettled, isTerminal, modelName, plural, RUN_STATUS_NOTE, seconds, STRONGEST_FIRST, successWords, TIER_LABEL, TIER_SHORT } from "../../bench";
 import { OutcomeBar, ResultState, RunStatusBadge, Tile, Tiles, useNow } from "./parts";
 import { BenchShareDialog } from "./BenchShareDialog";
 import { useBenchRead } from "./useBenchRead";
 
 const COLUMNS = "grid-cols-[minmax(0,1fr)_8.5rem_20px] @min-[760px]/main:grid-cols-[minmax(0,1fr)_8.5rem_7.5rem_5.5rem_5rem_4.5rem_20px]";
 const WIDE = "hidden @min-[760px]/main:block";
-
-const STRONGEST_FIRST = ["reference_review", "hidden_tests", "checks"] as const;
 
 const runIsLive = (detail: BenchRunDetail) => !isTerminal(detail.run);
 
@@ -123,7 +121,7 @@ function ResultRow({ result, ended, onOpen }: { result: BenchResult; ended: bool
   return <DataGridRow data-bench-task={result.task.taskId}>
     <DataGridCell ink="title">
       <DataGridOpen onOpen={onOpen}>{result.task.title}</DataGridOpen>
-      <p className="mt-0.5 text-meta font-normal text-foreground/65">{FAMILY_LABEL[result.task.family]}</p>
+      <p className="mt-0.5 text-meta font-normal text-foreground/65">{FAMILY_LABEL[result.task.family]}{result.tier && <span data-narrow-tier="" className="@min-[760px]/main:hidden"> · {TIER_SHORT[result.tier]}</span>}</p>
     </DataGridCell>
     <DataGridCell><ResultState result={result} ended={ended} /></DataGridCell>
     <DataGridCell className={WIDE}>{result.tier ? TIER_SHORT[result.tier] : "–"}</DataGridCell>

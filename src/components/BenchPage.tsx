@@ -39,8 +39,10 @@ type Place =
 const NO_RUNS: BenchRun[] = [];
 const anyLive = (runs: BenchRun[]) => runs.some(run => !isTerminal(run));
 
-export function BenchPage({ adapters, request, onRequestOpened, onOpenChat }: {
+export function BenchPage({ adapters, projectName, request, onRequestOpened, onOpenChat }: {
   adapters: AdapterDescriptor[];
+  /** What the project of a chat's workspace is called. */
+  projectName?: (workspaceId: string) => string | undefined;
   /** What opened the app: a model from the picker, or chats from the sidebar. */
   request?: BenchRequest | null;
   /** The request is on screen. The host drops it, so coming back to the app
@@ -58,13 +60,13 @@ export function BenchPage({ adapters, request, onRequestOpened, onOpenChat }: {
   const setup = (from: Omit<BenchRequest, "key"> = {}) => setPlace({ at: "setup", request: { key: 0, ...from } });
   const named = (runId: string) => { const run = runs.find(item => item.runId === runId); return run ? modelName(adapters, run) : "Benchmark"; };
 
-  if (place.at === "setup") return <BenchSetup key={`${place.request.key}:${place.request.sessionIds?.join()}`} adapters={adapters} request={place.request} running={runs.find(run => !isTerminal(run))} onBack={home}
+  if (place.at === "setup") return <BenchSetup key={`${place.request.key}:${place.request.sessionIds?.join()}`} adapters={adapters} request={place.request} projectName={projectName} running={runs.find(run => !isTerminal(run))} onBack={home}
     onStarted={run => { openRun(run.runId); reload(); }} onOpenRun={openRun} />;
   if (place.at === "run") return <BenchRunView key={place.runId} runId={place.runId} adapters={adapters} onBack={home}
     onOpenResult={taskId => setPlace({ at: "result", runId: place.runId, taskId })}
     onCompare={() => { setPlace({ at: "compare", runId: place.runId }); reload(); }}
     onAgain={({ run, results }) => setup({ harness: run.harness, model: run.model, effort: run.effort ?? undefined, sessionIds: results.map(result => result.task.sessionId) })} />;
-  if (place.at === "result") return <BenchResultView runId={place.runId} taskId={place.taskId} runName={named(place.runId)} onBack={home} onRun={() => openRun(place.runId)} onOpenChat={onOpenChat} />;
+  if (place.at === "result") return <BenchResultView runId={place.runId} taskId={place.taskId} runName={named(place.runId)} ended={runs.some(run => run.runId === place.runId && isTerminal(run))} onBack={home} onRun={() => openRun(place.runId)} onOpenChat={onOpenChat} />;
   const base = place.at === "compare" ? runs.find(run => run.runId === place.runId) : undefined;
   if (base) return <BenchCompare key={base.runId} base={base} runs={runs} adapters={adapters} onBack={home} onRun={() => openRun(base.runId)} />;
 

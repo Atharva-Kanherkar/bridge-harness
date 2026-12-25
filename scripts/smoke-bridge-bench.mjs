@@ -1,18 +1,22 @@
 // Drives the Bench app in the browser preview with a fresh Playwright profile:
 // the model picker to a running benchmark, its evidence, a run stopped halfway,
-// a comparison and the share card. Saves light and dark screenshots.
+// a comparison and the share card, then the same start from the keyboard alone.
+// Starts its own preview. Saves light and dark screenshots when given a folder.
 //
-//   bun run dev --port 1477
-//   BRIDGE_PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node scripts/smoke-bridge-bench.mjs http://127.0.0.1:1477 [screenshot dir]
+//   node scripts/smoke-bridge-bench.mjs [screenshot dir]
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createServer } from "vite";
 
 const { chromium } = await import(process.env.BRIDGE_PLAYWRIGHT_MODULE ?? "playwright");
-const base = process.argv[2] ?? "http://127.0.0.1:1477";
-const shots = process.argv[3];
-const browser = await chromium.launch({ headless: true, executablePath: process.env.BRIDGE_PLAYWRIGHT_BROWSER });
+const shots = process.argv[2];
+const server = await createServer({ server: { host: "127.0.0.1", port: 1477, strictPort: false, watch: null } });
+let browser;
 try {
+  await server.listen();
+  const base = server.resolvedUrls.local[0];
+  browser = await chromium.launch({ headless: true, executablePath: process.env.BRIDGE_PLAYWRIGHT_BROWSER });
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, permissions: ["clipboard-read", "clipboard-write"] });
   const page = await context.newPage();
   page.setDefaultTimeout(20_000);
@@ -30,8 +34,8 @@ try {
   };
   const button = (name, exact = true) => page.getByRole("button", { name, exact });
 
-  await page.goto(base);
-  await page.getByRole("button", { name: /^New Chat/ }).first().click();
+  await page.goto(base, { timeout: 60_000 });
+  await page.getByRole("button", { name: /^New Chat/ }).first().click({ timeout: 60_000 });
 
   // From the model picker, the setup opens with that model and spends nothing.
   await page.getByRole("button", { name: /^(Chat|Orchestrator) model: / }).first().click();
@@ -72,6 +76,8 @@ try {
   await page.locator('[data-bench-task="task-5"]').getByRole("button").click();
   await page.locator('[data-tier="hidden_tests"]').filter({ hasText: "Failed" }).waitFor();
   await page.getByText("What you accepted").first().waitFor();
+  await page.getByText("Started from commit", { exact: false }).waitFor();
+  assert.equal(await page.getByText("Decided the result").count(), 1);
   await shoot("evidence");
 
   // Runs over the same chats compare; the rest are refused with a reason.
@@ -118,8 +124,52 @@ try {
   await page.getByRole("heading", { name: "New benchmark" }).waitFor();
   await shoot("picked");
 
+  // From a chat, only its own project's chats are offered until asked for all.
+  await page.goto(base);
+  const model = page.getByRole("button", { name: /^(Chat|Orchestrator) model: / }).first();
+  await chat.waitFor();
+  // A chat in the middle of a turn cannot change its model.
+  for (const row of await page.locator("[data-chat-row]").all()) {
+    await row.getByRole("treeitem").or(row.getByRole("button")).first().click();
+    await model.waitFor();
+    if (await model.isEnabled()) break;
+  }
+  await model.click();
+  await button("Benchmark this model").click();
+  await page.getByText(/^From chats in /).waitFor();
+  await shoot("project");
+  await button("All projects").click();
+  await page.getByText(/^From chats in /).waitFor({ state: "detached" });
+
+  // A narrow window keeps the evidence tier, under the title.
+  await page.setViewportSize({ width: 700, height: 900 });
+  await button("Benchmarks").click();
+  await page.locator('[data-bench-run="run-opus"]').getByRole("button").click();
+  await page.locator("[data-narrow-tier]").first().waitFor();
+  await shoot("narrow");
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  // From the model picker to a result with no pointer.
+  const press = async (target, key = "Enter") => {
+    await target.waitFor();
+    for (let tabs = 0; !await target.evaluate(node => node === document.activeElement); tabs += 1) {
+      assert.ok(tabs < 150, `Tab never reaches ${target}`);
+      await page.keyboard.press("Tab");
+    }
+    await page.keyboard.press(key);
+  };
+  await page.goto(base);
+  await press(page.getByRole("button", { name: /^New Chat/ }).first());
+  await press(page.getByRole("button", { name: /^(Chat|Orchestrator) model: / }).first());
+  await press(button("Benchmark this model"));
+  await press(button("Start benchmark"));
+  await page.locator('[data-verdict="resolved"]').first().waitFor();
+  await press(rows.first().getByRole("button"), "Space");
+  await page.getByRole("heading", { name: "Request" }).waitFor();
+
   assert.deepEqual(errors, []);
-  console.log("PASS model picker, live run, stop, evidence, comparison, share card and sidebar picking; no page errors");
+  console.log("PASS model picker, live run, stop, evidence, comparison, share card, sidebar picking and keyboard only; no page errors");
 } finally {
-  await browser.close();
+  await browser?.close();
+  await server.close();
 }
