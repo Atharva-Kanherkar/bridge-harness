@@ -52,9 +52,9 @@ const tab = (name: string) =>
 const click = (element: Element) => {
   act(() => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 };
-/** The rail lists the sections of a tab. */
+/** The rail lists the sections of a tab; the dropdown for narrow windows is a combobox. */
 const section = (name: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>('nav[data-slot="section-rail"] button')].find(button => button.textContent?.startsWith(name))!;
+  [...document.querySelectorAll<HTMLButtonElement>('nav[data-slot="section-rail"] button:not([role="combobox"])')].find(button => button.textContent?.startsWith(name))!;
 /** The form opens from the toolbar; a memory's story and actions open from its row. */
 const compose = () => { if (!document.querySelector("textarea")) click(buttonByText("Add memory")); };
 const memoryRow = (body: string) =>
@@ -103,6 +103,8 @@ const setSearch = async (value: string) => {
 
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  // A menu follows its trigger; jsdom has nothing to observe with.
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -222,6 +224,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 

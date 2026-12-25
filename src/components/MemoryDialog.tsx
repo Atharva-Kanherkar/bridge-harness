@@ -102,7 +102,7 @@ function MemoryScreen({ initialBody, adapters = [], chats, canOpenChat = NO_CHAT
     const id = reveal.current;
     if (!id || tab !== "memories") return;
     reveal.current = null;
-    scroll.current?.querySelector(`[data-memory="${CSS.escape(id)}"]`)?.scrollIntoView?.({ block: "center" });
+    [...scroll.current?.querySelectorAll<HTMLElement>("[data-memory]") ?? []].find(row => row.dataset.memory === id)?.scrollIntoView?.({ block: "center" });
   }, [tab, openId]);
 
   const act = useCallback(async (work: () => Promise<unknown>, fallback: string): Promise<boolean> => {

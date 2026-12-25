@@ -111,7 +111,7 @@ async function mount(props: Shown = {}) {
 
 const click = async (element: HTMLElement) => { await act(async () => { element.click(); await flush(); }); };
 /** A section of the rail. */
-const go = (name: string) => click([...host!.querySelectorAll<HTMLButtonElement>('nav[data-slot="section-rail"] button')].find(item => item.textContent?.startsWith(name))!);
+const go = (name: string) => click([...host!.querySelectorAll<HTMLButtonElement>('nav[data-slot="section-rail"] button:not([role="combobox"])')].find(item => item.textContent?.startsWith(name))!);
 /** Opens a rule onto its story and actions. */
 const open = async (id: string) => {
   const title = row(id).querySelector<HTMLButtonElement>("button[aria-expanded]")!;
