@@ -365,6 +365,10 @@ methods![
     (PreviewTrailBrief, "trails", "preview_trail_brief"),
     (CarryTrailBrief, "trails", "carry_trail_brief"),
     (ListTrailCandidates, "trails", "list_trail_candidates"),
+    (GetTrailGrouping, "trails", "get_trail_grouping"),
+    (SetTrailGrouping, "trails", "set_trail_grouping"),
+    (AnswerTrailSuggestion, "trails", "answer_trail_suggestion"),
+    (DissolveTrail, "trails", "dissolve_trail"),
     // Bridge Factory: initiatives, runs, Blueprint approval and decisions
     (CreateFactoryInitiative, "factory", "initiative_create"),
     (ListFactoryInitiatives, "factory", "initiative_list"),
