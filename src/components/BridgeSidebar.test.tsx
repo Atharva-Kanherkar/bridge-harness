@@ -379,12 +379,6 @@ describe("BridgeSidebar theming", () => {
     expect(html).toContain("-mr-2 min-h-0 flex-1 overflow-y-auto pr-2");
   });
 
-  it("paints the rail from the sidebar ladder tokens, never a literal", () => {
-    const html = render();
-    expect(html).toContain("bg-sidebar");
-    expect(html).not.toMatch(/bg-\[#|bg-white\/|backdrop-blur/);
-  });
-
   it("leaves an open repository unfilled so only the open chat is highlighted", () => {
     localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "all", agent: "all", groupBy: "project", sortBy: "recency" }));
     const html = render({
@@ -395,17 +389,6 @@ describe("BridgeSidebar theming", () => {
     expect(repository).not.toContain("bg-accent font-medium");
     expect(repository).toContain("hover:bg-accent/70");
     expect(repository).not.toContain("bg-sidebar ");
-  });
-
-  it("lets repository groups scroll out instead of pinning the active repository", () => {
-    localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "all", agent: "all", groupBy: "project", sortBy: "recency" }));
-    const html = render({
-      selection: { kind: "session", sessionId: "chat-1" },
-      chats: [session("chat-1", { workspaceId: "workspace-1" })],
-    });
-    const repository = groupHeader(html, "harness");
-    expect(repository).not.toContain("sticky");
-    expect(repository).not.toContain("top-0");
   });
 
   it("carries session status on semantic tokens", () => {

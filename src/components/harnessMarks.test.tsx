@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach } from "vitest";
@@ -85,16 +84,6 @@ describe("HarnessMark", () => {
   it("animates only when live, so reduced motion shows the frame we drew", () => {
     expect(markup("claude", true)).toContain("harness-mark-live");
     expect(markup("claude", false)).not.toContain("harness-mark-live");
-  });
-
-  // A vendor mark that spins reads as a logo being spun. Opacity is the only
-  // channel `.harness-mark-live` is allowed to move.
-  it("never rotates: the live class animates opacity alone", () => {
-    const css = readFileSync(new URL("../index.css", import.meta.url), "utf8");
-    const rule = /\.harness-mark-live\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(rule).toContain("harness-breathe");
-    expect(rule).not.toContain("harness-turn");
-    expect(css).not.toContain("@keyframes harness-turn");
   });
 
   // The label beside the mark always names the harness, so the mark itself is

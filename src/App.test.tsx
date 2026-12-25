@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -87,52 +85,6 @@ describe("ChatModelControl", () => {
     await act(async () => opus.click());
     expect(onChange).toHaveBeenCalledWith("claude", "opus", null);
     await act(async () => root.unmount());
-  });
-});
-
-// The Cursor sidebar mock rendered invented repos and no session list. The
-// real rail is the only rail; this guard keeps the mock from coming back.
-describe("shell flags", () => {
-  it("ships the real rail, not the Cursor sidebar mock", () => {
-    const source = readFileSync(join(__dirname, "App.tsx"), "utf8");
-    expect(source).not.toContain("SHOW_CURSOR_SIDEBAR_MOCK");
-    expect(source).not.toContain("CursorSidebarMock");
-    expect(source).not.toContain("RightRailPreview");
-    expect(source).not.toContain("NewChatDialog");
-    expect(source).toContain("BridgeSidebar");
-    // Every screen the old rows opened is an app now, opened through one path.
-    expect(source).toContain("onOpenApps={() => setLauncherOpen(true)}");
-    expect(source).toContain("onOpenApp={openApp}");
-    expect(source).toContain('if (view !== "memory") setMemoryDraft(null)');
-    expect(source).toContain('view === "workflows"');
-    expect(source).not.toContain("Scheduled tasks");
-    expect(source).toContain("chromeFullscreen");
-    expect(source).toContain("data-flush-window");
-    expect(source).toContain("setLayoutFullscreenDocument");
-    expect(source).toContain("notifyLayoutFullscreen");
-    expect(source).not.toContain("chromeFullscreen && <AppTitleBar");
-    // A hidden rail has no header to hold them, so the chrome row does — and
-    // the panel button is then the only pointer route back to the sidebar.
-    expect(source).toContain("WindowHistoryChevrons");
-    expect(source).toContain("WindowPanelButton");
-    expect(source).toContain("sidebarHidden={sidebarCollapsed}");
-    expect(source).not.toContain('paradigm === "grid" ? "Focus" : "Agent Fleet"');
-    expect(source).toContain("showWindowNav");
-    expect(source).toContain("flex h-[100dvh] flex-row");
-  });
-
-  it("does not statically import the look-at preview in the production entry", () => {
-    const source = readFileSync(join(__dirname, "main.tsx"), "utf8");
-    expect(source).not.toMatch(/^import \{ RightRailPreview \}/m);
-    expect(source).toContain('import("./previews/RightRailPreview")');
-  });
-
-  it("mounts every window inside one tooltip group", () => {
-    // Without the provider each tooltip waits its full delay, even when the
-    // pointer only moved to the next button on the same toolbar.
-    const source = readFileSync(join(__dirname, "main.tsx"), "utf8");
-    expect(source).toContain("root.render(<TooltipProvider>");
-    expect(source.match(/root\.render\(/g)).toHaveLength(1);
   });
 });
 

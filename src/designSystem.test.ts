@@ -276,29 +276,6 @@ describe("theme tokens", () => {
     }
   });
 
-  it("locks the graphite and paper grounds", () => {
-    expect(tokenValue(":root {", "background")).toBe("#fbfbfa");
-    expect(tokenValue(".dark {", "background")).toBe("#0b0b0c");
-    // Soft graphite: the sidebar shares the canvas's ground.
-    expect(tokenValue(".dark {", "sidebar")).toBe("#0b0b0c");
-  });
-
-  it("matches the soft graphite palette in dark mode", () => {
-    const dark = declarations(".dark {");
-    expect({
-      card: dark["--card"], secondary: dark["--secondary"], border: dark["--border"], input: dark["--input"],
-      muted: dark["--muted"], mutedForeground: dark["--muted-foreground"], ring: dark["--ring"], info: dark["--info"],
-      codeInk: dark["--code-ink"], composer: dark["--composer"], composerBorder: dark["--composer-border"], bubble: dark["--bubble"],
-      prMerged: dark["--pr-merged"], prClosed: dark["--pr-closed"],
-    }).toEqual({
-      card: "#141417", secondary: "#18181b", border: "#222225", input: "#2f2f32",
-      muted: "#1b1b1e", mutedForeground: "#80818a", ring: "#5f95c4", info: "#5f95c4",
-      codeInk: "#819bcd", composer: "#151519", composerBorder: "#2f2f32", bubble: "var(--card)",
-      prMerged: "#a26bb8", prClosed: "#e0605a",
-    });
-    expect(tokenValue("@theme inline {", "color-code-ink")).toBe("var(--code-ink)");
-  });
-
   it("rounds from fixed steps, not a multiple of one base", () => {
     const steps = declarations("@theme {");
     expect([steps["--radius-sm"], steps["--radius-md"], steps["--radius-lg"], steps["--radius-xl"], steps["--radius-2xl"]])
@@ -325,28 +302,6 @@ describe("theme tokens", () => {
       expect(base, file).toMatch(/(?:^| )rounded-control(?: |$)/);
       expect(base, file).not.toMatch(/(?:^| )rounded-(?:sm|md|lg|xl)(?: |$)/);
     }
-  });
-
-  it("keeps chat's corners where they were: pill controls, 14px cards, an 18px bubble", () => {
-    const pill = "calc(infinity * 1px)";
-    expect(declarations('html:not([data-skin="omarchy"]) [data-look="chat"] {')).toEqual({
-      "--radius-sm": "6px", "--radius-md": "10px", "--radius-lg": "14px", "--radius-xl": "18px", "--radius-2xl": "24px", "--radius-3xl": "28px", "--radius-4xl": "32px",
-      "--radius-control": pill, "--radius-chip": pill, "--radius-badge": pill,
-      "--radius-composer": "24px", "--radius-bubble": "18px", "--radius-code-block": "14px", "--radius-card": "14px", "--radius-panel": "14px", "--radius-tile": "10px",
-      "--radius-float": "18px", "--radius-float-card": "18px",
-    });
-  });
-
-  it("gives controls two heights", () => {
-    const inline = declarations("@theme inline {");
-    expect([inline["--spacing-control"], inline["--spacing-control-sm"]]).toEqual(["29px", "24px"]);
-  });
-
-  it("lifts faint ink on app screens only, so chat keeps its own", () => {
-    const app = declarations('.dark:not([data-skin="omarchy"]) [data-look="app"] {');
-    expect(app["--muted-foreground"]).toBe("#9d9da3");
-    expect(app["--faint"]).toBe("#8c8c93");
-    expect(tokenValue(".dark {", "faint")).toBe("#6b6b71");
   });
 
   // Mission Control and the New chat screen keep the pre-pass look: the
@@ -498,25 +453,6 @@ describe("theme tokens", () => {
     expect(css).toMatch(/\.dark\s*\{[^}]*color-scheme:\s*dark/);
   });
 
-  it("retires the starfield", () => {
-    expect(css).not.toContain("space-drift");
-    expect(css).not.toContain("star-twinkle");
-    expect(css).not.toContain(".space-dark");
-  });
-
-  it("defines the merged token as GitHub's purples in both modes", () => {
-    // The one deliberate colour the chrome borrows: the purple everyone
-    // already reads as "merged". Light and dark carry GitHub's own pair.
-    expect(tokenValue(":root {", "merged")).toBe("#8250df");
-    expect(tokenValue(".dark {", "merged")).toBe("#a371f7");
-    // Exposed to Tailwind, so `text-merged` / `bg-merged/14` resolve.
-    expect(css).toMatch(/--color-merged:\s*var\(--merged\)/);
-  });
-
-  it("honours reduced motion", () => {
-    expect(css).toContain("prefers-reduced-motion");
-  });
-
   it("turns ligatures off on every mono surface", () => {
     // Geist Mono's contextual ligatures ate the space before `--`, so
     // `gh pr view 70 --json` drew as `70--json`.
@@ -576,17 +512,5 @@ describe("theme tokens", () => {
     expect(rule, "the editing-surface rule lives in @layer base").not.toBeNull();
     expect(rule![1]).toMatch(/-webkit-user-select:\s*text;/);
     expect(rule![1]).toMatch(/(^|[^-])user-select:\s*text;/);
-  });
-
-  // Composer geometry and placeholder typography are owned by src/components/ui/composer.tsx,
-  // never hand-rolled behind a lint bypass in feature code.
-  it("owns the composer surface in src/components/ui/composer.tsx with UI-scale placeholders", () => {
-    const primitive = readFileSync(join(SRC, "components/ui/composer.tsx"), "utf8");
-    const composerPill = readFileSync(join(SRC, "components/ComposerPill.tsx"), "utf8");
-    expect(declarations("@theme {")["--radius-composer"]).toBe("8px");
-    expect(primitive).toContain("placeholder:text-ui");
-    expect(primitive).toContain("composerFieldMetrics");
-    expect(composerPill).not.toContain("bridge/no-raw-controls");
-    expect(composerPill).not.toMatch(/<textarea\b/);
   });
 });

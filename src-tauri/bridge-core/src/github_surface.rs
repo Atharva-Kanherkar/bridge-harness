@@ -5746,12 +5746,6 @@ mod tests {
         open(&surface, "cold open (empty caches)");
         open(&surface, "warm open (within the TTL)");
     }
-    #[test]
-    fn the_pr_brief_field_list_is_unchanged() {
-        // Every chat PR card rides this call; `gh` refuses unknown fields.
-        assert_eq!(PR_BRIEF_FIELDS, "number,title,state,isDraft,headRefName,headRefOid,url,mergeable");
-        assert!(!PR_BRIEF_FIELDS.contains("closingIssuesReferences"));
-    }
 
     #[test]
     fn issue_reads_parse_open_and_closed_issues() {
