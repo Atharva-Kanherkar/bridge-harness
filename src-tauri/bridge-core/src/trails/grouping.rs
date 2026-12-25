@@ -316,12 +316,13 @@ impl Plan {
 }
 
 /// What the keys say. A chat tied to one open trail joins it; one tied to
-/// several joins none and starts none, because either would be a guess.
+/// several joins none and starts none, because either would be a guess. A chat
+/// kept off the one trail it is tied to may still start one, by what it does
+/// not share with that trail.
 pub fn plan(loose: &[Loose], open: &[Open], apart: &Apart) -> Plan {
     let mut trails = open.to_vec();
     let mut out = Plan::default();
     let mut joined = vec![false; loose.len()];
-    let mut tied = vec![false; loose.len()];
     // A chat that joins brings its own keys, which may tie the next one.
     loop {
         let mut moved = false;
@@ -330,7 +331,6 @@ pub fn plan(loose: &[Loose], open: &[Open], apart: &Apart) -> Plan {
                 continue;
             }
             let hits: Vec<usize> = (0..trails.len()).filter(|&at| !trails[at].keys.is_disjoint(&chat.keys)).collect();
-            tied[index] = !hits.is_empty();
             let [at] = hits[..] else { continue };
             let trail = &mut trails[at];
             if trail.refused.contains(&chat.id) || trail.chats.iter().any(|other| apart.holds(other, &chat.id)) {
@@ -349,11 +349,18 @@ pub fn plan(loose: &[Loose], open: &[Open], apart: &Apart) -> Plan {
 
     let mut groups: Vec<(Vec<usize>, BTreeSet<&str>)> = Vec::new();
     for (index, chat) in loose.iter().enumerate() {
-        if joined[index] || tied[index] || chat.keys.is_empty() {
+        if joined[index] {
+            continue;
+        }
+        let hits: Vec<&Open> = trails.iter().filter(|trail| !trail.keys.is_disjoint(&chat.keys)).collect();
+        if hits.len() > 1 {
             continue;
         }
         let mut members = vec![index];
-        let mut keys: BTreeSet<&str> = chat.keys.iter().map(String::as_str).collect();
+        let mut keys: BTreeSet<&str> = chat.keys.iter().filter(|key| !hits.iter().any(|trail| trail.keys.contains(*key))).map(String::as_str).collect();
+        if keys.is_empty() {
+            continue;
+        }
         let own = keys.clone();
         let mut kept = Vec::with_capacity(groups.len() + 1);
         for (others, other_keys) in groups {
@@ -871,6 +878,24 @@ pub(super) mod tests {
         assert_eq!(held, 2, "a new chat goes with one of them, never with both");
         store::remove_member(&db, &trail, &session("c"), "t2").unwrap();
         assert!(run(&db).is_empty(), "a chat taken off stays off");
+    }
+
+    #[test]
+    fn a_chat_taken_off_a_trail_can_still_start_one_with_its_own_fork() {
+        let db = database();
+        chat_saying(&db, "a", "Faster search", 20, "o/r#5");
+        chat_saying(&db, "b", "Search again", 21, "o/r#5");
+        let first = run(&db)[0].trail_id.clone();
+        store::remove_member(&db, &first, &session("b"), "t1").unwrap();
+        chat_saying(&db, "also", "About the same issue", 22, "o/r#5");
+        db.execute("INSERT INTO trail_dismissals(trail_id,kind,ref,dismissed_at) VALUES(?1,'session','also','t1')", params![first]).unwrap();
+        assert!(run(&db).is_empty(), "what the trail is about does not make a second one beside it");
+
+        chat_saying(&db, "fork", "Search another way", 22, "try a different index");
+        db.execute("UPDATE sessions SET fork_parent_session_id='b' WHERE id='fork'", []).unwrap();
+        let made = run(&db);
+        assert_eq!(made.iter().map(|added| added.member.reference.as_str()).collect::<Vec<_>>(), ["b", "fork"]);
+        assert_ne!(made[0].trail_id, first);
     }
 
     #[test]
