@@ -821,6 +821,15 @@ pub fn widens(previous: &wire::WorkflowDefinition, next: &wire::WorkflowDefiniti
             return true;
         }
     }
+    // A chain starts another workflow on this one's finished run. Pointing at
+    // one, or at a different one, or starting on runs that did not succeed,
+    // all need a person's approval. Dropping the chain does not.
+    fn chain_target(definition: &wire::WorkflowDefinition) -> Option<(&str, wire::WorkflowChainWhen)> {
+        definition.chain.as_ref().map(|chain| (chain.workflow_id.as_str(), chain.when))
+    }
+    if next.chain.is_some() && chain_target(previous) != chain_target(next) {
+        return true;
+    }
     let grant_widens = next.grants.iter().any(|grant| {
         match previous.grants.iter().find(|old| old.server == grant.server) {
             None => true,
@@ -1286,6 +1295,8 @@ pub fn save(
         }
     };
 
+    crate::workflow_chain::validate_target(&transaction, &id, definition)?;
+
     if revision == 1 {
         transaction.execute(
             "INSERT INTO workflows(id,name,project_id,enabled,disabled_reason,current_revision_id,created_at,updated_at)
@@ -1736,6 +1747,7 @@ pub(crate) mod test_support {
     pub(crate) fn definition() -> bridge_protocol::messages::WorkflowDefinition {
         use bridge_protocol::messages as wire;
         wire::WorkflowDefinition {
+            chain: None,
             name: "Morning brief".into(),
             project_id: None,
             steps: vec![wire::WorkflowStep {
@@ -1855,6 +1867,7 @@ mod tests {
 
     pub(crate) fn definition() -> wire::WorkflowDefinition {
         wire::WorkflowDefinition {
+            chain: None,
             name: "Morning brief".into(),
             project_id: None,
             steps: vec![wire::WorkflowStep {

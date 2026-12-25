@@ -61,7 +61,7 @@ fn approval_wait(kind: wire::WorkflowTriggerKind) -> StdDuration {
     use wire::WorkflowTriggerKind as Kind;
     match kind {
         Kind::Event => EVENT_APPROVAL_WAIT,
-        Kind::Manual | Kind::Schedule | Kind::CatchUp => APPROVAL_WAIT,
+        Kind::Manual | Kind::Schedule | Kind::CatchUp | Kind::Chain => APPROVAL_WAIT,
     }
 }
 
@@ -94,8 +94,12 @@ pub fn run_brief(definition: &wire::WorkflowDefinition) -> String {
     brief
 }
 
-/// The first user turn: what started this run, and the events it carries.
-pub fn trigger_turn(run: &wire::WorkflowRun, events: &[wire::WorkflowEventSample]) -> String {
+/// The first user turn: what started this run, and the data it carries.
+pub fn trigger_turn(
+    run: &wire::WorkflowRun,
+    events: &[wire::WorkflowEventSample],
+    upstream: Option<&crate::workflow_chain::Upstream>,
+) -> String {
     let reason = match run.trigger_kind {
         wire::WorkflowTriggerKind::Manual => "Someone pressed Run now.".to_owned(),
         wire::WorkflowTriggerKind::Schedule => format!(
@@ -109,17 +113,22 @@ pub fn trigger_turn(run: &wire::WorkflowRun, events: &[wire::WorkflowEventSample
             run.scheduled_for.as_deref().unwrap_or("an earlier time")
         ),
         wire::WorkflowTriggerKind::Event => "Something happened that this workflow listens for.".to_owned(),
+        wire::WorkflowTriggerKind::Chain => "The workflow before this one in a chain finished.".to_owned(),
     };
     let dry = if run.dry_run {
         " This is a dry run: every write will be refused and recorded as a preview, so describe what you would have done."
     } else {
         ""
     };
-    let events = crate::workflow_events::event_turn(events);
-    if events.is_empty() {
+    let carried = [crate::workflow_events::event_turn(events), crate::workflow_chain::result_turn(upstream)]
+        .into_iter()
+        .filter(|block| !block.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if carried.is_empty() {
         format!("{reason}{dry} Do the job now.")
     } else {
-        format!("{reason}{dry} Do the job now.\n\n{events}")
+        format!("{reason}{dry} Do the job now.\n\n{carried}")
     }
 }
 
@@ -610,6 +619,9 @@ fn record_connector_findings(
 /// thread: an error settles the run as `failed` with the reason.
 pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedRun) {
     execute_run(core, claimed);
+    // This run reached a terminal status, whichever way it ended: start what
+    // comes after it now rather than at the next tick.
+    crate::workflow_chain::advance(core, Utc::now());
     // A slot may have freed (this run ended or waited in line): start the
     // next in line now rather than at the next tick.
     workflow_trigger::fill_slots(core);
@@ -839,7 +851,9 @@ fn run_with_actions(core: &Arc<BridgeCore>, claimed: ClaimedRun, actions: &dyn S
     let mut events = workflow_trigger::run_events(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id)?;
     // `gh` runs with the store unlocked.
     crate::workflow_events::enrich_github(&mut events, &crate::workflow_events::SystemGh);
-    let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions };
+    let upstream = crate::workflow_chain::upstream(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run)?;
+    let mut steps =
+        Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions, upstream };
     for index in 0..definition.steps.len() {
         match run_step(core, &run, &lease_owner, &events, &mut steps, index, quota_unknown)? {
             StepFlow::Next => {}
@@ -858,6 +872,9 @@ struct Steps<'a> {
     spent: crate::workflow_steps::Spent,
     /// Runs a step that has an action instead of an agent turn.
     actions: &'a dyn StepActions,
+    /// The run a chain started this one from, as every step's first turn
+    /// carries it.
+    upstream: Option<crate::workflow_chain::Upstream>,
 }
 
 /// What an action step does (W1). The core writes the org insight; tests
@@ -983,7 +1000,7 @@ fn run_step(
         },
         None => {
             baseline = max_sequence(&core.db.lock().unwrap(), &session_id)?;
-            let mut turn = trigger_turn(run, events);
+            let mut turn = trigger_turn(run, events, steps.upstream.as_ref());
             let handoff = crate::workflow_steps::handoff_text(&steps.earlier);
             if !handoff.is_empty() {
                 turn = format!("{turn}\n\n{handoff}");
@@ -2330,10 +2347,10 @@ mod tests {
             key: "slack:C1:1.0".into(), kind: wire::WorkflowEventKind::SlackMention, title: "#eng · Alex: hi".into(),
             url: None, occurred_at: "2026-11-24T00:00:00Z".into(), payload: serde_json::json!({ "text": "hi" }),
         };
-        let turn = trigger_turn(&run, std::slice::from_ref(&event));
+        let turn = trigger_turn(&run, std::slice::from_ref(&event), None);
         assert!(turn.starts_with("Something happened that this workflow listens for."), "{turn}");
         assert!(turn.contains("```workflow-event"));
-        assert!(!trigger_turn(&claimed.run, &[]).contains("workflow-event"));
+        assert!(!trigger_turn(&claimed.run, &[], None).contains("workflow-event"));
         assert_eq!(EVENT_APPROVAL_WAIT, StdDuration::from_secs(15 * 60));
     }
 
@@ -2725,6 +2742,7 @@ mod tests {
             earlier: Vec::new(),
             spent: crate::workflow_steps::Spent { turns: definition.budget.max_turns, ..Default::default() },
             actions: &CoreActions,
+            upstream: None,
         };
         let sessions_before: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0)).unwrap();
         assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 1, false).unwrap(), StepFlow::Done));
@@ -2749,7 +2767,7 @@ mod tests {
             "UPDATE workflow_runs SET lease_expires_at=?2 WHERE id=?1",
             params![run.run.id, workflow_trigger::stamp(Utc::now() - chrono::Duration::minutes(1))],
         ).unwrap();
-        let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions: &CoreActions };
+        let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), upstream: None, actions: &CoreActions };
         assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 0, false).unwrap(), StepFlow::Done));
         let db = core.db.lock().unwrap();
         assert!(crate::workflow_steps::list(&db, &run.run.id).unwrap().is_empty(), "no step row for a step the run never moved to");
@@ -2834,7 +2852,7 @@ mod tests {
         let run = bound_run(&core, dir.path(), &definition, true);
         let ready = wire::UsageRunOrgInsightResult { status: wire::OrgInsightRunStatus::Ready, insight: Some(insight("Spend rose 12% on Claude")), detail: None };
         let actions = ScriptedActions::new(ready);
-        let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions: &actions };
+        let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), upstream: None, actions: &actions };
         assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 0, false).unwrap(), StepFlow::Done));
 
         assert!(actions.calls.borrow().is_empty(), "a dry run neither writes the insight nor posts it");
@@ -2877,7 +2895,7 @@ mod tests {
             let definition = test_support::org_digest("org_a");
             let run = bound_run(&core, dir.path(), &definition, false);
             let actions = ScriptedActions::new(result);
-            let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions: &actions };
+            let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), upstream: None, actions: &actions };
             assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 0, false).unwrap(), StepFlow::Done));
 
             let calls = actions.calls.borrow();
@@ -2911,7 +2929,7 @@ mod tests {
         let ready = wire::UsageRunOrgInsightResult { status: wire::OrgInsightRunStatus::Ready, insight: Some(insight("Spend rose 12% on Claude")), detail: None };
         let mut actions = ScriptedActions::new(ready);
         actions.stop = Some(run.run.id.clone());
-        let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions: &actions };
+        let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), upstream: None, actions: &actions };
         assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 0, false).unwrap(), StepFlow::Done));
         assert_eq!(actions.held_after_stop.get(), Some(false), "the action is told the run stopped, before it posts");
         let db = core.db.lock().unwrap();

@@ -40,6 +40,7 @@ function duration(run: WorkflowRun): string {
 
 /** How a run started, when it was not its schedule: "Dry run", "Catch-up", the event. */
 function runTriggerLabel(run: WorkflowRun): string | null {
+  if (run.triggerKind === "chain") return "Chained";
   if (run.triggerKind === "catch_up") return "Catch-up";
   if (run.triggerKind === "manual") return run.dryRun ? "Dry run" : "Run now";
   if (run.triggerKind === "event") return (run.eventCount ?? 0) > 1 ? `${run.eventCount} events` : run.event?.title ?? "event";

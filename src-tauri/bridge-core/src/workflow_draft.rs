@@ -254,6 +254,7 @@ pub(crate) fn definition(
 ) -> wire::WorkflowDefinition {
     let (harness, model) = harness_model.unwrap_or_else(|| (context.harness.clone(), context.model.clone()));
     wire::WorkflowDefinition {
+        chain: None,
         name: trimmed_name(name),
         project_id,
         steps: vec![wire::WorkflowStep {

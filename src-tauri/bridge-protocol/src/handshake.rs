@@ -667,10 +667,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// settings, and `windows` on `sessions/submit_input`, the text of a window
 /// attached with both Option keys. Additive: a 1.142 client still pairs and
 /// sends no windows; a 1.142 daemon refuses a 1.143 client.
+///
+/// **1.144 adds workflow chains**: `chain` on `WorkflowDefinition`, the `chain`
+/// trigger kind, and `chain` on `WorkflowRun`. **A 1.144 daemon refuses older
+/// clients**: they cannot decode a chained run and would drop a definition's
+/// chain on save. A 1.143 daemon refuses a 1.144 client, as it refuses a
+/// definition carrying `chain`.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: APPSHOTS_MINOR,
+    minor: WORKFLOW_CHAIN_MINOR,
 };
+
+/// The minor that added one workflow triggering another in a chain.
+pub const WORKFLOW_CHAIN_MINOR: u32 = 144;
 
 /// The minor that added attaching another app's window to a chat.
 pub const APPSHOTS_MINOR: u32 = 143;
@@ -922,6 +931,12 @@ impl ProtocolVersion {
             && !(self.major == 1
                 && self.minor >= THEME_CSS_MINOR
                 && client.minor < THEME_CSS_MINOR)
+            // Workflow chains add `chain` to definitions and runs, and the
+            // `chain` trigger kind: an older client cannot decode a chained
+            // run and would drop a definition's chain on save.
+            && !(self.major == 1
+                && self.minor >= WORKFLOW_CHAIN_MINOR
+                && client.minor < WORKFLOW_CHAIN_MINOR)
     }
 }
 
@@ -2448,7 +2463,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: LEARN_FROM_CHAT_MINOR };
         let css = ProtocolVersion { major: 1, minor: THEME_CSS_MINOR };
         assert_eq!(THEME_CSS_MINOR, LEARN_FROM_CHAT_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(css));
+        assert!(css.accepts(css));
         assert!(!css.accepts(before) && !PROTOCOL_VERSION.accepts(before), "a 1.136 client would save a theme without its CSS");
         assert!(!before.accepts(css), "a 1.136 daemon refuses a theme with CSS");
         assert!(MethodName::parse("config/read_listed_picture").is_some());
@@ -2509,5 +2524,15 @@ mod tests {
         assert_eq!(APPSHOTS_MINOR, CARET_MINOR + 1);
         assert!(appshots.accepts(before), "a 1.142 client sends no windows");
         assert!(!before.accepts(appshots), "a 1.142 daemon would refuse a turn with windows");
+    }
+
+    #[test]
+    fn workflow_chains_pair_only_with_a_client_that_keeps_them() {
+        let before = ProtocolVersion { major: 1, minor: APPSHOTS_MINOR };
+        let chains = ProtocolVersion { major: 1, minor: WORKFLOW_CHAIN_MINOR };
+        assert_eq!(WORKFLOW_CHAIN_MINOR, APPSHOTS_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(chains));
+        assert!(!chains.accepts(before) && !PROTOCOL_VERSION.accepts(before), "a 1.143 client cannot decode chained runs and would drop chain on save");
+        assert!(!before.accepts(chains), "a 1.143 daemon refuses a definition with chain");
     }
 }
