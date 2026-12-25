@@ -23,6 +23,7 @@ pub mod quick_prompt;
 mod diagnostics;
 mod nightly_updater;
 mod export_file;
+mod machines;
 mod preview_isolation;
 mod recovery_prompt;
 mod host_start;
@@ -5372,6 +5373,12 @@ pub struct DaemonHostRuntime {
 }
 
 impl DaemonHostRuntime {
+    /// One without a connection.
+    #[cfg(test)]
+    fn idle() -> Self {
+        Self { proxy: Arc::default(), stop: Arc::default(), supervisor: std::sync::Mutex::new(None) }
+    }
+
     fn shutdown(&self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         self.proxy.disconnect();
@@ -5429,6 +5436,7 @@ fn select_host(
     // The single-instance plugin focuses an existing window. This OS lease
     // also closes simultaneous-launch races before either copy starts a backend.
     app.manage(daemon_host::DesktopLease::acquire(&data)?);
+    app.manage(machines::Machines::new(&data));
     // Config windows normally build before our setup hook, where a failure
     // becomes a Tauri panic in did_finish_launching. Build explicitly so the
     // same startup-error handling covers the window and the runtime host.
@@ -5650,6 +5658,39 @@ fn start_daemon_host(
     }
     let clients = launcher.ensure_unless(cancelled)?;
     eprintln!("bridge: attached to bridged (desktop runs as a daemon client)");
+    run_daemon_client(app, launcher, clients, EventSource::ThisComputer)
+}
+
+/// Whose events a daemon connection carries. Only the main window can show
+/// another machine: the meter, the quick prompt and the menu bar are always
+/// about this computer.
+pub(crate) enum EventSource {
+    ThisComputer,
+    /// Another machine, and whether the main window shows it now.
+    Machine(Arc<std::sync::atomic::AtomicBool>),
+}
+
+impl EventSource {
+    /// Whether a listener hears an event from here. `away` is whether the
+    /// main window shows another machine.
+    fn reaches(&self, listener: &tauri::EventTarget, away: bool) -> bool {
+        use tauri::EventTarget::{AnyLabel, Webview, WebviewWindow, Window};
+        let main = matches!(listener, AnyLabel { label } | Webview { label } | WebviewWindow { label } | Window { label } if label == main_window::LABEL);
+        match self {
+            EventSource::ThisComputer => !(main && away),
+            EventSource::Machine(shown) => main && shown.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+}
+
+/// Hand a connection to a supervisor thread that keeps it alive and forwards
+/// its notifications to the windows that are about its machine.
+fn run_daemon_client(
+    app: AppHandle,
+    connector: impl daemon_host::Connector + Send + 'static,
+    clients: Vec<Arc<bridge_client::DaemonClient>>,
+    source: EventSource,
+) -> Result<Arc<DaemonHostRuntime>, daemon_host::LaunchError> {
     let proxy = Arc::new(daemon_host::DaemonProxy::default());
     let supervisor_proxy = proxy.clone();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -5660,7 +5701,8 @@ fn start_daemon_host(
         agent_batch::FLUSH_WINDOW,
         agent_batch::MAX_BATCH,
         move |kind, payload| {
-            let _ = app.emit(kind, payload);
+            let away = machines::elsewhere(&app);
+            let _ = app.emit_filter(kind, payload, |listener| source.reaches(listener, away));
         },
     );
     let supervisor = std::thread::Builder::new()
@@ -5668,11 +5710,12 @@ fn start_daemon_host(
         .spawn(move || {
             daemon_host::supervise(
                 &supervisor_proxy,
-                launcher,
+                connector,
                 Some(clients),
                 &supervisor_stop,
                 |kind, payload| batcher.emit(kind, payload),
             );
+            batcher.stop();
         })
         .map_err(|error| daemon_host::LaunchError::Other(format!("could not start the daemon supervisor: {error}")))?;
     Ok(Arc::new(DaemonHostRuntime {
@@ -6426,7 +6469,14 @@ pub fn run() -> i32 {
     let call_host = host.clone();
     let host_calls: Arc<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
         Arc::new(move |invoke| match call_host.get() {
-            Some(HostMode::Daemon(runtime)) => daemon_host::proxy_invoke(runtime.proxy.clone(), invoke),
+            Some(HostMode::Daemon(_)) if machines::COMMANDS.contains(&invoke.message.command()) => machines::commands(invoke),
+            Some(HostMode::Daemon(runtime)) => {
+                // The menu bar meter is about this computer's accounts.
+                let away = (invoke.message.webview_ref().label() != meter_tray::PANEL_LABEL)
+                    .then(|| invoke.message.webview_ref().try_state::<machines::Machines>()?.proxy())
+                    .flatten();
+                daemon_host::proxy_invoke(away.unwrap_or_else(|| runtime.proxy.clone()), invoke)
+            }
             Some(HostMode::Embedded) => embedded_commands(invoke),
             Some(HostMode::Failed(message)) => {
                 invoke.resolver.reject(message.clone());
@@ -6648,6 +6698,9 @@ pub fn run() -> i32 {
             exit_start.cancel();
             if let Some(Ok(mode)) = exit_start.take_outcome() {
                 let _ = exit_host.set(mode);
+            }
+            if let Some(machines) = app.try_state::<machines::Machines>() {
+                machines.shutdown();
             }
             match exit_host.get() {
                 Some(HostMode::Daemon(runtime)) => runtime.shutdown(),
@@ -7008,6 +7061,26 @@ mod tests {
             "bridge-protocol declares methods for commands that are not registered; \
              the registry and generate_handler![...] must stay 1:1"
         );
+    }
+
+    #[test]
+    fn each_window_hears_its_own_machine() {
+        let shown = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let machine = EventSource::Machine(shown.clone());
+        let main = tauri::EventTarget::webview_window(main_window::LABEL);
+        let meter = tauri::EventTarget::webview_window("meter");
+        let menu_bar = tauri::EventTarget::app();
+        for (listener, away, local, remote) in [
+            (&main, false, true, true),
+            (&main, true, false, true),
+            (&meter, true, true, false),
+            (&menu_bar, true, true, false),
+        ] {
+            assert_eq!(EventSource::ThisComputer.reaches(listener, away), local, "{listener:?} away={away}");
+            assert_eq!(machine.reaches(listener, away), remote, "{listener:?} away={away}");
+        }
+        shown.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!machine.reaches(&main, true), "a machine that was left stays quiet");
     }
 
     #[test]

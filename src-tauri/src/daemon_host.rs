@@ -68,7 +68,7 @@ const ORG_INSIGHT_CALL_TIMEOUT: Duration = Duration::from_secs(420);
 /// as a single line, so a live stream sharing an invoke lane waited behind
 /// every multi-megabyte state or forest response on it. Its 1024-frame sink
 /// overflowed behind those writes and dropped the very replies being drawn.
-const CONNECTIONS: usize = POOL_SIZE + 1;
+pub(crate) const CONNECTIONS: usize = POOL_SIZE + 1;
 
 /// Bound the blocking-runtime work retained by an invoke burst. A short queue
 /// absorbs normal UI fan-out; requests beyond it fail promptly instead of
@@ -579,7 +579,18 @@ impl From<String> for LaunchError {
     }
 }
 
-/// Attach-or-start: how the supervisor obtains connections.
+/// How the supervisor obtains connections, at the start and after a loss.
+pub trait Connector {
+    fn connect(&mut self, stop: &AtomicBool) -> Result<Vec<Arc<DaemonClient>>, LaunchError>;
+}
+
+impl Connector for Launcher {
+    fn connect(&mut self, stop: &AtomicBool) -> Result<Vec<Arc<DaemonClient>>, LaunchError> {
+        self.ensure_with_stop(START_DEADLINE, Some(stop))
+    }
+}
+
+/// Attach-or-start for this computer's daemon.
 pub struct Launcher {
     data_dir: PathBuf,
     browser_extension: PathBuf,
@@ -1076,7 +1087,7 @@ fn staged_binary(directory: &Path) -> Option<PathBuf> {
 /// `stop` exists for tests; in the app the loop runs until process exit.
 pub fn supervise<E: Fn(&str, Value)>(
     proxy: &Arc<DaemonProxy>,
-    mut launcher: Launcher,
+    mut connector: impl Connector,
     initial: Option<Vec<Arc<DaemonClient>>>,
     stop: &AtomicBool,
     emit: E,
@@ -1086,7 +1097,7 @@ pub fn supervise<E: Fn(&str, Value)>(
     while !stop.load(Ordering::SeqCst) {
         let clients = match pending.take() {
             Some(clients) => clients,
-            None => match launcher.ensure_with_stop(START_DEADLINE, Some(stop)) {
+            None => match connector.connect(stop) {
                 Ok(clients) => clients,
                 Err(error) => {
                     if stop.load(Ordering::SeqCst) {
