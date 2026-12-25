@@ -25,7 +25,7 @@ it("settles a word in place, so its colour can ease", () => {
   show("", "open a pull");
   const word = host.querySelectorAll("[data-voice-provisional]")[1];
   show("open a", "pull request");
-  expect(word.isConnected).toBe(true);
+  expect(host.contains(word)).toBe(true);
   expect(word.hasAttribute("data-voice-finalized")).toBe(true);
   expect(texts("provisional")).toBe(" pull request");
   expect(host.textContent).toBe("Hi open a pull request bye");

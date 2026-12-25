@@ -35,7 +35,7 @@ it("scrolls at the speed of sound, hurries only when far behind, and never overt
 });
 
 it("gives each bar its own level, newest at the right", () => {
-  const [newest, middle, oldest] = waveBars(meterOf(0.1, 1, 0.4), 3, 200, 36);
+  const [newest, middle, oldest] = waveBars(meterOf(0.02, 0.08, 0.04), 3, 200, 36);
   expect([newest.x, middle.x, oldest.x]).toEqual([196, 192, 188]);
   expect(middle.height).toBe(36);
   expect(newest.height).toBeLessThan(middle.height);
