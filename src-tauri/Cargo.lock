@@ -580,6 +580,7 @@ dependencies = [
  "chrono",
  "dispatch2",
  "glib",
+ "glob",
  "libc",
  "notify-rust",
  "objc2",
