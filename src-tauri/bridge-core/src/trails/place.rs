@@ -4,8 +4,11 @@
 //! the sidebar by trail, and each chat once. The model proposes; what happens
 //! is decided here. It may name only what it was shown, it must quote both
 //! sides, and a quote that is not really there turns a certain answer into a
-//! question. A certain answer moves the chat, a likely one asks the person,
-//! and anything else leaves the chat where it is.
+//! question. Then a second turn sees the two sides of each proposal in full,
+//! with their dates, and looks for the reason it is wrong: most wrong
+//! proposals are a weekly task matched with last week's, which a list of
+//! titles cannot show. What both turns are certain of moves the chat, a likely
+//! one asks the person, and anything else leaves the chat where it is.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -20,6 +23,7 @@ use crate::title_jobs::{self, Generation};
 use crate::{session_titles, BridgeCore, BridgeError};
 
 pub const INSTRUCTIONS: &str = include_str!("place_prompt.txt");
+pub const CHECK_INSTRUCTIONS: &str = include_str!("check_prompt.txt");
 
 /// New chats in one read.
 pub const MAX_BATCH: usize = 8;
@@ -41,6 +45,9 @@ const RETRY_AFTER: Duration = Duration::minutes(15);
 const REQUEST_CHARS: usize = 600;
 const LOOSE_REQUEST_CHARS: usize = 300;
 const REPLY_CHARS: usize = 300;
+/// The second turn sees more of a request, and this many chats of a trail.
+const CHECK_REQUEST_CHARS: usize = 900;
+const CHECK_CHATS: usize = 3;
 /// A shorter quote shows nothing.
 const MIN_QUOTE_CHARS: usize = 3;
 
@@ -379,43 +386,183 @@ pub struct Settled {
     pub asked: usize,
 }
 
-/// Apply a reply. Every chat in the batch gets a row, so none is read twice
-/// for one answer.
-pub fn settle(db: &Connection, batch: &Batch, reply: Result<Generation, String>, now: &str) -> Result<Settled, BridgeError> {
+/// What the turns cost, and what they decided. A chat without a decision was
+/// not read and is tried again.
+#[derive(Debug, Default)]
+pub struct Read {
+    cost: Generation,
+    decisions: Vec<Decision>,
+}
+
+fn read_reply(batch: &Batch, reply: Result<Generation, String>) -> Read {
+    match reply {
+        Ok(cost) => {
+            let decisions = decide(batch, &cost.text);
+            if decisions.is_none() && !batch.alone {
+                eprintln!("trails: a placement reply was not the JSON asked for");
+            }
+            Read { cost, decisions: decisions.unwrap_or_default() }
+        }
+        Err(error) => {
+            eprintln!("trails: could not read new chats: {error}");
+            Read::default()
+        }
+    }
+}
+
+/// A chat in full, and when it was started.
+fn whole_chat(db: &Connection, subjects: &mut Subjects, chat: &Chat) -> Result<String, BridgeError> {
+    let mut lines = String::new();
+    if let Ok(at) = DateTime::parse_from_rfc3339(&chat.started) {
+        lines.push_str(&format!("started: {}\n", at.format("%A %d %B %Y")));
+    }
+    lines.push_str(&format!("title: {}\n", inert(&chat.title)));
+    if let Some(said) = subjects.read(db, &chat.id)? {
+        lines.push_str(&format!("request: {}\n", inert(&title_jobs::clip(&said.text, CHECK_REQUEST_CHARS))));
+    }
+    if let Some(reply) = title_jobs::excerpt(db, &chat.id)?.and_then(|excerpt| excerpt.first_reply) {
+        lines.push_str(&format!("reply: {}\n", inert(&title_jobs::clip(&reply, REPLY_CHARS))));
+    }
+    Ok(lines)
+}
+
+/// The two sides of every proposal, for the second turn.
+#[derive(Debug, Default)]
+struct Check {
+    prompt: String,
+    /// The proposals each pair stands for (`p1`, `p2`...). Two new chats that
+    /// name each other are one pair.
+    pairs: Vec<Vec<usize>>,
+}
+
+/// None when nothing was proposed. A proposal whose sides are gone is dropped.
+fn check_of(db: &Connection, subjects: &mut Subjects, read: &mut Read) -> Result<Option<Check>, BridgeError> {
+    let mut check = Check::default();
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
+    for index in 0..read.decisions.len() {
+        let decision = &read.decisions[index];
+        let Some(with) = decision.with.clone() else { continue };
+        if let Target::Chat(other) = &with {
+            if let Some(&pair) = seen.get(&(other.clone(), decision.chat.clone())) {
+                check.pairs[pair].push(index);
+                continue;
+            }
+        }
+        let own = grouping::chat(db, &decision.chat)?;
+        let existing = match (&own, &with) {
+            (None, _) => None,
+            (Some(_), Target::Chat(other)) => match grouping::chat(db, other)? {
+                Some(other) => Some(format!("<conversation>\n{}</conversation>\n", whole_chat(db, subjects, &other)?)),
+                None => None,
+            },
+            (Some(own), Target::Trail(id)) => match store::get(db, id)? {
+                Some(trail) => {
+                    let mut side = trail_lines(db, &trail, own.project.as_deref())?.map(|lines| format!("<work>\n{lines}</work>\n")).unwrap_or_default();
+                    let mut chats = Vec::new();
+                    for member in store::members(db, id)?.into_iter().rev().filter(|member| member.kind == TrailMemberKind::Session) {
+                        if chats.len() == CHECK_CHATS {
+                            break;
+                        }
+                        if let Some(chat) = grouping::chat(db, &member.reference)?.filter(|chat| chat.project == own.project) {
+                            chats.push(format!("<conversation>\n{}</conversation>\n", whole_chat(db, subjects, &chat)?));
+                        }
+                    }
+                    side.extend(chats.into_iter().rev());
+                    Some(side)
+                }
+                None => None,
+            },
+        };
+        let (Some(own), Some(existing)) = (own, existing) else {
+            read.decisions[index].with = None;
+            continue;
+        };
+        if let Target::Chat(other) = with {
+            seen.insert((own.id.clone(), other), check.pairs.len());
+        }
+        check.pairs.push(vec![index]);
+        let new = whole_chat(db, subjects, &own)?;
+        check.prompt.push_str(&format!("<pair id=\"p{}\">\n<existing>\n{existing}</existing>\n<new>\n{new}</new>\n</pair>\n", check.pairs.len()));
+    }
+    Ok((!check.pairs.is_empty()).then_some(check))
+}
+
+#[derive(Debug, Deserialize)]
+struct CheckReply {
+    checks: Vec<Checked>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Checked {
+    pair: String,
+    verdict: String,
+}
+
+/// Hold the proposals to the second turn's verdicts. A proposal it did not
+/// answer for is no decision at all.
+fn confirm(read: &mut Read, check: &Check, reply: Result<Generation, String>) {
+    let reply = reply.unwrap_or_else(|error| {
+        eprintln!("trails: could not check where new chats belong: {error}");
+        Generation::default()
+    });
+    read.cost.tokens += reply.tokens;
+    read.cost.spend_microusd += reply.spend_microusd;
+    let answered: Vec<Checked> = reply
+        .text
+        .find('{')
+        .zip(reply.text.rfind('}'))
+        .and_then(|(start, end)| reply.text.get(start..=end))
+        .and_then(|json| serde_json::from_str::<CheckReply>(json).ok())
+        .map(|reply| reply.checks)
+        .unwrap_or_default();
+    let mut unread: HashSet<usize> = HashSet::new();
+    for (number, proposals) in check.pairs.iter().enumerate() {
+        let alias = format!("p{}", number + 1);
+        let verdict = answered.iter().find(|checked| checked.pair == alias).map(|checked| checked.verdict.trim().to_lowercase());
+        for &index in proposals {
+            let decision = &mut read.decisions[index];
+            match verdict.as_deref() {
+                Some("same") => {}
+                Some("unclear") => decision.sure = false,
+                Some("different") => decision.with = None,
+                _ => {
+                    unread.insert(index);
+                }
+            }
+        }
+    }
+    let mut index = 0;
+    read.decisions.retain(|_| {
+        index += 1;
+        !unread.contains(&(index - 1))
+    });
+}
+
+/// Carry the decisions out. Every chat in the batch gets a row, so none is
+/// read twice for one answer.
+pub fn settle(db: &Connection, batch: &Batch, read: &Read, now: &str) -> Result<Settled, BridgeError> {
     let mut out = Settled::default();
     // A person may have switched it off while the model was reading.
     if !grouping::setting(db)?.enabled {
         return Ok(out);
     }
-    let (cost, decisions) = match reply {
-        Ok(reply) => {
-            let decisions = decide(batch, &reply.text);
-            if decisions.is_none() && !batch.alone {
-                eprintln!("trails: a placement reply was not the JSON asked for");
-            }
-            (reply, decisions.unwrap_or_default())
-        }
-        Err(error) => {
-            eprintln!("trails: could not read new chats: {error}");
-            (Generation::default(), Vec::new())
-        }
-    };
     let apart = Apart::read(db)?;
     let mut settled: HashSet<&str> = HashSet::new();
-    for decision in &decisions {
+    for decision in &read.decisions {
         let outcome = settle_one(db, &apart, decision, now, &mut out.added)?;
         out.asked += usize::from(outcome == "asked");
-        record(db, batch, &decision.chat, outcome, &cost, now)?;
+        record(db, batch, &decision.chat, outcome, &read.cost, now)?;
         settled.insert(&decision.chat);
     }
     for chat in batch.chats.iter().filter(|chat| !settled.contains(chat.as_str())) {
-        record(db, batch, chat, if batch.alone { "none" } else { "failed" }, &cost, now)?;
+        record(db, batch, chat, if batch.alone { "none" } else { "failed" }, &read.cost, now)?;
     }
     Ok(out)
 }
 
-/// Runs one tool-less turn: harness, model, prompt.
-pub type Ask<'a> = &'a dyn Fn(&str, Option<&str>, &str) -> Result<Generation, String>;
+/// Runs one tool-less turn: harness, model, instructions, prompt.
+pub type Ask<'a> = &'a dyn Fn(&str, Option<&str>, &str, &str) -> Result<Generation, String>;
 
 /// Read one batch of chats. None when nothing is due. The store is not locked
 /// while the model runs.
@@ -423,9 +570,14 @@ pub fn read_once(core: &BridgeCore, subjects: &mut Subjects, now: impl Fn() -> D
     let at = now();
     let batch = core.with_read(|db| if grouping::setting(db)?.enabled { next_batch(db, subjects, at, available) } else { Ok(None) })?;
     let Some(batch) = batch else { return Ok(None) };
-    let reply = if batch.alone { Ok(Generation::default()) } else { ask(&batch.harness, batch.model.as_deref(), &batch.prompt) };
+    let turn = |instructions: &str, prompt: &str| ask(&batch.harness, batch.model.as_deref(), instructions, prompt);
+    let mut read = if batch.alone { Read::default() } else { read_reply(&batch, turn(INSTRUCTIONS, &batch.prompt)) };
+    if let Some(check) = core.with_read(|db| check_of(db, subjects, &mut read))? {
+        let reply = turn(CHECK_INSTRUCTIONS, &check.prompt);
+        confirm(&mut read, &check, reply);
+    }
     let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    settle(&db, &batch, reply, &now().to_rfc3339_opts(SecondsFormat::Secs, true)).map(Some)
+    settle(&db, &batch, &read, &now().to_rfc3339_opts(SecondsFormat::Secs, true)).map(Some)
 }
 
 #[cfg(test)]
@@ -463,7 +615,7 @@ mod tests {
 
     fn answer(db: &Connection, placements: Value) -> Settled {
         let batch = batch(db).expect("something is due");
-        settle(db, &batch, reply(placements), "2026-12-25T12:00:00Z").unwrap()
+        settle(db, &batch, &read_reply(&batch, reply(placements)), "2026-12-25T12:00:00Z").unwrap()
     }
 
     fn outcome(db: &Connection, chat: &str) -> String {
@@ -575,7 +727,7 @@ mod tests {
         for attempt in 1..=3 {
             let due = next_batch(&db, &mut Subjects::default(), at, &|_| true).unwrap().unwrap_or_else(|| panic!("attempt {attempt}"));
             let bad = if attempt == 1 { Err("offline".to_owned()) } else { Ok(Generation { text: "I think {so".into(), ..Generation::default() }) };
-            settle(&db, &due, bad, &at.to_rfc3339()).unwrap();
+            settle(&db, &due, &read_reply(&due, bad), &at.to_rfc3339()).unwrap();
             assert!(next_batch(&db, &mut Subjects::default(), at + Duration::minutes(1), &|_| true).unwrap().is_none(), "it rests first");
             at += Duration::hours(1);
         }
@@ -609,7 +761,7 @@ mod tests {
         db.execute("UPDATE sessions SET workspace_id='w' WHERE id='new'", []).unwrap();
         let due = batch(&db).unwrap();
         assert!(due.alone && !due.prompt.contains("Docs dark mode"), "{}", due.prompt);
-        let settled = settle(&db, &due, Ok(Generation::default()), "2026-12-25T12:00:00Z").unwrap();
+        let settled = settle(&db, &due, &Read::default(), "2026-12-25T12:00:00Z").unwrap();
         assert!(settled.added.is_empty());
         assert_eq!(outcome(&db, "new"), "none");
     }
@@ -631,13 +783,72 @@ mod tests {
         assert!(next_batch(&db, &mut Subjects::default(), now(), &|_| false).unwrap().is_none());
         let due = batch(&db).unwrap();
         grouping::set_enabled(&db, false, "t").unwrap();
-        let late = settle(&db, &due, reply(json!([{"chat":"n1","with":"t1","sure":true,"here":"docs dark mode","there":"Docs dark mode"}])), "t").unwrap();
+        let sure = read_reply(&due, reply(json!([{"chat":"n1","with":"t1","sure":true,"here":"docs dark mode","there":"Docs dark mode"}])));
+        let late = settle(&db, &due, &sure, "t").unwrap();
         assert!(late.added.is_empty(), "switched off while the model was reading");
 
         let dir = tempfile::tempdir().unwrap();
         let core = BridgeCore::for_tests(dir.path());
         chat_saying(&core.db.lock().unwrap(), "new", "White code blocks", 24, "the code blocks are still white");
-        assert!(read_once(&core, &mut Subjects::default(), now, &|_| true, &|_, _, _| panic!("asked while off")).unwrap().is_none());
+        assert!(read_once(&core, &mut Subjects::default(), now, &|_| true, &|_, _, _, _| panic!("asked while off")).unwrap().is_none());
+    }
+
+    /// Both turns on the dark mode chat: a certain proposal, then `verdict`.
+    fn checked(verdict: Result<Value, String>) -> (BridgeCore, tempfile::TempDir, Settled, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let core = BridgeCore::for_tests(dir.path());
+        dark_mode(&core.db.lock().unwrap());
+        let shown = std::cell::RefCell::new(String::new());
+        let settled = read_once(&core, &mut Subjects::default(), now, &|_| true, &|_, _, instructions, prompt| {
+            if instructions == INSTRUCTIONS {
+                return reply(json!([{"chat":"n1","with":"t1","sure":true,"here":"docs dark mode","there":"Docs dark mode"}]));
+            }
+            assert_eq!(instructions, CHECK_INSTRUCTIONS);
+            shown.borrow_mut().push_str(prompt);
+            verdict.clone().map(|checks| Generation { text: json!({ "checks": checks }).to_string(), tokens: 20, spend_microusd: 40 })
+        })
+        .unwrap()
+        .expect("something was due");
+        (core, dir, settled, shown.into_inner())
+    }
+
+    #[test]
+    fn a_certain_answer_moves_a_chat_only_when_the_second_turn_agrees() {
+        for (verdict, joined, asked, ends) in [("same", 1, 0, "joined"), ("Unclear", 0, 1, "asked"), ("different", 0, 0, "none"), ("yes!", 0, 0, "failed")] {
+            let (core, _dir, settled, shown) = checked(Ok(json!([{"pair":"p1","verdict":verdict},{"pair":"p9","verdict":"same"}])));
+            assert_eq!((settled.added.len(), settled.asked), (joined, asked), "{verdict}");
+            let db = core.db.lock().unwrap();
+            assert_eq!(outcome(&db, "new"), ends);
+            let cost: (i64, i64) = db.query_row("SELECT SUM(tokens), SUM(spend_microusd) FROM trail_placements", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            assert_eq!(cost, (100, 200), "both turns are paid for");
+            for part in ["<work>\ntitle: Docs dark mode", "started: Thursday 10 December 2026", "request: add a dark theme to the docs site", "<new>\nstarted: Thursday 24 December 2026\ntitle: White code blocks"] {
+                assert!(shown.contains(part), "{part:?} is not in {shown}");
+            }
+        }
+        let (core, _dir, settled, _) = checked(Err("offline".into()));
+        assert!(settled.added.is_empty() && settled.asked == 0);
+        assert_eq!(outcome(&core.db.lock().unwrap(), "new"), "failed", "it is tried again");
+    }
+
+    #[test]
+    fn two_new_chats_that_name_each_other_are_checked_once() {
+        let db = database();
+        on(&db);
+        chat_saying(&db, "a", "Dark mode for the docs", 23, "add a dark theme to the docs site");
+        chat_saying(&db, "b", "White code blocks", 24, "the code blocks are still white in docs dark mode");
+        chat_saying(&db, "c", "Something else", 24, "rename the settings page");
+        let due = batch(&db).unwrap();
+        let at = |chat: &str| format!("n{}", due.chats.iter().position(|other| other == chat).unwrap() + 1);
+        let mut read = read_reply(&due, reply(json!([
+            {"chat":at("a"),"with":at("b"),"sure":true,"here":"Dark mode for the docs","there":"docs dark mode"},
+            {"chat":at("b"),"with":at("a"),"sure":true,"here":"docs dark mode","there":"Dark mode for the docs"},
+            {"chat":at("c"),"with":null},
+        ])));
+        let check = check_of(&db, &mut Subjects::default(), &mut read).unwrap().unwrap();
+        assert_eq!((check.pairs.len(), check.pairs[0].len(), check.prompt.matches("<pair ").count()), (1, 2, 1));
+        confirm(&mut read, &check, Ok(Generation { text: r#"{"checks":[{"pair":"p1","verdict":"different"}]}"#.into(), ..Generation::default() }));
+        assert!(read.decisions.len() == 3 && read.decisions.iter().all(|decision| decision.with.is_none()));
+        assert!(check_of(&db, &mut Subjects::default(), &mut read).unwrap().is_none(), "nothing proposed, nothing to check");
     }
 
     #[test]

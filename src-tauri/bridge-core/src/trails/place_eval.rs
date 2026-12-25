@@ -263,13 +263,24 @@ fn perfect(case: &Case, prompt: &str) -> Generation {
     Generation { text: json!({ "placements": placements }).to_string(), ..Generation::default() }
 }
 
+/// A second turn that finds nothing wrong with any pair.
+fn agrees(prompt: &str) -> Generation {
+    let checks: Vec<_> = (1..=prompt.matches("<pair ").count()).map(|number| json!({"pair": format!("p{number}"), "verdict": "same"})).collect();
+    Generation { text: json!({ "checks": checks }).to_string(), ..Generation::default() }
+}
+
 /// The fixture can be passed: every case reaches the model with everything it
 /// needs, and right answers are carried out.
 #[test]
 fn a_perfect_model_scores_full_marks() {
     let (mut total, mut misses) = (Score::default(), Vec::new());
     for case in cases() {
-        run(&case, &|_, _, prompt| Ok(perfect(&case, prompt)), &mut total, &mut misses);
+        run(
+            &case,
+            &|_, _, instructions, prompt| Ok(if instructions == place::CHECK_INSTRUCTIONS { agrees(prompt) } else { perfect(&case, prompt) }),
+            &mut total,
+            &mut misses,
+        );
     }
     assert!(misses.is_empty(), "{misses:#?}");
     assert_eq!((total.found, total.certain_moved, total.moved_wrong, total.failed), (total.belong, total.certain, 0, 0));
@@ -284,7 +295,7 @@ fn a_reckless_model_moves_nothing() {
     for case in cases() {
         run(
             &case,
-            &|_, _, _| {
+            &|_, _, _, _| {
                 let placements: Vec<_> = (1..=place::MAX_BATCH)
                     .map(|number| json!({"chat": format!("n{number}"), "with": if case.trails.is_empty() { "l1" } else { "t1" }, "sure": true, "here": "obviously the same", "there": "obviously the same"}))
                     .collect();
@@ -321,7 +332,7 @@ fn live() {
                 let (mut part, mut misses) = (Score::default(), Vec::new());
                 run(
                     case,
-                    &|_, _, prompt| crate::title_jobs_live::one_hidden_turn(&registry, dir.path(), &harness, model.as_deref(), place::INSTRUCTIONS, prompt, None),
+                    &|_, _, instructions, prompt| crate::title_jobs_live::one_hidden_turn(&registry, dir.path(), &harness, model.as_deref(), instructions, prompt, None),
                     &mut part,
                     &mut misses,
                 );

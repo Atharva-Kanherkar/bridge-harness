@@ -85,8 +85,10 @@ flowchart LR
   L -- loose chats --> N[New trail]
   L -- several trails --> S[Stays loose]
   L -- nothing --> M[Small model reads it<br/>beside the open work]
-  M -- sure, both quotes real --> J
-  M -- likely --> Q[Asks the person]
+  M -- a match, really quoted --> K[Second turn sees<br/>both sides in full]
+  K -- same, and sure --> J
+  K -- likely --> Q[Asks the person]
+  K -- different --> S
   M -- no match --> S
 ```
 
@@ -105,11 +107,19 @@ small model its own harness names chats with, in a turn with no tools. It is
 shown up to 8 new chats beside the project's 25 newest trails and 30 loose
 chats: titles, first requests, pull request titles. It proposes; the core
 decides. A proposal must name something that was shown and quote both sides.
-Both quotes real and the model sure: the chat moves. One quote missing, or the
-model unsure: the person is asked. Neither quote real: dropped. At most 200
-chats a day are read, and a failed read is tried three times. Because a match
-can be on another harness, a chat's title and first request may be read by the
-provider of a different chat in the same project.
+One quote missing makes a sure answer unsure; neither real drops it.
+
+A second turn then checks each proposal. It sees only the two sides, but in
+full and with their dates, and is told to look for the reason it is wrong. A
+list of titles cannot show that a weekly message was pasted again, and most
+wrong proposals on real chats were that. Same, and the first turn was sure:
+the chat moves. Same but unsure, or unclear: the person is asked. Different:
+dropped. No readable verdict: nothing moves and the chat is read again later.
+
+At most 200 chats a day are read, and a failed read is tried three times.
+Because a match can be on another harness, a chat's title, first request and
+first reply may be read by the provider of a different chat in the same
+project.
 
 **Remembered.** Taking a chat off a trail, Undo on a notice, No to a question
 and Ungroup (`trails/dissolve_trail`) each record that those records do not

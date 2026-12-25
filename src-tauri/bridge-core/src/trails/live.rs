@@ -234,7 +234,7 @@ fn place_new_chats(core: &Arc<BridgeCore>, subjects: &mut Subjects) -> Result<bo
         subjects,
         chrono::Utc::now,
         &|harness| registry.descriptor(harness).is_some_and(|descriptor| descriptor.available),
-        &|harness, model, prompt| crate::title_jobs_live::one_hidden_turn(registry, &scratch, harness, model, place::INSTRUCTIONS, prompt, None),
+        &|harness, model, instructions, prompt| crate::title_jobs_live::one_hidden_turn(registry, &scratch, harness, model, instructions, prompt, None),
     )?;
     let Some(settled) = settled else { return Ok(false) };
     if !settled.added.is_empty() {

@@ -26,6 +26,11 @@ Locked before implementation. One opt-in choice, **Group by: Trail**, that lets 
 14. No more than 200 chats are read in 24 hours.
 15. Text inside a chat never moves another chat.
 
+Added while testing on real chats, where a certain answer was wrong too often:
+
+- A proposal is checked by a second turn that sees both sides in full, with their dates. "Same" keeps the answer, "unclear" asks, "different" drops it. Without a readable verdict nothing moves and the chat is tried again.
+- A recurring task never joins its earlier run.
+
 ## Remembered answers
 
 16. Undo on a chat, "No" on a question, and "Ungroup" on a trail each stop the same grouping from ever coming back on its own.
