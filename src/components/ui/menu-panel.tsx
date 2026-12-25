@@ -206,12 +206,30 @@ export function MenuPanel<T extends HTMLElement>({
     };
   }, [open, openSeq, panelRef, isOrigin]);
 
-  if (!controller.open) return null;
+  // An app menu leaves the way it came, so it is drawn a moment longer than
+  // it is open. Where nothing animates it goes at once.
+  const [leaving, setLeaving] = useState(false);
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    setLeaving(app && !open);
+  }
+  useLayoutEffect(() => {
+    if (!leaving) return;
+    const seconds = panelRef.current ? Number.parseFloat(getComputedStyle(panelRef.current).animationDuration) : 0;
+    // oxlint-disable-next-line react/set-state-in-effect -- only the drawn panel knows whether it animates
+    if (!(seconds > 0.001)) return setLeaving(false);
+    const timer = window.setTimeout(() => setLeaving(false), seconds * 1000);
+    return () => window.clearTimeout(timer);
+  }, [leaving, panelRef]);
+
+  if (!open && !leaving) return null;
   return createPortal(
     <div
       ref={controller.panelRef}
       role="menu"
       aria-label={label}
+      aria-hidden={open ? undefined : true}
       onClickCapture={event => {
         const item = (event.target as Element).closest<HTMLElement>('[role^="menuitem"]');
         if (!item || item.hasAttribute("disabled")) return;
@@ -250,7 +268,8 @@ export function MenuPanel<T extends HTMLElement>({
       }}
       className={cn(
         "fixed z-50 max-w-[calc(100vw-1rem)] overflow-y-auto p-1.5 text-popover-foreground",
-        app ? "animate-menu-in rounded-float border border-foreground/12 bg-menu text-ui font-normal shadow-xl" : "u-glass-popover rounded-float",
+        app && (open ? "animate-menu-in" : "pointer-events-none animate-menu-out"),
+        app ? "rounded-float border border-foreground/12 bg-menu text-ui font-normal shadow-xl" : "u-glass-popover rounded-float",
         className,
       )}
     >

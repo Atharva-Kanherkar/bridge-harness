@@ -10,7 +10,7 @@ import { PaneState } from "@/components/ui/pane";
 import { SearchReveal } from "@/components/ui/search-reveal";
 import { Palette, Typography, Geometry, Motion } from "./design/Foundations";
 import { Buttons, Composers, Badges, Alerts, Fields, Choices, Rows, Toggles, TabExamples } from "./design/Controls";
-import { Blocks, Menus, Overlays, Waiting, PaneExamples, Loading } from "./design/Patterns";
+import { Blocks, Folds, Menus, Overlays, Waiting, PaneExamples, Loading } from "./design/Patterns";
 import { Chat, Editor, Settings, Workflows } from "./design/Screens";
 
 const layers = ["Foundations", "Components", "Patterns", "Screens"] as const;
@@ -45,6 +45,7 @@ const gallery: Record<Layer, Example[]> = {
   Patterns: [
     { title: "Menus and shortcuts", description: "Try the filter, view options and pin action. Escape returns to the trigger.", terms: "FilterMenu MoreMenu MenuPanel Kbd SwitchTrack", draw: Menus },
     { title: "Overlays", description: "Use a dialog for a decision and a popover for extra context.", terms: "Dialog Popover ImagePreview notification toast TransientAlert", draw: Overlays },
+    { title: "Rows that open", description: "Open a row, pick another section, then remove one and take it back.", terms: "DisclosureRow DisclosureChevron Reveal SectionRail UndoBar accordion", draw: Folds },
     { title: "Activity card", description: "Expand the run history to scroll within the card.", terms: "Card DataCell BlockAction ScrollArea calendar", draw: Blocks },
     { title: "Waiting for approval", description: "Keep the request and its action together.", terms: "ListRow review", draw: Waiting },
     { title: "Empty and failed panes", description: "Explain what happened and offer a way forward.", terms: "Empty PaneState error retry", draw: PaneExamples },

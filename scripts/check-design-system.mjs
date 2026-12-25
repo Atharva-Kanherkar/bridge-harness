@@ -11,6 +11,7 @@ import { createServer } from "vite";
 const selectors = {
   "app-tabs": '[role=tablist][aria-label="Design system"]',
   dialog: '[data-slot="dialog-popup"]',
+  disclosure: '[data-slot="disclosure-row"]',
   "filter-menu": 'button[aria-label^="Date range"]',
   look: 'body[data-look="app"]',
   composer: '[data-slot="composer-frame"] [data-slot="composer-field"]',
