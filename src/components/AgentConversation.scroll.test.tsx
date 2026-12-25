@@ -490,12 +490,12 @@ describe("AgentConversation scroll placement", () => {
         expect(el.scrollTop).toBe(bottom());
       });
 
-      it("gives a reader further up their place back after such a cut", async () => {
+      it("leaves a reader who scrolls up during a commit where they went", async () => {
         const el = await longer(chat("cut-up"), "cut-up", 20);
         const reading = bottom() - 100;
         await scrollTo(el, reading);
         await cutBy(el, 75);
-        expect(el.scrollTop).toBe(reading);
+        expect(el.scrollTop).toBe(reading - 75);
       });
 
       const tall = (row: Element, height: number) => {
