@@ -115,7 +115,7 @@ type TileActions = {
 };
 
 function IconButton({ title, onClick, children }: { title: string; onClick: () => void; children: ReactNode }) {
-  return <Button variant="quiet" size="icon-2xs" tooltip={title} aria-label={title} onClick={onClick}>{children}</Button>;
+  return <Button variant="ghost" size="icon-compact" tooltip={title} aria-label={title} onClick={onClick}>{children}</Button>;
 }
 
 // durable history per tile, reloaded shortly after that session's live events move.

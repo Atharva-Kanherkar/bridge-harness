@@ -91,7 +91,7 @@ export function ToastCard({
         : body}
       {footer}
     </div>
-    <Button variant="quiet" size="icon-xs" className="shrink-0"
+    <Button variant="ghost" size="icon" className="shrink-0"
       onClick={() => onDismiss(toastKey)}
       aria-label="Dismiss notification"
     >

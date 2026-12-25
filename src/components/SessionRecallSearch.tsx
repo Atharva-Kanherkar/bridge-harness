@@ -235,14 +235,14 @@ export function SessionRecallSearch({
               className="min-w-0 flex-1"
             />
             {position && <span className="shrink-0 px-1 text-meta tabular-nums text-muted-foreground" aria-live="polite">{position}</span>}
-            <Button variant="quiet" size="icon-xs" className="shrink-0"
+            <Button variant="ghost" size="icon" className="shrink-0"
               disabled={!hits.length || loadingMore}
               onClick={() => void step(-1)}
               aria-label="Previous match"
             >
               <ArrowUp size={14} strokeWidth={1.8} aria-hidden="true" />
             </Button>
-            <Button variant="quiet" size="icon-xs" className="shrink-0"
+            <Button variant="ghost" size="icon" className="shrink-0"
               disabled={!hits.length || loadingMore}
               onClick={() => void step(1)}
               aria-label="Next match"
@@ -250,7 +250,7 @@ export function SessionRecallSearch({
               <ArrowDown size={14} strokeWidth={1.8} aria-hidden="true" />
             </Button>
           </label>
-          <Button variant="quiet" size="icon-sm" className="shrink-0"
+          <Button variant="ghost" size="icon" className="shrink-0"
             onClick={onClose}
             aria-label="Close search"
           >
@@ -293,7 +293,7 @@ export function SessionRecallSearch({
           </ul>
         )}
         {hasMore && (
-          <Button variant="quiet" size="xs" className="self-start"
+          <Button variant="ghost" className="self-start"
             disabled={loadingMore}
             loading={loadingMore}
             onClick={() => void loadMore()}

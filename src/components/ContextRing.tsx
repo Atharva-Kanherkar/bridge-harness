@@ -31,9 +31,7 @@ export function ContextRing({ percent, model, active = false, onOpen }: { percen
   const tone = contextTone(percent);
   const label = known ? `Context window: ${Math.round(percent)}% used` : "Context window: no reading yet";
   return <Button
-    variant="quiet"
-    size="sm"
-    shape="round"
+    variant="ghost"
     onClick={onOpen}
     aria-label={label}
     aria-pressed={active}

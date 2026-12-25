@@ -152,12 +152,12 @@ export function ChatSearchResults({
       </div>}
       {error && <div role="status" className="flex flex-wrap items-center gap-x-2 px-2 py-1">
         <p className="text-caption leading-relaxed text-muted-foreground">{error}</p>
-        {!result && <Button variant="quiet" size="xs" onClick={onRetry}>Retry</Button>}
+        {!result && <Button variant="ghost" onClick={onRetry}>Retry</Button>}
       </div>}
       {!empty && !error && detail && <p role="status" className="px-2 py-1 text-caption leading-relaxed text-muted-foreground/70">{detail}</p>}
       {notice && <p role="status" className="px-2 py-1 text-caption leading-relaxed text-muted-foreground">{notice}</p>}
       {deeper && <div className="mx-2 mt-2 flex flex-col gap-2 border-t border-border pt-3">
-        <Button variant="outline" size="sm" className="w-full" onClick={onSearchDeeper} disabled={deepRunning} loading={deepRunning}>
+        <Button variant="outline" className="w-full" onClick={onSearchDeeper} disabled={deepRunning} loading={deepRunning}>
           <ScanSearch strokeWidth={1.6} aria-hidden="true" />Search deeper
         </Button>
         <p className="text-caption leading-relaxed text-muted-foreground">May use a model to find related chats.</p>

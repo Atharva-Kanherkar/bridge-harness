@@ -198,10 +198,10 @@ function checkTone(conclusion: string | null | undefined, status: string) {
  * this surface — a PR URL, a branch name, a commit SHA — is something a reader
  * wants in a terminal or a message a second later, and the pane used to offer
  * no way to get it out. */
-function CopyButton({ value, label, variant = "quiet", className, children }: {
+function CopyButton({ value, label, variant = "ghost", className, children }: {
   value: string;
   label: string;
-  variant?: "quiet" | "outline";
+  variant?: "ghost" | "outline";
   className?: string;
   children?: React.ReactNode;
 }) {
@@ -220,7 +220,7 @@ function CopyButton({ value, label, variant = "quiet", className, children }: {
   };
   return <Button
     variant={variant}
-    size={children ? "xs" : "icon-xs"}
+    size={children ? "default" : "icon"}
     onClick={copy}
     aria-label={copied ? `${label} copied` : label}
     tooltip={copied ? "Copied" : label}
@@ -254,8 +254,8 @@ function ShowInChat({ sessionId, url, number }: { sessionId: string; url: string
   const Icon = state === "done" ? MessageSquareDot : MessageSquarePlus;
   const label = state === "done" ? `#${number} is shown in this chat` : state === "error" ? `Couldn't show #${number} in this chat. ${message ?? ""}`.trim() : `Show #${number} as a live card in this chat`;
   return <Button
-    variant="quiet"
-    size="icon-xs"
+    variant="ghost"
+    size="icon"
     onClick={() => void pin()}
     disabled={state === "busy" || state === "done"}
     aria-label={label}
@@ -272,8 +272,8 @@ function OpenOnGithub({ url, what, className }: { url: string; what: string; cla
   // list holding no logs.
   return <Button
     render={<a href={url} target="_blank" rel="noreferrer" data-system-browser />}
-    variant="quiet"
-    size="icon-xs"
+    variant="ghost"
+    size="icon"
     aria-label={`Open ${what} on GitHub`}
     tooltip="Open on GitHub"
     className={className}
@@ -391,7 +391,7 @@ function ListSearch({ value, onChange, placeholder }: { value: string; onChange:
       aria-label={placeholder}
       className="min-w-0 flex-1"
     />
-    {value && <Button variant="text" size="icon-2xs" onClick={() => onChange("")} aria-label="Clear the filter">
+    {value && <Button variant="ghost" size="icon-compact" onClick={() => onChange("")} aria-label="Clear the filter">
       <X className="size-2.5" aria-hidden="true" />
     </Button>}
   </label>;
@@ -697,7 +697,7 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
       {signingIn
         ? <div className="text-left"><ProviderLoginPane provider="github" label="GitHub" onClose={() => { setSigningIn(false); void loadSurface(true); }} /></div>
         : <span className="mt-3 block">
-          <Button size="sm" onClick={() => setSigningIn(true)}>Sign in to GitHub</Button>
+          <Button onClick={() => setSigningIn(true)}>Sign in to GitHub</Button>
         </span>}
     </PaneNotice>;
   } else if (!status.repository) {
@@ -706,7 +706,7 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
     body = <PaneNotice icon={FolderGit2} title="No GitHub repository connected">
       This folder has no GitHub remote, so there are no pull requests or issues to show. Connect it to a repository and this pane fills in.
       <span className="mt-3 block">
-        <Button size="sm" onClick={() => setConnectOpen(true)}>Connect a repository</Button>
+        <Button onClick={() => setConnectOpen(true)}>Connect a repository</Button>
       </span>
     </PaneNotice>;
   } else if (surfaceTab === "pulls" && selected !== undefined) {
@@ -782,7 +782,7 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
   const pickSurface = (id: SurfaceTab) => { setPushDirection("back"); setSurfaceTab(id); setSelected(undefined); setSelectedIssue(undefined); setQuery(""); };
   const refresh = () => { void loadSurface(true); if (selected !== undefined) void openDetail(selected, true); if (selectedIssue !== undefined) void openIssue(selectedIssue, true); };
   // Stays pressable while a read is in flight: a second press restarts it.
-  const refreshButton = <Button variant="quiet" size="icon-xs" onClick={refresh} aria-busy={refreshing || undefined} aria-label="Refresh GitHub" tooltip="Refresh">
+  const refreshButton = <Button variant="ghost" size="icon" onClick={refresh} aria-busy={refreshing || undefined} aria-label="Refresh GitHub" tooltip="Refresh">
     <RefreshCw size={13} strokeWidth={1.7} aria-hidden="true" />
   </Button>;
   const facetOptions = PULL_REQUEST_FACETS.map(choice => ({ value: choice.id, label: choice.label }));
@@ -980,7 +980,7 @@ function PatchView({ patch, fullDiffUrl, onComment }: { patch: string; fullDiffU
         <div className={cn("group/line relative flex w-max min-w-full whitespace-pre", PATCH_ROW[line.kind])}>
           <span aria-hidden="true" className="w-9 shrink-0 select-none pr-1.5 text-right tabular-nums text-muted-foreground/60">{line.oldLine ?? ""}</span>
           <span aria-hidden="true" className="w-9 shrink-0 select-none pr-2 text-right tabular-nums text-muted-foreground/60">{line.newLine ?? ""}</span>
-          {anchor && <Tip label={`Comment on line ${anchor.line}`}><Button variant="default" size="icon-xs" className="absolute left-[4.1rem] top-0.5"
+          {anchor && <Tip label={`Comment on line ${anchor.line}`}><Button variant="default" size="icon" className="absolute left-[4.1rem] top-0.5"
             onClick={() => setComposing(index)}
             aria-label={`Comment on line ${anchor.line}`}
           ><Plus size={11} strokeWidth={2.4} aria-hidden="true" /></Button></Tip>}
@@ -1379,8 +1379,7 @@ function DetailTabs<T extends string>({ id, tabs, active, onSelect, label }: {
   return <div className="sticky top-0 z-[1] flex border-b border-border bg-background/95 px-3.5 backdrop-blur" role="tablist" aria-label={label}>
     {tabs.map((tab, index) => <Button
       key={tab.value}
-      variant="tab"
-      size="sm"
+      variant="ghost"
       role="tab"
       id={`${id}-${tab.value}`}
       aria-controls={`${id}-panel`}
@@ -1661,7 +1660,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
   };
 
   const header = <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5">
-    <Button variant="quiet" size="xs" onClick={onBack}>
+    <Button variant="ghost" onClick={onBack}>
       <ArrowLeft size={12.5} aria-hidden="true" /> All pull requests
     </Button>
   </div>;
@@ -1767,7 +1766,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
         </div>}
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           {pullRequest.labels.map(label => <LabelBadge key={label.name} label={label} />)}
-          <Button variant="quiet" size="xs" onClick={() => setLabelsOpen(value => !value)}>
+          <Button variant="ghost" onClick={() => setLabelsOpen(value => !value)}>
             <Tag size={10.5} aria-hidden="true" /> Manage labels
           </Button>
         </div>
@@ -1862,7 +1861,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
               {(() => {
                 const inUse = picked.length === 2 ? activeJobFor(reviews.jobs, picked) : undefined;
                 const names = picked.map(harnessLabel).join(" and ");
-                return <Button size="xs" disabled={reviewBusy || picked.length !== 2 || !!inUse} loading={reviewBusy} onClick={() => void startReview(picked)} className="mx-1 my-0.5">
+                return <Button disabled={reviewBusy || picked.length !== 2 || !!inUse} loading={reviewBusy} onClick={() => void startReview(picked)} className="mx-1 my-0.5">
                   {picked.length !== 2 ? "Pick two harnesses" : inUse ? (inUse.status === "drafted" ? `A draft from ${names} is waiting` : `${names} already reviewing`) : `Review with ${names}`}
                 </Button>;
               })()}
@@ -1878,7 +1877,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
           <ReviewStatusLine reviews={reviews} onShow={() => { selectTab("conversation"); setRevealReviews(value => value + 1); }} />
         </>}
         {summary.state === "closed" && <div className="mt-3 flex flex-wrap items-center gap-1.5">
-          <Button variant="outline" size="xs" disabled={busy} onClick={() => setPending({
+          <Button variant="outline" disabled={busy} onClick={() => setPending({
             title: `Reopen #${number}`,
             consequence: "The pull request is open again for review and comments.",
             command: `gh pr reopen ${number} -R ${repoLabel}`,
@@ -2023,7 +2022,7 @@ function IssueDetail({ workspaceId, repository, repositoryUrl, number, detail, e
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string>();
   const repoLabel = repository ? `${repository.owner}/${repository.name}` : "this repository";
-  const header = <div className="flex shrink-0 items-center border-b border-border px-2 py-1.5"><Button variant="quiet" size="xs" onClick={onBack}><ArrowLeft size={12.5} aria-hidden="true" /> All issues</Button></div>;
+  const header = <div className="flex shrink-0 items-center border-b border-border px-2 py-1.5"><Button variant="ghost" onClick={onBack}><ArrowLeft size={12.5} aria-hidden="true" /> All issues</Button></div>;
 
   const submit = async (action: GithubAction) => {
     setBusy(true); setActionError(undefined);
@@ -2055,7 +2054,7 @@ function IssueDetail({ workspaceId, repository, repositoryUrl, number, detail, e
         </div>
         <h2 className="mt-2.5 font-display text-heading font-semibold leading-snug text-foreground">{issue.summary.title}</h2>
         <p className="mt-1.5 flex items-center gap-1.5 text-caption text-muted-foreground"><Monogram login={issue.summary.author?.login} className="size-4 text-micro" />Opened by {issue.summary.author?.login ?? "ghost"}</p>
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">{issue.summary.labels.map(label => <LabelBadge key={label.name} label={label} />)}<Button variant="quiet" size="xs" onClick={() => setLabelsOpen(value => !value)}><Tag size={10.5} aria-hidden="true" /> Manage labels</Button></div>
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">{issue.summary.labels.map(label => <LabelBadge key={label.name} label={label} />)}<Button variant="ghost" onClick={() => setLabelsOpen(value => !value)}><Tag size={10.5} aria-hidden="true" /> Manage labels</Button></div>
         {labelsOpen && <LabelControls available={availableLabels} current={issue.summary.labels} disabled={busy} onChange={(label, operation) => setPending({
           title: `${operation === "add" ? "Add" : "Remove"} label “${label}”`,
           consequence: `The issue is edited on ${repoLabel}.`,
@@ -2067,7 +2066,7 @@ function IssueDetail({ workspaceId, repository, repositoryUrl, number, detail, e
           build: () => ({ kind: "label", target: "issue", number, label, operation }),
         })} />}
         <div className="mt-3 flex flex-wrap items-center gap-1.5">
-          <Button variant="outline" size="xs" disabled={busy} onClick={() => setPending({
+          <Button variant="outline" disabled={busy} onClick={() => setPending({
             title: open ? `Close #${number}` : `Reopen #${number}`,
             consequence: open
               ? "Comments stay, and you can reopen it from this pane."
@@ -2225,8 +2224,8 @@ function ConnectRepositoryDialog({ workspaceId, onCancel, onConnected, onDone }:
             : <p className="mt-1 text-meta leading-relaxed text-muted-foreground">Bridge could not bring down the repository&apos;s files. {history.message}</p>}
           {error && <p role="alert" className="mt-3 text-meta text-destructive">{error}</p>}
           <div className="mt-4 flex justify-end gap-2">
-            <Button variant="ghost" size="sm" onClick={onDone} disabled={busy}>Done</Button>
-            <Button size="sm" onClick={() => void connect(remoteUrl)} loading={busy} disabled={busy}>Try again</Button>
+            <Button variant="ghost" onClick={onDone} disabled={busy}>Done</Button>
+            <Button onClick={() => void connect(remoteUrl)} loading={busy} disabled={busy}>Try again</Button>
           </div>
         </div>
       </DialogPopup>
@@ -2265,8 +2264,8 @@ function ConnectRepositoryDialog({ workspaceId, onCancel, onConnected, onDone }:
       {searchError && !pastedUrl && <p role="alert" className="mt-2 text-meta text-destructive">{searchError} You can still paste the repository URL.</p>}
       {error && <p role="alert" className="mt-3 text-meta text-destructive">{error}</p>}
       <div className="mt-4 flex justify-end gap-2">
-        <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>Cancel</Button>
-        <Button size="sm" onClick={() => pastedUrl && void connect(pastedUrl)} loading={busy} disabled={busy || !pastedUrl}>Connect</Button>
+        <Button variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
+        <Button onClick={() => pastedUrl && void connect(pastedUrl)} loading={busy} disabled={busy || !pastedUrl}>Connect</Button>
       </div>
       </div>
     </DialogPopup>

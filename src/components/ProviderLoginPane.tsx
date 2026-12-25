@@ -126,11 +126,11 @@ export function ProviderLoginPane({ provider, label, account, method, onClose, o
       aria-label={`Reply to the ${label} sign-in prompt`}
       className="min-w-0 flex-1"
     />
-    <Button variant="outline" size="xs" onClick={send}>Send</Button>
+    <Button variant="outline" onClick={send}>Send</Button>
   </div>;
   const optionKeys = provider === "opencode" && <div className="mt-2 flex flex-wrap gap-2">{([
     ["Previous option", "\u001b[A"], ["Next option", "\u001b[B"], ["Choose option", "\r"],
-  ] as const).map(([name, key]) => <Button variant="outline" size="sm" key={name} onClick={() => void writeReply(key)}>{name}</Button>)}</div>;
+  ] as const).map(([name, key]) => <Button variant="outline" key={name} onClick={() => void writeReply(key)}>{name}</Button>)}</div>;
   const outputPane = <pre ref={outputRef} aria-live="polite" aria-label={`${label} sign-in output`} className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted/40 p-2 font-mono text-caption leading-relaxed text-foreground">{cleanOutput || <SkeletonRegion label="Starting secure sign-in"><SkeletonText lines={2} /></SkeletonRegion>}</pre>;
   if (bare) return <div className="grid gap-4" aria-label={`${label} sign-in`}>
     {error ? <div role="alert" className="rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2 text-meta text-destructive">{error}</div> : <div className="grid gap-3 rounded-panel border border-border-card bg-background/50 p-4">
@@ -166,7 +166,7 @@ export function ProviderLoginPane({ provider, label, account, method, onClose, o
         <h3 className="text-ui font-medium text-foreground">Connect {label}</h3>
         <p className="mt-0.5 text-caption text-muted-foreground">{label} handles authentication; Bridge does not store your credentials.</p>
       </div>
-      <Button variant="quiet" size="xs" onClick={cancel}>Cancel</Button>
+      <Button variant="ghost" onClick={cancel}>Cancel</Button>
     </header>
     <div className="grid gap-3 px-4 py-4">
       {error ? <div role="alert" className="rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2 text-meta text-destructive">{error}</div> : <div className="grid gap-3">

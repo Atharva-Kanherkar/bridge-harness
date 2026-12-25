@@ -253,8 +253,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
   return <>
     <Button
       ref={menu.triggerRef}
-      variant="quiet"
-      size="sm"
+      variant="ghost"
       disabled={disabled}
       onClick={toggle}
       aria-haspopup="menu"
@@ -280,7 +279,6 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
           <p className="text-ui font-medium text-foreground">Tools of this chat</p>
           {base && leavesOut(base) && <Button
             variant="ghost"
-            size="xs"
             role="menuitem"
             tabIndex={-1}
             disabled={!!pending || disabled}
@@ -298,7 +296,6 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
         {/* The create refuses a draft choice for another target, so the draft can drop it. */}
         {props.draft && draftTarget && <Button
           variant="outline"
-          size="xs"
           role="menuitem"
           tabIndex={-1}
           disabled={disabled}
@@ -313,7 +310,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       {loading && <SkeletonRows label="Loading tools" rows={4} meta={false} trailing framed={false} density="menu" />}
       {!data && loadError && <div className="px-2 py-1.5">
         <p role="alert" className="text-caption leading-4 text-destructive">{loadError}</p>
-        <Button variant="ghost" size="xs" role="menuitem" tabIndex={-1} onClick={() => void load()} className="-ml-2 mt-1">
+        <Button variant="ghost" role="menuitem" tabIndex={-1} onClick={() => void load()} className="-ml-2 mt-1">
           <RotateCw className="size-3" aria-hidden="true" />Try again
         </Button>
       </div>}
@@ -353,7 +350,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
                 }}
                 onRemove={() => void change(removed(base, item), { kind: item.kind, id: item.id, on: null })}
               />)}
-              {folds && <Button variant="ghost" size="xs" aria-expanded={open} aria-label={open ? `Show less of ${group}` : `Show all ${entries.length} of ${group}`}
+              {folds && <Button variant="ghost" aria-expanded={open} aria-label={open ? `Show less of ${group}` : `Show all ${entries.length} of ${group}`}
                 onClick={() => setExpanded(open ? expanded.filter(entry => entry !== id) : [...expanded, id])}>
                 {open ? "Show less" : `Show all ${entries.length}`}
                 <ChevronDown className={cn("size-3", open && "rotate-180")} aria-hidden="true" />
@@ -402,7 +399,7 @@ function ToolSearch({ query, onQuery, trigger }: { query: string; onQuery: (quer
     <Search size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
     <Input unstyled size="bare" ref={input} className="min-w-0 flex-1" value={query} onChange={event => onQuery(event.target.value)} onKeyDown={onKeyDown}
       placeholder="Search tools" aria-label="Search tools" autoComplete="off" autoCorrect="off" spellCheck={false} />
-    {query && <Button variant="quiet" size="icon-xs" aria-label="Clear search" tooltip="Clear search" onClick={() => { onQuery(""); input.current?.focus(); }}><X aria-hidden="true" /></Button>}
+    {query && <Button variant="ghost" size="icon" aria-label="Clear search" tooltip="Clear search" onClick={() => { onQuery(""); input.current?.focus(); }}><X aria-hidden="true" /></Button>}
   </div>;
 }
 
@@ -419,8 +416,8 @@ function ToolRow({ item, pending, busy, onSwitch, onRemove }: {
 }) {
   const figure = figureText(item);
   const remove = !item.seen && <Button
-    variant="quiet"
-    size="icon-xs"
+    variant="ghost"
+    size="icon"
     role="menuitem"
     tabIndex={-1}
     disabled={busy}

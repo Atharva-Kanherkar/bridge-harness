@@ -3254,8 +3254,8 @@ function AppContent() {
         tag="storage"
         placeholder="Ask about your storage…"
         headerActions={<Button
-          variant="quiet"
-          size="icon-xs"
+          variant="ghost"
+          size="icon"
           onClick={() => setStorageChatId(null)}
           disabled={storageWorking}
           tooltip="New chat"
@@ -5336,7 +5336,6 @@ function AppContent() {
           recallOpen={recallOpen}
           actions={hasRepo && workspace && review ? <Button
             variant="outline"
-            size="xs"
             onClick={() => dispatchDock({ type: "open-pane", pane: "changes" })}
             aria-label={review.scope === "chat"
               ? `Review this chat's changes in ${review.files} ${review.files === 1 ? "file" : "files"}`
@@ -5545,8 +5544,8 @@ function AppContent() {
                     <ListChecks size={12} aria-hidden="true" />
                     <span>{`Revising plan v${autoRevisionTarget.revision} : send changes in the composer`}</span>
                     <Button
-                      variant="quiet"
-                      size="icon-xs"
+                      variant="ghost"
+                      size="icon"
                       onClick={() => setAutoRevisionTarget(null)}
                       aria-label="Cancel plan revision"
                     >
@@ -5560,7 +5559,7 @@ function AppContent() {
                 {session.kind === "harness_subagent" ? <div data-own-look="" className="mx-auto flex max-w-conversation items-center gap-3 px-4 py-3 text-meta text-muted-foreground sm:px-6">
                   <span className="flex-1">Started by {harnessLabel(session.harness)} in its parent chat. Runs with that chat’s permissions. Not a Bridge worker.</span>
                   {/* A child waiting on an approval has no turn of its own to interrupt. */}
-                  {(turnActive || session.status === "waiting") && <Button variant="outline" size="xs" onClick={() => void stopWorker(session.id).catch(value => setError(errorMessage(value)))}>Stop subagent</Button>}
+                  {(turnActive || session.status === "waiting") && <Button variant="outline" onClick={() => void stopWorker(session.id).catch(value => setError(errorMessage(value)))}>Stop subagent</Button>}
                 </div> : isWorkerView ? <div className="mx-auto max-w-conversation px-4 sm:px-6">
                   <div className="u-glass-soft flex items-center gap-2.5 rounded-card px-4 py-2.5 text-meta text-muted-foreground"><Bot size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>This is a background worker. It takes its objective from its orchestrator. Steer it here to amend that objective.</span></div>
                   <SteerComposer sessionId={session.id} steerable={!!workerSteerable} onSteer={steerWorker} className="pt-2" trailing={contextRing}/>
@@ -6476,11 +6475,11 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
     {!incognito && <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>}
     {modeToggle && <span id={sessionModeHintId} className="sr-only">{sessionModeDescription(sessionKind)}</span>}
     {incognito ? null : workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">
-      <Button variant="outline" size="sm" onClick={onNewWorkspace}><Plus size={13} aria-hidden="true" />Add project</Button>
+      <Button variant="outline" onClick={onNewWorkspace}><Plus size={13} aria-hidden="true" />Add project</Button>
     </div> : <section aria-label="Choose a project" className="mt-10">
       <div className="mb-1 flex items-center justify-between pl-2.5">
         <h2 className="text-caption font-medium text-faint">Projects</h2>
-        <Button variant="quiet" size="xs" onClick={onNewWorkspace}><Plus size={12} aria-hidden="true" />Add project</Button>
+        <Button variant="ghost" onClick={onNewWorkspace}><Plus size={12} aria-hidden="true" />Add project</Button>
       </div>
       <ul className="flex flex-col">{workspaces.slice(0, 4).map(item => {
         const selected = workspace?.id === item.id;

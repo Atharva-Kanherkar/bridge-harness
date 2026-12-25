@@ -39,7 +39,7 @@ export function TrailToasts({ toasts, onOpen, onUndo, onDismiss }: {
       </>}
       footer={<div className="mt-2 flex items-center gap-3 text-meta font-medium">
         <Button variant="link" size="inline" onClick={() => onOpen(toast)}>Open trail</Button>
-        <Button variant="text" size="xs" onClick={() => onUndo(toast)}>Undo</Button>
+        <Button variant="ghost" onClick={() => onUndo(toast)}>Undo</Button>
       </div>}
     />)}
     <ToastOverflow count={toasts.length - shown.length} />

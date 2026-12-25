@@ -77,8 +77,8 @@ export function SidebarFilterMenu({ view, agents, allowProjectGrouping, onChange
     <>
       <Button
         ref={menu.triggerRef}
-        variant="quiet"
-        size="icon-xs"
+        variant="ghost"
+        size="icon"
         onClick={menu.toggle}
         aria-expanded={menu.open}
         aria-haspopup="menu"

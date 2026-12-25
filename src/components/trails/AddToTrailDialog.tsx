@@ -75,7 +75,7 @@ export function AddToTrailDialog({ member, title: subjectTitle, workspaceId, tra
                 onChange={event => setTitle(event.target.value)}
                 aria-label="Trail title"
               />
-              <Button type="submit" size="sm" disabled={busy || !title.trim()}><Plus aria-hidden="true" />Create</Button>
+              <Button type="submit" disabled={busy || !title.trim()}><Plus aria-hidden="true" />Create</Button>
             </div>
             {noun === "chat" && <p className="text-caption text-muted-foreground">Its pull requests, drafts, notes and forks join the trail with it.</p>}
           </form>

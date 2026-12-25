@@ -84,9 +84,9 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
   return <>
     {/* A narrow composer keeps the action as an icon, so the row never runs
         its controls into each other (#1565). */}
-    {!busy && recover && <Button variant="quiet" size="xs" aria-label={recover.label} tooltip={unavailableReason ?? recover.label} onClick={recover.run} disabled={disabled} className="@max-sm/composer:hidden"
+    {!busy && recover && <Button variant="ghost" aria-label={recover.label} tooltip={unavailableReason ?? recover.label} onClick={recover.run} disabled={disabled} className="@max-sm/composer:hidden"
      ><recover.icon aria-hidden="true" className="hidden size-3.5 @max-2xl/composer:block" /><span className="@max-2xl/composer:hidden">{recover.label}</span></Button>}
-    <Button variant={state === "recording" ? "destructive-ghost" : "quiet"} size="icon-sm" data-voice-control disabled={disabled || (!available && !busy) || state === "stopping"}
+    <Button variant={state === "recording" ? "destructive-ghost" : "ghost"} size="icon" data-voice-control disabled={disabled || (!available && !busy) || state === "stopping"}
       aria-label={busy ? "Stop dictating" : "Hold to dictate"} aria-pressed={busy} loading={pending}
       aria-description={!available && !busy ? unavailableReason : providerLabel}
       tooltip={!available && !busy ? unavailableReason ?? "Dictation unavailable" : [providerLabel, busy ? "Finish dictation" : "Click to dictate, or hold to talk"].filter(Boolean).join(". ")}
@@ -121,7 +121,7 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
         }
       }}
     >{state === "recording" ? <Square className="h-3 w-3 fill-current" aria-hidden="true" /> : <Mic className="h-4 w-4" aria-hidden="true" />}</Button>
-    {busy && onCancel && <Button variant="quiet" size="icon-sm" tooltip="Cancel dictation (Esc)" data-voice-control onClick={onCancel} aria-label="Cancel dictation"
+    {busy && onCancel && <Button variant="ghost" size="icon" tooltip="Cancel dictation (Esc)" data-voice-control onClick={onCancel} aria-label="Cancel dictation"
      ><X className="h-4 w-4" aria-hidden="true" /></Button>}
   </>;
 }
