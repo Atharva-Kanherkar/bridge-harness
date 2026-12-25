@@ -69,3 +69,15 @@ bridge bench --json --data-dir "$DIR" --workspace <id> \
 
 It prints the estimate, a line for each step, and the finished run. It spends
 real tokens, up to the budget.
+
+Each chat's last `bench.task` line is its label: what kind of work it was, who
+did it, how it went, and what it took.
+
+```json
+{"type":"bench.task","taskId":"bt_bd37…","title":"fix: double","family":"fix","harness":"codex","model":"gpt-5.1-codex","phase":"done","verdict":"resolved","tier":"reference_review","costMicrousd":34500,"wallMs":352,"error":null}
+```
+
+`costMicrousd` is the model, its simulated person and its judge. `wallMs` is the
+conversation alone, without making the copy or grading. Both are only final on
+the line that has a verdict. The labels are there to help a person choose a
+model for a kind of work. Bridge's own router does not read them.

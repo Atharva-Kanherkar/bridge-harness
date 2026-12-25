@@ -828,18 +828,24 @@ fn bench_steps(detail: &Value, seen: &mut HashMap<String, Value>) -> Vec<Value> 
     let results = detail["results"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut steps = Vec::new();
     for result in results {
-        let step = json!({
-            "type": "bench.task",
-            "taskId": result["task"]["taskId"],
-            "title": result["task"]["title"],
-            "phase": result["phase"],
-            "verdict": result["verdict"],
-            "tier": result["tier"],
-            "error": result["error"],
-        });
+        // Cost and time move while an agent works, so they are not a step.
+        let step = json!([result["phase"], result["verdict"], result["tier"], result["error"]]);
         let id = result["task"]["taskId"].as_str().unwrap_or_default().to_owned();
         if result["phase"] != "queued" && seen.insert(id, step.clone()).as_ref() != Some(&step) {
-            steps.push(step);
+            steps.push(json!({
+                "type": "bench.task",
+                "taskId": result["task"]["taskId"],
+                "title": result["task"]["title"],
+                "family": result["task"]["family"],
+                "harness": detail["run"]["harness"],
+                "model": detail["run"]["model"],
+                "phase": result["phase"],
+                "verdict": result["verdict"],
+                "tier": result["tier"],
+                "costMicrousd": result["costMicrousd"],
+                "wallMs": result["wallMs"],
+                "error": result["error"],
+            }));
         }
     }
     steps
@@ -1352,17 +1358,23 @@ mod tests {
 
     #[test]
     fn bench_prints_each_step_once() {
-        let detail = |phase: &str, verdict: Value| {
-            json!({"results": [
-                {"task": {"taskId": "a", "title": "A"}, "phase": phase, "verdict": verdict},
-                {"task": {"taskId": "b", "title": "B"}, "phase": "queued", "verdict": null},
+        let detail = |phase: &str, verdict: Value, spent: u64| {
+            json!({"run": {"harness": "codex", "model": "gpt-5.1-codex"}, "results": [
+                {"task": {"taskId": "a", "title": "A", "family": "fix"}, "phase": phase, "verdict": verdict,
+                 "tier": null, "costMicrousd": spent, "wallMs": spent, "error": null},
+                {"task": {"taskId": "b", "title": "B", "family": "docs"}, "phase": "queued", "verdict": null},
             ]})
         };
         let mut seen = HashMap::new();
-        assert!(bench_steps(&detail("queued", Value::Null), &mut seen).is_empty());
-        assert_eq!(bench_steps(&detail("replaying", Value::Null), &mut seen).len(), 1);
-        assert!(bench_steps(&detail("replaying", Value::Null), &mut seen).is_empty());
-        let done = bench_steps(&detail("done", json!("resolved")), &mut seen);
-        assert_eq!((done.len(), &done[0]["verdict"]), (1, &json!("resolved")));
+        assert!(bench_steps(&detail("queued", Value::Null, 0), &mut seen).is_empty());
+        assert_eq!(bench_steps(&detail("replaying", Value::Null, 0), &mut seen).len(), 1);
+        assert!(bench_steps(&detail("replaying", Value::Null, 7), &mut seen).is_empty(), "spending is not a step");
+        assert_eq!(
+            bench_steps(&detail("done", json!("resolved"), 9), &mut seen),
+            [json!({
+                "type": "bench.task", "taskId": "a", "title": "A", "family": "fix", "harness": "codex", "model": "gpt-5.1-codex",
+                "phase": "done", "verdict": "resolved", "tier": null, "costMicrousd": 9, "wallMs": 9, "error": null,
+            })]
+        );
     }
 }
