@@ -122,8 +122,8 @@ export function ForkDialog({
       {error && <p role="alert" className="mt-3 rounded-panel border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-meta leading-4 text-destructive">{error}</p>}
 
       <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-border pt-4">
-        <Button variant="quiet" size="sm" className="mr-auto" disabled={busy} onClick={onClose}>Cancel</Button>
-        <Button variant="default" size="sm" ref={submitRef} disabled={busy} loading={busy} onClick={submit}>
+        <Button variant="ghost" className="mr-auto" disabled={busy} onClick={onClose}>Cancel</Button>
+        <Button variant="default" ref={submitRef} disabled={busy} loading={busy} onClick={submit}>
           <GitFork className="h-4 w-4" aria-hidden="true" />
           Create fork
         </Button>

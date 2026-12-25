@@ -5,12 +5,11 @@ import { AppPage, SectionHeading } from "@/components/ui/app-page";
 import { AppTabs } from "@/components/ui/app-tabs";
 import { AppToolbar, ToolbarSeparator } from "@/components/ui/app-toolbar";
 import { Button } from "@/components/ui/button";
-import { WindowLook } from "@/components/ui/look";
 import { PaneState } from "@/components/ui/pane";
 import { SearchReveal } from "@/components/ui/search-reveal";
 import { Palette, Typography, Geometry, Motion } from "./design/Foundations";
 import { Buttons, Composers, Badges, Alerts, Fields, Choices, Rows, Toggles, TabExamples } from "./design/Controls";
-import { Blocks, Menus, Overlays, Waiting, PaneExamples, Loading } from "./design/Patterns";
+import { Blocks, Folds, Menus, Overlays, Waiting, PaneExamples, Loading } from "./design/Patterns";
 import { Chat, Editor, Settings, Workflows } from "./design/Screens";
 
 const layers = ["Foundations", "Components", "Patterns", "Screens"] as const;
@@ -45,6 +44,7 @@ const gallery: Record<Layer, Example[]> = {
   Patterns: [
     { title: "Menus and shortcuts", description: "Try the filter, view options and pin action. Escape returns to the trigger.", terms: "FilterMenu MoreMenu MenuPanel Kbd SwitchTrack", draw: Menus },
     { title: "Overlays", description: "Use a dialog for a decision and a popover for extra context.", terms: "Dialog Popover ImagePreview notification toast TransientAlert", draw: Overlays },
+    { title: "Rows that open", description: "Open a row, pick another section, then remove one and take it back.", terms: "DisclosureRow DisclosureChevron Reveal SectionRail UndoBar accordion", draw: Folds },
     { title: "Activity card", description: "Expand the run history to scroll within the card.", terms: "Card DataCell BlockAction ScrollArea calendar", draw: Blocks },
     { title: "Waiting for approval", description: "Keep the request and its action together.", terms: "ListRow review", draw: Waiting },
     { title: "Empty and failed panes", description: "Explain what happened and offer a way forward.", terms: "Empty PaneState error retry", draw: PaneExamples },
@@ -53,7 +53,7 @@ const gallery: Record<Layer, Example[]> = {
   Screens: [
     { title: "Workflows", description: "A fixed toolbar above a selectable list and a table.", terms: "AppScreen AppPage AppToolbar AppTabs SearchReveal ScreenHeading ListRow DataGrid", draw: Workflows },
     { title: "Settings", description: "Change the switch to reveal Save and Discard.", terms: "SettingsGroup SettingsRow SaveBar preferences", draw: Settings },
-    { title: "Chat and sidebar", description: "Choose a conversation or send a local sample. No agent is contacted.", terms: "WindowLook AgentConversation ComposerPill transcript navigation", draw: Chat },
+    { title: "Chat and sidebar", description: "Choose a conversation or send a local sample. No agent is contacted.", terms: "AgentConversation ComposerPill transcript navigation", draw: Chat },
     { title: "Code editor", description: "Edit a local sample with the same syntax colors as the workspace.", terms: "CodeEditor syntax highlighting", draw: Editor },
   ],
 };
@@ -73,7 +73,7 @@ export function DesignSystemPreview() {
   const results = term ? layers.flatMap(group => gallery[group].filter(example =>
     [group, example.title, example.description, example.terms].some(text => normalize(text).includes(term)))) : gallery[layer];
 
-  return <WindowLook look="app"><div className="@container/main h-dvh bg-background text-foreground">
+  return <div className="@container/main h-dvh bg-background text-foreground">
     <AppPage lead="tabs" scrollRef={scroll} toolbar={<AppToolbar icon={Grid2X2} name="Design system">
       <SearchReveal label="Search examples" value={query} onChange={search} />
       <ToolbarSeparator />
@@ -89,5 +89,5 @@ export function DesignSystemPreview() {
         {!results.length && <PaneState icon={Search} title="No matching examples">Try a component name or a shorter phrase.</PaneState>}
       </main>
     </AppPage>
-  </div></WindowLook>;
+  </div>;
 }

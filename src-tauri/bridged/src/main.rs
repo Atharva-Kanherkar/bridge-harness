@@ -102,13 +102,13 @@ fn main() -> ExitCode {
         let state = daemon.state.clone();
         unsafe {
             let _ = signal_hook::low_level::register(signal, move || {
-                state.shutting_down.store(true, Ordering::SeqCst);
+                state.shutting_down.request();
             });
         }
     }
     // A stop asked for during recovery is honoured now that it is over.
     if stop_requested.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-        daemon.state.shutting_down.store(true, Ordering::SeqCst);
+        daemon.state.shutting_down.request();
     }
 
     eprintln!(

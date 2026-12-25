@@ -6,7 +6,6 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 fn seed_daemon_dir(data_dir: &Path) {
@@ -216,7 +215,7 @@ fn history_is_discovered_scanned_once_and_reported_incrementally() {
     assert!(cursor["sessions"].is_null());
     assert!(!combined.to_string().contains("SECRET PROMPT TEXT"));
 
-    daemon.state.shutting_down.store(true, Ordering::SeqCst);
+    daemon.state.shutting_down.request();
     accept_loop.join().unwrap();
     daemon.shutdown(Duration::from_secs(5));
 }

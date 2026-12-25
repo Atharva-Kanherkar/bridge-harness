@@ -133,3 +133,16 @@ BRIDGE_PERF_OUT=/tmp/bridge-perf-fixture.db \
   cargo test --manifest-path src-tauri/Cargo.toml --locked -p bridge-core --lib \
   perf_bench::perf_bench_generate_fixture -- --exact --ignored --nocapture --test-threads=1
 ```
+
+## Comparing the desktop app with another one
+
+`scripts/bench-desktop.mjs` launches macOS apps in turns and reports the time to the first window, and the CPU, wakeups and memory of each app while it sits idle in front. Use it to compare two builds of Bridge, or Bridge with another app. It stops when the Mac is busy (load average or GPU), and drops a round that became busy, because a background job can change every number.
+
+```bash
+node scripts/bench-desktop.mjs \
+  --app "Before=/tmp/before/Bridge.app" --env "Before:BRIDGE_DATA_DIR=/tmp/bench-before" \
+  --app "After=/tmp/after/Bridge.app" --env "After:BRIDGE_DATA_DIR=/tmp/bench-after" \
+  --rounds 5 --idle 60 --json result.json
+```
+
+Quit the apps first, and give Bridge a scratch data folder, or it opens your own data. The window time is when a window is on screen, not when you can type. These numbers are for our own before and after. ADEMark's published ones come from its own harness and machine.

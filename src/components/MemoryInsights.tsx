@@ -8,8 +8,9 @@ import { harnessLabel } from "../utils";
 import type { MemoryInsightsResult } from "../types";
 import { relative, rise, SECTION, Themes, TONE } from "./UsageInsights";
 import { Button } from "@/components/ui/button";
+import { ScreenHeading } from "@/components/ui/screen";
 
-// The Memory Insights tab: the same harness-written report as usage Insights,
+// Memory, Activity, Summary: the same harness-written report as usage Insights,
 // over the memory ledger. Figures are Bridge's own (recall counts, budget);
 // the words are the model's, and the footer says which is which. Opening the
 // tab only reads the stored report. Running the model sends memory text to the
@@ -44,49 +45,40 @@ export function MemoryInsights({ onError }: { onError: (message: string) => void
   useEffect(() => { read(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const report = result?.report ?? null;
-  const analyseButton = <Button variant="outline" className="shrink-0" onClick={() => load(true)} disabled={loading} loading={loading}>
-    <WandSparkles aria-hidden="true" />{report ? "Analyse again" : "Analyse my memory"}
+  const analyseButton = <Button variant="outline" onClick={() => load(true)} disabled={loading} loading={loading}>
+    <WandSparkles aria-hidden="true" />{report ? "Write again" : "Write my summary"}
   </Button>;
 
   if (loading && !report) {
-    return <div className="space-y-4">
-      <p role="status" aria-live="polite" className="text-meta text-muted-foreground">{LOADING_STEPS[Math.min(step, LOADING_STEPS.length - 1)]}…</p>
-      <SkeletonRegion label="Loading insights" className="space-y-3">
-        <div className="flex flex-col gap-3">
-          <Skeleton className="h-5 w-2/5" />
-          <SkeletonText lines={2} />
-          <div className="mt-1 grid grid-cols-3 gap-3">{[0, 1, 2].map(cell => <Skeleton key={cell} index={1} className="h-8" />)}</div>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-3">{[0, 1, 2].map(card => <Skeleton key={card} index={card + 2} className="h-24" />)}</div>
+    return <>
+      <ScreenHeading title="A summary of what Bridge knows" description={<span role="status" aria-live="polite">{LOADING_STEPS[Math.min(step, LOADING_STEPS.length - 1)]}…</span>} />
+      <SkeletonRegion label="Loading the summary" className="space-y-6">
+        <SkeletonText lines={3} />
+        <div className="grid grid-cols-3 gap-6">{[0, 1, 2].map(cell => <Skeleton key={cell} index={1} className="h-8" />)}</div>
+        <SkeletonText lines={4} index={2} />
       </SkeletonRegion>
-    </div>;
+    </>;
   }
 
   if (!report) {
     const status = result?.status ?? "empty";
-    return <div className={"flex max-w-xl flex-col items-start gap-3"}>
-      <h2 className="font-display text-heading font-semibold text-foreground">{status === "unavailable" ? "Insights need a harness" : status === "failed" ? "The analysis did not finish" : "Nothing analysed yet"}</h2>
-      <p className="text-ui leading-relaxed text-foreground/70">{status === "failed" && result?.detail ? friendlyError(result.detail, "The analysis stopped before it finished. Try again.") : result?.detail ?? "Bridge reads your active memories and how often each reached a prompt, then asks your harness to write up what it sees. The memory text goes only to the harness you already use. Nothing is stored except the report."}</p>
+    return <>
+      <ScreenHeading title={status === "unavailable" ? "A summary needs an agent" : status === "failed" ? "The summary did not finish" : "A summary of what Bridge knows"}
+        description={status === "failed" && result?.detail ? friendlyError(result.detail, "It stopped before it finished. Try again.") : result?.detail ?? "Your own agent reads your memories and how often each was used, then writes up what it sees. The text goes only to the agent you already use, and Bridge keeps nothing but the summary."} />
       {status !== "unavailable" && analyseButton}
-    </div>;
+    </>;
   }
 
   const { stats } = report;
   const usedPct = stats.activeRecords > 0 ? Math.round((stats.recalledRecords / stats.activeRecords) * 100) : null;
   return <div className="space-y-8">
     <section {...rise(0)} aria-label="Summary">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 max-w-2xl">
-          <h2 className="font-display text-title font-semibold tracking-tight text-foreground">{report.headline}</h2>
-          <p className="mt-2 text-ui leading-relaxed text-muted-foreground">{report.summary}</p>
-        </div>
-        {analyseButton}
-      </div>
-      <dl className="mt-4 grid grid-cols-3 gap-3">
+      <ScreenHeading title={report.headline} description={report.summary} action={analyseButton} />
+      <dl className="grid grid-cols-3 gap-6">
         {[
           ["Active", String(stats.activeRecords)],
           ["Used in 14 days", usedPct === null ? "n/a" : `${usedPct}%`],
-          ["Packets with memory", `${stats.packetsWithMemories} of ${stats.packets}`],
+          ["Chat starts with memory", `${stats.packetsWithMemories} of ${stats.packets}`],
         ].map(([label, value]) => <div key={label}>
           <dt className="text-meta text-muted-foreground">{label}</dt>
           <dd className="font-display text-xl font-semibold tabular-nums text-foreground">{value}</dd>

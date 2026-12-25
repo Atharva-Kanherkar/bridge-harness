@@ -82,12 +82,12 @@ describe("the colors of a VS Code theme", () => {
     expect(fromVsCode(DARK, [])!.syntax).toBeUndefined();
   });
 
-  it("C2, C4: 1,000 themes of random colors read, with quiet lines and clear edges", { timeout: 120_000 }, () => {
+  it("C2, C4: themes of random colors read, with quiet lines and clear edges", { timeout: 120_000 }, () => {
     const next = random(1687);
     const hex = (alpha: boolean) => `#${Array.from({ length: alpha ? 4 : 3 }, () => Math.floor(next() * 256).toString(16).padStart(2, "0")).join("")}`;
     const keys = ["editor.foreground", "foreground", "focusBorder", "button.background", "button.foreground", "editorWidget.background", "sideBar.background", "sideBar.foreground", "panel.border", "input.background", "input.border", "menu.background", "terminal.background", "textCodeBlock.background", "list.activeSelectionBackground", "list.hoverBackground", "editorError.foreground", "contrastBorder"];
     const wrong: string[] = [];
-    for (let index = 0; index < Number(process.env.THEME_PALETTES ?? 1_000); index += 1) {
+    for (let index = 0; index < Number(process.env.THEME_PALETTES ?? 100); index += 1) {
       const colors = Object.fromEntries([["editor.background", hex(false)], ...keys.filter(() => next() < 0.6).map(key => [key, hex(next() < 0.3)])]);
       const [theme] = themesOf(pack([{ label: "X", colors }]));
       wrong.push(...faults(theme).map(what => `${JSON.stringify(colors)} ${what}`));

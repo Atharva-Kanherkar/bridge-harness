@@ -198,7 +198,7 @@ export function TrailPage({ trail, summary: knownSummary, workspaceTitle, loadin
             {trail?.branch && <Tip label="Branch of the newest pull request"><span className="flex min-w-0 items-center gap-1.5"><GitBranch aria-hidden="true" /><span className="truncate">{trail.branch}</span></span></Tip>}
             {newestPr && <span className="flex items-center gap-1.5"><GitPullRequest aria-hidden="true" />{newestPr.title.split(" ")[0]} · {newestPr.detail}</span>}
             <span className="flex items-center gap-1.5"><MessagesSquare aria-hidden="true" />{chats} {chats === 1 ? "chat" : "chats"}</span>
-            <span className="flex items-center gap-2.5"><StageBar stage={summary.stage} state={summary.state} />{stageLabel(summary.stage)}</span>
+            <span className="flex items-center gap-2.5"><StageBar stage={summary.stage} />{stageLabel(summary.stage)}</span>
           </MetaLine>
           {summary.needsYouReason && (
             <p className="mt-5 flex min-h-11 items-center gap-3 rounded-control bg-foreground/6 px-4 py-2 text-ui text-foreground">

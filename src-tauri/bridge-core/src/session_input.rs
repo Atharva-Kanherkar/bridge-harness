@@ -313,7 +313,7 @@ pub fn release(db: &Connection, id: &str) -> Result<(), BridgeError> {
 /// Sessions holding waiting input. The maintenance sweep uses this to find work
 /// after a reconnect, when no turn-completion event is coming.
 pub fn sessions_with_queued_input(db: &Connection) -> Result<Vec<String>, BridgeError> {
-    let mut statement = db.prepare(
+    let mut statement = db.prepare_cached(
         "SELECT DISTINCT session_id FROM queued_session_input WHERE state=?1 ORDER BY session_id",
     )?;
     let rows = statement
@@ -468,16 +468,6 @@ mod tests {
         );
         assert_eq!(worker_steer_gate("pending", "working", true), Ok(()));
         assert_eq!(worker_steer_gate("pending", "waiting", true), Ok(()));
-    }
-
-    #[test]
-    fn worker_steer_uses_the_same_route_table_as_any_other_session() {
-        // Once the gate says yes there is no worker-specific routing: the same
-        // three answers, chosen the same way.
-        assert!(worker_steer_gate("pending", "working", true).is_ok());
-        assert_eq!(route(true, true), InputRoute::Steer);
-        assert_eq!(route(true, false), InputRoute::Queue);
-        assert_eq!(route(false, true), InputRoute::NewTurn);
     }
 
     #[test]

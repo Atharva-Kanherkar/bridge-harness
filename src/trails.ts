@@ -12,6 +12,8 @@ export type TrailMemberAdded = {
   member: TrailMemberRef;
   /** `PR #12 Fix login`, `Chat “Fix login”`. */
   label: string;
+  /** The trail was just made of this chat and the others in the same notice. */
+  newTrail?: boolean;
 };
 
 /** Starting a chat on a trail stopped before its first message was sent. */

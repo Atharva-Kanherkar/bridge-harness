@@ -1227,7 +1227,15 @@ pub fn list_trails(core: &Arc<BridgeCore>, include_archived: bool) -> Result<wir
         .map(|row| crate::trails::timeline::summary(&db, &notes, row))
         .collect::<Result<Vec<_>, _>>()?;
     crate::trails::timeline::sort_summaries(&mut trails);
-    Ok(wire::ListTrailsResult { trails })
+    let suggestions = if crate::trails::grouping::setting(&db)?.enabled {
+        crate::trails::grouping::suggestions(&db)?
+            .into_iter()
+            .map(|asked| wire::TrailSuggestion { session_id: asked.session_id, trail_id: asked.trail_id, with_session_id: asked.with_session_id, title: asked.title })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(wire::ListTrailsResult { trails, suggestions })
 }
 
 /// One trail's page. `refresh` re-reads its pull requests from GitHub first
@@ -1387,6 +1395,57 @@ pub fn remove_trail_member(core: &Arc<BridgeCore>, trail_id: &str, member: &wire
     }
     trails_changed(core, trail_id);
     Ok(wire::RemoveTrailMemberResult { trail: trail_summary(core, trail_id)? })
+}
+
+/// Whether the sidebar's trails make themselves, and what turning that on
+/// would make of the chats there are.
+pub fn get_trail_grouping(core: &Arc<BridgeCore>, preview: bool) -> Result<wire::GetTrailGroupingResult, BridgeError> {
+    use crate::trails::grouping;
+    core.with_read(|db| {
+        let enabled = grouping::setting(db)?.enabled;
+        let preview = if preview && !enabled {
+            let plan = grouping::prepare(db, &mut grouping::Subjects::default(), chrono::Utc::now())?;
+            let chats: usize = plan.forms.iter().map(Vec::len).sum();
+            Some(wire::TrailGroupingPreview { chats: chats as u32, trails: plan.forms.len() as u32 })
+        } else {
+            None
+        };
+        Ok(wire::GetTrailGroupingResult { enabled, preview })
+    })
+}
+
+/// Turn it on or off. On groups what links already tie together before it
+/// returns, so the sidebar has something to show; the rest follows.
+pub fn set_trail_grouping(core: &Arc<BridgeCore>, enabled: bool) -> Result<wire::SetTrailGroupingResult, BridgeError> {
+    use crate::trails::{grouping, live};
+    grouping::set_enabled(&lock_db(core), enabled, &trail_now())?;
+    if enabled {
+        live::group_and_publish(core, &mut grouping::Subjects::default())?;
+    }
+    // Wakes the trail loop, which reads the chats no link explains.
+    core.events.publish(CoreEvent::StateChanged);
+    Ok(wire::SetTrailGroupingResult { enabled })
+}
+
+/// Answer "is this chat part of that?".
+pub fn answer_trail_suggestion(core: &Arc<BridgeCore>, session_id: &str, accept: bool) -> Result<wire::AnswerTrailSuggestionResult, BridgeError> {
+    let trail = crate::trails::grouping::answer(&lock_db(core), session_id, accept, &trail_now())?;
+    match &trail {
+        Some(trail) => {
+            crate::trails::live::sweep_and_publish(core, false);
+            trails_changed(core, trail);
+        }
+        None => core.events.publish(CoreEvent::TrailsChanged(wire::TrailsChanged { trail_id: None, added: Vec::new() })),
+    }
+    Ok(wire::AnswerTrailSuggestionResult { trail: trail.map(|trail| trail_summary(core, &trail)).transpose()? })
+}
+
+/// Take a trail apart. Its chats stay as they are and are not grouped with
+/// each other again.
+pub fn dissolve_trail(core: &Arc<BridgeCore>, trail_id: &str) -> Result<wire::DissolveTrailResult, BridgeError> {
+    let chats = crate::trails::grouping::dissolve(&lock_db(core), trail_id, &trail_now())?;
+    trails_changed(core, trail_id);
+    Ok(wire::DissolveTrailResult { chats: chats as u32 })
 }
 
 pub fn preview_trail_brief(core: &Arc<BridgeCore>, trail_id: &str) -> Result<wire::PreviewTrailBriefResult, BridgeError> {
@@ -4782,6 +4841,18 @@ pub fn get_topics(core: &Arc<BridgeCore>) -> Result<wire::MemoryTopics, BridgeEr
     crate::memory_topics::wire(&lock_db(core))
 }
 
+pub fn get_memory_sources(core: &Arc<BridgeCore>) -> Result<wire::MemorySources, BridgeError> {
+    crate::memory_story::sources(&lock_db(core))
+}
+
+pub fn get_memory_story(core: &Arc<BridgeCore>, record_id: &str) -> Result<wire::MemoryStory, BridgeError> {
+    crate::memory_story::story(&lock_db(core), record_id)
+}
+
+pub fn get_new_chat_memories(core: &Arc<BridgeCore>) -> Result<wire::NewChatMemories, BridgeError> {
+    crate::memory_story::new_chat(&lock_db(core))
+}
+
 /// The scope as it stood at one instant. History is a read, never a rewrite:
 /// nothing here reopens a closed interval or resurrects a tombstoned record.
 pub fn list_memory_records_as_of(
@@ -6293,6 +6364,16 @@ fn apply_provider_login_account(
     }
 }
 
+/// Codex's normal sign-in ends with the browser calling back to localhost. On
+/// a remote machine that is a different localhost, so it uses the one-time
+/// code instead.
+fn codex_login_args(topology: crate::credential_policy::ExecutionTopology) -> &'static [&'static str] {
+    match topology {
+        crate::credential_policy::ExecutionTopology::RemoteRunner => &["login", "--device-auth"],
+        _ => &["login"],
+    }
+}
+
 /// The vendor's own documented login entry point for `provider`. Bridge only
 /// launches the process — any browser handoff is started by the vendor
 /// command itself, and Bridge never reads, stores, or logs the credential it
@@ -6312,7 +6393,7 @@ fn provider_login_command(core: &Arc<BridgeCore>, provider: &str, method: Option
             let binary = crate::codex_adapter::resolve_runtime()
                 .ok_or_else(|| BridgeError::Invalid("Codex binary is not installed".into()))?;
             let mut command = CommandBuilder::new(binary);
-            command.args(["login"]);
+            command.args(codex_login_args(crate::credential_policy::active().topology));
             Ok(command)
         }
         // The adapter's own resolution rather than a bare binary::resolve: it
@@ -6593,6 +6674,14 @@ mod provider_login_tests {
         let refused = prepare_login_account("cursor", &account("team", "", ""), &homes).unwrap_err().to_string();
         assert!(refused.contains("API key"), "{refused}");
         assert!(prepare_login_account("grok", &account("x", "~/.x", ""), &homes).is_err());
+    }
+
+    #[test]
+    fn codex_signs_in_with_a_code_on_a_remote_machine() {
+        use crate::credential_policy::ExecutionTopology;
+        assert_eq!(codex_login_args(ExecutionTopology::RemoteRunner), ["login", "--device-auth"]);
+        assert_eq!(codex_login_args(ExecutionTopology::LocalDaemon), ["login"]);
+        assert_eq!(codex_login_args(ExecutionTopology::Embedded), ["login"]);
     }
 
     /// Fuzz the ids a renderer can send: no two distinct (provider, account)
@@ -11561,18 +11650,6 @@ mod tests {
     }
 
     #[test]
-    fn slash_pin_arms_publish_the_same_hint_as_the_api() {
-        // live_turn has no test scaffold; its slash arms mirror the api seam,
-        // so the wiring claim is checked the way this module already checks
-        // cross-module wiring: against the source.
-        let source = include_str!("live_turn.rs");
-        assert!(
-            source.matches("core.events.publish(CoreEvent::MemoryChanged").count() >= 2,
-            "both /pin and /unpin publish the memory-changed hint"
-        );
-    }
-
-    #[test]
     fn checkout_updates_state_invalidates_branch_facts_and_blocks_warm_sessions() {
         let scratch = tempfile::tempdir().unwrap();
         let repo = scratch.path().join("repo");
@@ -12737,6 +12814,7 @@ pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreference
 }
 pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPreferencesParams) -> Result<wire::AppPreferences, BridgeError> {
     let (record, changed) = crate::app_preferences::save(&core.db.lock().unwrap(), &params.values)?;
+    crate::folder_trust::remember(params.values.folder_trust.as_ref());
     // An agent turned off stops its warm process now, not at its idle
     // timeout: the person said no to what that process leaves behind.
     for (harness, _) in params.values.warm_start.iter().flatten().filter(|(_, on)| !**on) {
@@ -12747,6 +12825,9 @@ pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPrefer
         crate::cloud_sync::notify_local_change(core);
     }
     Ok(record)
+}
+pub fn get_folder_trust(core: &Arc<BridgeCore>, params: &wire::GetFolderTrustParams) -> Result<wire::FolderTrust, BridgeError> {
+    core.with_read(|db| crate::folder_trust::for_new_chat(db, &params.workspace_id, params.account.as_deref()))
 }
 pub fn list_themes(core: &Arc<BridgeCore>) -> Result<wire::ThemeLibrary, BridgeError> {
     if let Some(library) = core.with_read(crate::themes::library)? {

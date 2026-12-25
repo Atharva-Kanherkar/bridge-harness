@@ -1,3 +1,4 @@
+use crate::cached_sql::CachedSql;
 use crate::{
     delegation::DelegationRequest, model::QueuedWorkerRequest, policy, store, BridgeError,
 };
@@ -100,7 +101,7 @@ impl WorkerPool {
         db: &Connection,
         now: DateTime<Utc>,
     ) -> Result<Vec<String>, BridgeError> {
-        let mut statement = db.prepare(
+        let mut statement = db.prepare_cached(
             "SELECT session_id FROM worker_runtime
              WHERE lifecycle_state='warm' AND warm_until IS NOT NULL AND warm_until<=?1
              ORDER BY warm_until,session_id",
@@ -169,7 +170,7 @@ impl WorkerPool {
     /// report. Read-only, so the once-a-second maintenance pass can ask on a
     /// read connection and take the writer only when a row is due.
     pub fn has_terminal_queue_outcomes(db: &Connection) -> Result<bool, BridgeError> {
-        Ok(db.query_row(
+        Ok(db.cached_row(
             &format!("SELECT EXISTS(SELECT 1 {TERMINAL_UNREPORTED})"),
             [],
             |row| row.get(0),
@@ -212,11 +213,11 @@ impl WorkerPool {
     pub fn maintain_queue(db: &Connection, now: DateTime<Utc>) -> Result<(), BridgeError> {
         let stale_before = (now - Duration::minutes(DISPATCH_LEASE_MINUTES)).to_rfc3339();
         let now_text = now.to_rfc3339();
-        db.execute("UPDATE worker_queue SET queue_status='cancelled',blocked_at=NULL,last_error='parent session cancelled',updated_at=?1 WHERE queue_status IN ('queued','dispatching','blocked_on_human') AND parent_session_id IN (SELECT id FROM sessions WHERE status='cancelled')", rusqlite::params![now_text])?;
-        db.execute("UPDATE worker_queue SET queue_status=CASE WHEN attempt_count>=?1 THEN 'dead_letter' ELSE 'queued' END,attempt_count=attempt_count+1,claimed_at=NULL,last_error='stale dispatch lease expired',updated_at=?2 WHERE queue_status='dispatching' AND claimed_at IS NOT NULL AND claimed_at<=?3", rusqlite::params![MAX_QUEUE_ATTEMPTS,now_text,stale_before])?;
+        db.cached_execute("UPDATE worker_queue SET queue_status='cancelled',blocked_at=NULL,last_error='parent session cancelled',updated_at=?1 WHERE queue_status IN ('queued','dispatching','blocked_on_human') AND parent_session_id IN (SELECT id FROM sessions WHERE status='cancelled')", rusqlite::params![now_text])?;
+        db.cached_execute("UPDATE worker_queue SET queue_status=CASE WHEN attempt_count>=?1 THEN 'dead_letter' ELSE 'queued' END,attempt_count=attempt_count+1,claimed_at=NULL,last_error='stale dispatch lease expired',updated_at=?2 WHERE queue_status='dispatching' AND claimed_at IS NOT NULL AND claimed_at<=?3", rusqlite::params![MAX_QUEUE_ATTEMPTS,now_text,stale_before])?;
 
         let pending = {
-            let mut statement = db.prepare("SELECT id,parent_session_id,queue_status,expires_at,blocked_at FROM worker_queue WHERE queue_status IN ('queued','blocked_on_human') ORDER BY sequence")?;
+            let mut statement = db.prepare_cached("SELECT id,parent_session_id,queue_status,expires_at,blocked_at FROM worker_queue WHERE queue_status IN ('queued','blocked_on_human') ORDER BY sequence")?;
             let rows = statement
                 .query_map([], |row| {
                     Ok((
@@ -255,7 +256,7 @@ impl WorkerPool {
                 }
             }
         }
-        db.execute("UPDATE worker_queue SET queue_status='expired',last_error='queue TTL exceeded',updated_at=?1 WHERE queue_status='queued' AND expires_at IS NOT NULL AND expires_at<=?1", rusqlite::params![now_text])?;
+        db.cached_execute("UPDATE worker_queue SET queue_status='expired',last_error='queue TTL exceeded',updated_at=?1 WHERE queue_status='queued' AND expires_at IS NOT NULL AND expires_at<=?1", rusqlite::params![now_text])?;
         Ok(())
     }
 

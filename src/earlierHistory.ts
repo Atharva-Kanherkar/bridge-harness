@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { bridgeApi } from "./api";
-import { READING_FROM, chatViewState } from "./chatViewState";
-import { OLDER_HISTORY_PAGE, RETAINED_HISTORY_ENTRIES, bounded, type HistoryCursors } from "./sessionHistory";
+import { OLDER_HISTORY_PAGE, retained, type HistoryCursors } from "./sessionHistory";
 import type { SessionEntry } from "./types";
 import { useLatest } from "./useLatest";
 
@@ -37,28 +36,6 @@ export function earlierAnchor(entries: readonly SessionEntry[] | undefined, acti
     current = parent;
   }
   return null;
-}
-
-/** Entries kept above the row the reader is on, so a trim never lands just
- * over their screen. */
-const READING_MARGIN = 200;
-
-/**
- * The pages held, bounded like a chat's own reads as the live window slides:
- * at most RETAINED_HISTORY_ENTRIES while the reader follows the newest
- * message, and everything from a little above the row they are on while they
- * read further back. A chat cannot drop the rows on screen or leave a gap, so
- * only a reader parked far back holds more, and only until they come down.
- */
-function retained(sessionId: string, entries: SessionEntry[], heldBefore: number): SessionEntry[] {
-  const reading = chatViewState.get<string>(sessionId, READING_FROM);
-  let limit = RETAINED_HISTORY_ENTRIES;
-  if (reading) {
-    const at = entries.findIndex(entry => entry.id === reading);
-    // A row with no entry of its own (a live one): keep what was held.
-    limit = Math.max(limit, at >= 0 ? entries.length - Math.max(0, at - READING_MARGIN) : heldBefore);
-  }
-  return bounded(entries, limit);
 }
 
 /** Does a window join the entries held? Its oldest entry is held, follows one
@@ -127,7 +104,7 @@ export function useEarlierHistory(sessionId: string | undefined, windowEntries: 
     // a refresh replaced what it showed) starts the held history over: a gap
     // between the two would read as turns that never happened.
     current = joinsHeldEntries(own, current.entries)
-      ? { ...current, entries: retained(current.sessionId, mergeEntries(current.entries, own), current.entries.length), window: own }
+      ? { ...current, entries: retained(current.sessionId, mergeEntries(current.entries, own)), window: own }
       : { sessionId: current.sessionId, entries: [...own], window: own };
     setHeld(current);
   }

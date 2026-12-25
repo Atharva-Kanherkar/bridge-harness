@@ -12,8 +12,8 @@
 //!
 //! - the slot holds what the model holds, and its ledger files are exactly
 //!   the live warm process;
-//! - at most one warm process is live, and the old one stopped before the
-//!   next spawned;
+//! - at most one warm process is live, beside at most one that it replaced
+//!   and that is ending;
 //! - a start adopts if and only if the model says the warm process has the
 //!   chat's id and equal settings, and an adopted process was warmed with
 //!   exactly the start's request (no stale adoption);
@@ -295,6 +295,7 @@ impl Run {
 
     fn check(&self) -> Result<(), TestCaseError> {
         let slot = self.slot();
+        prop_assert!(slot.wait_idle(Duration::from_secs(10)), "a replaced process ends");
         prop_assert_eq!(slot.warm_id(), self.model.warm.as_ref().map(|warm| warm.id.clone()));
         let expected_ledger: Vec<(String, String)> =
             self.model.warm.iter().map(|warm| (LEDGER_KIND.to_owned(), warm.id.clone())).collect();
@@ -303,8 +304,8 @@ impl Run {
         if !self.model.enabled {
             prop_assert!(log.warm.is_empty(), "the kill switch spawns nothing");
         }
-        // Replay the process log: at most one live, unadopted warm process at
-        // any moment, and each one ends at most once.
+        // Replay the process log: a warm process spawns beside at most one
+        // other that no chat adopted, and each one ends at most once.
         let mut live: BTreeSet<String> = BTreeSet::new();
         let mut ended: BTreeSet<String> = BTreeSet::new();
         for event in &log.events {
@@ -314,7 +315,8 @@ impl Run {
             }
             match what {
                 "spawn" => {
-                    prop_assert!(live.iter().all(|other| self.adopted.contains(other)), "{} spawned beside {:?}: {:?}", provider, live, log.events);
+                    let beside = live.iter().filter(|other| !self.adopted.contains(*other)).count();
+                    prop_assert!(beside <= 1, "{} spawned beside {:?}: {:?}", provider, live, log.events);
                     live.insert(provider.to_owned());
                 }
                 "stop" => {

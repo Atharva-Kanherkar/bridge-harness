@@ -41,7 +41,7 @@ export function IncognitoIntro({ harness, onLeave, disabled }: {
     <p className="max-w-md text-balance text-ui text-muted-foreground">
       Bridge deletes this chat when you end it or quit the app. It stays out of search and memory. {harnessKeepsLine(harness)}
     </p>
-    <Button variant="outline" size="xs" onClick={onLeave} disabled={disabled}>Leave incognito</Button>
+    <Button variant="outline" onClick={onLeave} disabled={disabled}>Leave incognito</Button>
   </div>;
 }
 
@@ -57,6 +57,6 @@ export function IncognitoNotice({ harness, onEnd, busy }: {
       Bridge deletes this chat when you end it or quit.{" "}
       {harnessKeepsLine(harness)}
     </p>
-    <Button variant="outline" size="xs" onClick={onEnd} disabled={busy}>End chat</Button>
+    <Button variant="outline" onClick={onEnd} disabled={busy}>End chat</Button>
   </div>;
 }

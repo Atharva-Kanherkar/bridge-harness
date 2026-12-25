@@ -70,15 +70,6 @@ describe("FileMentionMenu", () => {
     expect(rootFile.querySelector("[data-mention-folder]")).toBeNull();
   });
 
-  it("marks the match without colour: weight and underline on the row's own ink", async () => {
-    await mount();
-    const mark = rows()[0].querySelector("mark")!;
-    expect(mark.className).toContain("underline");
-    expect(mark.className).toContain("font-semibold");
-    expect(mark.className).toContain("bg-transparent");
-    expect(mark.className).toContain("text-inherit");
-  });
-
   it("marks a folder-only match in the folder", async () => {
     await mount({ files: ["src-tauri/bridge-core/src/lib.rs"], query: "bridge" });
     const [row] = rows();

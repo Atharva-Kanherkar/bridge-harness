@@ -43,8 +43,7 @@ pub(super) fn read_as(
     crate::binary::hydrate_command_path(&mut command);
     crate::claude_adapter::configure_sdk_environment(&mut command);
     crate::provider_accounts::apply_account(&mut command, account);
-    command
-        .arg(sidecar)
+    crate::claude_adapter::sidecar_program(&mut command, &sidecar)
         .arg(json!({"usage":true,"cwd":directory,"executablePath":binary}).to_string())
         .current_dir(&directory)
         .env_remove("NODE_OPTIONS")
@@ -55,6 +54,13 @@ pub(super) fn read_as(
 }
 
 fn capture(command: &mut Command, timeout: Duration) -> Result<AccountUsage, String> {
+    parse_response(&probe_output(command, timeout)?)
+}
+
+/// Run one usage probe and return what it printed. The probe has its own
+/// process group, which is stopped on every way out: an answer, the time
+/// limit, or Bridge shutting down. No probe starts once shutdown has begun.
+pub(crate) fn probe_output(command: &mut Command, timeout: Duration) -> Result<String, String> {
     let registry = &super::claude_cli::ACTIVE_PROBES;
     let launch = registry.begin_launch()?;
     crate::adapters::configure_process_group(command);
@@ -86,7 +92,7 @@ fn capture(command: &mut Command, timeout: Duration) -> Result<AccountUsage, Str
     if output.len() as u64 > OUTPUT_LIMIT {
         return Err("Claude Code usage response was too large.".into());
     }
-    parse_response(&output)
+    Ok(output)
 }
 
 fn parse_response(output: &str) -> Result<AccountUsage, String> {

@@ -69,9 +69,9 @@ export function TerminalSurface({ record, focused, onRecord, onSearchHandled = (
       <Search size={12} aria-hidden="true" />
       <Input unstyled size="bare" autoFocus aria-label="Search terminal scrollback" className="m-1 min-w-0 flex-1" value={query} onChange={event => { setQuery(event.target.value); engineRef.current?.search.findNext(event.target.value, { incremental: true, decorations: terminalSearchDecorations() }); }} onKeyDown={event => { if (event.key === "Enter") find(event.shiftKey); if (event.key === "Escape") setSearchOpen(false); event.stopPropagation(); }} />
       <span className="text-micro text-muted-foreground">{query && matches}</span>
-      <Button variant="quiet" size="icon-xs" aria-label="Previous match" onClick={() => find(true)}><ChevronUp size={13} /></Button>
-      <Button variant="quiet" size="icon-xs" aria-label="Next match" onClick={() => find()}><ChevronDown size={13} /></Button>
-      <Button variant="quiet" size="icon-xs" aria-label="Close search" onClick={() => setSearchOpen(false)}><X size={13} /></Button>
+      <Button variant="ghost" size="icon" aria-label="Previous match" onClick={() => find(true)}><ChevronUp size={13} /></Button>
+      <Button variant="ghost" size="icon" aria-label="Next match" onClick={() => find()}><ChevronDown size={13} /></Button>
+      <Button variant="ghost" size="icon" aria-label="Close search" onClick={() => setSearchOpen(false)}><X size={13} /></Button>
     </div>}
     {/* Padding sits on this wrapper, never on the host the engine measures.
         xterm 6 leaves its viewport at xterm.css's black instead of the theme

@@ -79,16 +79,9 @@ async function switches() {
       times.push(performance.now() - start);
       delete document.documentElement.dataset.still;
     }
-    // Every color of the last theme, as the page and each look read it.
-    const wrong = [undefined, "app", "chat", "classic"].flatMap(look => {
-      const probe = document.createElement("div");
-      if (look) probe.dataset.look = look;
-      document.body.append(probe);
-      const css = getComputedStyle(probe);
-      const off = Object.entries(themes[199 % 4].values).filter(([name, value]) => name.startsWith("--dark-") && !name.startsWith("--dark-more-") && css.getPropertyValue(`--${name.slice(7)}`).trim() !== value).map(([name]) => `${look} ${name}`);
-      probe.remove();
-      return off;
-    });
+    // Every color of the last theme, as the page reads it.
+    const css = getComputedStyle(document.body);
+    const wrong = Object.entries(themes[199 % 4].values).filter(([name, value]) => name.startsWith("--dark-") && !name.startsWith("--dark-more-") && css.getPropertyValue(`--${name.slice(7)}`).trim() !== value).map(([name]) => name);
     // What this machine needs for a change Bridge always had: light to dark, without a theme.
     const root = document.documentElement;
     delete root.dataset.painted;
@@ -372,17 +365,12 @@ async function unchanged() {
       const context = await browser.newContext({ colorScheme: mode, contrast });
       await context.addInitScript(value => localStorage.setItem("bridge.skin", value), skin);
       const page = await open(context, url);
-      // The placeholder that shows while Bridge loads has the corners of the chat look.
-      await page.waitForFunction(() => document.querySelector("#root")?.childElementCount > 0 && document.body.dataset.look === "app");
+      // The app itself, not the placeholder that shows while Bridge loads.
+      await page.locator('[data-slot="sidebar"]').first().waitFor();
       Object.assign(found, await page.evaluate(([names, key]) => {
         const out = {};
-        for (const look of [null, "app", "chat", "classic"]) {
-          const probe = document.createElement("div");
-          if (look) probe.dataset.look = look;
-          document.body.append(probe);
-          const css = getComputedStyle(probe);
-          for (const name of names) out[`${key} ${look} ${name}`] = css.getPropertyValue(name).trim();
-        }
+        const css = getComputedStyle(document.body);
+        for (const name of names) out[`${key} ${name}`] = css.getPropertyValue(name).trim();
         // Every rule that fades something, drawn.
         for (const sheet of document.styleSheets) for (const rule of sheet.cssRules) {
           const walk = rule => {
