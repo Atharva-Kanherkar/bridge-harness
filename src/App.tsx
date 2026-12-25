@@ -216,8 +216,6 @@ import { useThemePreference } from "./theme";
 import { startAppPreferenceSync } from "./appPreferences";
 import { themes } from "./themes/store";
 import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
-import { pinsClassicLook, windowLook } from "./classicLook";
-import { LookProvider, WindowLook } from "@/components/ui/look";
 import { NoticeSlot } from "@/components/ui/app-page";
 import { AppScreenLoading, WorkScreenLoading } from "./components/AppScreen";
 import { NoticeTray, useNoticeHost } from "./components/NoticeTray";
@@ -4922,7 +4920,7 @@ function AppContent() {
   const machineMenu = <div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu /></div>;
   if (!health || !modelSetup || !stateLoaded) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div>{machineMenu}</div>
-    : <WindowLook look="chat">{startupBanner}<AppShellSkeleton />{machineMenu}</WindowLook>;
+    : <>{startupBanner}<AppShellSkeleton />{machineMenu}</>;
   const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || visibleSessions.length > 0;
   if (shouldShowAgentOnboarding(modelSetup, agentOnboardingComplete, hasExistingBridgeData)) return <div className="relative h-[100dvh] overflow-hidden bg-background"><ModelSetupWizard
     adapters={health.adapters}
@@ -5181,12 +5179,12 @@ function AppContent() {
   // Chrome is not text: a double click on empty canvas or a label selects
   // nothing. Content opts back in with `select-text`, and editing surfaces stay
   // selectable through the base layer in index.css.
-  return <AppNavigationContext.Provider value={appNavigation}><WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
+  return <AppNavigationContext.Provider value={appNavigation}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     <ThemeBackdrop />
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView || (appView && !missionSidebarShown && !(missionView && navOpen)) ? "hidden" : "contents"}>{sidebar}</div>
-    <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} data-open-canvas={settingsView || appView ? undefined : ""} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <div data-open-canvas={settingsView || appView ? undefined : ""} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!isSessionChrome && !settingsView && !appView && <AppTitleBar
       flush
       hideBrand
@@ -6049,8 +6047,7 @@ function AppContent() {
       onClose={() => { if (!forkBusy) { setForkDraft(null); setForkError(null); } }}
     />
     <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-    {/* The launcher is an app surface wherever it opens, over a chat too. */}
-    <LookProvider look="app"><AppLauncher
+    <AppLauncher
       open={launcherOpen}
       onClose={() => setLauncherOpen(false)}
       apps={launcherApps}
@@ -6067,7 +6064,7 @@ function AppContent() {
       onRunCommand={(id, index) => commandRef.current(id, index)}
       dockPanes={dockPanes}
       numberedChats={launcherNumberedChats}
-    /></LookProvider>
+    />
     {session && <ContextLensDialog open={contextLensFor === session.id} sessionId={session.id} refreshKey={session.contextPercent} onClose={() => setContextLensFor(null)} onCompact={async id => { await bridgeApi.submitInput(id, "/compact"); }} />}
     {devCapture.enabled && devCapture.activeCapture && (
       <DevCaptureOverlay
@@ -6116,7 +6113,7 @@ function AppContent() {
     <PathPrompt />
     <ThemeEditorHost />
     <TrialBar />
-  </div></WindowLook></AppNavigationContext.Provider>;
+  </div></AppNavigationContext.Provider>;
 }
 
 function PanelLoading({ label }: { label: string }) {
