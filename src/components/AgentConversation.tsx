@@ -2107,13 +2107,14 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
   // A commit can make the rows shorter and then as tall as before. WebKit cuts
   // the offset to the shorter end in between, and nothing else tells: no size
   // changed, and the scroll event that follows looks like the reader's. This
-  // runs right after the commit and before that event. A scroll by the reader
-  // reaches the page together with its event, so it is never seen here.
+  // runs right after the commit and before that event. Only while following: a
+  // reader's own scroll can be here before its event too, and a wheel turned
+  // up has ended the following by then.
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof MutationObserver === "undefined") return;
     const observer = new MutationObserver(() => {
-      if (trackedFor.current !== sessionKey || !landed.current || el.scrollTop >= lastTop.current - 1) return;
+      if (!pinned.current || trackedFor.current !== sessionKey || !landed.current || el.scrollTop >= lastTop.current - 1) return;
       const last = lastBox.current;
       if (el.clientWidth !== last.width || el.clientHeight !== last.height || el.scrollHeight !== last.content) return;
       placedTop.current = scrollInstantly(el, lastTop.current);
