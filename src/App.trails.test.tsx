@@ -214,7 +214,7 @@ describe("The sidebar grouped by trail in the App", () => {
     await click(byLabel("No", container.querySelector("[data-trail-question]")!));
     await until(() => container.querySelector("[data-trail-question]"));
     expect(container.querySelector("[data-trail-question]")).not.toBeNull();
-    expect(document.body.textContent).toContain("The database is locked");
+    expect(document.body.textContent).toContain("Something went wrong");
   });
 
   it("ungrouping the open trail leads to the list of trails", { timeout: 20_000 }, async () => {
