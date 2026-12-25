@@ -1797,16 +1797,29 @@ function AppContent() {
     const wanted = readChatView().groupBy === "trail";
     const offerable = !wanted && !trailHintSeen();
     void bridgeApi.getTrailGrouping(offerable).then(async result => {
-      // The sidebar's saved view is the person's choice; a daemon with a fresh
-      // data folder has not heard it yet.
-      if (wanted && !result.enabled) await bridgeApi.setTrailGrouping(true);
+      if (!active) return;
+      // The sidebar's saved view is the person's choice. A daemon with a fresh
+      // data folder has not heard it yet, and one left on would go on reading
+      // chats for a sidebar that shows nothing of it.
+      if (wanted !== result.enabled) {
+        await bridgeApi.setTrailGrouping(wanted);
+        if (active) refreshTrails();
+      }
       if (active && offerable && result.preview && result.preview.trails >= TRAIL_HINT_MIN) setTrailOffer(result.preview);
     }).catch(() => undefined);
     return () => { active = false; };
+  }, [refreshTrails]);
+
+  /** Undo a trail. Its page, when open, goes back to the list first: the trail
+   *  is gone by the time the page would read it again. */
+  const ungroupTrail = useCallback((id: string) => {
+    setTrailId(current => current === id ? null : current);
+    return bridgeApi.dissolveTrail(id);
   }, []);
 
   const trailGrouping = useMemo<SidebarTrailGrouping>(() => {
-    const act = (work: Promise<unknown>) => void work.then(refreshTrails).catch(error => setError(errorMessage(error)));
+    // Also after a failure: what was changed here ahead of the answer comes back.
+    const act = (work: Promise<unknown>) => void work.catch(error => setError(errorMessage(error))).then(refreshTrails);
     const offerDone = () => { rememberTrailHint(); setTrailOffer(undefined); };
     return {
       suggestions: trailSuggestions,
@@ -1818,11 +1831,11 @@ function AppContent() {
         act(bridgeApi.answerTrailSuggestion(sessionId, accept));
       },
       onArchive: id => act(bridgeApi.updateTrail(id, { archived: true })),
-      onUngroup: id => act(bridgeApi.dissolveTrail(id)),
+      onUngroup: id => act(ungroupTrail(id)),
       onTakeOff: (id, sessionId) => act(bridgeApi.removeTrailMember(id, { kind: "session", ref: sessionId })),
       onAddTo: chat => setAddToTrail({ member: { kind: "session", ref: chat.id }, title: chatName(chat), workspaceId: chat.workspaceId ?? null }),
     };
-  }, [trailSuggestions, trailOffer, refreshTrails]);
+  }, [trailSuggestions, trailOffer, refreshTrails, ungroupTrail]);
 
   function openTrail(id: string | null) {
     setTrailId(id);
@@ -5986,7 +5999,7 @@ function AppContent() {
       onUndo={toast => {
         setTrailToasts(current => current.filter(item => item.key !== toast.key));
         const undo = toast.added.newTrail
-          ? bridgeApi.dissolveTrail(toast.added.trailId)
+          ? ungroupTrail(toast.added.trailId)
           : bridgeApi.removeTrailMember(toast.added.trailId, toast.added.member);
         void undo.catch(error => setError(errorMessage(error)));
       }}
