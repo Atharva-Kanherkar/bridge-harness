@@ -638,12 +638,13 @@ pub struct Suggestion {
     pub title: String,
 }
 
-/// Questions that still make sense: the chat is on no trail, and what it was
-/// matched with is still there. A chat it was matched with may have found a
-/// trail since; then the question is about that trail.
+/// Questions that still make sense: the chat is on no trail, what it was
+/// matched with is still there, and the person has not answered already. A chat
+/// it was matched with may have found a trail since; then the question is about
+/// that trail.
 pub fn suggestions(db: &Connection) -> Result<Vec<Suggestion>, BridgeError> {
     let mut statement = db.prepare(
-        "SELECT q.session_id, COALESCE(q.trail_id, m.trail_id), CASE WHEN m.trail_id IS NULL THEN q.with_session_id END, COALESCE(t.title, q.title)
+        "SELECT q.session_id, COALESCE(q.trail_id, m.trail_id), CASE WHEN m.trail_id IS NULL THEN q.with_session_id END, COALESCE(t.title, q.title), q.with_session_id
          FROM trail_suggestions q
          JOIN sessions s ON s.id=q.session_id AND s.archived_at IS NULL
          LEFT JOIN trail_members m ON m.kind='session' AND m.ref=q.with_session_id
@@ -655,9 +656,21 @@ pub fn suggestions(db: &Connection) -> Result<Vec<Suggestion>, BridgeError> {
          ORDER BY q.created_at, q.session_id",
     )?;
     let rows = statement
-        .query_map([], |row| Ok(Suggestion { session_id: row.get(0)?, trail_id: row.get(1)?, with_session_id: row.get(2)?, title: row.get(3)? }))?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+        .query_map([], |row| Ok((Suggestion { session_id: row.get(0)?, trail_id: row.get(1)?, with_session_id: row.get(2)?, title: row.get(3)? }, row.get(4)?)))?
+        .collect::<Result<Vec<(Suggestion, Option<String>)>, _>>()?;
+    let apart = Apart::read(db)?;
+    let mut open = Vec::with_capacity(rows.len());
+    for (asked, first_about) in rows {
+        let split = first_about.is_some_and(|other| apart.holds(&other, &asked.session_id));
+        let refused = match &asked.trail_id {
+            Some(trail) => kept_off(db, &apart, trail, &session(&asked.session_id))?,
+            None => false,
+        };
+        if !split && !refused {
+            open.push(asked);
+        }
+    }
+    Ok(open)
 }
 
 /// The person's answer. Yes puts the chat there; no is remembered. Returns
@@ -667,6 +680,8 @@ pub fn answer(db: &Connection, session_id: &str, accept: bool, now: &str) -> Res
         db.execute("DELETE FROM trail_suggestions WHERE session_id=?1", params![session_id])?;
         return store::trail_of(db, &session(session_id));
     };
+    let first_about: Option<String> =
+        db.query_row("SELECT with_session_id FROM trail_suggestions WHERE session_id=?1", params![session_id], |row| row.get(0)).optional()?.flatten();
     match (&asked.trail_id, &asked.with_session_id) {
         (Some(trail), _) if accept => {
             join(db, session_id, trail, TrailAddedBy::Person, now)?;
@@ -676,6 +691,10 @@ pub fn answer(db: &Connection, session_id: &str, accept: bool, now: &str) -> Res
         }
         (Some(trail), _) => {
             store::remove_member(db, trail, &session(session_id), now)?;
+            // The trail may go; the two chats still are not one piece of work.
+            if let Some(other) = &first_about {
+                separate(db, session_id, other, now)?;
+            }
         }
         (None, Some(other)) => separate(db, session_id, other, now)?,
         (None, None) => {}
@@ -972,8 +991,10 @@ pub(super) mod tests {
         assert_eq!(answer(&db, "b", false, "t1").unwrap(), None);
         assert!(suggestions(&db).unwrap().is_empty());
         assert!(Apart::read(&db).unwrap().holds("a", "b"));
-
         ask(&db);
+        assert!(suggestions(&db).unwrap().is_empty(), "it is not asked again");
+
+        db.execute("DELETE FROM trail_separations", []).unwrap();
         let trail = answer(&db, "b", true, "t2").unwrap().expect("a yes makes the trail");
         assert_eq!(store::get(&db, &trail).unwrap().unwrap().title, "Docs dark mode");
         assert!(store::members(&db, &trail).unwrap().iter().all(|member| member.added_by == TrailAddedBy::Person));
@@ -991,6 +1012,45 @@ pub(super) mod tests {
         let asked = &suggestions(&db).unwrap()[0];
         assert_eq!((asked.trail_id.as_deref(), asked.title.as_str()), (Some(trail.id.as_str()), "Docs theme"));
         assert_eq!(answer(&db, "b", true, "t1").unwrap(), Some(trail.id));
+    }
+
+    #[test]
+    fn a_question_that_moved_to_a_trail_is_not_asked_against_an_earlier_no() {
+        for said_no in ["taken off", "split from a member"] {
+            let db = database();
+            for id in ["a", "b", "member"] {
+                chat_saying(&db, id, id, 20, "add dark mode");
+            }
+            let trail = store::create(&db, "Docs theme", None, "t0").unwrap();
+            store::add_member(&db, &trail.id, &session("member"), TrailAddedBy::Person, "t0").unwrap();
+            if said_no == "taken off" {
+                store::remove_member(&db, &trail.id, &session("b"), "t0").unwrap();
+            } else {
+                separate(&db, "b", "member", "t0").unwrap();
+            }
+            db.execute("INSERT INTO trail_suggestions(session_id,with_session_id,title,created_at) VALUES('b','a','Docs','t')", []).unwrap();
+            assert_eq!(suggestions(&db).unwrap().len(), 1, "about the chat alone it is a fair question");
+            store::add_member(&db, &trail.id, &session("a"), TrailAddedBy::Person, "t1").unwrap();
+            assert!(suggestions(&db).unwrap().is_empty(), "{said_no}");
+        }
+    }
+
+    #[test]
+    fn a_no_outlives_the_trail_it_was_given_on() {
+        let db = database();
+        for id in ["a", "b", "c"] {
+            chat_saying(&db, id, id, 20, "o/r#5");
+        }
+        let trail = store::create(&db, "Docs theme", None, "t0").unwrap();
+        db.execute("INSERT INTO trail_suggestions(session_id,with_session_id,title,created_at) VALUES('b','a','Docs','t')", []).unwrap();
+        for id in ["a", "c"] {
+            store::add_member(&db, &trail.id, &session(id), TrailAddedBy::Person, "t0").unwrap();
+        }
+        assert_eq!(answer(&db, "b", false, "t1").unwrap(), None);
+        assert!(Apart::read(&db).unwrap().holds("a", "b"), "the question was first about that chat");
+        dissolve(&db, &trail.id, "t2").unwrap();
+        assert!(Apart::read(&db).unwrap().holds("b", "c"), "it was kept off the trail that held this one");
+        assert!(run(&db).is_empty());
     }
 
     /// Whatever ties chats together, a plan places each chat at most once,
