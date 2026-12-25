@@ -19,7 +19,7 @@ struct Mac {
 
 impl Drop for Mac {
     fn drop(&mut self) {
-        self.state.shutting_down.store(true, Ordering::SeqCst);
+        self.state.shutting_down.request();
         if let Some(supervisor) = self.supervisor.take() {
             drop(supervisor.join());
         }

@@ -17,7 +17,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
@@ -94,7 +93,7 @@ impl RunningDaemon {
     }
 
     fn stop(mut self) {
-        self.daemon.state.shutting_down.store(true, Ordering::SeqCst);
+        self.daemon.state.shutting_down.request();
         if let Some(handle) = self.accept_loop.take() {
             handle.join().unwrap();
         }
@@ -387,10 +386,22 @@ fn an_adopted_launch_spawns_what_a_cold_one_spawns() {
     assert!(differing.is_empty(), "the environments differ in {differing:?}");
 
     // P4: the boot left nothing; both chats' forests and events read alike.
-    let kinds = |id: &str| daemon.query("SELECT kind FROM session_entries WHERE session_id=?1 ORDER BY sequence", id, |row| row.get::<_, String>(0));
-    assert_eq!(kinds(&warm), kinds(&cold));
-    let events = |id: &str| daemon.query("SELECT kind FROM events WHERE entity_id=?1 ORDER BY id", id, |row| row.get::<_, String>(0));
-    assert_eq!(events(&warm), events(&cold));
+    // The person's message and the timings are written by the thread that sends
+    // the turn, everything else by the one that reads the agent. Only their
+    // number is fixed, not where they land between the agent's own rows.
+    let kinds = |sql: &str, id: &str| {
+        let kinds = daemon.query(sql, id, |row| row.get::<_, String>(0));
+        let (mut sender, agent): (Vec<String>, Vec<String>) =
+            kinds.into_iter().partition(|kind| kind == "user.message" || kind.starts_with("latency."));
+        sender.sort();
+        (agent, sender)
+    };
+    for sql in [
+        "SELECT kind FROM session_entries WHERE session_id=?1 ORDER BY sequence",
+        "SELECT kind FROM events WHERE entity_id=?1 ORDER BY id",
+    ] {
+        assert_eq!(kinds(sql, &warm), kinds(sql, &cold));
+    }
     let hooks = daemon.query("SELECT COUNT(*) FROM session_entries WHERE session_id=?1 AND payload LIKE '%SessionStart%'", &warm, |row| row.get::<_, i64>(0));
     assert_eq!(hooks, [0]);
 

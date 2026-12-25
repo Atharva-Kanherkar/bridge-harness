@@ -466,10 +466,7 @@ enum ExecHost {
 impl ExecHost {
     fn finish(self) {
         if let ExecHost::SelfHosted { daemon, accept_loop } = self {
-            daemon
-                .state
-                .shutting_down
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+            daemon.state.shutting_down.request();
             let _ = accept_loop.join();
             // Graceful shutdown stops any adapter this one-shot started.
             daemon.shutdown(bridged::DEFAULT_DRAIN_TIMEOUT);

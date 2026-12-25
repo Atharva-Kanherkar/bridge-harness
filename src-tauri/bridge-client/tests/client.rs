@@ -84,7 +84,7 @@ impl RunningDaemon {
     }
 
     fn stop(mut self) {
-        self.daemon.state.shutting_down.store(true, Ordering::SeqCst);
+        self.daemon.state.shutting_down.request();
         if let Some(handle) = self.accept_loop.take() {
             handle.join().unwrap();
         }

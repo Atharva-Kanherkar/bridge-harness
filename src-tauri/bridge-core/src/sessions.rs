@@ -912,9 +912,7 @@ impl BridgeCore {
         }
         let descriptor = self
             .adapter_registry
-            .descriptors()
-            .into_iter()
-            .find(|descriptor| descriptor.id == adapter_id)
+            .launch_descriptor(&adapter_id)
             .ok_or_else(|| {
                 BridgeError::Invalid(format!("No model adapter is registered for {adapter_id}"))
             })?;
@@ -1620,10 +1618,12 @@ impl BridgeCore {
     pub fn refresh_account_usage(&self) -> Result<(), BridgeError> {
         // Claude: a global, read-only account query — no running session
         // required. The probe shells out and can be slow; it runs on its own
-        // thread and publishes when it returns.
-        if binary::resolve("claude").is_some() {
+        // thread and publishes when it returns. A request that arrives during
+        // a check is answered by that check.
+        if let Some(check) = binary::resolve("claude").and_then(|_| claude_adapter::begin_usage_check()) {
             let events = self.events.clone();
             std::thread::spawn(move || {
+                let _check = check;
                 let cwd = std::env::temp_dir();
                 let cwd = cwd.to_string_lossy();
                 if let Some(data) = claude_adapter::read_usage_snapshot(cwd.as_ref()) {
@@ -2800,7 +2800,7 @@ fn resolve_direct_selection(
     harness: Option<&Harness>,
     model: Option<&str>,
 ) -> Result<OrchestratorSelection, BridgeError> {
-    let descriptors = registry.descriptors();
+    let descriptors = registry.launch_descriptors();
     let selected_id = harness.map(store::harness_name);
     let descriptor = descriptors
         .iter()
@@ -2836,7 +2836,7 @@ pub fn resolve_orchestrator_selection(
     db: &Connection,
     registry: &adapters::AdapterRegistry,
 ) -> Result<OrchestratorSelection, BridgeError> {
-    let descriptors = registry.descriptors();
+    let descriptors = registry.launch_descriptors();
     let configured_agent = agent_config::default_orchestrator(db);
     if let Some(agent) = configured_agent.as_ref() {
         // Any harness the registry actually runs may be the configured

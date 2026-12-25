@@ -18,7 +18,7 @@ import { mockArrangeProjects, mockCreateProjectGroup, mockDeleteProjectGroup, mo
 import { projectWorld } from "./projectLayoutRules";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
-import type { ActOnListedThemeParams, AppPreferences, AppPreferenceValues, BrowseThemeListParams, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, PublishThemeParams, ReadListedPictureParams, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, SharedThemePage, ShareThemeParams, TakeLinkedThemeParams, TakeListedThemeParams, ThemeDraft, ThemeFile, ThemeLibrary, ThemeListing, ThemeListings, ThemeListPage, ThemeWriteResult, WaitingThemes } from "./protocol/generated/protocol";
+import type { ActOnListedThemeParams, AppPreferences, AppPreferenceValues, BrowseThemeListParams, FolderTrust, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, PublishThemeParams, ReadListedPictureParams, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, SharedThemePage, ShareThemeParams, TakeLinkedThemeParams, TakeListedThemeParams, ThemeDraft, ThemeFile, ThemeLibrary, ThemeListing, ThemeListings, ThemeListPage, ThemeWriteResult, WaitingThemes } from "./protocol/generated/protocol";
 import { SCENE_THEMES } from "./themes/active";
 import { listsOf } from "./themes/lists";
 import { createMockLists } from "./themes/mockLists";
@@ -54,7 +54,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { MENU_COMMAND_EVENT, type CommandId } from "./keymap";
 import { LAUNCH_EVENT, LAUNCH_REQUEST_EVENT, parseLaunch, type LaunchRequest } from "./launch";
 import { normalizeAgentToken } from "./agentMention";
-import { createInvokeQueue } from "./invokeQueue";
+import { createInvokeQueue, goesFirst, invokeLine } from "./invokeQueue";
 import { activeWebDaemon } from "./webDaemon";
 import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDaemonCallSuccess, reportDaemonReattached, reportWebDaemonStatus } from "./daemonConnection";
 import { asWireKind, readWireKind } from "./transcript/wire";
@@ -277,20 +277,27 @@ const COMMAND_BY_METHOD = Object.fromEntries(
 
 // Match daemon_host.rs's connection partitions. Sending the whole UI fan-out
 // at once exhausted its 24-job limit; slow GitHub calls also need to stay out
-// of the lanes used by settings, sessions, and health.
-const generalInvokes = createInvokeQueue(4);
-const githubInvokes = createInvokeQueue(2);
+// of the lanes used by settings, sessions, and health, and a send or a Stop
+// must never wait behind either.
+const invokeQueues = {
+  general: createInvokeQueue(4),
+  github: createInvokeQueue(2),
+  input: createInvokeQueue(2),
+  stop: createInvokeQueue(1),
+};
 
 function call<M extends BridgeMethod>(
   method: M,
   ...params: BridgeMethodParams[M] extends undefined ? [] : [BridgeMethodParams[M]]
 ): Promise<BridgeMethodResults[M]> {
-  const enqueue = method.startsWith("github/") ? githubInvokes : generalInvokes;
+  const line = invokeLine(method);
   const web = webDaemon();
-  if (web) return enqueue(() => web.call(method, params[0]) as Promise<BridgeMethodResults[M]>);
+  // A web page has no sockets to spare for sends and stops, so there they
+  // share the general ones and go to the front.
+  if (web) return invokeQueues[line === "github" ? line : "general"](() => web.call(method, params[0]) as Promise<BridgeMethodResults[M]>, goesFirst(method));
   // The one place the desktop learns whether the daemon is reachable: an
   // "unreachable" failure raises the banner, the next answered call clears it.
-  return enqueue(async () => {
+  return invokeQueues[line](async () => {
     // A failure from a call that began before newer proof of a live link is stale.
     const stamp = daemonCallStamp();
     let result: unknown;
@@ -303,7 +310,7 @@ function call<M extends BridgeMethod>(
     // Outside the try: reporting can never turn an answered call into a rejection.
     reportDaemonCallSuccess();
     return result;
-  }) as Promise<BridgeMethodResults[M]>;
+  }, goesFirst(method)) as Promise<BridgeMethodResults[M]>;
 }
 
 /** The app state, read as changes since the last document this window holds:
@@ -354,10 +361,15 @@ export function watchDaemonConnection(): () => void {
   };
 }
 
+/** Daemon events are listened to as this window. The main window can show
+ *  another machine while the meter stays on this one, and the shell can only
+ *  keep their events apart when a listener names its window. */
+const asThisWindow = () => ({ target: new URLSearchParams(window.location.search).get("window") ?? "main" });
+
 const subscribe = <T,>(notification: BridgeNotification, handler: (payload: T) => void): Promise<UnlistenFn> => {
   const web = webDaemon();
   if (web) return Promise.resolve(web.subscribe(notification, payload => handler(payload as T)));
-  return listen<T>(notification, event => handler(event.payload));
+  return listen<T>(notification, event => handler(event.payload), asThisWindow());
 };
 
 /**
@@ -2861,13 +2873,20 @@ export const bridgeApi = {
     if (hasBackend()) return subscribe("sync/changed", () => handler());
     return onMockSyncChanged(handler);
   },
+  /** What a new Claude chat in a project has to ask before it starts. */
+  getFolderTrust: async (workspaceId: string, account?: string | null): Promise<FolderTrust> =>
+    hasBackend() ? call("config/get_folder_trust", { workspaceId, ...(account ? { account } : {}) }) : { files: [] },
   /** The app preferences record (theme, skin, transcript display). The core
    *  keeps it so a chat or another window can change it; see `appPreferences.ts`. */
   getAppPreferences: async (): Promise<AppPreferences> => hasBackend() ? call("config/get_app_preferences") : { ...mockAppPreferences, values: { ...mockAppPreferences.values } },
   saveAppPreferences: async (values: AppPreferenceValues): Promise<AppPreferences> => {
     if (hasBackend()) return call("config/save_app_preferences", { values });
-    // Warm-start choices merge by agent, as the core merges them.
-    const merged = { ...mockAppPreferences.values, ...values, ...(values.warmStart ? { warmStart: { ...mockAppPreferences.values.warmStart, ...values.warmStart } } : {}) };
+    // Warm-start choices merge by agent and folder answers by folder, as the core merges them.
+    const merged = {
+      ...mockAppPreferences.values, ...values,
+      ...(values.warmStart ? { warmStart: { ...mockAppPreferences.values.warmStart, ...values.warmStart } } : {}),
+      ...(values.folderTrust ? { folderTrust: { ...mockAppPreferences.values.folderTrust, ...values.folderTrust } } : {}),
+    };
     if (JSON.stringify(merged) !== JSON.stringify(mockAppPreferences.values)) {
       mockAppPreferences = { revision: mockAppPreferences.revision + 1, values: merged };
       appPreferenceListeners.forEach(listener => listener());
@@ -6167,7 +6186,7 @@ export const bridgeApi = {
     if (isTauri()) {
       return listen<AgentEvent[]>(AGENT_EVENT_BATCH, event => {
         for (const frame of event.payload) { recordStreamReceipt(frame); observeSendLatency(frame); handler(frame); }
-      });
+      }, asThisWindow());
     }
     // The daemon itself sends one `agent-event` per frame; only the desktop
     // shell batches them, so the browser takes them as they come.

@@ -9,6 +9,8 @@ mod http;
 mod opencode;
 mod opencode_go;
 
+pub(crate) use claude_sdk::probe_output;
+
 pub fn shutdown() {
     claude_cli::shutdown();
 }

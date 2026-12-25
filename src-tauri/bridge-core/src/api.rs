@@ -6293,6 +6293,16 @@ fn apply_provider_login_account(
     }
 }
 
+/// Codex's normal sign-in ends with the browser calling back to localhost. On
+/// a remote machine that is a different localhost, so it uses the one-time
+/// code instead.
+fn codex_login_args(topology: crate::credential_policy::ExecutionTopology) -> &'static [&'static str] {
+    match topology {
+        crate::credential_policy::ExecutionTopology::RemoteRunner => &["login", "--device-auth"],
+        _ => &["login"],
+    }
+}
+
 /// The vendor's own documented login entry point for `provider`. Bridge only
 /// launches the process — any browser handoff is started by the vendor
 /// command itself, and Bridge never reads, stores, or logs the credential it
@@ -6312,7 +6322,7 @@ fn provider_login_command(core: &Arc<BridgeCore>, provider: &str, method: Option
             let binary = crate::codex_adapter::resolve_runtime()
                 .ok_or_else(|| BridgeError::Invalid("Codex binary is not installed".into()))?;
             let mut command = CommandBuilder::new(binary);
-            command.args(["login"]);
+            command.args(codex_login_args(crate::credential_policy::active().topology));
             Ok(command)
         }
         // The adapter's own resolution rather than a bare binary::resolve: it
@@ -6593,6 +6603,14 @@ mod provider_login_tests {
         let refused = prepare_login_account("cursor", &account("team", "", ""), &homes).unwrap_err().to_string();
         assert!(refused.contains("API key"), "{refused}");
         assert!(prepare_login_account("grok", &account("x", "~/.x", ""), &homes).is_err());
+    }
+
+    #[test]
+    fn codex_signs_in_with_a_code_on_a_remote_machine() {
+        use crate::credential_policy::ExecutionTopology;
+        assert_eq!(codex_login_args(ExecutionTopology::RemoteRunner), ["login", "--device-auth"]);
+        assert_eq!(codex_login_args(ExecutionTopology::LocalDaemon), ["login"]);
+        assert_eq!(codex_login_args(ExecutionTopology::Embedded), ["login"]);
     }
 
     /// Fuzz the ids a renderer can send: no two distinct (provider, account)
@@ -12737,6 +12755,7 @@ pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreference
 }
 pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPreferencesParams) -> Result<wire::AppPreferences, BridgeError> {
     let (record, changed) = crate::app_preferences::save(&core.db.lock().unwrap(), &params.values)?;
+    crate::folder_trust::remember(params.values.folder_trust.as_ref());
     // An agent turned off stops its warm process now, not at its idle
     // timeout: the person said no to what that process leaves behind.
     for (harness, _) in params.values.warm_start.iter().flatten().filter(|(_, on)| !**on) {
@@ -12747,6 +12766,9 @@ pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPrefer
         crate::cloud_sync::notify_local_change(core);
     }
     Ok(record)
+}
+pub fn get_folder_trust(core: &Arc<BridgeCore>, params: &wire::GetFolderTrustParams) -> Result<wire::FolderTrust, BridgeError> {
+    core.with_read(|db| crate::folder_trust::for_new_chat(db, &params.workspace_id, params.account.as_deref()))
 }
 pub fn list_themes(core: &Arc<BridgeCore>) -> Result<wire::ThemeLibrary, BridgeError> {
     if let Some(library) = core.with_read(crate::themes::library)? {
