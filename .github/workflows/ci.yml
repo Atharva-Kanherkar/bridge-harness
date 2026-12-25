@@ -178,9 +178,9 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: cargo check (workspace)
-        run: cargo check --manifest-path src-tauri/Cargo.toml --workspace --locked
-
+      # `cargo clippy --workspace --all-targets --locked` type-checks every
+      # target that `cargo check --workspace` did, and prints compile errors
+      # before it fails, so a separate check step only repeated that pass.
       # Deny-tier lints fail here; warn-tier counts may not rise above
       # src-tauri/lint-baseline.json.
       - name: clippy ratchet
