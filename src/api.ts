@@ -78,8 +78,8 @@ import type { Note, NoteAsset, NoteAssetData, NoteAssetPart, NoteEditResult, Not
 import type { CreateDatabaseParams, CreatePageParams, DatabaseQueryResult, DeleteViewParams, EditPageParams, ListNotesParams, NoteDatabase, NoteDatabaseView, NoteJobQueued, QueryDatabaseParams, SaveNotesSettingsParams, SaveViewParams, UpdateNoteParams, UpdateSchemaParams } from "./protocol/generated/protocol";
 import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockExportPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
 import { deriveRecallStats, type PacketInjection } from "./memoryStats";
-import { mockAddTrailMember, mockCarryTrailBrief, mockCreateTrail, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
-import type { AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
+import { mockAddTrailMember, mockAnswerTrailSuggestion, mockCarryTrailBrief, mockCreateTrail, mockDissolveTrail, mockGetTrailGrouping, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockSetTrailGrouping, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
+import type { AddTrailMemberResult, AnswerTrailSuggestionResult, CarryTrailBriefResult, CreateTrailResult, DissolveTrailResult, GetTrailGroupingResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, SetTrailGroupingResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
 import type { TrailsChangedPayload } from "./trails";
 import { mockDeletePersonalApp, mockListApps, mockSetAppEnabled, mockSetAppPinned, onMockAppsChanged, type MockBadgeCounts } from "./appsMock";
 import { MOCK_APP_DRAFT_ID, MOCK_APP_HASH, MOCK_APP_OPEN_ID, mockCallPersonalAppTool, mockClosePersonalAppSurface, mockOpenPersonalAppSurface, mockGetPersonalAppDraft, mockGetPersonalAppOpen, mockLockPersonalApp, mockPreviewPersonalAppTool } from "./personalAppMock";
@@ -3307,6 +3307,15 @@ export const bridgeApi = {
     hasBackend() ? call("trails/list_trails", { includeArchived }) : Promise.resolve(mockListTrails(includeArchived)),
   readTrail: (trailId: string, refresh = false): Promise<ReadTrailResult> =>
     hasBackend() ? call("trails/read_trail", { trailId, refresh }) : Promise.resolve().then(() => mockReadTrail(trailId)),
+  /** `preview` also works out what grouping by link would make now. */
+  getTrailGrouping: (preview = false): Promise<GetTrailGroupingResult> =>
+    hasBackend() ? call("trails/get_trail_grouping", { preview }) : Promise.resolve(mockGetTrailGrouping(preview)),
+  setTrailGrouping: (enabled: boolean): Promise<SetTrailGroupingResult> =>
+    hasBackend() ? call("trails/set_trail_grouping", { enabled }) : Promise.resolve().then(() => mockSetTrailGrouping(enabled)),
+  answerTrailSuggestion: (sessionId: string, accept: boolean): Promise<AnswerTrailSuggestionResult> =>
+    hasBackend() ? call("trails/answer_trail_suggestion", { sessionId, accept }) : Promise.resolve().then(() => mockAnswerTrailSuggestion(sessionId, accept)),
+  dissolveTrail: (trailId: string): Promise<DissolveTrailResult> =>
+    hasBackend() ? call("trails/dissolve_trail", { trailId }) : Promise.resolve().then(() => mockDissolveTrail(trailId)),
   createTrail: (title: string, workspaceId?: string | null, sessionId?: string | null): Promise<CreateTrailResult> =>
     hasBackend() ? call("trails/create_trail", { title, workspaceId: workspaceId ?? undefined, sessionId: sessionId ?? undefined }) : Promise.resolve().then(() => mockCreateTrail(title, workspaceId, sessionId)),
   updateTrail: (trailId: string, change: { title?: string; archived?: boolean }): Promise<UpdateTrailResult> =>

@@ -2060,6 +2060,34 @@
       "resultSchema": "list-trail-candidates-result.json"
     },
     {
+      "command": "get_trail_grouping",
+      "domain": "trails",
+      "method": "trails/get_trail_grouping",
+      "paramsSchema": "get-trail-grouping-params.json",
+      "resultSchema": "get-trail-grouping-result.json"
+    },
+    {
+      "command": "set_trail_grouping",
+      "domain": "trails",
+      "method": "trails/set_trail_grouping",
+      "paramsSchema": "set-trail-grouping-params.json",
+      "resultSchema": "set-trail-grouping-result.json"
+    },
+    {
+      "command": "answer_trail_suggestion",
+      "domain": "trails",
+      "method": "trails/answer_trail_suggestion",
+      "paramsSchema": "answer-trail-suggestion-params.json",
+      "resultSchema": "answer-trail-suggestion-result.json"
+    },
+    {
+      "command": "dissolve_trail",
+      "domain": "trails",
+      "method": "trails/dissolve_trail",
+      "paramsSchema": "dissolve-trail-params.json",
+      "resultSchema": "dissolve-trail-result.json"
+    },
+    {
       "command": "initiative_create",
       "domain": "factory",
       "method": "factory/initiative_create",
@@ -4141,7 +4169,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 145
+    "minor": 146
   },
   "reserved": {
     "cancel": "$/cancel",
