@@ -417,7 +417,11 @@ describe("AgentConversation scroll placement", () => {
       await show({ session, forestEntries: entries, activeLeafId: entries[entries.length - 1].id, pendingMessages: [{ text: "One more thing", attachments: [] }] }, 41);
       expect(el.scrollTop).toBe(bottom());
       // The button fades out before it leaves the page.
-      await act(async () => { await vi.waitFor(() => expect(jumpButton()).toBeNull(), { timeout: 5000 }); });
+      // React holds an update back until its `act` ends, so each look is its own.
+      await vi.waitFor(async () => {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(jumpButton()).toBeNull();
+      }, { timeout: 4000 });
     });
 
     describe("when the layout changes on its own", () => {
