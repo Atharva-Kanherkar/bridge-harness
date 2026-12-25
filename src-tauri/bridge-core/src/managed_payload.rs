@@ -244,6 +244,19 @@ impl ManagedPayloadStore {
         self.status_checked(agent_id, PayloadCheck::TrustVerified)
     }
 
+    /// [`Self::launch_status`] for a screen that names the installed version.
+    /// While the agent is being verified, installed or repaired it does not
+    /// wait: it answers from the receipts. Never launch what it returns.
+    pub fn shown_status(&self, agent_id: &str) -> Result<ManagedPayloadStatus, BridgeError> {
+        validate_component("agent id", agent_id)?;
+        let lock = agent_lock(&self.root, agent_id);
+        if !matches!(lock.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+            return self.launch_status(agent_id);
+        }
+        ensure_root_is_not_symlink(&self.root)?;
+        self.status_locked(agent_id, PayloadCheck::Receipts)
+    }
+
     fn status_checked(&self, agent_id: &str, check: PayloadCheck) -> Result<ManagedPayloadStatus, BridgeError> {
         validate_component("agent id", agent_id)?;
         let lock = agent_lock(&self.root, agent_id);
@@ -492,8 +505,9 @@ impl ManagedPayloadStore {
             });
         }
         let entrypoint_stat = EntryStat::read(&entrypoint_metadata);
-        if check == PayloadCheck::TrustVerified
-            && trust_verified_payload(&payload, &receipt.integrity_sha256, entrypoint_stat)
+        if check == PayloadCheck::Receipts
+            || check == PayloadCheck::TrustVerified
+                && trust_verified_payload(&payload, &receipt.integrity_sha256, entrypoint_stat)
         {
             return Ok(ManagedPayloadStatus::Installed { receipt, entrypoint });
         }
@@ -908,6 +922,8 @@ enum PayloadCheck {
     Walk,
     /// See [`ManagedPayloadStore::launch_status`].
     TrustVerified,
+    /// No file bytes. See [`ManagedPayloadStore::shown_status`].
+    Receipts,
 }
 
 /// How old a walk may get before [`ManagedPayloadStore::launch_status`]
@@ -3178,6 +3194,25 @@ mod tests {
         assert_eq!(tree_walks_of(&payload), walked, "a verified tree answers without a walk");
         assert_eq!(store.status("directory-agent").unwrap(), first);
         assert_eq!(tree_walks_of(&payload), walked + 1, "a status read still walks");
+    }
+
+    #[test]
+    fn a_shown_status_does_not_wait_for_a_check_under_way() {
+        let fixture = tempfile::tempdir().unwrap();
+        let (store, _, payload) = installed_tree(fixture.path());
+        let installed = store.launch_status("directory-agent").unwrap();
+        assert_eq!(store.shown_status("directory-agent").unwrap(), installed);
+        rewrite_payload_file(&payload.join("bin/agent"), b"tampered");
+        let lock = agent_lock(&store.root, "directory-agent");
+        {
+            let _check_under_way = lock_agent(&lock);
+            assert_eq!(store.shown_status("directory-agent").unwrap(), installed);
+            assert_eq!(store.shown_status("other-agent").unwrap(), ManagedPayloadStatus::NotInstalled);
+        }
+        assert_eq!(
+            store.shown_status("directory-agent").unwrap(),
+            ManagedPayloadStatus::Repairable { reason: RepairReason::IntegrityDrift }
+        );
     }
 
     #[test]
