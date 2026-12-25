@@ -5,6 +5,7 @@
 #![no_main]
 
 use bridge_core::bench::mining::{self, Chat, History, Kept, Landing, LinkedPullRequest, Span};
+use bridge_core::bench::store::Task;
 use bridge_core::chat_changes::RecordedChange;
 use bridge_protocol::messages::{BenchExclusion, BenchOutcomeSource};
 use chrono::{DateTime, Duration, Utc};
@@ -69,6 +70,18 @@ impl History for Bits {
     }
 }
 
+/// A hidden secret gets a new random label every time it is read.
+fn without_labels(decided: Result<Task, BenchExclusion>) -> Result<Task, BenchExclusion> {
+    decided.map(|mut task| {
+        for text in &mut task.messages {
+            let mut parts = text.split("[secret:sec_");
+            let first = parts.next().unwrap_or_default().to_owned();
+            *text = parts.fold(first, |kept, part| kept + "[secret]" + &part.chars().skip(32).collect::<String>());
+        }
+        task
+    })
+}
+
 fuzz_target!(|data: &[u8]| {
     // Four bytes of Git, one of links, then the chat's messages, one JSON
     // value a line.
@@ -100,8 +113,8 @@ fuzz_target!(|data: &[u8]| {
             .collect(),
         verified: links & 32 != 0,
     };
-    let decided = mining::classify(&chat, "/repo", &history);
-    assert_eq!(decided, mining::classify(&chat, "/repo", &history), "the same chat was decided twice, two ways");
+    let decided = without_labels(mining::classify(&chat, "/repo", &history));
+    assert_eq!(decided, without_labels(mining::classify(&chat, "/repo", &history)), "the same chat was decided twice, two ways");
     let landed = chat.pull_requests.iter().filter(|linked| history.landing(linked.number).is_some()).count();
     let Ok(task) = decided else {
         if landed > 1 {
