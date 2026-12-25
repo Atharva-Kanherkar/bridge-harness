@@ -237,7 +237,13 @@ fn place_new_chats(core: &Arc<BridgeCore>, subjects: &mut Subjects) -> Result<bo
         &|harness, model, instructions, prompt| crate::title_jobs_live::one_hidden_turn(registry, &scratch, harness, model, instructions, prompt, None),
     )?;
     let Some(settled) = settled else { return Ok(false) };
-    if !settled.added.is_empty() {
+    follow_placed(core, settled)?;
+    Ok(true)
+}
+
+/// Bring in what the placed chats carry with them, and tell clients.
+fn follow_placed(core: &Arc<BridgeCore>, settled: place::Settled) -> Result<(), crate::BridgeError> {
+    if let Some(trail_id) = settled.added.first().map(|added| added.trail_id.clone()) {
         let notes = NoteSnapshot::all(core.notes.as_ref());
         let now = chrono::Utc::now().to_rfc3339();
         let told = {
@@ -246,10 +252,14 @@ fn place_new_chats(core: &Arc<BridgeCore>, subjects: &mut Subjects) -> Result<bo
             worth_telling(&db, &notes, settled.added, enabled_at.as_deref(), &now)?
         };
         announce(core, &told);
+        // The pull requests and issues that came along still have to be read
+        // from GitHub and watched. That is the other thread's work, and only
+        // an edit without additions wakes it.
+        core.events.publish(CoreEvent::TrailsChanged(TrailsChanged { trail_id: Some(trail_id), added: Vec::new() }));
     } else if settled.asked > 0 {
         announce(core, &[]);
     }
-    Ok(true)
+    Ok(())
 }
 
 /// The thread that reads new chats. It sleeps until told that something
@@ -408,6 +418,35 @@ mod tests {
         assert_eq!(relevance(&CoreEvent::TrailsChanged(TrailsChanged { trail_id: Some("t".into()), added: Vec::new() })), Relevance::Links);
         assert_eq!(relevance(&CoreEvent::StateChanged), Relevance::Links);
         assert_eq!(relevance(&CoreEvent::OutgoingChanged { session_id: "s".into(), id: "o".into() }), Relevance::State);
+    }
+
+    #[test]
+    fn a_placed_chat_wakes_the_loop_that_reads_and_watches_its_pull_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::for_tests(dir.path()));
+        let url = "https://github.com/o/r/pull/12";
+        let added = {
+            let db = core.db.lock().unwrap();
+            for id in ["a", "b"] {
+                crate::trails::timeline::tests::add_session(&db, id, "claude", id, Some("2026-12-24T00:00:00Z"));
+            }
+            crate::trails::timeline::tests::attach_pr(&db, "b", url, "t", None);
+            grouping::form(&db, &["a".into(), "b".into()], None, TrailAddedBy::Auto, "t").unwrap()
+        };
+        let mut events = core.events.subscribe();
+        let wakes = |events: &mut crate::events::EventReceiver| {
+            let mut wakes = 0;
+            while let Ok(event) = events.try_recv() {
+                wakes += usize::from(relevance(&event) == Relevance::Links);
+            }
+            wakes
+        };
+        follow_placed(&core, place::Settled { added, asked: 0 }).unwrap();
+        assert_eq!(wakes(&mut events), 1);
+        let pull = TrailMemberRef { kind: TrailMemberKind::PullRequest, reference: url.into() };
+        assert!(crate::trails::store::trail_of(&core.db.lock().unwrap(), &pull).unwrap().is_some(), "the pull request came along");
+        follow_placed(&core, place::Settled { added: Vec::new(), asked: 1 }).unwrap();
+        assert_eq!(wakes(&mut events), 0, "a question brings nothing to read");
     }
 
     #[test]
