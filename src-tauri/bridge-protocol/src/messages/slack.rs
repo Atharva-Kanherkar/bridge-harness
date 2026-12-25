@@ -47,6 +47,10 @@ pub struct SlackStatus {
     /// What went wrong, in words a person can act on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Why answers do not appear while the agent writes them. Each answer then
+    /// shows once it is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

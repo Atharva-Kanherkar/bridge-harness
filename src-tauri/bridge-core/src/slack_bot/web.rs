@@ -226,6 +226,33 @@ impl Web {
         text(&self.call("chat.postMessage", bot_token, &fields)?, "ts").ok_or(SlackError::Malformed)
     }
 
+    /// Start a message the bot writes while it works, in `thread`, with
+    /// `chunks` (a JSON array) in it. In a channel Slack must know who asked.
+    /// Returns the message's timestamp.
+    pub fn start_stream(&self, bot_token: &str, channel: &str, thread: &str, asker: Option<(&str, &str)>, chunks: &str) -> Result<String, SlackError> {
+        let mut fields = vec![("channel", channel), ("thread_ts", thread), ("chunks", chunks)];
+        if let Some((user, team)) = asker {
+            fields.extend([("recipient_user_id", user), ("recipient_team_id", team)]);
+        }
+        text(&self.call("chat.startStream", bot_token, &fields)?, "ts").ok_or(SlackError::Malformed)
+    }
+
+    /// Add `chunks` (a JSON array) to a message started with `start_stream`.
+    pub fn append_stream(&self, bot_token: &str, channel: &str, ts: &str, chunks: &str) -> Result<(), SlackError> {
+        self.call("chat.appendStream", bot_token, &[("channel", channel), ("ts", ts), ("chunks", chunks)]).map(drop)
+    }
+
+    /// End a streamed message, adding `chunks` (a JSON array) when given.
+    pub fn stop_stream(&self, bot_token: &str, channel: &str, ts: &str, chunks: Option<&str>) -> Result<(), SlackError> {
+        let mut fields = vec![("channel", channel), ("ts", ts)];
+        fields.extend(chunks.map(|chunks| ("chunks", chunks)));
+        self.call("chat.stopStream", bot_token, &fields).map(drop)
+    }
+
+    pub fn delete(&self, bot_token: &str, channel: &str, ts: &str) -> Result<(), SlackError> {
+        self.call("chat.delete", bot_token, &[("channel", channel), ("ts", ts)]).map(drop)
+    }
+
     /// The newest messages of a conversation, or of one thread in it, oldest
     /// first. Only those after `after`, when given.
     pub fn messages(&self, bot_token: &str, channel: &str, thread: Option<&str>, after: Option<&str>, limit: usize) -> Result<Vec<Value>, SlackError> {

@@ -20,8 +20,18 @@ pub(super) fn escape(text: &str) -> String {
 /// blanked first. Never empty.
 pub(super) fn messages(markdown: &str) -> Vec<String> {
     let clean = crate::history_tools::scrub(markdown.trim());
-    let quoted = escape(&clean).lines().map(|line| line.strip_prefix("&gt; ").map_or_else(|| line.to_owned(), |rest| format!("> {rest}"))).collect::<Vec<_>>().join("\n");
+    let quoted = escape(&clean).lines().map(unquote).collect::<Vec<_>>().join("\n");
     split(&link(&render(&quoted, OutgoingFormat::Slack)), MESSAGE_CHARS)
+}
+
+/// `text` escaped for a stream, which Slack reads as Markdown. A quote stays a
+/// quote, and every line end is kept, so that a piece can follow another.
+pub(super) fn live(text: &str) -> String {
+    escape(text).split('\n').map(unquote).collect::<Vec<_>>().join("\n")
+}
+
+fn unquote(line: &str) -> String {
+    line.strip_prefix("&gt; ").map_or_else(|| line.to_owned(), |rest| format!("> {rest}"))
 }
 
 /// Name each web address as a link. Slack is told to look for none itself: it

@@ -40,13 +40,31 @@ pub(super) enum Agent {
     Chat,
 }
 
+/// What Slack is told while a turn runs.
+pub(super) trait Watch {
+    /// What the agent does now, each time that changes.
+    fn doing(&mut self, doing: &str);
+    /// Text the agent wrote just now in its message `message`.
+    fn said(&mut self, _message: &str, _text: &str) {}
+    /// Some of the agent's text never arrived.
+    fn lost(&mut self) {}
+    /// Called once each time the turn is looked at.
+    fn looked(&mut self) {}
+}
+
+impl<F: FnMut(&str)> Watch for F {
+    fn doing(&mut self, doing: &str) {
+        self(doing);
+    }
+}
+
 /// Ask the turn in `session_id` to stop. False when none runs.
 pub(super) fn stop(core: &BridgeCore, session_id: &str) -> bool {
     locked(&core.slack.turns).get(session_id).map(|turn| turn.stop.store(true, Ordering::SeqCst)).is_some()
 }
 
-/// Give `text` to the agent and wait for the end of its turn. `progress` gets
-/// what the agent does, each time that changes.
+/// Give `text` to the agent and wait for the end of its turn, telling
+/// `progress` what happens.
 pub(super) fn run(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -54,7 +72,7 @@ pub(super) fn run(
     agent: Agent,
     limit: Duration,
     search_token: Option<String>,
-    progress: &mut dyn FnMut(&str),
+    progress: &mut dyn Watch,
 ) -> Result<End, BridgeError> {
     let stop = Arc::new(AtomicBool::new(false));
     locked(&core.slack.turns).insert(session_id.to_owned(), Turn { search_token, stop: stop.clone() });
@@ -70,13 +88,16 @@ fn watch(
     agent: Agent,
     limit: Duration,
     stop: &AtomicBool,
-    progress: &mut dyn FnMut(&str),
+    progress: &mut dyn Watch,
 ) -> Result<End, BridgeError> {
     let baseline = crate::workflow_run::max_sequence(&database(core), session_id)?;
+    let mut live = core.events.subscribe();
     submit(core, session_id, text, agent)?;
     let started = Instant::now();
     let mut shown = String::new();
     loop {
+        heard(&mut live, session_id, progress);
+        progress.looked();
         let (completed, status, doing) = {
             let db = database(core);
             (completed(&db, session_id, baseline)?, chats::status_of(&db, session_id)?, doing(&db, session_id, baseline)?)
@@ -111,10 +132,29 @@ fn watch(
         }
         let doing = if status.as_deref() == Some("waiting") { Some("Waiting for your approval in Bridge".to_owned()) } else { doing };
         if let Some(doing) = doing.filter(|doing| *doing != shown) {
-            progress(&doing);
+            progress.doing(&doing);
             shown = doing;
         }
         std::thread::sleep(POLL);
+    }
+}
+
+/// Hand on the text the agent streamed since the last look. Thinking is not
+/// text and stays out.
+fn heard(live: &mut crate::events::EventReceiver, session_id: &str, progress: &mut dyn Watch) {
+    loop {
+        match live.poll() {
+            Ok(Some(crate::events::CoreEvent::Agent(event))) => {
+                if event.session_id == session_id && event.sequence == 0 && event.kind == "message.delta" && event.role.as_deref() == Some("assistant") {
+                    if let Some(text) = event.text.as_deref() {
+                        progress.said(event.item_id.as_deref().unwrap_or_default(), text);
+                    }
+                }
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(crate::events::ReceiveError::Closed) => return,
+            Err(crate::events::ReceiveError::Lagged(_)) => progress.lost(),
+        }
     }
 }
 

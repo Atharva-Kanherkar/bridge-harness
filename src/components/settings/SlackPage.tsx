@@ -138,9 +138,10 @@ export function SlackPage({ api = bridgeApi, projects = [] }: { api?: SlackApi; 
         onSet={(personId, allowed) => run(() => api.setSlackPerson({ personId, allowed }), "Couldn't change who may ask.")}
         onKey={key => run(() => api.setSlackTeamKey({ key }), "Couldn't save the Claude API key.")} />
       <SettingsGroup label="In Slack">
-        <SettingsRow label="Ask a question" description={`Send @${workspace.botName} a direct message, or mention it in a channel. Reply in its thread to follow up. When other people write there too, mention it again.`} />
+        <SettingsRow label="Ask a question" description={`Send @${workspace.botName} a direct message, or mention it in a channel. The answer appears in a thread while it is written. Reply in that thread to follow up. When other people write there too, mention it again.`} />
+        {status.streamError && <SettingsRow label="Answers appear when complete" description={status.streamError} />}
         <SettingsRow label="Ask for a change" description="Bridge replies with a plan. After you press Approve it works in a new worktree and opens a draft pull request." />
-        <SettingsRow label="Stop, start again, get help" description="Send stop, new or help." />
+        <SettingsRow label="Stop or get help" description="Send stop or help. A direct message outside a thread starts a new conversation." />
       </SettingsGroup>
     </>}
 
