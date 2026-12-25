@@ -1742,6 +1742,16 @@ function scrollInstantly(el: HTMLElement, top: number): number {
   return target;
 }
 
+/// Make where the viewport is now the last move asked for. WebKit scrolls a
+/// wheel on its own thread, and a move the page asked for just before can still
+/// be on its way there: it then takes the reader back at their next tick. Only
+/// a newer move replaces it, and one to the current offset is not a move.
+function settle(el: HTMLElement) {
+  const top = el.scrollTop;
+  scrollInstantly(el, top - 1);
+  scrollInstantly(el, top);
+}
+
 /// Whether the reader has scrolled since the viewport was at `top`. A viewport
 /// resting on the end of a transcript too short for `top` has not been
 /// scrolled: the browser cut its offset when the transcript got shorter.
@@ -2122,13 +2132,18 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
   // only a control that opens something counts, because rows grow by
   // themselves then.
   const liveRef = useRef(live);
+  // The wheel that stopped following a running answer, until its scroll is here.
+  const leaving = useRef(false);
   useEffect(() => { liveRef.current = live; }, [live]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const onWheel = (event: WheelEvent) => {
       if (!pinned.current || event.defaultPrevented || event.ctrlKey || event.deltaY > -1 || Math.abs(event.deltaX) > -event.deltaY) return;
-      if (el.scrollTop > 0 && !scrollsInside(event.target, el)) stay(el);
+      if (el.scrollTop > 0 && !scrollsInside(event.target, el)) {
+        stay(el);
+        leaving.current = liveRef.current;
+      }
     };
     const onClick = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
@@ -2221,6 +2236,8 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     const fits = el.scrollHeight - el.clientHeight <= 1;
     if (moved < 0) pinned.current = fits || (pinned.current && below <= 1);
     else if (moved > 0) pinned.current ||= below < FOLLOW_SLACK;
+    if (moved < 0 && leaving.current) settle(el);
+    leaving.current = false;
     setAway(!pinned.current);
     const reading = readingAnchor(el);
     viewAnchor.current = reading ? { anchor: reading, top: el.scrollTop } : null;

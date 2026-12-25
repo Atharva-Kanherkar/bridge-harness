@@ -364,6 +364,26 @@ describe("AgentConversation scroll placement", () => {
       expect(el.scrollTop).toBe(reading);
     });
 
+    // WebKit can apply our last follow after the reader's first tick, and drops
+    // a move to the offset it already has.
+    it.each([[true, 1], [false, 0]])("with a turn running: %s, replaces the follow still under way with where the wheel went", async (working, times) => {
+      const id = `wheel-pending-${working}`;
+      const session = { ...chat(id), ...(working ? { status: "working", activeTurnId: "turn" } : {}) } as Session;
+      const entries = history(id, 20);
+      const el = await show({ session, working, forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 20);
+      const row = el.querySelector("[data-row-key]")!;
+      scrolls = [];
+      const top = bottom() - 80;
+      await wheel(row, -40);
+      await wheel(row, -40);
+      await scrollTo(el, top);
+      await wheel(row, -40);
+      await scrollTo(el, top - 40);
+      expect(scrolls.map(scroll => scroll.top)).toEqual(Array(times).fill([top - 1, top]).flat());
+      expect(el.scrollTop).toBe(top - 40);
+      expect(jumpButton()).not.toBeNull();
+    });
+
     it("goes on when the wheel turns down, or scrolls something inside a row", async () => {
       const session = chat("wheel-inside");
       const el = await longer(session, "wheel-inside", 20);
