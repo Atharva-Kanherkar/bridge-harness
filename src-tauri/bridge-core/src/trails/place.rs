@@ -116,7 +116,9 @@ pub fn next_batch(db: &Connection, subjects: &mut Subjects, now: DateTime<Utc>, 
     }
     let placed = grouping::placed(db)?;
     let mut loose: Vec<(Chat, String)> = Vec::new();
-    for chat in grouping::chats(db, now - Duration::days(LOOSE_DAYS))?.into_iter().rev() {
+    let recent = grouping::chats(db, now - Duration::days(LOOSE_DAYS))?;
+    subjects.keep(&recent.iter().map(|chat| chat.id.as_str()).collect());
+    for chat in recent.into_iter().rev() {
         if !placed.contains_key(&chat.id) {
             if let Some(said) = subjects.read(db, &chat.id)? {
                 loose.push((chat, said.text));

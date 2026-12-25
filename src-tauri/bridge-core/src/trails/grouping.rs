@@ -158,7 +158,8 @@ fn records(said: &Subject, repository: Option<&str>, known: &HashSet<String>) ->
 const KEPT_CHARS: usize = 2_000;
 
 /// First messages already read. One never changes once it says something, so
-/// the maintenance loop keeps this across passes.
+/// the maintenance loop keeps this across passes, for the chats a pass still
+/// looks at.
 #[derive(Debug, Default)]
 pub struct Subjects(HashMap<String, Subject>);
 
@@ -174,6 +175,11 @@ impl Subjects {
         read.text = read.text.chars().take(KEPT_CHARS).collect();
         self.0.insert(session_id.to_owned(), read.clone());
         Ok(Some(read))
+    }
+
+    /// Forget every chat that is not one of these.
+    pub fn keep(&mut self, chats: &HashSet<&str>) {
+        self.0.retain(|id, _| chats.contains(id.as_str()));
     }
 }
 
@@ -417,6 +423,7 @@ pub fn prepare(db: &Connection, subjects: &mut Subjects, now: DateTime<Utc>) -> 
             said.insert(id.clone(), read);
         }
     }
+    subjects.keep(&said.keys().map(String::as_str).collect());
     // The project's repository is the one most of its pull requests are in.
     let home: HashMap<&str, &str> = repositories
         .iter()
@@ -747,6 +754,21 @@ pub(super) mod tests {
         let trace = "https://github.com/a/b/pull/70 panics:\n#0 rust_panic\n#1 begin\n#2 unwrap\n#3 parse\n#4 main";
         assert_eq!(keys(trace), ["github.com/a/b#70"], "frame #2 is not pull request #2");
         assert_eq!(keys("a/b#70 went with option #5, not #2"), ["github.com/a/b#2", "github.com/a/b#70"]);
+    }
+
+    #[test]
+    fn first_messages_are_forgotten_with_the_chats_no_pass_looks_at() {
+        let db = database();
+        let mut subjects = Subjects::default();
+        chat_saying(&db, "gone", "Gone", 20, "o/r#5");
+        chat_saying(&db, "aged", "Aged", 20, "o/r#6");
+        chat_saying(&db, "here", "Here", 20, "o/r#7");
+        prepare(&db, &mut subjects, now()).unwrap();
+        assert_eq!(subjects.0.len(), 3);
+        db.execute("UPDATE sessions SET archived_at='t' WHERE id='gone'", []).unwrap();
+        db.execute("UPDATE sessions SET started_at='2026-10-01T00:00:00Z' WHERE id='aged'", []).unwrap();
+        prepare(&db, &mut subjects, now()).unwrap();
+        assert_eq!(subjects.0.keys().collect::<Vec<_>>(), ["here"]);
     }
 
     #[test]
