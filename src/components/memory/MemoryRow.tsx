@@ -79,7 +79,7 @@ function MoveMenu({ record }: { record: MemoryRecord }) {
     ...(record.scopeKey === ACCOUNT_SCOPE ? [] : [{ scopeKey: ACCOUNT_SCOPE, label: "Every chat" }]),
     ...view.projects.filter(project => project.scopeKey !== record.scopeKey).map(project => ({ scopeKey: project.scopeKey, label: project.name })),
   ];
-  const menu = useMenuPanel<HTMLButtonElement>({ width: 260, height: 12 + places.length * 36 });
+  const menu = useMenuPanel<HTMLButtonElement>({ width: 260, height: 12 + places.length * 36, beside: true });
   // One that would replace another memory is answered first, where it is.
   if (places.length === 0 || (record.status === "proposed" && record.supersedes)) return null;
   return <>

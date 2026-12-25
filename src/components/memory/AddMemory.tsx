@@ -34,7 +34,7 @@ export function AddMemory({ draft = "", projects, onSave, onClose }: {
         <DialogTitle>Add a memory</DialogTitle>
         <DialogDescription>{draft ? "This is the whole reply. Cut it down to the one rule or fact worth keeping." : "Tell Bridge one thing about you or how you work."}</DialogDescription>
       </DialogHeader>
-      <div className="grid gap-4 px-6 pb-2">
+      <div className="grid gap-4 px-4 pb-2 sm:px-6">
         <div>
           <Textarea autoFocus rows={4} aria-label="New memory" placeholder="I like short answers with an example." value={body} disabled={busy} onChange={event => setBody(event.target.value)}
             onKeyDown={event => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !blocked) { event.preventDefault(); void save(); } }} />

@@ -52,14 +52,14 @@ function Change({ operation, pending, disabled, onUndo }: { operation: MemoryDre
   const before = new Set(operation.before.map(record => record.id));
   const created = operation.after.filter(record => !before.has(record.id));
   const expiry = operation.operation === "expire" ? operation.after[0]?.expiresAt : undefined;
-  return <li className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 py-2 pr-8 text-ui leading-relaxed">
+  return <li className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 py-2 text-ui leading-relaxed">
     <div className="min-w-0 wrap-anywhere">
       <p className="text-foreground/65">{changeLabel(operation)}{operation.project && ` in ${operation.project}`}{operation.reason && `. ${operation.reason}`}</p>
       {operation.before.map(record => <p key={record.id} className={created.length > 0 ? "text-foreground/65 line-through" : "text-foreground"}>{record.body}</p>)}
       {created.map(record => <p key={record.id} className="text-foreground">{record.body}</p>)}
       {expiry && <p className="text-foreground/65">Goes away {day(expiry)}</p>}
     </div>
-    <span className="flex h-lh items-center">{operation.undoneAt ? <span className="px-2 text-meta text-foreground/65">Undone</span>
+    <span className="-mr-2 flex h-lh items-center">{operation.undoneAt ? <span className="px-2 text-meta text-foreground/65">Undone</span>
       : <Button variant="ghost" size="compact" loading={pending} disabled={disabled} onClick={onUndo}>Undo</Button>}</span>
   </li>;
 }

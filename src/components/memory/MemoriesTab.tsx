@@ -174,7 +174,7 @@ export function MemoriesTab({ memory, shelves, undo, section, onSection, query, 
         description={waitingTotal > 0
           ? <>Bridge heard these in your chats and wasn't sure. Anything you leave goes away after {days} days.{crowded && ` ${data.retention!.heldProposals} of ${data.retention!.maxProposals} places are taken; when they are full, Bridge stops looking for new ones.`}</>
           : "When Bridge isn't sure about something, it asks you here."}
-        action={waitingTotal > 1 && <MoreMenu label="Answer all" width={240} actions={[
+        action={waitingTotal > 1 && <MoreMenu label="Answer all" tone="secondary" width={240} actions={[
           { label: `Remember all ${waitingTotal}`, disabled: busy, onSelect: () => onAnswer(here(everyWaiting), true) },
           { label: `Say no to all ${waitingTotal}`, destructive: true, disabled: busy, onSelect: () => onAnswer(here(everyWaiting), false) },
         ]} />} />

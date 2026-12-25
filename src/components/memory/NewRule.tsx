@@ -44,7 +44,7 @@ export function NewRule({ scopeKey, places, onSave, onClose }: {
         <DialogTitle>New rule</DialogTitle>
         <DialogDescription>Say how you want something done.</DialogDescription>
       </DialogHeader>
-      <div className="grid gap-4 px-6 pb-2">
+      <div className="grid gap-4 px-4 pb-2 sm:px-6">
         <Textarea autoFocus rows={3} aria-label="Rule" placeholder="Use plain words in error messages." value={body} disabled={busy} onChange={event => setBody(event.target.value)}
           onKeyDown={event => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !blocked) { event.preventDefault(); void save(); } }} />
         <div className="grid gap-4 sm:grid-cols-2">

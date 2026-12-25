@@ -56,7 +56,7 @@ export function MemoryCleanup({ found, onError }: { found: MemoryCleanupSuggesti
         <span>Agent messages saved as your words, or repeats. New chats still read them. You can restore anything you clear from Retired.</span>
       </AlertDescription>
       <AlertAction>
-        <Button variant="ghost" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? "Hide" : "Show"}<ChevronDown aria-hidden="true" className="-me-0.5 text-foreground/60 transition-[rotate] duration-150 ease-out-bridge in-aria-expanded:rotate-180" /></Button>
+        <Button variant="outline" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? "Hide" : "Show"}<ChevronDown aria-hidden="true" className="-me-0.5 text-foreground/60 transition-[rotate] duration-150 ease-out-bridge in-aria-expanded:rotate-180" /></Button>
         <Button variant="outline" loading={pending === "all"} disabled={pending !== null} onClick={() => void decide("all", suggestions.map(entry => entry.record.id), [])}>Clear {count}</Button>
       </AlertAction>
     </Alert>

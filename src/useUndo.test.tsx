@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { UNDO_SECONDS, useUndo, type Undo } from "./useUndo";
@@ -9,7 +9,8 @@ let undo: Undo;
 let onError: ReturnType<typeof vi.fn>;
 
 function Probe() {
-  undo = useUndo(onError);
+  const current = useUndo(onError);
+  useLayoutEffect(() => { undo = current; }, [current]);
   return null;
 }
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });

@@ -31,7 +31,7 @@ export function ShareRule({ rule, owners, onShared, onClose }: { rule: MemoryRec
         <DialogTitle>Share rule with team</DialogTitle>
         <DialogDescription>Copies this rule to the team in Bridge Cloud. Your personal rule stays unchanged.</DialogDescription>
       </DialogHeader>
-      <div className="flex flex-col gap-3 px-6 pb-2">
+      <div className="flex flex-col gap-3 px-4 pb-2 sm:px-6">
         <p className="text-ui text-foreground">{rule.body}</p>
         <RadioGroup aria-label="Choose a team" value={teamId} onValueChange={setTeamId} disabled={sharing}>
           <div className="grid gap-1.5">

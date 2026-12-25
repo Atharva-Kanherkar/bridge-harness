@@ -175,7 +175,7 @@ export function TasteRules({ chats, section, onSection, query, onQuery, onError,
     open={openId === rule.id} onOpen={open => setOpenId(open ? rule.id : null)} undo={undo} stories={stories} evidence={evidence} actions={actions} />;
   const list = (label: string, records: readonly MemoryRecord[], named: boolean) => <div role="group" aria-label={label} className="border-t border-foreground/8">{records.map(rule => row(rule, named))}</div>;
   const write = <>
-    {chats && <Button variant="ghost" onClick={() => setDialog("learn")}>Learn from a chat</Button>}
+    {chats && <Button variant="outline" onClick={() => setDialog("learn")}>Learn from a chat</Button>}
     <Button variant="outline" onClick={() => setDialog("write")}>New rule</Button>
   </>;
 
@@ -220,7 +220,7 @@ export function TasteRules({ chats, section, onSection, query, onQuery, onError,
       const isProject = place !== ACCOUNT_SCOPE;
       return <>
         <ScreenHeading title={placeLabel(place)} description={isProject ? "Agents and reviews follow these in this project." : "Agents and reviews follow these everywhere."} action={<>
-          {isProject && <Button variant="ghost" aria-expanded={files === place} onClick={() => setFiles(shown => shown === place ? undefined : place)}><FileText aria-hidden="true" />Rule files</Button>}
+          {isProject && <Button variant="outline" aria-expanded={files === place} onClick={() => setFiles(shown => shown === place ? undefined : place)}><FileText aria-hidden="true" />Rule files</Button>}
           <Button variant="outline" onClick={() => setDialog("write")}>New rule</Button>
         </>} />
         <Reveal open={files === place}><RuleFiles scopeKey={place} onError={onError} onChanged={() => void load()} /></Reveal>
