@@ -480,10 +480,12 @@ struct Check {
     pairs: Vec<Vec<usize>>,
 }
 
-/// None when nothing was proposed. A proposal whose sides are gone is dropped.
+/// None when nothing was proposed. A proposal that could not be carried out
+/// any more is dropped here, so nothing is sent for it.
 fn check_of(db: &Connection, subjects: &mut Subjects, read: &mut Read) -> Result<Option<Check>, BridgeError> {
     let mut check = Check::default();
     let mut seen: HashMap<(String, String), usize> = HashMap::new();
+    let apart = Apart::read(db)?;
     for index in 0..read.decisions.len() {
         let decision = &read.decisions[index];
         let Some(with) = decision.with.clone() else { continue };
@@ -493,16 +495,19 @@ fn check_of(db: &Connection, subjects: &mut Subjects, read: &mut Read) -> Result
                 continue;
             }
         }
-        let own = grouping::chat(db, &decision.chat)?;
+        let mut own = grouping::chat(db, &decision.chat)?;
+        if store::trail_of(db, &grouping::session(&decision.chat))?.is_some() || place_of(db, &apart, &decision.chat, &with)?.is_none() {
+            own = None;
+        }
         let existing = match (&own, &with) {
             (None, _) => None,
             (Some(_), Target::Chat(other)) => match grouping::chat(db, other)? {
                 Some(other) => Some(format!("<conversation>\n{}</conversation>\n", whole_chat(db, subjects, &other)?)),
                 None => None,
             },
-            (Some(own), Target::Trail(id)) => match store::get(db, id)? {
-                Some(trail) => {
-                    let mut side = trail_lines(db, &trail, own.project.as_deref())?.map(|lines| format!("<work>\n{lines}</work>\n")).unwrap_or_default();
+            (Some(own), Target::Trail(id)) => match trail_lines(db, &store::require(db, id)?, own.project.as_deref())? {
+                Some(lines) => {
+                    let mut side = format!("<work>\n{lines}</work>\n");
                     let mut chats = Vec::new();
                     for member in store::members(db, id)?.into_iter().rev().filter(|member| member.kind == TrailMemberKind::Session) {
                         if chats.len() == CHECK_CHATS {
@@ -623,8 +628,12 @@ fn carry_out(db: &Connection, batch: &Batch, read: &Read, now: &str) -> Result<S
 /// Carry the decisions out, all of them or none. Every chat in the batch gets
 /// a row either way, so none is read again and again for one answer.
 pub fn settle(db: &Connection, batch: &Batch, read: &Read, now: &str) -> Result<Settled, BridgeError> {
-    // A person may have switched it off while the model was reading.
+    // A person may have switched it off while the model was reading. What the
+    // read cost is still written down, and the chats can be read again later.
     if !grouping::setting(db)?.enabled {
+        for chat in &batch.chats {
+            record(db, batch, chat, "failed", &read.cost, now)?;
+        }
         return Ok(Settled::default());
     }
     let transaction = db.unchecked_transaction()?;
@@ -654,7 +663,8 @@ pub fn read_once(core: &BridgeCore, subjects: &mut Subjects, now: impl Fn() -> D
     let Some(batch) = batch else { return Ok(None) };
     let turn = |instructions: &str, prompt: &str| ask(&batch.harness, batch.model.as_deref(), instructions, prompt);
     let mut read = if batch.alone { Read::default() } else { read_reply(&batch, turn(INSTRUCTIONS, &batch.prompt)) };
-    if let Some(check) = core.with_read(|db| check_of(db, subjects, &mut read))? {
+    // Turned off during the first turn: nothing more is sent.
+    if let Some(check) = core.with_read(|db| if grouping::setting(db)?.enabled { check_of(db, subjects, &mut read) } else { Ok(None) })? {
         let reply = turn(CHECK_INSTRUCTIONS, &check.prompt);
         confirm(&mut read, &check, reply);
     }
@@ -1046,6 +1056,7 @@ mod tests {
         let sure = read_reply(&due, reply(json!([{"chat":"n1","with":"t1","sure":true,"here":"docs dark mode","there":"Docs dark mode"}])));
         let late = settle(&db, &due, &sure, "t").unwrap();
         assert!(late.added.is_empty(), "switched off while the model was reading");
+        assert_eq!(outcome(&db, "new"), "failed");
 
         let dir = tempfile::tempdir().unwrap();
         let core = BridgeCore::for_tests(dir.path());
@@ -1088,6 +1099,50 @@ mod tests {
         let (core, _dir, settled, _) = checked(Err("offline".into()));
         assert!(settled.added.is_empty() && settled.asked == 0);
         assert_eq!(outcome(&core.db.lock().unwrap(), "new"), "failed", "it is tried again");
+    }
+
+    #[test]
+    fn turning_it_off_during_the_first_turn_stops_the_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = BridgeCore::for_tests(dir.path());
+        dark_mode(&core.db.lock().unwrap());
+        let settled = read_once(&core, &mut Subjects::default(), now, &|_| true, &|_, _, instructions, _| {
+            assert_eq!(instructions, INSTRUCTIONS, "nothing is sent once it is off");
+            grouping::set_enabled(&core.db.lock().unwrap(), false, "t").unwrap();
+            reply(json!([{"chat":"n1","with":"t1","sure":true,"here":"docs dark mode","there":"Docs dark mode"}]))
+        });
+        assert!(settled.unwrap().unwrap().added.is_empty());
+        let db = core.db.lock().unwrap();
+        let spent: i64 = db.query_row("SELECT SUM(spend_microusd) FROM trail_placements", [], |row| row.get(0)).unwrap();
+        assert_eq!(spent, 160, "the first turn was paid for");
+    }
+
+    #[test]
+    fn nothing_is_checked_that_could_not_be_carried_out() {
+        type Change = fn(&Connection, &str);
+        let changes: [(&str, Change); 5] = [
+            ("the trail was archived", |db, id| {
+                store::set_archived(db, id, true, "t").unwrap();
+            }),
+            ("the chat was taken off it", |db, id| {
+                store::remove_member(db, id, &grouping::session("new"), "t").unwrap();
+            }),
+            ("the chat was split from one on it", |db, _| grouping::separate(db, "new", "old", "t").unwrap()),
+            ("the chat found another trail", |db, _| {
+                trail(db, "Elsewhere", &["new"]);
+            }),
+            ("the trail went to another project", |db, _| {
+                db.execute("UPDATE sessions SET workspace_id='w' WHERE id='old'", []).unwrap();
+            }),
+        ];
+        for (what, change) in changes {
+            let db = database();
+            let id = dark_mode(&db);
+            let due = batch(&db).unwrap();
+            let mut read = read_reply(&due, reply(json!([{"chat":"n1","with":"t1","sure":true,"here":"docs dark mode","there":"Docs dark mode"}])));
+            change(&db, &id);
+            assert!(check_of(&db, &mut Subjects::default(), &mut read).unwrap().is_none(), "{what}");
+        }
     }
 
     #[test]
