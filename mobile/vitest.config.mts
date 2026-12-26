@@ -9,7 +9,8 @@ export default defineConfig({
       react: new URL('./node_modules/react', import.meta.url).pathname,
       // Component tests (*.test.tsx) draw with the web build of React Native.
       'react-native': new URL('./node_modules/react-native-web', import.meta.url).pathname,
-      'lucide-react-native': new URL('./src/testing/icons.ts', import.meta.url).pathname
+      'lucide-react-native': new URL('./src/testing/icons.ts', import.meta.url).pathname,
+      'react-native-svg': new URL('./src/testing/svg.ts', import.meta.url).pathname
     }
   },
   test: {

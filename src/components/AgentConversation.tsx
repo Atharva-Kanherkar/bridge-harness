@@ -60,7 +60,7 @@ import { drawnItems, failedCall, hasWorkSince, lastAnswer } from "../transcript/
 import { HarnessMark } from "./harnessMarks";
 import { useSmoothText } from "./smoothText";
 import { CappedOutput, CommandPanel, EffectChip, toolIcon } from "./CommandOutput";
-import { backgroundOutcome, backgroundTaskKey, type BackgroundWork } from "../backgroundTasks";
+import { backgroundOutcome, backgroundTaskKey, liveBackgroundItems, runtimeIsActive, type BackgroundWork } from "../backgroundTasks";
 import { CHECK_LABEL } from "../transcript/checks";
 import { FanOutCard } from "./FanOutCard";
 import { fanOutWorkers, groupFanOuts, isQuietWorkerRow, sameFanOuts, summarizeFanOut, type FanOuts, type WorkerLookup } from "./workerFanOut";
@@ -1140,7 +1140,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     snapshot: latestUsageSnapshot(events),
     allowReset: session?.kind === "chat" && !readOnly && !preview,
   }), [session?.harness, session?.kind, events, readOnly, preview]);
-  const runtimeActive = !readOnly && !["stopped", "failed", "completed", "cancelled"].includes(session?.status ?? "");
+  const runtimeActive = runtimeIsActive(session?.status, readOnly);
   // Background processes and abandoned calls from earlier turns must not
   // drive the current turn's live status.
   const latestTurnItems = useMemo(
@@ -1227,17 +1227,10 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   const processCandidates = activeProcessEntries === undefined ? visibleItems : mergeConversationProjections(
     processSnapshots.map(item => ({ ...item, turn: visibleTurns.get(item.identity) ?? item.turn })), visibleItems,
   );
-  const activeProcesses = [...new Map(processCandidates.filter(item => {
-    if (!isToolItem(item)) return false;
-    const call = toolCallDisplay(item);
-    // The turn's own calls already draw in the transcript; only work that
-    // outlives its turn belongs in the activity card.
-    if (!call.background) return false;
-    // An authoritative snapshot can remove an old live-window start. Newer
-    // live starts remain visible while the next forest poll is in flight.
-    if (activeProcessEntries !== undefined && !processIds.has(item.identity) && item.sequence <= snapshotSequence) return false;
-    return isToolLive(call, turnActive && item.turn === latestTurn, runtimeActive);
-  }).map(item => [backgroundTaskKey(item), item])).values()];
+  // An authoritative snapshot can remove an old live-window start. Newer
+  // live starts remain visible while the next forest poll is in flight.
+  const activeProcesses = liveBackgroundItems(processCandidates, { turnActive, latestTurn, runtimeActive }, item =>
+    activeProcessEntries === undefined || processIds.has(item.identity) || item.sequence > snapshotSequence);
   const activitySignature = activeProcesses.map(item => `${item.identity}:${item.eventId}:${item.text.length}`).join(":");
   // Background work leaves the transcript: it is reported, every render, to
   // whoever draws it, and the store wakes them only when this signature moves.

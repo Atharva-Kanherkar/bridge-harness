@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { backgroundOutcome, createBackgroundWorkStore, describeBackgroundTask, formatElapsed, redirectTargets } from "./backgroundTasks";
+import { backgroundOutcome, createBackgroundWorkStore, describeBackgroundTask, formatElapsed, liveBackgroundItems, redirectTargets, runtimeIsActive } from "./backgroundTasks";
 import { reduceConversation, type ConversationItem } from "./conversation";
 import { asWireKind } from "./transcript/wire";
 import type { AgentEvent } from "./types";
@@ -81,6 +81,31 @@ describe("background task helpers", () => {
     expect(ended("unknown")).toBeUndefined();
     expect(ended("backgrounded")).toBeUndefined();
     expect(backgroundOutcome(item(task("t")))).toBeUndefined();
+  });
+});
+
+describe("live background work", () => {
+  const live = { turnActive: false, latestTurn: 0, runtimeActive: true };
+
+  it("treats an ended or read-only chat as having no running work", () => {
+    expect(runtimeIsActive("running")).toBe(true);
+    expect(runtimeIsActive(null)).toBe(true);
+    for (const status of ["stopped", "failed", "completed", "cancelled"]) expect(runtimeIsActive(status)).toBe(false);
+    expect(runtimeIsActive("running", true)).toBe(false);
+  });
+
+  it("keeps running background tasks once each, and drops finished ones", () => {
+    const running = item(task("a"));
+    const finished = item(task("b"), event(2, "tool.completed", { itemId: "b", status: "completed", data: { background: false } }));
+    const launcher = item(task("background-task:c", {}, { sourceCallId: "toolu_c" }));
+    const sibling = item(task("toolu_c", {}, { sourceCallId: "toolu_c" }));
+    expect(liveBackgroundItems([running, finished, launcher, sibling], live).map(entry => entry.identity)).toEqual(["a", "toolu_c"]);
+  });
+
+  it("shows nothing once the runtime is gone, and honours the caller's filter", () => {
+    const running = item(task("a"));
+    expect(liveBackgroundItems([running], { ...live, runtimeActive: false })).toEqual([]);
+    expect(liveBackgroundItems([running], live, () => false)).toEqual([]);
   });
 });
 

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { act, createRef } from 'react'
 import { expect, it, vi } from 'vitest'
 import { render } from '../testing/render'
 import { RequestError } from '../transport/rpc/errors'
-import { Composer } from './Composer'
+import { Composer, type ComposerHandle } from './Composer'
 
 const held = vi.hoisted(() => new Map<string, string>())
 
@@ -61,5 +62,19 @@ it('shows Stop while a turn runs, and says when stopping failed', async () => {
   expect(view.text()).toContain('Your Mac took too long to answer.')
   await view.update(<Composer {...box} chatId="c" onSend={async () => {}} onStop={onStop} />)
   expect(view.has('Stop')).toBe(false)
+  await view.close()
+})
+
+it('a drafted message goes above what was typed and is not sent', async () => {
+  const ref = createRef<ComposerHandle>()
+  const onSend = vi.fn<() => Promise<void>>(async () => {})
+  const view = await render(<Composer {...box} chatId="d" ref={ref} onSend={onSend} />)
+  await act(async () => ref.current?.draft('Fix the failing checks'))
+  expect((view.labelled('Message') as HTMLTextAreaElement).value).toBe('Fix the failing checks')
+  await view.type('Message', 'and the lint')
+  await act(async () => ref.current?.draft('Fix it'))
+  expect((view.labelled('Message') as HTMLTextAreaElement).value).toBe('Fix it\n\nand the lint')
+  expect(onSend).not.toHaveBeenCalled()
+  expect(held.get('d')).toBe('Fix it\n\nand the lint')
   await view.close()
 })

@@ -3365,6 +3365,13 @@ async fn list_everywhere_connectors(
 }
 
 #[tauri::command]
+async fn list_chat_agents(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ChatAgentsResult, BridgeError> {
+    api::list_chat_agents(state.inner())
+}
+
+#[tauri::command]
 async fn get_config_state(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<agent_config::ConfigState, BridgeError> {
@@ -6355,6 +6362,7 @@ pub fn run() -> i32 {
             get_everywhere_overview,
             list_everywhere_connectors,
             get_config_state,
+            list_chat_agents,
             save_harness_config,
             reset_harness_config,
             refresh_opencode_catalog,

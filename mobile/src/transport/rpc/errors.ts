@@ -57,3 +57,8 @@ export class RequestError extends Error {
 export function isRequestError(error: unknown, kind?: RequestErrorKind): error is RequestError {
   return error instanceof RequestError && (kind === undefined || error.kind === kind)
 }
+
+/** The Mac is older than this app and has no such method, or keeps it from phones. */
+export function isMissingMethod(error: unknown): boolean {
+  return isRequestError(error, 'rpc') && error.code === RPC_CODES.methodNotFound
+}

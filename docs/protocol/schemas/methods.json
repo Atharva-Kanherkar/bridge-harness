@@ -1101,6 +1101,13 @@
       "resultSchema": "chat-session-settings.json"
     },
     {
+      "command": "list_chat_agents",
+      "domain": "sessions",
+      "method": "sessions/list_chat_agents",
+      "paramsSchema": null,
+      "resultSchema": "chat-agents-result.json"
+    },
+    {
       "command": "update_chat_options",
       "domain": "sessions",
       "method": "sessions/update_chat_options",

@@ -1,4 +1,6 @@
 import { toolCallDisplay, type ConversationItem } from "./conversation";
+import { isToolLive } from "./transcript/toolCall";
+import { isToolItem } from "./transcript/grouping";
 
 /// Work an agent left running after its reply: a test run it backgrounded, a
 /// watcher it armed. The model itself is idle and can be talked to, so this is
@@ -53,6 +55,28 @@ export function formatElapsed(ms: number): string {
 
 /** The key a task keeps from launch to finish: a launcher and its task share it. */
 export const backgroundTaskKey = (item: ConversationItem) => toolCallDisplay(item).sourceCallId ?? item.identity ?? item.key;
+
+const ENDED_STATUSES: ReadonlySet<string> = new Set(["stopped", "failed", "completed", "cancelled"]);
+
+/** Whether a chat's runtime can still be running work: not ended, and not read only. */
+export function runtimeIsActive(status: string | null | undefined, readOnly = false): boolean {
+  return !readOnly && !ENDED_STATUSES.has(status ?? "");
+}
+
+/** Work that outlives its turn and still runs, one item per task. */
+export function liveBackgroundItems(
+  items: readonly ConversationItem[],
+  live: { turnActive: boolean; latestTurn: number; runtimeActive: boolean },
+  keep: (item: ConversationItem) => boolean = () => true,
+): ConversationItem[] {
+  return [...new Map(items.filter(item => {
+    if (!isToolItem(item)) return false;
+    const call = toolCallDisplay(item);
+    // The turn's own calls already draw in the transcript.
+    if (!call.background || !keep(item)) return false;
+    return isToolLive(call, live.turnActive && item.turn === live.latestTurn, live.runtimeActive);
+  }).map(item => [backgroundTaskKey(item), item])).values()];
+}
 
 export function describeBackgroundTask(item: ConversationItem, now: number): BackgroundTaskView {
   const call = toolCallDisplay(item);

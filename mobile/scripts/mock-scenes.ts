@@ -12,7 +12,23 @@ export function sampleChats(paceMs?: number): MockChats {
   const say = (id: string, role: 'user' | 'assistant', text: string): void =>
     void chats.addEntry(id, `${role}.message`, { role, text, itemId: `${role}-${id}-${text.length}` })
 
-  chats.addChat({ id: 'flaky', title: 'Fix the flaky reconnect test', startedAt: ago(4 * 60_000) })
+  const flaky = chats.addChat({ id: 'flaky', title: 'Fix the flaky reconnect test', contextPercent: 42, startedAt: ago(4 * 60_000) })
+  flaky.pullRequests.push({
+    number: 412,
+    title: 'Wait for the reconnect state instead of sleeping',
+    url: 'https://github.com/example/bridge-harness/pull/412',
+    state: 'open',
+    isDraft: false,
+    headBranch: 'fix/flaky-reconnect',
+    headSha: 'a1b2c3d',
+    checks: { total: 3, queued: 0, inProgress: 0, passed: 2, failed: 1, skipped: 0, cancelled: 0 },
+    checkDetails: [],
+    attribution: 'toolCompletion',
+    attachedAt: ago(3 * 60_000),
+    fetchedAt: ago(30_000),
+    stale: false,
+    error: null
+  })
   say('flaky', 'user', 'The reconnect test fails about one run in ten on CI. Find out why and fix it.')
   chats.addEntry('flaky', 'reasoning.completed', { itemId: 'r1', text: 'The test waits a fixed 50 ms. On a busy runner the dial can take longer.' })
   chats.addEntry('flaky', 'command.completed', {

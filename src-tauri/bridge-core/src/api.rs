@@ -10536,6 +10536,39 @@ mod tests {
     use super::{create_trail, list_trails, read_trail, remove_trail_member, wire, CoreEvent};
 
     #[test]
+    fn a_chat_lists_only_the_enabled_specialists_and_never_their_prompts() {
+        let harness = |id: &str, enabled: bool| crate::agent_config::HarnessConfig {
+            id: id.into(), label: id.into(), enabled, default_model: None, effort: None,
+            system_prompt: String::new(), advanced: serde_json::json!({}), is_override: false,
+        };
+        let agent = |id: &str, role: &str, harness: &str, enabled: bool| crate::agent_config::AgentDefinition {
+            id: id.into(), name: format!("{id} name"), description: if id == "reviewer" { "Reads diffs".into() } else { " ".into() },
+            role: role.into(), harness: harness.into(), model: None, effort: crate::delegation::Effort::Medium,
+            system_prompt: "secret prompt".into(), enabled, is_default: false, is_built_in: false,
+            created_at: String::new(), updated_at: String::new(),
+        };
+        let config = crate::agent_config::ConfigState {
+            harnesses: vec![harness("codex", true), harness("claude", false)],
+            agents: vec![
+                agent("reviewer", "verification", "codex", true),
+                agent("planner", "orchestrator", "codex", true),
+                agent("off", "implementation", "codex", false),
+                agent("claude-one", "implementation", "claude", true),
+                agent("", "implementation", "codex", true),
+                agent("writer", "documentation", "codex", true),
+            ],
+            default_agent_id: String::new(),
+            permission_policy: Default::default(),
+        };
+        let listed = super::chat_agents(&config);
+        let ids: Vec<&str> = listed.agents.iter().map(|agent| agent.id.as_str()).collect();
+        assert_eq!(ids, ["reviewer", "writer"]);
+        assert_eq!(listed.agents[0].description.as_deref(), Some("Reads diffs"));
+        assert_eq!(listed.agents[1].description, None);
+        assert!(!serde_json::to_string(&listed).unwrap().contains("secret prompt"));
+    }
+
+    #[test]
     fn a_trail_follows_a_pr_attached_in_its_chat_and_announces_it_once() {
         let scratch = tempfile::tempdir().unwrap();
         let core = std::sync::Arc::new(crate::runtime::BridgeCore::for_tests(scratch.path()));
@@ -12955,6 +12988,28 @@ pub fn warm_chat(core: &Arc<BridgeCore>, params: &wire::WarmChatParams) -> Resul
 }
 pub fn get_chat_settings(core: &Arc<BridgeCore>, session_id: &str) -> Result<wire::ChatSessionSettings, BridgeError> {
     crate::chat_defaults::session_settings(&core.db.lock().unwrap(),session_id)
+}
+/// The agents a new chat may run as, the set the composer's Options lists.
+pub fn list_chat_agents(core: &Arc<BridgeCore>) -> Result<wire::ChatAgentsResult, BridgeError> {
+    let db = core.try_db()?;
+    let config = agent_config::state(&db)?;
+    Ok(chat_agents(&config))
+}
+fn chat_agents(config: &agent_config::ConfigState) -> wire::ChatAgentsResult {
+    let enabled: std::collections::HashSet<&str> =
+        config.harnesses.iter().filter(|harness| harness.enabled).map(|harness| harness.id.as_str()).collect();
+    let agents = config
+        .agents
+        .iter()
+        .filter(|agent| agent.enabled && agent.role != "orchestrator" && !agent.id.is_empty() && enabled.contains(agent.harness.as_str()))
+        .map(|agent| wire::ChatAgent {
+            id: agent.id.clone(),
+            name: agent.name.clone(),
+            harness: agent.harness.clone(),
+            description: Some(agent.description.clone()).filter(|text| !text.trim().is_empty()),
+        })
+        .collect();
+    wire::ChatAgentsResult { agents }
 }
 pub fn update_chat_options(core: &Arc<BridgeCore>, params: &wire::UpdateChatOptionsParams) -> Result<wire::ChatSessionSettings, BridgeError> {
     crate::chat_defaults::update_options(core,params)

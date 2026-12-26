@@ -7,6 +7,7 @@ import { SwitchTrack } from "@/components/ui/switch";
 import { Tip } from "@/components/ui/tooltip";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
 import { SESSION_MODES } from "./SessionModeToggle";
+import { chatLocation, CONTEXT_TEXT } from "../composerModes";
 import type { Workspace, WorkspaceSessionKind } from "../types";
 
 export type ComposerContextStripProps = {
@@ -34,7 +35,7 @@ export type ComposerContextStripProps = {
   trailing?: ReactNode;
 };
 
-const ISOLATED_HELP = "This chat uses its own isolated worktree. The project checkout is unchanged.";
+const ISOLATED_HELP = CONTEXT_TEXT.isolatedHelp;
 
 function MenuHeading({ children }: { children: ReactNode }) {
   return <p className="px-2.5 pb-0.5 pt-1.5 text-caption text-muted-foreground">{children}</p>;
@@ -46,7 +47,7 @@ export function ComposerContextStrip({
   worktree,
   locked,
   disabled = false,
-  lockReason = "Project, branch and work mode are fixed after the first message. Pick different ones in a new chat.",
+  lockReason = CONTEXT_TEXT.lockReason,
   mode,
   branches,
   currentBranch,
@@ -61,9 +62,7 @@ export function ComposerContextStrip({
   const menu = useMenuPanel<HTMLButtonElement>({ width: 300, height: 380 });
   const worktreeAvailable = !!workspace?.projectId;
   const branchAvailable = worktreeAvailable && !worktree;
-  const project = workspace?.title ?? "No project";
-  const displayedBranch = currentBranch || workspace?.branch || "No branch";
-  const location = `${project} / ${displayedBranch}`;
+  const { branch: displayedBranch, location } = chatLocation(workspace, currentBranch);
 
   if (locked) {
     const chatMode = SESSION_MODES.find(item => item.id === mode);
@@ -120,12 +119,12 @@ export function ComposerContextStrip({
             onClick={() => { if (item.id !== workspace?.id) onSelectWorkspace(item.id); menu.close(); }}
           />
         ))}
-        {workspaces.length === 0 && <p className="px-3 py-2 text-caption text-muted-foreground">Add a project to choose a repository for this chat.</p>}
+        {workspaces.length === 0 && <p className="px-3 py-2 text-caption text-muted-foreground">{CONTEXT_TEXT.noProjects}</p>}
         <MenuSeparator />
         <MenuHeading>Branch</MenuHeading>
         {!branchAvailable ? <>
           <MenuItem label={displayedBranch} role="menuitemradio" checked disabled onClick={() => {}} leading={<GitBranch size={13} aria-hidden="true" />} />
-          <p className="px-3 py-2 text-caption text-muted-foreground">{worktree ? ISOLATED_HELP : "Choosing a branch needs a Git repository with at least one commit."}</p>
+          <p className="px-3 py-2 text-caption text-muted-foreground">{worktree ? ISOLATED_HELP : CONTEXT_TEXT.branchNeedsGit}</p>
         </> : <>
           {branchBusy && <SkeletonRows label="Loading branches" rows={3} meta={false} framed={false} density="menu" />}
           {!branchBusy && branchError && <p role="status" aria-live="polite" className="px-3 py-2 text-meta text-destructive">{branchError}</p>}
@@ -143,7 +142,7 @@ export function ComposerContextStrip({
             />
           ))}
           {!branchBusy && !branchError && branches.length === 0 && (
-            <p role="status" className="px-3 py-2 text-meta text-muted-foreground">No local branches</p>
+            <p role="status" className="px-3 py-2 text-meta text-muted-foreground">{CONTEXT_TEXT.noBranches}</p>
           )}
         </>}
         <MenuSeparator />
@@ -151,8 +150,8 @@ export function ComposerContextStrip({
           role="menuitemcheckbox"
           checked={worktree}
           disabled={!worktreeAvailable}
-          label="Isolated worktree"
-          hint={worktreeAvailable ? "Give this chat an isolated copy of the project in its own worktree." : "An isolated worktree needs a Git repository with at least one commit."}
+          label={CONTEXT_TEXT.worktree}
+          hint={worktreeAvailable ? CONTEXT_TEXT.worktreeHint : CONTEXT_TEXT.worktreeNeedsGit}
           leading={<GitFork size={13} aria-hidden="true" />}
           trailing={<SwitchTrack checked={worktree} />}
           onClick={onToggleWorktree}

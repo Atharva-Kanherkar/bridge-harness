@@ -1,0 +1,11 @@
+// For scripts Bun runs (`bun run mock-server`): Bun resolves imports through
+// tsconfig paths, and tsconfig.json points @bridge/shared at type declarations.
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@/*": ["./src/*"],
+      "@bridge/shared": ["../src/phoneShared.ts"]
+    }
+  }
+}

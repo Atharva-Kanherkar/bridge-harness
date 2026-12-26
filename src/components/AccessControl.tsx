@@ -2,6 +2,7 @@ import { Check, ChevronDown, Shield, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
 import type { PermissionPolicy } from "../types";
+import { ACCESS_MODES, type AccessMode } from "../composerModes";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -17,17 +18,14 @@ import { Button } from "@/components/ui/button";
  * ink as the model control next to it. Renders a disabled placeholder until the
  * policy has loaded so the composer row does not jump.
  */
-export type AccessMode = "full" | "ask";
+export type { AccessMode };
 
 export function accessModeOf(policy: PermissionPolicy | undefined): AccessMode | null {
   if (!policy) return null;
   return policy.autoApproveProviderPermissions ? "full" : "ask";
 }
 
-const LABELS: Record<AccessMode, { label: string; detail: string }> = {
-  full: { label: "Full access", detail: "Agents act without asking. Approvals are granted for you." },
-  ask: { label: "User approval", detail: "Bridge asks you before an agent runs something that needs permission." },
-};
+const LABELS = ACCESS_MODES;
 
 export function AccessControl({ policy, disabled, onChange, collapseLabel }: {
   policy: PermissionPolicy | undefined;

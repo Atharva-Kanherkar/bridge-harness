@@ -1650,6 +1650,7 @@ pub fn dispatch(
         }
 
         MethodName::GetConfigState => reply(api::get_config_state(core)),
+        MethodName::ListChatAgents => reply(api::list_chat_agents(core)),
         MethodName::SaveHarnessConfig => {
             let p: wire::SaveHarnessConfigParams = decode(method, params)?;
             reply(api::save_harness_config(core, into_core(method, &p.config)?))

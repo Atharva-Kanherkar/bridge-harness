@@ -7,7 +7,19 @@ import { MacRefusal, type MockMac } from './mac'
 
 type Json = Record<string, unknown>
 
-export type MockChat = { session: Session; entries: SessionEntry[] }
+export type MockChat = {
+  session: Session
+  entries: SessionEntry[]
+  options: { revision: number; access: 'ask' | 'full'; activeTurnInput: 'steer' | 'queue' }
+  tools: { revision: number; selection: Json | null }
+  pullRequests: Json[]
+}
+
+const TOOLS = [
+  { id: 'github', label: 'GitHub', group: 'Connectors', kind: 'server', seen: true, state: 'on' },
+  { id: 'linear', label: 'Linear', group: 'Connectors', kind: 'server', seen: true, state: 'on' },
+  { id: 'review', label: 'review', group: 'Skills', kind: 'skill', seen: true, state: 'on' }
+]
 
 export type MockChatsOptions = {
   now?: () => number
@@ -38,13 +50,28 @@ const MODELS = [
     id: 'claude',
     label: 'Claude',
     available: true,
+    capabilities: ['messages'],
+    defaultModel: 'claude-opus-5-5',
     models: [
-      { id: 'claude-opus-5-5', label: 'Opus 5.5', tier: 'frontier', defaultForTier: true },
+      {
+        id: 'claude-opus-5-5',
+        label: 'Opus 5.5',
+        tier: 'frontier',
+        defaultForTier: true,
+        supportedEffortLevels: ['low', 'medium', 'high', 'max'],
+        speedTiers: [{ id: 'fast', label: 'Fast', description: 'Faster output at a higher price' }]
+      },
       { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', tier: 'balanced', defaultForTier: true }
     ]
   },
-  { id: 'codex', label: 'Codex', available: true, models: [{ id: 'gpt-5.6', label: 'GPT-5.6', tier: 'frontier', defaultForTier: true }] },
-  { id: 'opencode', label: 'OpenCode', available: false, models: [] }
+  {
+    id: 'codex',
+    label: 'Codex',
+    available: true,
+    capabilities: ['messages'],
+    models: [{ id: 'gpt-5.6', label: 'GPT-5.6', tier: 'frontier', defaultForTier: true, supportedEffortLevels: ['low', 'medium', 'high'] }]
+  },
+  { id: 'opencode', label: 'OpenCode', available: false, capabilities: ['messages'], models: [] }
 ]
 
 export class MockChats {
@@ -95,7 +122,13 @@ export class MockChats {
       restorationMode: 'native',
       ...fields
     } as Session
-    const chat: MockChat = { session, entries: [] }
+    const chat: MockChat = {
+      session,
+      entries: [],
+      options: { revision: 1, access: 'ask', activeTurnInput: 'steer' },
+      tools: { revision: 0, selection: null },
+      pullRequests: []
+    }
     this.chats.set(session.id, chat)
     return chat
   }
@@ -178,10 +211,7 @@ export class MockChats {
       case 'approvals/resolve_question':
         return this.resolve(sessionId, input, input['action'] === 'answer' ? 'answered' : 'declined')
       case 'sessions/resolve_chat_settings':
-        return {
-          model: (input['overrides'] as Json | undefined)?.['model'] ?? { harness: 'claude', model: 'claude-opus-5-5' },
-          revision: { application: 1, project: 1 }
-        }
+        return this.resolved((input['overrides'] as Json | undefined) ?? {}, (input['workspaceId'] as string | undefined) ?? null)
       case 'sessions/create_configured_chat_session': {
         const model = (input['overrides'] as Json)['model'] as { harness: string; model: string } | undefined
         const chat = this.addChat({
@@ -192,8 +222,132 @@ export class MockChats {
         this.changed()
         return { session: chat.session, configuration: {} }
       }
+      case 'sessions/get_chat_settings':
+        return this.sessionSettings(sessionId)
+      case 'sessions/update_chat_options': {
+        const chat = this.chat(sessionId)
+        if (input['expectedRevision'] !== chat.options.revision) {
+          throw new MacRefusal('The chat settings changed. Try again.')
+        }
+        chat.options = {
+          revision: chat.options.revision + 1,
+          access: input['access'] as 'ask' | 'full',
+          activeTurnInput: input['activeTurnInput'] as 'steer' | 'queue'
+        }
+        return this.sessionSettings(sessionId)
+      }
+      case 'sessions/update_chat_model': {
+        const { session } = this.chat(sessionId)
+        const fields: Partial<Session> = { harness: String(input['harness']), model: (input['model'] as string | undefined) ?? null }
+        if (input['effort'] !== undefined) fields.effort = input['effort'] as string
+        if (input['speed'] !== undefined) fields.speed = input['speed'] === 'standard' ? null : (input['speed'] as string)
+        if (input['account'] !== undefined) fields.account = input['account'] as string | null
+        if (session.harness !== fields.harness) fields.effort = null
+        this.change(sessionId, fields)
+        return { projects: [], workspaces: [], sessions: [], events: [] }
+      }
+      case 'sessions/list_chat_agents':
+        return { agents: [{ id: 'reviewer', name: 'Reviewer', harness: 'claude', description: 'Reads a change and lists what is wrong' }] }
+      case 'sessions/get_chat_tools':
+        return this.tools(input)
+      case 'sessions/update_chat_tools': {
+        const chat = this.chat(sessionId)
+        if (input['expectedRevision'] !== chat.tools.revision) {
+          return { refusal: 'Another window changed the tools first.' }
+        }
+        chat.tools = { revision: chat.tools.revision + 1, selection: input['selection'] as Json }
+        return { revision: chat.tools.revision }
+      }
+      case 'sessions/get_context_windows':
+        return this.contextWindows(sessionId)
+      case 'github/github_session_prs':
+        return { pullRequests: this.chat(sessionId).pullRequests }
+      case 'workspaces/list_workspace_branches':
+        return { branches: ['main', 'feat/phone'], current: 'main' }
+      case 'workspaces/checkout_workspace_branch':
+        return { projects: [], workspaces: [], sessions: [], events: [] }
+      case 'health/refresh_model_catalogs':
+        return { ok: true, version: '0.0.0-mock', adapters: MODELS }
       default:
         return undefined
+    }
+  }
+
+  private resolved(overrides: Json, workspaceId: string | null): Json {
+    return {
+      access: overrides['access'] ?? 'ask',
+      activeTurnInput: overrides['activeTurnInput'] ?? 'steer',
+      createWorktree: overrides['createWorktree'] ?? workspaceId !== null,
+      effort: (overrides['effort'] as Json | undefined)?.['value'] ?? null,
+      model: overrides['model'] ?? { harness: 'claude', model: 'claude-opus-5-5' },
+      projectId: workspaceId ? 'p1' : null,
+      revision: { application: 1, project: 1 },
+      sources: { model: 'application', access: 'application' },
+      target: overrides['target'] ?? { kind: 'direct' },
+      workspaceId
+    }
+  }
+
+  private sessionSettings(sessionId: string): Json {
+    const { session, options } = this.chat(sessionId)
+    return {
+      revision: options.revision,
+      settings: {
+        ...this.resolved({ model: { harness: session.harness, model: session.model } }, session.workspaceId ?? null),
+        access: options.access,
+        activeTurnInput: options.activeTurnInput,
+        effort: session.effort ?? null
+      }
+    }
+  }
+
+  private tools(input: Json): Json {
+    const chat = input['sessionId'] ? this.chat(String(input['sessionId'])) : null
+    const harness = chat?.session.harness ?? String((input['draft'] as Json | undefined)?.['harness'] ?? 'claude')
+    const off = ((chat?.tools.selection?.['serversOff'] as string[] | undefined) ?? [])
+    return {
+      harness,
+      choice: chat?.tools.selection ?? null,
+      items: TOOLS.map((item) => ({ ...item, state: off.includes(item.id) ? 'off' : item.state })),
+      selection: { applies: true, harness, revision: chat?.tools.revision ?? 0 },
+      sources: [{ kind: 'claude', label: 'Claude Code', available: true }]
+    }
+  }
+
+  private contextWindows(sessionId: string): Json {
+    const { session } = this.chat(sessionId)
+    return {
+      sessionId,
+      earlier: [],
+      windows: [
+        {
+          sessionId,
+          harness: session.harness,
+          kind: session.kind,
+          label: session.title ?? session.label,
+          model: session.model,
+          role: 'chat',
+          depth: 0,
+          status: session.status,
+          current: {
+            percent: 42,
+            usedTokens: 84_000,
+            windowTokens: 200_000,
+            observedAt: this.stamp(),
+            source: 'claude.context_usage',
+            state: 'measured',
+            compactionOwner: 'harness',
+            autoCompactTokens: 186_000,
+            segments: [
+              { kind: 'free', name: 'Free space', tokens: 116_000 },
+              { kind: 'used', name: 'Messages', tokens: 52_000 },
+              { kind: 'used', name: 'Tool results', tokens: 32_000 }
+            ],
+            consumers: [{ label: 'Bash calls and results', tokens: 18_000, detail: null }],
+            forecast: { turnsRemaining: 9, growthPerTurn: 12_000, samples: 3 }
+          }
+        }
+      ]
     }
   }
 
