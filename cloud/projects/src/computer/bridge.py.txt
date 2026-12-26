@@ -1,0 +1,512 @@
+#!/usr/bin/python3 -I
+"""bridge: how the agent on this computer reaches the person and Bridge.
+
+  bridge need-key NAME "why, and where to get it"   ask the person for a secret value
+  bridge need-site DOMAIN "why"                     ask to open a website this computer cannot reach
+  bridge ask "question"                             ask the person something only they can answer
+  bridge recipe FILE.json                           hand in how to set up and run this project
+  bridge run install|services|tests|proof [FILE]    run a part of the recipe the way Bridge runs it
+  bridge pr --title T --body FILE [--media FILE]... open the pull request, or update the one this task opened
+
+Keys the person gave are in /run/bridge/keys.env (NAME=value lines) and
+/run/bridge/keys.sh (the same, for a shell to source). New ones appear there
+while you work.
+"""
+import base64
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+STATE = HOME / ".bridge"
+PROJECT = HOME / "project"
+KEYS = Path("/run/bridge")
+NETWORK_CA = Path("/.fly/run/egress/extra-ca.pem")
+MEDIA_KINDS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm"}
+MEDIA_LIMIT = 7_000_000
+COMMAND_SECONDS = 1500
+READY_SECONDS = 240
+
+
+def fail(message):
+    print(f"bridge: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def write(path, text, mode=0o600):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    draft = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
+    fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(fd, "w") as file:
+        file.write(text)
+    os.replace(draft, path)
+
+
+def read_json(path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def send(kind, **fields):
+    ident = f"{time.time_ns()}-{secrets.token_hex(4)}"
+    write(STATE / "outbox" / f"{ident}.json", json.dumps({"id": ident, "kind": kind, **fields}))
+    return ident
+
+
+def send_and_wait(kind, seconds, **fields):
+    reply = STATE / "replies" / f"{send(kind, **fields)}.json"
+    end = time.time() + seconds
+    while time.time() < end:
+        answer = read_json(reply)
+        if answer is not None:
+            print(answer.get("message", ""))
+            sys.exit(0 if answer.get("ok") else 1)
+        time.sleep(1)
+    fail("Bridge did not answer. Try once more.")
+
+
+LATER = "Work on whatever does not need the answer. When nothing is left, end your turn: this conversation continues when the person has answered."
+
+
+def need_key(args):
+    if len(args) != 2 or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,99}", args[0]) or not args[1].strip():
+        fail('usage: bridge need-key NAME "why, and where to get it"')
+    if args[0] in key_names():
+        print(f"{args[0]} is already in {KEYS}/keys.env.")
+        return
+    send("key", name=args[0], why=args[1][:1000])
+    print(f"Asked. Once given, {args[0]} appears in {KEYS}/keys.env. {LATER}")
+
+
+def need_site(args):
+    if len(args) != 2 or not re.fullmatch(r"(\*\.)?([A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]+", args[0]) or not args[1].strip():
+        fail('usage: bridge need-site DOMAIN "why"')
+    send("site", name=args[0][:260], why=args[1][:1000])
+    print(f"Asked. The site opens here as soon as the person allows it. {LATER}")
+
+
+def ask(args):
+    if len(args) != 1 or not args[0].strip():
+        fail('usage: bridge ask "question"')
+    send("question", why=args[0][:2000])
+    print(f"Asked. {LATER}")
+
+
+def key_names():
+    try:
+        return set(re.findall(r"^export ([A-Za-z_][A-Za-z0-9_]*)=", (KEYS / "keys.sh").read_text(), re.M))
+    except OSError:
+        return set()
+
+
+def git(*args, cwd=PROJECT, raw=False):
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    if done.returncode:
+        fail(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()[-400:]}")
+    return done.stdout if raw else done.stdout.decode(errors="replace")
+
+
+def recipe(args):
+    if len(args) != 1:
+        fail("usage: bridge recipe FILE.json")
+    try:
+        value = json.loads(Path(args[0]).read_text())
+    except (OSError, ValueError) as error:
+        fail(f"cannot read the recipe: {error}")
+    for file in value.get("keyFiles", []) if isinstance(value, dict) else []:
+        path = file.get("path") if isinstance(file, dict) else None
+        if isinstance(path, str) and subprocess.run(["git", "ls-files", "--error-unmatch", "--", path], cwd=PROJECT, capture_output=True).returncode == 0:
+            fail(f"{path} is part of the repository, so keys cannot be written to it")
+    send_and_wait("recipe", 120, recipe=value)
+
+
+def preview(path):
+    """A GIF of a video: GitHub plays one inside a pull request, and only links to the other."""
+    for rate, width in ((10, 960), (6, 800), (4, 640), (2, 480)):
+        out = path.with_suffix(".preview.gif")
+        look = f"fps={rate},scale='min({width},iw)':-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer"
+        done = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(path), "-vf", look, str(out)], capture_output=True, text=True)
+        if done.returncode:
+            fail(f"{path.name} is not a video ffmpeg can read: {done.stderr.strip()[-300:]}")
+        if out.stat().st_size <= MEDIA_LIMIT:
+            return out
+    fail(f"{path.name} is too long to show in a pull request; record a shorter one")
+
+
+def pull_request(args):
+    title, body, media = None, None, []
+    rest = list(args)
+    while rest:
+        flag = rest.pop(0)
+        if flag not in ("--title", "--body", "--media") or not rest:
+            fail("usage: bridge pr --title TITLE --body FILE [--media FILE]...")
+        value = rest.pop(0)
+        if flag == "--title":
+            title = value
+        elif flag == "--body":
+            try:
+                body = Path(value).read_text()
+            except OSError as error:
+                fail(f"cannot read {value}: {error}")
+        else:
+            media.append(Path(value).resolve())
+    if not title or not body:
+        fail("a pull request needs --title and --body")
+    if git("status", "--porcelain", "--untracked-files=no").strip():
+        fail("there are changes that are not committed; commit them first")
+    files = []
+    for path in media:
+        if path.suffix.lower() not in MEDIA_KINDS or not path.is_file():
+            fail(f"{path} is not a picture or video")
+        shown = preview(path) if path.suffix.lower() in (".mp4", ".webm") else path
+        if shown != path and path.stat().st_size <= MEDIA_LIMIT:
+            files.append({"path": str(path), "name": path.name, "hidden": True})
+        if shown.stat().st_size > MEDIA_LIMIT:
+            fail(f"{shown.name} is larger than {MEDIA_LIMIT // 1_000_000} MB")
+        files.append({"path": str(shown), "name": shown.name, "of": path.name if shown != path else None})
+    send_and_wait("pr", 300, title=title, body=body, media=files)
+
+
+def with_keys(command):
+    return ["bash", "-lc", f"set -a; [ -f {KEYS}/keys.sh ] && . {KEYS}/keys.sh; set +a\n{command}"]
+
+
+def plain(command):
+    return ["bash", "-lc", command]
+
+
+def tail(path, size=6000):
+    try:
+        with open(path, "rb") as file:
+            file.seek(0, 2)
+            file.seek(max(0, file.tell() - size))
+            return file.read().decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def run_logged(argv, log, seconds):
+    """Runs a command in its own group, so a timeout takes everything it started."""
+    with open(log, "wb") as out:
+        job = subprocess.Popen(argv, cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            return job.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            os.killpg(job.pid, signal.SIGKILL)
+            job.wait()
+            out.write(f"\nstopped after {seconds} seconds\n".encode())
+            return 124
+
+
+def answers(command):
+    try:
+        return subprocess.run(with_keys(command), cwd=PROJECT, stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def start_service(service, log):
+    if answers(service["ready"]):
+        return 0
+    with open(log, "wb") as out:
+        job = subprocess.Popen(with_keys(service["start"]), cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+    end = time.time() + READY_SECONDS
+    while time.time() < end:
+        if answers(service["ready"]):
+            return 0
+        if job.poll() not in (None, 0):
+            return job.returncode
+        time.sleep(1)
+    with open(log, "ab") as out:
+        out.write(f"\nnot ready after {READY_SECONDS} seconds: {service['ready']}\n".encode())
+    return 124
+
+
+def run_part(value, part, report):
+    logs = STATE / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    for at, entry in enumerate(value.get(part, [])):
+        name = entry["name"] if part == "services" else entry
+        started = time.time()
+        log = logs / f"{part}-{at}.log"
+        report({"part": part, "at": at, "name": name[:300], "running": True})
+        if part == "services":
+            code = start_service(entry, log)
+        else:
+            code = run_logged(plain(entry) if part == "install" else with_keys(entry), log, COMMAND_SECONDS)
+        step = {"part": part, "at": at, "name": name[:300], "code": code, "seconds": round(time.time() - started, 1)}
+        if code:
+            step["tail"] = tail(log)
+        report(step)
+        if code:
+            return step
+    return None
+
+
+def run(args):
+    if not 1 <= len(args) <= 2 or args[0] not in ("install", "services", "tests", "proof"):
+        fail("usage: bridge run install|services|tests|proof [FILE.json]")
+    path = Path(args[1]) if len(args) == 2 else STATE / "recipe.json"
+    value = read_json(path)
+    if not isinstance(value, dict):
+        fail(f"there is no recipe at {path}")
+
+    def report(step):
+        if "code" in step:
+            print(f"{'ok  ' if step['code'] == 0 else 'FAIL'} {step['seconds']:>7}s  {step['name']}", flush=True)
+
+    broken = run_part(value, args[0], report)
+    if broken:
+        fail(f"exit {broken['code']}\n{broken['tail']}")
+
+
+# What follows is run by Bridge, not by the agent.
+
+
+def trust_network():
+    """Lets browsers open the approved sites. The computer reads them through its own
+    certificate, which it makes anew each time it wakes; browsers keep their own list."""
+    if not NETWORK_CA.is_file():
+        return
+    store = HOME / ".pki" / "nssdb"
+    name = ["-n", "computer-network"]
+    actions = [["-D", *name], ["-A", *name, "-t", "C,,", "-i", str(NETWORK_CA)]]
+    if not (store / "cert9.db").exists():
+        store.mkdir(parents=True, exist_ok=True)
+        actions[0] = ["-N", "--empty-password"]
+    for action in actions:
+        subprocess.run(["certutil", "-d", f"sql:{store}", *action], stdin=subprocess.DEVNULL, capture_output=True)
+
+
+def steps(parts):
+    """Runs parts of the recipe on the empty computer and keeps a list of what happened."""
+    trust_network()
+    value = read_json(STATE / "recipe.json", {})
+    done = []
+
+    def report(step):
+        if done and done[-1].get("running"):
+            done.pop()
+        done.append(step)
+        write(STATE / "steps.json", json.dumps({"steps": done, "finished": False}))
+
+    for part in parts:
+        if run_part(value, part, report):
+            break
+    write(STATE / "steps.json", json.dumps({"steps": done, "finished": True}))
+
+
+def short(text, size):
+    text = str(text).strip()
+    return text if len(text) <= size else text[:size] + "…"
+
+
+def describe(name, given):
+    if not isinstance(given, dict):
+        return name
+    for field in ("description", "command", "file_path", "pattern", "url", "query", "prompt"):
+        if isinstance(given.get(field), str) and given[field].strip():
+            return f"{name}: {short(given[field].splitlines()[0], 300)}"
+    return name
+
+
+def compact(line):
+    """The part of one line of the agent's log that a person wants to read."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return []
+    kind = event.get("type")
+    if kind == "system" and event.get("subtype") == "init":
+        return [{"kind": "session", "text": event.get("session_id", "")}]
+    if kind == "result":
+        return [{"kind": "result", "text": short(event.get("result") or event.get("subtype") or "", 4000), "error": bool(event.get("is_error"))}]
+    if kind != "assistant" or event.get("parent_tool_use_id"):
+        return []
+    found = []
+    for block in event.get("message", {}).get("content", []):
+        if block.get("type") == "text" and block.get("text", "").strip():
+            found.append({"kind": "text", "text": short(block["text"], 4000)})
+        elif block.get("type") == "tool_use":
+            found.append({"kind": "tool", "text": describe(block.get("name", "tool"), block.get("input"))})
+    return found
+
+
+def poll(args):
+    offset = int(args[0])
+    events = []
+    log = STATE / "turn" / "events.jsonl"
+    if log.exists():
+        with open(log, "rb") as file:
+            file.seek(offset)
+            while len(events) < 200:
+                line = file.readline()
+                if not line.endswith(b"\n"):
+                    break
+                offset = file.tell()
+                events += compact(line)
+    outbox = []
+    size = 0
+    for path in sorted((STATE / "outbox").glob("[0-9]*.json"))[:20]:
+        size += path.stat().st_size
+        if size > 400_000:
+            break
+        outbox.append(read_json(path, {"id": path.stem, "kind": "unreadable"}))
+    code = STATE / "turn" / "exit"
+    error = STATE / "turn" / "stderr"
+    print(json.dumps({
+        "offset": offset,
+        "events": events,
+        "outbox": outbox,
+        "exit": int(code.read_text() or 1) if code.exists() and not outbox else None,
+        "stderr": tail(error, 600) if code.exists() else "",
+        "alive": alive(),
+        "steps": read_json(STATE / "steps.json"),
+    }))
+
+
+def alive():
+    try:
+        os.kill(int((STATE / "turn" / "pid").read_text()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def reply(args):
+    """Answers one request and forgets it."""
+    ident = args[0]
+    if not re.fullmatch(r"[0-9]+-[0-9a-f]+", ident):
+        sys.exit(2)
+    message = os.environ.get("BRIDGE_REPLY")
+    if message:
+        write(STATE / "replies" / f"{ident}.json", message)
+    (STATE / "outbox" / f"{ident}.json").unlink(missing_ok=True)
+
+
+def given():
+    """What Bridge sent along with a command, in numbered pieces."""
+    pieces, at = [], 0
+    while f"BRIDGE_PUT_{at}" in os.environ:
+        pieces.append(os.environ[f"BRIDGE_PUT_{at}"])
+        at += 1
+    return json.loads(base64.b64decode("".join(pieces)))
+
+
+def put():
+    """Writes files Bridge sends: {path: {text, mode}}. Paths are Bridge's own, never the agent's."""
+    for path, file in given().items():
+        write(Path(os.path.expanduser(path)), file["text"], int(file.get("mode", "600"), 8))
+
+
+def keys():
+    """Puts the person's keys in memory, and links the project's key files to them."""
+    if not os.path.ismount(KEYS):
+        subprocess.run(["sudo", "mkdir", "-p", str(KEYS)], check=True)
+        subprocess.run(["sudo", "mount", "-t", "tmpfs", "-o", f"size=16m,mode=0700,uid={os.getuid()},gid={os.getgid()}", "tmpfs", str(KEYS)], check=True)
+    sent = given()
+    write(KEYS / "keys.env", sent["env"])
+    write(KEYS / "keys.sh", sent["shell"])
+    for at, file in enumerate(sent["files"]):
+        target = PROJECT / file["path"]
+        held = KEYS / "files" / str(at)
+        write(held, file["text"])
+        parent = target.parent
+        parent.mkdir(parents=True, exist_ok=True)
+        if PROJECT.resolve() not in (parent.resolve(), *parent.resolve().parents):
+            continue
+        if target.is_dir() and not target.is_symlink():
+            continue
+        target.unlink(missing_ok=True)
+        target.symlink_to(held)
+
+
+def turn(args):
+    """Starts the agent on the prompt in turn/prompt, on its own, and returns at once."""
+    folder = STATE / "turn"
+    if alive():
+        fail("the agent is already working")
+    for name in ("exit", "events.jsonl", "stderr", "pid"):
+        (folder / name).unlink(missing_ok=True)
+    seconds, session = int(args[0]), args[1] if len(args) > 1 else ""
+    if session and not re.fullmatch(r"[0-9a-f-]{8,64}", session):
+        sys.exit(2)
+    command = ["timeout", "--signal=INT", "--kill-after=30", str(seconds), "claude", "-p", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+               "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"]
+    if session:
+        command += ["--resume", session]
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("BRIDGE_", "ANTHROPIC_", "CLAUDE"))}
+    env |= {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_AUTOUPDATER": "1"}
+    trust_network()
+    if os.fork():
+        return
+    os.setsid()
+    with open(folder / "prompt", "rb") as given, open(folder / "events.jsonl", "wb") as out, open(folder / "stderr", "wb") as error:
+        for stream, fd in ((given, 0), (error, 1), (error, 2)):
+            os.dup2(stream.fileno(), fd)
+        job = subprocess.Popen(command, cwd=PROJECT, env=env, stdin=given, stdout=out, stderr=error)
+        write(folder / "pid", str(job.pid))
+        code = job.wait()
+    write(folder / "exit", str(code))
+    os._exit(0)
+
+
+def stop():
+    try:
+        os.kill(int((STATE / "turn" / "pid").read_text()), signal.SIGINT)
+    except (OSError, ValueError):
+        pass
+
+
+def pack(args):
+    """Every file the agent's commits changed since `base`, for Bridge to check and publish."""
+    base = args[0]
+    fields = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", f"{base}...HEAD", raw=True).split(b"\0")
+    files, size = [], 0
+    for at in range(0, len(fields) - 1, 2):
+        _, mode, _, blob, status = fields[at].decode().split(" ")
+        file = {"path": fields[at + 1].decode(errors="surrogateescape").encode("utf-8", "replace").decode(), "mode": mode, "status": status}
+        if status != "D" and mode in ("100644", "100755"):
+            size += int(git("cat-file", "-s", blob))
+            if size > 5_000_000 or len(files) >= 300:
+                print(json.dumps({"problem": "the change is too large: at most 300 files and 5 MB"}))
+                return
+            file["data"] = base64.b64encode(git("cat-file", "blob", blob, raw=True)).decode()
+        files.append(file)
+    print(json.dumps({"files": files}))
+
+
+def media(args):
+    path = Path(args[0])
+    if path.suffix.lower() not in MEDIA_KINDS or path.stat().st_size > MEDIA_LIMIT:
+        sys.exit(1)
+    sys.stdout.buffer.write(path.read_bytes())
+
+
+AGENT = {"need-key": need_key, "need-site": need_site, "ask": ask, "recipe": recipe, "run": run, "pr": pull_request}
+BRIDGE = {"_poll": poll, "_reply": reply, "_turn": turn, "_pack": pack, "_media": media, "_steps": steps}
+BARE = {"_put": put, "_keys": keys, "_stop": stop}
+
+
+def main():
+    name, args = (sys.argv[1] if len(sys.argv) > 1 else "help"), sys.argv[2:]
+    os.umask(0o077 if name in ("_keys", "_put") else 0o022)
+    if name in AGENT:
+        AGENT[name](args)
+    elif name in BRIDGE:
+        BRIDGE[name](args)
+    elif name in BARE:
+        BARE[name]()
+    else:
+        print(__doc__)
+
+
+main()

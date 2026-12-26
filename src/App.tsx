@@ -162,6 +162,7 @@ import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./co
 // stays; flip this to bring the tab and its toasts back.
 const INBOX_PANE_ENABLED = false;
 const AgentFleet = lazy(() => import("./components/AgentFleet").then(module => ({ default: module.AgentFleet })));
+const CloudScreen = lazy(() => import("./components/CloudScreen").then(module => ({ default: module.CloudScreen })));
 const TrailsScreen = lazy(() => import("./components/TrailsScreen").then(module => ({ default: module.TrailsScreen })));
 const MissionControl = lazy(() => import("./components/MissionControl").then(module => ({ default: module.MissionControl })));
 import { AccessControl, type AccessMode } from "./components/AccessControl";
@@ -5292,7 +5293,7 @@ function AppContent() {
         onConnectFolder={workspaceId => void connectFolder(workspaceId)}
         onArchiveProject={workspaceId => void archiveProject(workspaceId)}
         onArchiveRepository={projectId => void archiveRepository(projectId)}
-      /> : view === "trails" ? <Suspense fallback={<TrailsScreenSkeleton trailOpen={!!trailId} />}><TrailsScreen
+      /> : view === "cloud" ? <Suspense fallback={<AppScreenLoading app="cloud" />}><CloudScreen onOpenUrl={url => void openInSystemBrowser(url)} /></Suspense> : view === "trails" ? <Suspense fallback={<TrailsScreenSkeleton trailOpen={!!trailId} />}><TrailsScreen
         trailId={trailId}
         knownTrails={trailSummaries}
         onSelectTrail={id => setTrailId(id)}

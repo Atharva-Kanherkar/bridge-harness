@@ -12729,6 +12729,11 @@ pub fn decide_org_change(core: &Arc<BridgeCore>, params: &wire::DecideOrgChangeP
     crate::org_changes::decide_change(core, &params.id, params.decision == wire::ArtifactAccessDecision::Approve)
 }
 
+/// One call to the Bridge Cloud projects server as the signed-in person.
+pub fn call_cloud_projects(core: &Arc<BridgeCore>, params: &wire::CallCloudProjectsParams) -> Result<wire::CloudProjectsAnswer, BridgeError> {
+    crate::cloud_sync::projects::call(core, params)
+}
+
 pub fn acknowledge_telemetry_notice(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
     crate::cloud_sync::acknowledge_telemetry_notice(core)
 }

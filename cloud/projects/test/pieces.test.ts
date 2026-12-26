@@ -1,0 +1,163 @@
+import { exportPKCS8, generateKeyPair, importPKCS8 } from "jose";
+import { describe, expect, it } from "vitest";
+import bridge from "../src/computer/bridge.py.txt";
+import prepare from "../src/computer/prepare.sh.txt";
+import { readState, seal, signState, textToBase64, unseal } from "../src/crypto";
+import { toPkcs8 } from "../src/github";
+import { answersPrompt, carryOnPrompt, failedCheckPrompt, setupPrompt, taskPrompt, unfinishedPrompt } from "../src/prompts";
+import { checkPullRequest, mediaSection, type PullRequest } from "../src/pull-request";
+import { dotenv, parseRecipe, shellExports } from "../src/recipe";
+import { keyIn, redact } from "../src/redact";
+import { networkRules, parseSite } from "../src/sites";
+import { PNG, pkcs1, RECIPE } from "./world";
+
+const SECRET = btoa("0123456789abcdef0123456789abcdef");
+
+const file = (path: string, text = "hello", more = {}) => ({ path, mode: "100644", status: "M", data: textToBase64(text), ...more });
+
+describe("stored secrets", () => {
+  it("opens only for the project and the name it was stored under", async () => {
+    const sealed = await seal(SECRET, "p1", "TOKEN", "value");
+    expect(sealed).not.toContain(btoa("value"));
+    expect(await unseal(SECRET, "p1", "TOKEN", sealed)).toBe("value");
+    await expect(unseal(SECRET, "p2", "TOKEN", sealed)).rejects.toThrow();
+    await expect(unseal(SECRET, "p1", "OTHER", sealed)).rejects.toThrow();
+  });
+
+  it("stores nothing without a full-length secret", async () => {
+    await expect(seal(undefined, "p1", "TOKEN", "value")).rejects.toMatchObject({ code: "keys_unavailable" });
+    await expect(seal(btoa("short"), "p1", "TOKEN", "value")).rejects.toMatchObject({ code: "keys_unavailable" });
+  });
+
+  it("reads back only a state it signed, in time and for the same purpose", async () => {
+    const state = await signState(SECRET, "github", { person: "a" }, 1_000, 0);
+    expect(await readState(SECRET, "github", state, 500)).toMatchObject({ person: "a" });
+    expect(await readState(SECRET, "github", state, 1_500)).toBeNull();
+    expect(await readState(SECRET, "other", state, 500)).toBeNull();
+    const [, mac] = state.split(".");
+    expect(await readState(SECRET, "github", `${btoa('{"person":"b","exp":9999}').replace(/=/g, "")}.${mac}`, 500)).toBeNull();
+    for (const bad of [null, "", "a.b", "a.b.c"]) expect(await readState(SECRET, "github", bad, 500)).toBeNull();
+  });
+
+  it("reads the key format GitHub hands out", async () => {
+    const { privateKey } = await generateKeyPair("RS256", { extractable: true });
+    const pem = await exportPKCS8(privateKey);
+    const converted = toPkcs8(pkcs1(pem));
+    expect(converted.replace(/\s/g, "")).toBe(pem.replace(/\s/g, ""));
+    await expect(importPKCS8(converted, "RS256")).resolves.toBeDefined();
+  });
+});
+
+describe("hiding key values", () => {
+  const keys = new Map([
+    ["API", "sk-abc/123+xyz"],
+    ["SHORT", "yes"],
+    ["CERT", `-----BEGIN X-----\n${"Q".repeat(40)}\n-----END X-----`],
+  ]);
+
+  it("replaces a value in every form a program prints it", () => {
+    for (const form of ["sk-abc/123+xyz", encodeURIComponent("sk-abc/123+xyz"), textToBase64("sk-abc/123+xyz")]) {
+      expect(redact(`before ${form} after`, keys)).toContain("[API]");
+      expect(keyIn(`before ${form} after`, keys)).toBe("API");
+    }
+    expect(redact(`line ${"Q".repeat(40)}`, keys)).toBe("line [CERT]");
+  });
+
+  it("leaves ordinary text alone", () => {
+    expect(redact("yes, -----BEGIN X-----", keys)).toBe("yes, -----BEGIN X-----");
+    expect(keyIn("yes", keys)).toBeNull();
+  });
+});
+
+describe("sites", () => {
+  it("takes public host names and nothing wider", () => {
+    expect(parseSite("https://API.example.com/v1?x=1")).toBe("api.example.com");
+    expect(parseSite("*.example.com")).toBe("*.example.com");
+    for (const bad of ["*", "*.com", "com", "localhost", "10.0.0.1", "169.254.169.254", "[::1]", "a.internal", "exa mple.com", "example.com:80", "*.*.com", ""]) expect(parseSite(bad), bad).toBeNull();
+  });
+
+  it("lets a computer read GitHub, fetch its own repository and push nowhere", () => {
+    const rules = networkRules("octo/shop", ["api.example.com"]).filter(rule => rule.domain === "github.com");
+    expect(rules).toEqual([
+      { domain: "github.com", action: "allow", methods: ["GET", "HEAD"] },
+      { domain: "github.com", action: "allow", methods: ["POST"], paths: ["/octo/shop/git-upload-pack", "/octo/shop.git/git-upload-pack"] },
+    ]);
+    expect(networkRules("octo/shop", ["api.example.com"])).toContainEqual({ domain: "api.example.com", action: "allow" });
+    expect(networkRules("octo/shop", []).some(rule => rule.include === "source-hosting" || rule.domain === "api.github.com")).toBe(false);
+  });
+});
+
+describe("the recipe", () => {
+  it("accepts a complete one", () => expect(parseRecipe(RECIPE)).toEqual({ recipe: RECIPE }));
+
+  it.each([
+    ["not an object", []],
+    ["an unknown field", { ...RECIPE, secrets: ["x"] }],
+    ["nothing that shows it works", { ...RECIPE, tests: [], proof: [] }],
+    ["proof without an app", { ...RECIPE, services: [] }],
+    ["a key file outside the project", { ...RECIPE, keyFiles: [{ path: "../.ssh/config", keys: {} }] }],
+    ["a key file at an absolute path", { ...RECIPE, keyFiles: [{ path: "/etc/passwd", keys: {} }] }],
+    ["a key file inside .git", { ...RECIPE, keyFiles: [{ path: ".git/config", keys: {} }] }],
+    ["a key file with an unlisted key", { ...RECIPE, keyFiles: [{ path: ".env", keys: { A: "OTHER" } }] }],
+    ["a key that is not a variable name", { ...RECIPE, keys: [{ name: "A B", why: "x" }] }],
+  ])("refuses %s", (_, recipe) => expect(parseRecipe(recipe)).toHaveProperty("problem"));
+
+  it("writes key files that a shell and a dotenv reader read the same way", () => {
+    expect(dotenv({ A: "plain", B: 'with "quotes" and $HOME', C: "it's $5" })).toBe(`A=plain\nB='with "quotes" and $HOME'\nC="it's \\$5"\n`);
+    expect(shellExports({ A: "$(touch x) it's" })).toBe(`export A='$(touch x) it'\\''s'\n`);
+  });
+});
+
+describe("the pull request gate", () => {
+  const request = (over: Partial<PullRequest>): PullRequest => ({
+    repo: "octo/shop", base: "main", baseSha: "", branch: "bridge/x", title: "Fix it", body: "Because", files: [file("src/a.ts")], media: [], requestedBy: "octocat", ...over,
+  });
+  const keys = new Map([["SHOP_KEY", "shop-secret-value"]]);
+  const check = (over: Partial<PullRequest>) => () => checkPullRequest(request(over), keys);
+
+  it("passes ordinary work", () => {
+    expect(check({ files: [file("src/a.ts"), { path: "old.ts", mode: "000000", status: "D" }], media: [{ name: "after.png", bytes: PNG }] })).not.toThrow();
+  });
+
+  it.each([
+    ["no change", { files: [] }, /no committed changes/],
+    ["a workflow", { files: [file(".github/workflows/ci.yml")] }, /cannot be changed/],
+    ["a workflow in another case", { files: [file(".GitHub/workflows/ci.yml")] }, /cannot be changed/],
+    ["a path out of the repository", { files: [file("../x")] }, /cannot be published/],
+    ["Git's own files", { files: [file("a/.git/config")] }, /cannot be published/],
+    ["a link", { files: [file("a", "x", { mode: "120000", data: undefined })] }, /only plain files/],
+    ["a submodule", { files: [file("a", "x", { mode: "160000", data: undefined })] }, /only plain files/],
+    ["a key in a file", { files: [file("a.ts", "const k = 'shop-secret-value'")] }, /value of SHOP_KEY/],
+    ["an encoded key in a file", { files: [file("a.ts", btoa("shop-secret-value"))] }, /value of SHOP_KEY/],
+    ["a key in the description", { body: "uses shop-secret-value" }, /value of SHOP_KEY/],
+    ["a two-line title", { title: "a\nb" }, /one line/],
+    ["a picture that is not one", { media: [{ name: "a.png", bytes: new TextEncoder().encode("shop") }] }, /not the kind/],
+    ["another kind of attachment", { media: [{ name: "a.svg", bytes: PNG }] }, /not the kind/],
+  ])("refuses %s", (_, over, reason) => expect(check(over as Partial<PullRequest>)).toThrow(reason));
+
+  it("shows a video as its preview and links the whole of it", () => {
+    const text = mediaSection("octo/shop", "abc", [
+      { name: "after-fix.mp4", hidden: true, bytes: PNG },
+      { name: "after-fix.preview.gif", of: "after-fix.mp4", bytes: PNG },
+    ]);
+    expect(text).toContain("**after fix** ([full video](https://github.com/octo/shop/blob/abc/after-fix.mp4?raw=true))");
+    expect(text).toContain("![after fix](https://github.com/octo/shop/blob/abc/after-fix.preview.gif?raw=true)");
+    expect(mediaSection("octo/shop", "abc", [])).toBe("");
+  });
+});
+
+describe("what the agent is told", () => {
+  const all = [setupPrompt(), taskPrompt({ ...RECIPE, notes: "" }, ""), carryOnPrompt, unfinishedPrompt("setup"), unfinishedPrompt("task"), failedCheckPrompt("", "", 1, ""), answersPrompt([]), bridge, prepare].join("\n");
+
+  it("is the same for every project: it names no repository, framework or outside service", () => {
+    const named = /\b(?:next\.?js|react|vue|django|rails|laravel|express|supabase|firebase|clerk|auth0|stripe|openai|gemini|whisper|youtube|cloudflare|wrangler|vercel|netlify|aws|postgres|mysql|redis|mongo\w*|docker|chrome extension|anime|vocab\w*|japanese|subtitles?)\b/gi;
+    expect([...all.matchAll(named)].map(([word]) => word)).toEqual([]);
+  });
+
+  it("offers every command the computer has", () => {
+    for (const command of ["need-key", "need-site", "ask", "recipe", "run", "pr"]) {
+      expect(all).toContain(`bridge ${command}`);
+      expect(bridge).toContain(`"${command}":`);
+    }
+  });
+});

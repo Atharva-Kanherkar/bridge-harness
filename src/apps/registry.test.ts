@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { APP_VIEWS } from "../navigationHistory";
-import { AppWindow, ChartLine, Cpu, FileCheck2, FilePenLine, Folders, GitPullRequestArrow, Grid2X2, Layers3, Package, PanelsTopLeft, Spline, Terminal, Waypoints } from "lucide-react";
+import { AppWindow, ChartLine, Cloud, Cpu, FileCheck2, FilePenLine, Folders, GitPullRequestArrow, Grid2X2, Layers3, Package, PanelsTopLeft, Spline, Terminal, Waypoints } from "lucide-react";
 import { APP_GLYPHS, APPS_GLYPH, appForView, appMatches, appsBadge, appById, badgeText, builtinEntry, BUILTIN_APPS, CARD_APPS, isAppId, NON_APP_VIEWS, personalEntry } from "./registry";
 
 describe("built-in apps", () => {
@@ -85,7 +85,7 @@ describe("app glyphs", () => {
     expect(APP_GLYPHS).toEqual({
       notes: FilePenLine, trails: Spline, pulls: GitPullRequestArrow, reviews: FileCheck2,
       workflows: Waypoints, memory: Layers3, "mission-control": PanelsTopLeft, terminals: Terminal,
-      usage: ChartLine, projects: Folders, agents: Cpu, store: Package,
+      usage: ChartLine, projects: Folders, cloud: Cloud, agents: Cpu, store: Package,
     });
     expect(APPS_GLYPH).toBe(Grid2X2);
     expect(Object.keys(APP_GLYPHS).sort()).toEqual(BUILTIN_APPS.map(app => app.id).sort());

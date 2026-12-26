@@ -1,4 +1,4 @@
-// Mock-mode apps: the same thirteen built-ins core lists, with their on/off
+// Mock-mode apps: the same built-ins core lists, with their on/off
 // state and pins kept in localStorage so `bun run dev` behaves like a daemon
 // across reloads. The refusals use core's exact words.
 
@@ -22,6 +22,7 @@ const SPECS: Spec[] = [
   { id: "terminals", name: "Terminals", description: "A shell for each stream of work", slots: ["screen", "dock"] },
   { id: "usage", name: "Usage", description: "Spend and limits per provider", slots: ["screen"] },
   { id: "projects", name: "Projects", description: "Your repositories and folders", slots: ["screen"] },
+  { id: "cloud", name: "Cloud", description: "Projects an agent sets up and works on, on computers Bridge runs", slots: ["screen"] },
   { id: "agents", name: "Agents", description: "Your own agents and Bridge's built-in ones", slots: ["screen"] },
   { id: "store", name: "Store", description: "Apps, plugins and skills", slots: ["screen"], canDisable: false },
   { id: "outgoing", name: "Outgoing", description: "Messages a chat drafts for you to send", slots: ["card"], tools: [["outgoing_draft", false]], events: ["outgoing.sent"], memory: ["the people, channels and repositories the person writes to"] },

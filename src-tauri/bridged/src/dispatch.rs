@@ -1370,6 +1370,10 @@ pub fn dispatch(
             let p: wire::DecideOrgChangeParams = decode(method, params)?;
             reply(api::decide_org_change(core, &p))
         }
+        MethodName::CallCloudProjects => {
+            let p: wire::CallCloudProjectsParams = decode(method, params)?;
+            reply(api::call_cloud_projects(core, &p))
+        }
         MethodName::ListCompanions => reply(api::list_companions(core)),
         MethodName::BeginCompanionPairing => reply(api::begin_companion_pairing(core)),
         MethodName::RemoveCompanion => { let p:wire::RemoveCompanionParams=decode(method,params)?; reply(api::remove_companion(core,&p)) },
@@ -2744,7 +2748,7 @@ mod tests {
         let core = core(fixture.path());
         let mut events = core.events.subscribe();
         let listed = dispatch(&core, MethodName::ListApps, None).unwrap();
-        assert_eq!(listed["apps"].as_array().unwrap().len(), 13);
+        assert_eq!(listed["apps"].as_array().unwrap().len(), 14);
         assert_eq!(listed["apps"][0]["manifest"]["id"], "notes");
         assert_eq!(listed["apps"][0]["pinned"], Value::Null);
         assert!(dispatch(&core, MethodName::ListApps, Some(json!({}))).is_err(), "list_apps takes no parameters");

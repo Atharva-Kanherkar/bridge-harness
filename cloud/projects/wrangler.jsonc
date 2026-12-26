@@ -1,0 +1,47 @@
+{
+  // bridge-projects-<env>: Bridge Cloud projects. A person connects a
+  // repository, an agent sets it up on a computer Bridge runs, and a bot opens
+  // the pull requests. It shares no data with the Bridge Cloud API.
+  // Secrets, set with `wrangler secret put --config projects/wrangler.jsonc --env <env>`:
+  //   SPRITES_TOKEN    makes the computers
+  //   KEY_SECRET       base64 of 32 random bytes; stored keys cannot be read without it
+  //   ALLOWED_PEOPLE   comma-separated WorkOS person ids. Without it nobody gets
+  //                    in, because every project costs Bridge computer time
+  //   OPERATORS        those among them who may create the GitHub App, which
+  //                    happens when the first one connects GitHub
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "bridge-projects-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+  "vars": { "WORKOS_CLIENT_IDS": "", "PUBLIC_ORIGIN": "http://localhost:8790" },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ACCOUNT", "class_name": "Account" },
+      { "name": "PROJECT", "class_name": "Project" },
+      { "name": "OPERATOR", "class_name": "Operator" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Account", "Project", "Operator"] }],
+  "env": {
+    "preview": {
+      "name": "bridge-projects-preview",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "bridge-projects-preview.agentclash.dev", "custom_domain": true }],
+      "vars": {
+        "WORKOS_CLIENT_IDS": "client_01M8G5755TG899Y2HVX4JZYZG2",
+        "PUBLIC_ORIGIN": "https://bridge-projects-preview.agentclash.dev"
+      },
+      "durable_objects": {
+        "bindings": [
+          { "name": "ACCOUNT", "class_name": "Account" },
+          { "name": "PROJECT", "class_name": "Project" },
+          { "name": "OPERATOR", "class_name": "Operator" }
+        ]
+      }
+    }
+  }
+}

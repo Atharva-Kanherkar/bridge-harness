@@ -5,9 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "lint": "oxlint --deny-warnings src test scripts pages sandbox",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p pages && tsc --noEmit -p sandbox",
-    "test": "vitest run && vitest run -c pages/vitest.config.ts && vitest run -c sandbox/vitest.config.ts"
+    "lint": "oxlint --deny-warnings src test scripts pages projects sandbox",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p pages && tsc --noEmit -p projects && tsc --noEmit -p sandbox",
+    "test": "vitest run && vitest run -c pages/vitest.config.ts && vitest run -c projects/vitest.config.ts && node --test projects/test/computer.test.mjs && vitest run -c sandbox/vitest.config.ts"
   },
   "dependencies": {
     "aws4fetch": "^1.0.20",
