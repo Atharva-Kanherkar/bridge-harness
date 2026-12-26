@@ -1,10 +1,8 @@
-import type { HomeView, Phase, ProjectView } from "../shared/cloud-projects/view";
+import type { ChatView, HomeView, Phase, ProjectView } from "../shared/cloud-projects/view";
 import { bridgeApi } from "./api";
 
-export type { HomeView, Phase, ProjectView };
-export type CloudProject = ProjectView["project"];
-export type CloudRequest = CloudProject["requests"][number];
-export type CloudEvent = ProjectView["events"][number];
+export type { ChatView, HomeView, Phase, ProjectView };
+export type CloudRequest = ProjectView["requests"][number];
 
 /** What the server's refusals mean, in words that say what to do. */
 const REFUSALS: Readonly<Record<string, string>> = {
@@ -16,8 +14,6 @@ const REFUSALS: Readonly<Record<string, string>> = {
   computers_unavailable: "Cloud computers are not available right now.",
   code_refused: "Claude did not accept that code. Open the new link and copy the code again.",
   already_answered: "That was answered already.",
-  busy: "The agent is still working. Wait for it to finish, or stop it.",
-  not_ready: "Finish setting the project up first.",
   not_now: "The project moved on. Look again.",
   not_found: "This cloud project no longer exists.",
   keys_unavailable: "Keys cannot be stored right now.",
@@ -43,7 +39,9 @@ export const cloudProjects = {
   /** `more`: choose further repositories for a GitHub account that is already connected. */
   connectGitHub: (more: boolean) => call<{ url: string; code: string }>("post", "/v1/github/connect", { more }),
   create: (repo: number) => call<{ id: string }>("post", "/v1/projects", { repo }),
-  read: (id: string, after: number) => call<ProjectView>("get", `${at(id)}?after=${after}`),
+  read: (id: string) => call<ProjectView>("get", at(id)),
+  /** A chat's project, without the agent's lines: core reads those. */
+  chat: (session: string) => call<ChatView>("get", `/v1/chats/${session}`),
   remove: (id: string) => call<unknown>("delete", at(id)),
   /** Without a code: a new sign-in link. */
   signInToClaude: (id: string, code?: string) => call<ProjectView>("post", at(id, "claude"), code === undefined ? {} : { code }),
@@ -51,19 +49,13 @@ export const cloudProjects = {
   /** `null` is a no: the agent goes on without it. */
   answer: (id: string, request: number, text: string | null) => call<ProjectView>("post", at(id, "answer"), { request, text }),
   setSites: (id: string, sites: string[]) => call<ProjectView>("post", at(id, "sites"), { sites }),
-  startTask: (id: string, text: string) => call<ProjectView>("post", at(id, "tasks"), { text }),
-  tell: (id: string, text: string) => call<ProjectView>("post", at(id, "tell"), { text }),
-  stop: (id: string) => call<ProjectView>("post", at(id, "stop")),
   retry: (id: string) => call<ProjectView>("post", at(id, "retry")),
 };
 
-/** Whether the agent or a computer is doing something right now. */
-export const isBusy = (phase: Phase): boolean => phase === "preparing" || phase === "setup" || phase === "checking" || phase === "working";
-
 export const PHASE_LABEL: Readonly<Record<Phase, string>> = {
-  preparing: "Getting ready",
+  preparing: "Getting a computer ready",
   signin: "Sign in to Claude",
-  setup: "Setting up",
+  setup: "The agent is setting it up",
   waiting: "Needs you",
   checking: "Checking the setup",
   ready: "Ready",

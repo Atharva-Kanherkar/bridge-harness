@@ -14,7 +14,7 @@
 
 import { useEffect, useState } from "react";
 import {
-  Archive, ArrowDown, ArrowLeft, ArrowUp, Bell, Box, ChevronRight, CircleUser, Code, CornerDownLeft, Cpu, Database, Download, Globe, HardDrive, KeyRound, Keyboard, MessagesSquare, Mic,
+  Archive, ArrowDown, ArrowLeft, ArrowUp, Bell, Box, ChevronRight, CircleUser, Cloud, Code, CornerDownLeft, Cpu, Database, Download, Globe, HardDrive, KeyRound, Keyboard, MessagesSquare, Mic,
   Newspaper, Palette, PanelTopDashed, RefreshCw, ScrollText, Search, Settings2, ShieldCheck, SlidersHorizontal, Smartphone, Sparkles, type LucideIcon,
 } from "lucide-react";
 import { APP_GLYPHS } from "../../apps/registry";
@@ -49,6 +49,7 @@ const PAGE_ICONS: Record<PageId, LucideIcon> = {
   agents: APP_GLYPHS.agents,
   permissions: ShieldCheck,
   keys: KeyRound,
+  cloud: Cloud,
   import: Download,
   archives: Archive,
   data: HardDrive,

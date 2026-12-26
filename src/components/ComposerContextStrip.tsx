@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ChevronDown, FolderGit2, GitBranch, GitFork } from "lucide-react";
+import { ChevronDown, Cloud, FolderGit2, GitBranch, GitFork, Laptop } from "lucide-react";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,7 @@ import { SwitchTrack } from "@/components/ui/switch";
 import { Tip } from "@/components/ui/tooltip";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
 import { SESSION_MODES } from "./SessionModeToggle";
+import { shownMachine, THIS_COMPUTER } from "../machines";
 import type { Workspace, WorkspaceSessionKind } from "../types";
 
 export type ComposerContextStripProps = {
@@ -30,6 +31,10 @@ export type ComposerContextStripProps = {
   onRequestBranches: () => void;
   onSelectBranch: (branch: string) => void;
   onToggleWorktree: () => void;
+  /** Whether the agent works on a cloud computer. */
+  cloud?: boolean;
+  /** Offers the choice of where the agent works. */
+  onChooseCloud?: (cloud: boolean) => void;
   /** Drawn at the strip's right end: the new chat's mode switch. */
   trailing?: ReactNode;
 };
@@ -56,14 +61,19 @@ export function ComposerContextStrip({
   onRequestBranches,
   onSelectBranch,
   onToggleWorktree,
+  cloud = false,
+  onChooseCloud,
   trailing,
 }: ComposerContextStripProps) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: 300, height: 380 });
+  const place = useMenuPanel<HTMLButtonElement>({ width: 300, height: 130 });
+  const here = shownMachine()?.name ?? THIS_COMPUTER;
   const worktreeAvailable = !!workspace?.projectId;
-  const branchAvailable = worktreeAvailable && !worktree;
+  const branchAvailable = worktreeAvailable && !worktree && !cloud;
   const project = workspace?.title ?? "No project";
   const displayedBranch = currentBranch || workspace?.branch || "No branch";
-  const location = `${project} / ${displayedBranch}`;
+  // The agent in the cloud works on its own branch, not on the one checked out here.
+  const location = cloud ? project : `${project} / ${displayedBranch}`;
 
   if (locked) {
     const chatMode = SESSION_MODES.find(item => item.id === mode);
@@ -79,6 +89,7 @@ export function ComposerContextStrip({
           <FolderGit2 size={13} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />
           <span className="min-w-0 truncate">{location}</span>
           {worktree && <span className="shrink-0">· Isolated</span>}
+          {cloud && <span className="shrink-0">· Cloud</span>}
         </span>
       </Tip>
       {trailing && <div className="ml-auto flex shrink-0 items-center">{trailing}</div>}
@@ -123,7 +134,8 @@ export function ComposerContextStrip({
         {workspaces.length === 0 && <p className="px-3 py-2 text-caption text-muted-foreground">Add a project to choose a repository for this chat.</p>}
         <MenuSeparator />
         <MenuHeading>Branch</MenuHeading>
-        {!branchAvailable ? <>
+        {cloud ? <p className="px-3 py-2 text-caption text-muted-foreground">The agent starts from the newest default branch on GitHub and works on a branch of its own.</p>
+        : !branchAvailable ? <>
           <MenuItem label={displayedBranch} role="menuitemradio" checked disabled onClick={() => {}} leading={<GitBranch size={13} aria-hidden="true" />} />
           <p className="px-3 py-2 text-caption text-muted-foreground">{worktree ? ISOLATED_HELP : "Choosing a branch needs a Git repository with at least one commit."}</p>
         </> : <>
@@ -150,14 +162,50 @@ export function ComposerContextStrip({
         <MenuItem
           role="menuitemcheckbox"
           checked={worktree}
-          disabled={!worktreeAvailable}
+          disabled={!worktreeAvailable || cloud}
           label="Isolated worktree"
-          hint={worktreeAvailable ? "Give this chat an isolated copy of the project in its own worktree." : "An isolated worktree needs a Git repository with at least one commit."}
+          hint={cloud ? "A cloud chat never touches this checkout." : worktreeAvailable ? "Give this chat an isolated copy of the project in its own worktree." : "An isolated worktree needs a Git repository with at least one commit."}
           leading={<GitFork size={13} aria-hidden="true" />}
           trailing={<SwitchTrack checked={worktree} />}
           onClick={onToggleWorktree}
         />
       </MenuPanel>
+      {onChooseCloud && <>
+        <Button
+          variant="ghost"
+          size="compact"
+          ref={place.triggerRef}
+          aria-label={`Where the agent works: ${cloud ? "Cloud" : here}`}
+          aria-haspopup="menu"
+          aria-expanded={place.open}
+          disabled={disabled}
+          onClick={place.toggle}
+          className="shrink-0"
+        >
+          {cloud ? <Cloud size={13} strokeWidth={1.7} aria-hidden="true" /> : <Laptop size={13} strokeWidth={1.7} aria-hidden="true" />}
+          <span className="max-w-40 truncate">{cloud ? "Cloud" : here}</span>
+          <ChevronDown size={10} className="shrink-0 opacity-60" aria-hidden="true" />
+        </Button>
+        <MenuPanel controller={place} label="Where the agent works">
+          <MenuItem
+            role="menuitemradio"
+            checked={!cloud}
+            label={here}
+            hint="The agent works in this project's folder."
+            leading={<Laptop size={13} aria-hidden="true" />}
+            onClick={() => { onChooseCloud(false); place.close(); }}
+          />
+          <MenuItem
+            role="menuitemradio"
+            checked={cloud}
+            disabled={!worktreeAvailable}
+            label="Cloud"
+            hint={worktreeAvailable ? "The agent works on a computer Bridge runs, and opens a pull request." : "Cloud needs a Git repository on GitHub."}
+            leading={<Cloud size={13} aria-hidden="true" />}
+            onClick={() => { onChooseCloud(true); place.close(); }}
+          />
+        </MenuPanel>
+      </>}
       {trailing && <div className="ml-auto flex shrink-0 items-center pl-2">{trailing}</div>}
     </div>
   );

@@ -62,7 +62,7 @@ import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent,
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult, AutoSandboxOffer, AutoSandboxSetup } from "./types";
 import type { AgentArtifactChange, CloudProjectsAnswer, CloudProjectsVerb, OrgChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
-import { mockCallCloudProjects } from "./cloudProjectsMock";
+import { mockCallCloudProjects, mockCloudTurn } from "./cloudProjectsMock";
 import { mockCopySharedPage, mockDecideAgentArtifactChange, mockDecideOrgChange, mockGetAgentArtifactChange, mockGetOrgChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockPutArtifactOgImage, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockShareTheme, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
@@ -2994,9 +2994,10 @@ export const bridgeApi = {
     const settings = mockResolveSettings(mockState,mockHealth.adapters,mockConfigState.agents,params);
     // The host's own refusal, so the mock never starts what the app cannot.
     if (params.incognito && (params.workspaceId || params.autoMode || settings.target.kind !== "direct" || settings.createWorktree)) throw new Error("Incognito chats are direct chats outside a project, with no agent, Auto mode or worktree");
+    if (params.cloud && (!params.workspaceId || params.autoMode || params.incognito || settings.target.kind !== "direct" || settings.model.harness !== "claude" || settings.createWorktree)) throw new Error("Cloud chats are direct Claude chats in a project, with no Auto mode, incognito or worktree");
     const id=crypto.randomUUID();
     if (params.toolSelection) mockSaveFirstToolChoice(id,settings.model,params.toolSelection);
-    mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null, ...(params.autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}), ...(params.incognito ? { incognito: true } : {}) });
+    mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null, ...(params.autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}), ...(params.incognito ? { incognito: true } : {}), ...(params.cloud ? { cloud: true } : {}) });
     const configuration={revision:1,settings};mockSessionSettings.set(id,configuration);emitState();return {sessionId:id,state:snapshot(),configuration};
   },
   createConfiguredChatSession: async (params: CreateConfiguredChatSessionParams): Promise<ConfiguredChatSessionResult> => {
@@ -5700,6 +5701,15 @@ export const bridgeApi = {
     // A new turn ends the cut-off mark, as the store does.
     session.status = "working"; session.stopReason = null; session.activeTurnId = `mock-turn-${nextEventId}`;
     appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text });
+    if (session.cloud) {
+      mockCloudTurn(sessionId, {
+        say: words => appendAgent(sessionId, "message.completed", { itemId: `assistant-${nextEventId}`, role: "assistant", status: "completed", text: words }),
+        run: command => appendAgent(sessionId, "command.completed", { itemId: `command-${nextEventId}`, status: "completed", title: command, data: { type: "commandExecution", command, exitCode: 0, durationMs: 41_000 } }),
+        wait: () => { session.status = "waiting"; emitState(); },
+        finish: () => { session.status = "ready"; session.activeTurnId = null; emitState(); },
+      });
+      return;
+    }
     const assistantItemId = `assistant-${nextEventId}`;
     appendAgent(sessionId, "message.delta", { itemId: assistantItemId, role: "assistant", status: "streaming", text: "I’ll handle that through the normalized adapter layer. " });
     if (mockFirstRunScenario()) appendAgent(sessionId, "file_change.completed", { itemId: `edit-${nextEventId}`, status: "completed", title: "README.md", data: { path: "README.md", additions: 3, deletions: 1, durationMs: 300, patch: MOCK_FIRST_RUN_PATCH } });

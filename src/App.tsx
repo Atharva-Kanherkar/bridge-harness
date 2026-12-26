@@ -63,6 +63,8 @@ import { BridgeSidebar, type SidebarTrailGrouping } from "./components/BridgeSid
 import { deriveSidebarSelection } from "./components/sidebarSelection";
 import { HealthWarnings } from "./components/HealthWarnings";
 import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
+import { CloudChatNeeds } from "./components/cloud/CloudChatNeeds";
+import { CloudDraftNote } from "./components/cloud/CloudDraftNote";
 import { ComposerContextStrip } from "./components/ComposerContextStrip";
 import { ProjectsScreen } from "./components/ProjectsScreen";
 import { NewProjectDialog } from "./components/NewProjectDialog";
@@ -162,7 +164,6 @@ import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./co
 // stays; flip this to bring the tab and its toasts back.
 const INBOX_PANE_ENABLED = false;
 const AgentFleet = lazy(() => import("./components/AgentFleet").then(module => ({ default: module.AgentFleet })));
-const CloudScreen = lazy(() => import("./components/CloudScreen").then(module => ({ default: module.CloudScreen })));
 const TrailsScreen = lazy(() => import("./components/TrailsScreen").then(module => ({ default: module.TrailsScreen })));
 const MissionControl = lazy(() => import("./components/MissionControl").then(module => ({ default: module.MissionControl })));
 import { AccessControl, type AccessMode } from "./components/AccessControl";
@@ -326,6 +327,8 @@ type NewChatDraft = {
   autoMode?: boolean;
   /** A temporary direct chat outside any project: Bridge erases it when it ends. */
   incognito?: boolean;
+  /** The agent works on a cloud computer instead of here. */
+  cloud?: boolean;
 };
 
 type AsidePhase = "creating" | "handing_off" | "ready" | "switching" | "failed" | "cancelled" | "closed";
@@ -2068,7 +2071,7 @@ function AppContent() {
     : !mayWarmStart(prewarmHarness, warmStart.choices)
       || prewarmTarget?.kind === "agent"
       || (prewarmOverrides.createWorktree ?? draftSettings.settings.createWorktree)
-      || newChatDraft?.autoMode || newChatDraft?.incognito || newChatDraft?.carryFromSessionId || newChatDraft?.trailCarry ? null
+      || newChatDraft?.autoMode || newChatDraft?.incognito || newChatDraft?.cloud || newChatDraft?.carryFromSessionId || newChatDraft?.trailCarry ? null
     : {
       workspaceId: resolvedWelcomeWorkspaceId,
       overrides: prewarmOverrides,
@@ -2136,6 +2139,19 @@ function AppContent() {
   function setDraftAutoMode(autoMode: boolean) {
     setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), autoMode, ...(autoMode ? { incognito: false } : {}) }));
   }
+  // A cloud chat is a direct Claude chat. Going back drops what it needed, so
+  // the project's own defaults return.
+  function setDraftCloud(cloud: boolean) {
+    const claude = adapters.find(adapter => adapter.id === "claude");
+    const model = draftSettings.settings?.model;
+    setNewChatDraft(current => {
+      const { target: _target, createWorktree: _createWorktree, model: _model, effort, ...overrides } = current?.overrides ?? {};
+      const draft = { ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), cloud, autoMode: false, incognito: false, toolSelection: undefined };
+      if (!cloud) return { ...draft, overrides };
+      const kept = model?.harness === "claude" ? { model: { harness: model.harness, model: model.model }, ...(effort ? { effort } : {}) } : { model: resolveDraftHarnessModel(claude), effort: { value: null } };
+      return { ...draft, overrides: { ...overrides, ...kept, target: { kind: "direct" }, createWorktree: false } };
+    });
+  }
   // A fresh incognito draft: a direct chat outside any project, with nothing
   // carried in and no harness warmed for it.
   function openIncognitoChat() {
@@ -2189,7 +2205,7 @@ function AppContent() {
     const repository = !!workspaces.find(item => item.id === workspaceId)?.projectId;
     setNewChatDraft(current => {
       if (!current) return current;
-      if (repository || current.overrides?.createWorktree !== true) return { ...current, workspaceId, incognito: false };
+      if (repository || current.overrides?.createWorktree !== true) return { ...current, workspaceId, incognito: false, ...(repository ? {} : { cloud: false }) };
       const overrides = { ...current.overrides };
       delete overrides.createWorktree;
       return { ...current, workspaceId, overrides, incognito: false };
@@ -3131,6 +3147,7 @@ function AppContent() {
         const settings = draftSettings.settingsFor(draft.workspaceId, overrides)
           ?? await bridgeApi.resolveChatSettings({workspaceId:draft.workspaceId,overrides,expectedRevision:reviewed?.revision});
         markFlight(latency, "resolve_chat_settings");
+        if (draft.cloud && initialAttachments.length > 0) throw new Error("A cloud chat cannot take images yet. Remove them, or start the chat here.");
         const agent = settings.target.kind === "agent" ? settings.target : undefined;
         const mention = configuredAgentMention(text, agentShortcutTargets);
         if ((agent || mention) && (initialAttachments.length > 0 || !text)) {
@@ -3138,7 +3155,7 @@ function AppContent() {
         }
         // The tool choice commits in the create, so a choice for another
         // harness or account fails here and nothing starts.
-        const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {}),...(draft.autoMode ? {autoMode:true} : {}),...(draft.incognito ? {incognito:true} : {}),...(reservedId ? {reservedId} : {})});
+        const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {}),...(draft.autoMode ? {autoMode:true} : {}),...(draft.incognito ? {incognito:true} : {}),...(draft.cloud ? {cloud:true} : {}),...(reservedId ? {reservedId} : {})});
         markFlight(latency, "create_configured_chat");
         const created = result.session;
         // The state this render closed over is older than the awaits above,
@@ -5026,7 +5043,12 @@ function AppContent() {
     onSelect:selectDraftAgent,
     onCreate:() => setView("saved-setups"),
   } : undefined;
-  const chatTools = session
+  // A cloud chat runs on Claude, signed in on its own computer, with nothing of this one to allow.
+  const inCloud = session ? session.cloud === true : newChatDraft?.cloud === true;
+  const composerAdapters = inCloud ? adapters.filter(adapter => adapter.id === "claude") : adapters;
+  const composerAccounts = inCloud ? [] : providerAccounts;
+  const openCloudSettings = () => { setSettingsSection("cloud"); setView("settings"); };
+  const chatTools = inCloud ? undefined : session
     ? !session.parentSessionId && session.kind !== "worker" ? {sessionId:session.id,harness:session.harness,account:session.account ?? null} : undefined
     : draftSettings.settings ? {
       draft:{harness:draftSettings.settings.model.harness,account:draftSettings.settings.model.account ?? null,workspaceId:draftSettings.settings.workspaceId ?? null},
@@ -5293,7 +5315,7 @@ function AppContent() {
         onConnectFolder={workspaceId => void connectFolder(workspaceId)}
         onArchiveProject={workspaceId => void archiveProject(workspaceId)}
         onArchiveRepository={projectId => void archiveRepository(projectId)}
-      /> : view === "cloud" ? <Suspense fallback={<AppScreenLoading app="cloud" />}><CloudScreen onOpenUrl={url => void openInSystemBrowser(url)} /></Suspense> : view === "trails" ? <Suspense fallback={<TrailsScreenSkeleton trailOpen={!!trailId} />}><TrailsScreen
+      /> : view === "trails" ? <Suspense fallback={<TrailsScreenSkeleton trailOpen={!!trailId} />}><TrailsScreen
         trailId={trailId}
         knownTrails={trailSummaries}
         onSelectTrail={id => setTrailId(id)}
@@ -5568,7 +5590,7 @@ function AppContent() {
                   highlightEntryId={highlightEntryId}
                   onRemember={rememberMessage}
                   onForkSession={session.kind === "harness_subagent" ? undefined : conversationForkSession}
-                  onRewindEntry={session.kind === "harness_subagent" ? undefined : conversationRewindEntry}
+                  onRewindEntry={session.kind === "harness_subagent" || session.cloud ? undefined : conversationRewindEntry}
                   leafEntryIds={leafEntryIds}
                   stopping={stopping}
                   onInterrupt={session ? requestStop : undefined}
@@ -5632,7 +5654,9 @@ function AppContent() {
                 </div> : isWorkerView ? <div className="mx-auto max-w-conversation px-4 sm:px-6">
                   <div className="u-glass-soft flex items-center gap-2.5 rounded-card px-4 py-2.5 text-meta text-muted-foreground"><Bot size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>This is a background worker. It takes its objective from its orchestrator. Steer it here to amend that objective.</span></div>
                   <SteerComposer sessionId={session.id} steerable={!!workerSteerable} onSteer={steerWorker} className="pt-2" trailing={contextRing}/>
-                </div> : <ComposerPill
+                </div> : <>
+                  {session.cloud && <CloudChatNeeds key={session.id} sessionId={session.id} sessionStatus={session.status} />}
+                  <ComposerPill
                     layout="dock"
                     appshotTarget={appshotTargetKey({ kind: "chat", sessionId: session.id })}
                     popover={
@@ -5742,14 +5766,15 @@ function AppContent() {
                     header={<ChatWorkShelf sessionId={session.id} harness={session.harness} prs={chatPrs.prs} onOpen={showWorkInDock} onFix={draftPullRequestFix} />}
                     leading={contextRing}
                     modelControl={composerHasModelPicker
-                      ? <ChatModelControl adapters={adapters} accounts={providerAccounts} account={session.account ?? null} harness={session.harness} model={session.model ?? null} disabled={busy || turnActive} disabledReason={turnActive ? "Wait for the current response before switching models" : undefined} onChange={(harness, model, account) => void changeChatModel(harness, model, account)} compact roleLabel={session.kind === "orchestrator" ? "Orchestrator" : "Chat"} effort={session.effort} onEffortChange={effort => void changeChatEffort(effort)} speed={session.speed ?? null} onSpeedChange={speed => void changeChatSpeed(speed)} onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); await invalidateHealth(); }} accessControl={accessModeControl} />
+                      ? <ChatModelControl adapters={composerAdapters} accounts={composerAccounts} account={session.account ?? null} harness={session.harness} model={session.model ?? null} disabled={busy || turnActive} disabledReason={turnActive ? "Wait for the current response before switching models" : undefined} onChange={(harness, model, account) => void changeChatModel(harness, model, account)} compact roleLabel={session.kind === "orchestrator" ? "Orchestrator" : "Chat"} effort={session.effort} onEffortChange={effort => void changeChatEffort(effort)} speed={session.speed ?? null} onSpeedChange={speed => void changeChatSpeed(speed)} onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); await invalidateHealth(); }} accessControl={inCloud ? undefined : accessModeControl} />
                       : <ComposerHarnessLabel harness={session.harness} />}
                     accessControl={accessControl}
                     footer={<ComposerContextStrip
                       workspaces={state.workspaces}
                       workspace={workspace ?? null}
                       worktree={worktreeOn}
-                      locked={conversationStarted || forest === undefined}
+                      cloud={inCloud}
+                      locked={inCloud || conversationStarted || forest === undefined}
                       lockReason={forest === undefined ? "Chat context is loading." : undefined}
                       mode={session.kind === "orchestrator" || session.kind === "direct" ? session.kind : null}
                       branches={branchWorkspaceId === workspace?.id ? workspaceBranches : []}
@@ -5765,7 +5790,7 @@ function AppContent() {
                       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
                       {harnessShortcutFailure && <p role="alert" className="mt-1 text-caption text-destructive">{harnessShortcutFailure}</p>}
                     </> : undefined}
-                  />}
+                  /></>}
               </div>
             </>
           </div>
@@ -5872,14 +5897,17 @@ function AppContent() {
         seed={appChatRequest}
         onSeedTaken={takeAppChatRequest}
         accessControl={accessControl}
-        modelAccessControl={accessModeControl}
+        modelAccessControl={inCloud ? undefined : accessModeControl}
+        cloud={inCloud}
+        onChooseCloud={setDraftCloud}
+        onOpenCloudSettings={openCloudSettings}
         onVoiceSetup={() => { setSettingsSection("voice"); setView("settings"); }}
         adapters={adapters}
         harness={welcomeHarness}
         model={welcomeModel}
         knownLabel={welcomeKnownLabel}
         loading={draftSettings.loading}
-        accounts={providerAccounts}
+        accounts={composerAccounts}
         account={draftSettings.settings?.model.account ?? null}
         effort={draftSettings.settings?.effort ?? undefined}
         onSelectEffort={effort => patchDraft({effort:{value:effort}})}
@@ -6211,7 +6239,7 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, selectedAgent, defaultsNotice, onVoiceSetup, firstRun }: {
+function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, selectedAgent, defaultsNotice, onVoiceSetup, firstRun, cloud, onChooseCloud, onOpenCloudSettings }: {
   onOpenThemes: () => void;
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
@@ -6278,6 +6306,10 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
   accessControl?: ReactNode;
   /** The access mode alone, for the model picker's footer. */
   modelAccessControl?: ReactNode;
+  /** Whether the new chat's agent works on a cloud computer. */
+  cloud: boolean;
+  onChooseCloud: (cloud: boolean) => void;
+  onOpenCloudSettings: () => void;
 }) {
   // Names the owning project in the hero when one is selected, dotted-underlined.
   // Falls back to the workspace title only when it has no distinct project.
@@ -6400,11 +6432,11 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
     inputRef.current?.focus();
   };
   const failure = composerError ?? harnessShortcutFailure;
-  const modeToggle = !!workspace && !agent;
+  const modeToggle = !!workspace && !agent && !cloud;
   return <div data-workspace-area="conversation" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
     {/* An incognito chat is a plain direct chat, so Auto mode is not offered. */}
     <div className="flex min-h-8 shrink-0 justify-center">
-      {!incognito && <AutoModeToggle
+      {!incognito && !cloud && <AutoModeToggle
         value={autoMode ? "auto" : "normal"}
         onChange={next => onSelectAutoMode(next === "auto")}
         disabled={busy || !canStartChat}
@@ -6493,7 +6525,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       disabled={busy}
       // The unstarted draft is a real chat-in-waiting: let the model be chosen
       // before the first message, the same picker the session composer uses.
-      modelControl={<ChatModelControl adapters={adapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} accessControl={modelAccessControl} />}
+      modelControl={<ChatModelControl adapters={cloud ? adapters.filter(adapter => adapter.id === "claude") : adapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} accessControl={modelAccessControl} />}
       accessControl={accessControl}
       // ComposerFrame insets the footer to align with the inner column;
       // the mode toggle stays flush with the composer's right edge.
@@ -6513,6 +6545,8 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
         onRequestBranches={onRequestBranches}
         onSelectBranch={onSelectBranch}
         onToggleWorktree={() => onToggleWorktree(draft.trim() || undefined)}
+        cloud={cloud}
+        onChooseCloud={agent ? undefined : onChooseCloud}
         trailing={modeToggle && <SessionModeToggle value={sessionKind} onChange={onSelectSessionKind} disabled={busy || !canStartChat} describedBy={sessionModeHintId} />}
       /> : undefined}
     />
@@ -6520,6 +6554,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
         first load does not shift the centered hero. */}
     <div className="mt-1.5 min-h-5 px-2.5 text-left">
       {defaultsNotice ? <p role="status" className="text-caption text-muted-foreground">{defaultsNotice}</p> : defaultsLoading && <SkeletonRegion label="Loading project defaults" className="py-1"><Skeleton className="h-2.5 w-32" /></SkeletonRegion>}
+      {cloud && <CloudDraftNote onOpenSettings={onOpenCloudSettings} />}
       {failure && <p role="alert" className="text-caption text-destructive">{failure}</p>}
       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
     </div>

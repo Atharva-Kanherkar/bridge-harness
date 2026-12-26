@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "./App";
+import { bridgeApi } from "./api";
+import { resetCloudProjectsMock } from "./cloudProjectsMock";
+
+// A cloud chat, driven through the real App on the mock backend: an ordinary
+// new chat with "Cloud" chosen, whose agent asks for what it needs in the chat.
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(async () => {
+  resetCloudProjectsMock("connected");
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const store = new Map<string, string>();
+  store.set("bridge.chat.lastWorkspaceId", "demo-1");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, String(value)); },
+      removeItem: (key: string) => { store.delete(key); },
+      clear: () => store.clear(),
+      key: () => null,
+      length: 0,
+    },
+  });
+  container = document.createElement("div");
+  document.body.append(container);
+  await act(async () => {
+    root = createRoot(container);
+    root.render(<App />);
+  });
+  await settle(20);
+  const recommended = [...container.querySelectorAll("button")]
+    .find(button => button.textContent === "Use recommended defaults");
+  if (recommended) {
+    await act(async () => recommended.click());
+    await settle(40);
+  }
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  act(() => root?.unmount());
+  container?.remove();
+});
+
+async function settle(ms: number) {
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
+}
+const byLabel = (label: string) => [...container.querySelectorAll<HTMLButtonElement>("button")]
+  .find(button => button.getAttribute("aria-label") === label);
+const composer = () => container.querySelector<HTMLTextAreaElement>("textarea[placeholder]:not([aria-label='Your answer'])")!;
+const text = () => container.textContent ?? "";
+
+async function type(field: HTMLTextAreaElement | HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function click(button: HTMLElement | null | undefined) {
+  expect(button).toBeTruthy();
+  await act(async () => button!.click());
+  await settle(30);
+}
+async function choosePlace(name: RegExp) {
+  await click(container.querySelector<HTMLElement>('[aria-label^="Where the agent works:"]'));
+  await click([...document.querySelectorAll<HTMLElement>('[role="menu"][aria-label="Where the agent works"] [role="menuitemradio"]')].find(entry => name.test(entry.textContent ?? "")));
+}
+async function send(words: string) {
+  await type(composer(), words);
+  await act(async () => { composer().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  await settle(120);
+}
+
+describe("cloud chat", () => {
+  it("is an ordinary chat, with the agent's requests above the composer", async () => {
+    const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
+    await click(byLabel("New Chat"));
+    await choosePlace(/^Cloud/);
+    expect(container.querySelector('[data-auto-mode="auto"]')).toBeNull();
+    expect(container.querySelector('[role="radiogroup"][aria-label="Chat mode"]')).toBeNull();
+    await send("The cart drops its last item");
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0]).toMatchObject({ workspaceId: "demo-1", cloud: true, overrides: { target: { kind: "direct" }, createWorktree: false, model: { harness: "claude" } } });
+    expect(create.mock.calls[0][0].reservedId).toBeUndefined();
+    expect(container.querySelector("[data-chat-location]")?.textContent).toMatch(/· Cloud$/);
+    expect(text()).toContain("The cart drops its last item");
+    expect(text()).toContain("I set it up first");
+
+    const card = () => container.querySelector('[aria-label="The agent needs you"]');
+    expect(card()?.textContent).toContain("PAYMENTS_SECRET_KEY");
+    await type(card()!.querySelector<HTMLInputElement>('input[aria-label="PAYMENTS_SECRET_KEY"]')!, "not-a-real-key");
+    await type(card()!.querySelector<HTMLInputElement>('input[aria-label="MAIL_API_KEY"]')!, "not-a-real-key");
+    await click([...card()!.querySelectorAll("button")].find(button => button.textContent === "Save 2 keys"));
+    await click(byLabel("Allow api.payments.example"));
+    await type(card()!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Your answer"]')!, "The shopper");
+    await click([...card()!.querySelectorAll("button")].find(button => button.textContent === "Answer"));
+
+    expect(card()).toBeNull();
+    expect(text()).toContain("It keeps it now.");
+    expect(text()).not.toContain("not-a-real-key");
+    await send("Also add a test");
+    expect(text()).toContain("Also add a test");
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes back to an ordinary chat here", async () => {
+    const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
+    await click(byLabel("New Chat"));
+    await choosePlace(/^Cloud/);
+    await choosePlace(/^This /);
+    expect(container.querySelector('[data-auto-mode="auto"]')).toBeTruthy();
+    await send("An ordinary question");
+    expect(create.mock.calls[0][0].cloud).toBeUndefined();
+    expect(create.mock.calls[0][0].overrides?.target).toBeUndefined();
+    expect(container.querySelector("[data-chat-location]")?.textContent ?? "").not.toContain("Cloud");
+  });
+
+  it("points to the settings when GitHub is not connected", async () => {
+    resetCloudProjectsMock();
+    await click(byLabel("New Chat"));
+    await choosePlace(/^Cloud/);
+    expect(text()).toContain("Connect GitHub once");
+    await click([...container.querySelectorAll("button")].find(button => button.textContent === "Set up Cloud"));
+    for (let tries = 0; tries < 60 && !text().includes("Choose the repos"); tries++) await settle(50);
+    expect(text()).toContain("Choose the repositories agents may work on");
+  });
+});
