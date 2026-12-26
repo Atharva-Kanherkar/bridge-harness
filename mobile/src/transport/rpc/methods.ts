@@ -208,6 +208,7 @@ const AdapterShape = z.looseObject({
   id: text,
   label: text,
   available: z.boolean(),
+  unavailableReason: maybeText,
   capabilities: z.array(text),
   defaultModel: maybeText,
   models: z.array(ModelShape)

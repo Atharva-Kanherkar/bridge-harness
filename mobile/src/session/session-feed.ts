@@ -13,10 +13,12 @@ import {
   composeTranscript,
   earlierAnchor,
   groupItems,
+  isToolItem,
   mergeEntries,
   projectSessionConversation,
   readWireKind,
   reduceConversation,
+  toolCallDisplay,
   userTurnWatermark,
   type AgentEvent,
   type ApprovalDecision,
@@ -55,6 +57,9 @@ export type FeedSnapshot = {
   /** Open approvals and questions, oldest first. */
   asks: readonly ConversationItem[]
   sent: readonly SentMessage[]
+  /** Tool calls that run in the background, and the newest turn: what the
+   *  work shelf reads to find work that still runs. */
+  background: { items: readonly ConversationItem[]; latestTurn: number }
   /** The newest turn event seen live, and when. */
   turn: { running: boolean; at: number } | null
   /** This phone stopped the last turn, and no other has started since. */
@@ -87,6 +92,7 @@ export class SessionFeed {
     rows: [],
     asks: [],
     sent: [],
+    background: { items: [], latestTurn: 0 },
     turn: null,
     stopped: false,
     earlier: { available: false, loading: false, failed: false }
@@ -384,13 +390,17 @@ export class SessionFeed {
   }
 
 
-  private view(): Pick<FeedSnapshot, 'rows' | 'asks' | 'sent'> {
+  private view(): Pick<FeedSnapshot, 'rows' | 'asks' | 'sent' | 'background'> {
     const items = composeTranscript(this.storedItems, reduceConversation(this.live))
     const answered = answeredPending(this.snapshot.sent, items)
     return {
       rows: groupItems(items),
       asks: items.filter((item) => ASK_TYPES.has(item.type) && item.status === 'pending'),
-      sent: answered.size ? this.snapshot.sent.filter((_, index) => !answered.has(index)) : this.snapshot.sent
+      sent: answered.size ? this.snapshot.sent.filter((_, index) => !answered.has(index)) : this.snapshot.sent,
+      background: {
+        items: items.filter((item) => isToolItem(item) && toolCallDisplay(item).background),
+        latestTurn: items.at(-1)?.turn ?? 0
+      }
     }
   }
 

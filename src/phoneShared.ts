@@ -71,11 +71,11 @@ export { LONG_LIST, TOOL_SECTIONS, foldedTools, groupTools, matchesTool, section
 export type { ToolTab } from "./chatToolList";
 export { fixPrompt, orderPullRequests, prCounts, shelfLabel, shelfPhrase, taskSummary } from "./workSummary";
 export type { ShelfPhrase, ShelfTone, TaskSummary } from "./workSummary";
-export { chatPrStatus } from "./chatPullRequests";
+export { chatPrStatus, refreshInterval } from "./chatPullRequests";
 export { settingSourceLabel } from "./chatDefaults";
 export { contextPressure } from "./usage";
 export type { ContextPressure } from "./usage";
 export { backgroundOutcome, backgroundTaskKey, describeBackgroundTask, formatElapsed, liveBackgroundItems, runtimeIsActive } from "./backgroundTasks";
 export type { BackgroundTaskView } from "./backgroundTasks";
 export type { AdapterDescriptor, ChatToolItem, ChatTools, ChatToolSelection, ModelOption } from "./types";
-export type { ActiveTurnInput, ChatAccess, ChatAgent, ChatLaunchTarget, ContextWindow, ContextWindowReading, ContextWindowsResult, ResolvedChatSettings, SessionPullRequest, SpeedTier } from "./protocol/generated/protocol";
+export type { ActiveTurnInput, AutoRunState, ChatAccess, ChatAgent, ChatLaunchTarget, ContextWindow, ContextWindowReading, ContextWindowsResult, ResolvedChatSettings, SessionPullRequest, SpeedTier } from "./protocol/generated/protocol";

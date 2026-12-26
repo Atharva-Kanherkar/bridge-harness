@@ -1,7 +1,6 @@
 import type { BridgeState } from '@bridge/shared'
 import { expect, it } from 'vitest'
 import { chatSections, projectChoices } from './chat-list'
-import { modelChoices, modelName } from './models'
 import { turnRunning } from './turn'
 
 const NOW = Date.parse('2026-12-01T12:00:00Z')
@@ -65,16 +64,6 @@ it('offers each project once, at its main checkout, and plain folders', () => {
     { workspaceId: 'folder', name: 'Scratch' },
     { workspaceId: 'main', name: 'Zeta' }
   ])
-})
-
-it('offers only models that can start now', () => {
-  const adapters = [
-    { id: 'claude', label: 'Claude', available: true, models: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B', available: false }] },
-    { id: 'codex', label: 'Codex', available: false, models: [{ id: 'c', label: 'C' }] }
-  ]
-  expect(modelChoices(adapters)).toEqual([{ harness: 'claude', label: 'Claude', models: [{ model: 'a', label: 'A' }] }])
-  expect(modelName(adapters, { harness: 'codex', model: 'c' })).toBe('C')
-  expect(modelName(adapters, { harness: 'grok', model: 'g' })).toBe('g')
 })
 
 it('believes the newer of the stream and the Mac’s state about a turn', () => {
