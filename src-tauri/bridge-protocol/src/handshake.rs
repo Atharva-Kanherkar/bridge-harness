@@ -684,10 +684,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `memory/get_memory_story` and `memory/get_new_chat_memories`. Additive: a
 /// 1.145 client still pairs and never calls them; a 1.145 daemon refuses a
 /// 1.146 client.
+///
+/// **1.147 adds Bridge Cloud projects**: `sync/call_cloud_projects`. Additive:
+/// a 1.146 client still pairs and never calls it; a 1.146 daemon refuses a
+/// 1.147 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: MEMORY_STORY_MINOR,
+    minor: CLOUD_PROJECTS_MINOR,
 };
+
+/// The minor that added projects an agent sets up on a computer Bridge runs.
+pub const CLOUD_PROJECTS_MINOR: u32 = 147;
 
 /// The minor that added where a memory came from and what a new chat knows.
 pub const MEMORY_STORY_MINOR: u32 = 146;
@@ -2564,5 +2571,15 @@ mod tests {
         for method in ["memory/get_memory_sources", "memory/get_memory_story", "memory/get_new_chat_memories"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn cloud_projects_are_additive_over_1_146() {
+        let before = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
+        let projects = ProtocolVersion { major: 1, minor: CLOUD_PROJECTS_MINOR };
+        assert_eq!(CLOUD_PROJECTS_MINOR, MEMORY_STORY_MINOR + 1);
+        assert!(projects.accepts(before), "a 1.146 client has no Cloud screen");
+        assert!(!before.accepts(projects), "a 1.147 client calls sync/call_cloud_projects");
+        assert!(MethodName::parse("sync/call_cloud_projects").is_some());
     }
 }

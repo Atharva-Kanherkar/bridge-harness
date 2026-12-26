@@ -90,6 +90,7 @@ const SPECS: &[Spec] = &[
     Spec { id: "terminals", name: "Terminals", description: "A shell for each stream of work", slots: SCREEN_DOCK, tools: &[], events: &[], memory: &[], badge: BadgeSource::None, can_disable: true },
     Spec { id: "usage", name: "Usage", description: "Spend and limits per provider", slots: SCREEN, tools: &[], events: &[], memory: &[], badge: BadgeSource::None, can_disable: true },
     Spec { id: "projects", name: "Projects", description: "Your repositories and folders", slots: SCREEN, tools: &[], events: &[], memory: &[], badge: BadgeSource::None, can_disable: true },
+    Spec { id: "cloud", name: "Cloud", description: "Projects an agent sets up and works on, on computers Bridge runs", slots: SCREEN, tools: &[], events: &[], memory: &[], badge: BadgeSource::None, can_disable: true },
     Spec { id: "agents", name: "Agents", description: "Your own agents and Bridge's built-in ones", slots: SCREEN, tools: &[], events: &[], memory: &[], badge: BadgeSource::None, can_disable: true },
     Spec { id: "store", name: "Store", description: "Apps, plugins and skills", slots: SCREEN, tools: &[], events: &[], memory: &[], badge: BadgeSource::None, can_disable: false },
     Spec {
@@ -148,11 +149,11 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn builtins_validate_and_list_thirteen_apps_in_order() {
+    fn builtins_validate_and_list_every_app_in_order() {
         let ids: Vec<&str> = builtins().iter().map(|app| app.manifest.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["notes", "trails", "pulls", "reviews", "workflows", "memory", "mission-control", "terminals", "usage", "projects", "agents", "store", "outgoing"]
+            ["notes", "trails", "pulls", "reviews", "workflows", "memory", "mission-control", "terminals", "usage", "projects", "cloud", "agents", "store", "outgoing"]
         );
         assert_eq!(builtins().iter().filter(|app| !app.can_disable).map(|app| app.manifest.id.as_str()).collect::<Vec<_>>(), ["store"]);
         assert_eq!(builtin("outgoing").unwrap().manifest.views, vec![AppView { slot: AppSlot::Card, title: None }]);

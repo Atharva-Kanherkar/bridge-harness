@@ -3145,6 +3145,13 @@
       "resultSchema": "org-change.json"
     },
     {
+      "command": "call_cloud_projects",
+      "domain": "sync",
+      "method": "sync/call_cloud_projects",
+      "paramsSchema": "call-cloud-projects-params.json",
+      "resultSchema": "cloud-projects-answer.json"
+    },
+    {
       "command": "list_companions",
       "domain": "companion",
       "method": "companion/list_companions",
@@ -4141,7 +4148,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 146
+    "minor": 147
   },
   "reserved": {
     "cancel": "$/cancel",

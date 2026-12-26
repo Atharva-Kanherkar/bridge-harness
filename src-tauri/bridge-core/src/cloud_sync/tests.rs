@@ -62,6 +62,15 @@ fn shared_pages_open_on_the_override_or_the_known_api_s_pages_host() {
 }
 
 #[test]
+fn projects_run_on_the_override_or_the_known_api_s_server() {
+    let projects = |api: &str, env: Option<&str>| Config::parse(api).unwrap().projects_from(env).map(|config| config.base_url);
+    assert_eq!(projects("https://bridge-cloud-staging.agentclash.dev", None), Some("https://bridge-projects-preview.agentclash.dev".into()));
+    assert_eq!(projects("https://bridge-cloud.agentclash.dev", None), None, "production has no projects yet");
+    assert_eq!(projects("https://cloud.example", Some("https://projects.example/")), Some("https://projects.example".into()));
+    assert_eq!(projects("https://bridge-cloud-staging.agentclash.dev", Some("http://projects.example")), None, "a bad override is no server");
+}
+
+#[test]
 fn migration_114_creates_the_sync_tables_with_no_token_columns() {
     let db = db();
     let columns = |table: &str| -> Vec<String> {
@@ -192,6 +201,7 @@ mod memory;
 mod workflows;
 mod org;
 mod playbooks;
+mod projects;
 mod mirror;
 mod share_latest;
 mod shared;

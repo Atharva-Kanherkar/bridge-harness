@@ -27,6 +27,7 @@ pub(crate) mod memory;
 pub(crate) mod notes;
 pub(crate) mod orgs;
 pub(crate) mod policy;
+pub(crate) mod projects;
 pub(crate) mod settings;
 pub(crate) mod mirror;
 pub(crate) mod share_latest;

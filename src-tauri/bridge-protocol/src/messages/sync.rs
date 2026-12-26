@@ -477,3 +477,38 @@ pub struct DecideOrgChangeParams {
     pub id: String,
     pub decision: super::ArtifactAccessDecision,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudProjectsVerb {
+    Get,
+    Post,
+    Delete,
+}
+
+/// One call to the Bridge Cloud projects server as the signed-in person. The
+/// token never leaves the core, and the path stays under the server's `/v1/`.
+/// A body can hold keys the person pasted: it is passed on and never kept or
+/// logged here.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CallCloudProjectsParams {
+    pub verb: CloudProjectsVerb,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<serde_json::Value>,
+}
+
+impl std::fmt::Debug for CallCloudProjectsParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallCloudProjectsParams").field("verb", &self.verb).field("path", &self.path).finish_non_exhaustive()
+    }
+}
+
+/// What the server answered, refusals included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudProjectsAnswer {
+    pub status: u16,
+    pub body: serde_json::Value,
+}

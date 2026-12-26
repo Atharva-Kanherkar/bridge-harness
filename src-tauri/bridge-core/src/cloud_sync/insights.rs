@@ -5,6 +5,7 @@
 //! and a change of signed-in person stops it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bridge_protocol::messages as wire;
 use reqwest::Method;
@@ -62,6 +63,32 @@ pub(crate) fn with_signed_in<T>(
     let session = Session::open(core, &config, &auth).map_err(message)?;
     let mut cloud = InsightCloud { session, sign_in };
     Ok(body(&mut cloud))
+}
+
+/// [`with_signed_in`] on another of Bridge Cloud's servers: the one `place`
+/// names for the configured API. `limits` are how long to wait for it to
+/// connect and to answer.
+pub(crate) fn with_signed_in_at<T>(
+    core: &Arc<BridgeCore>,
+    place: impl Fn(&Config) -> Option<Config>,
+    limits: (Duration, Duration),
+    not_set_up: &str,
+    sign_in: &'static str,
+    body: impl FnOnce(&mut InsightCloud<'_>) -> T,
+) -> Result<T, String> {
+    let message = |error: PassError| pass_message_with(sign_in, error);
+    #[cfg(test)]
+    if let Some(access) = core.sync.access() {
+        // One fake server stands in for all of them.
+        let config = access.config.ok_or_else(|| not_set_up.to_owned())?;
+        let session = Session::open(core, &config, access.auth.as_ref()).map_err(message)?;
+        return Ok(body(&mut InsightCloud { session, sign_in }));
+    }
+    let config = Config::resolve().ok_or_else(|| not_set_up.to_owned())?;
+    let server = place(&config).ok_or_else(|| not_set_up.to_owned())?;
+    let auth = AccountAuth(core.clone());
+    let session = Session::open(core, &config, &auth).and_then(|session| session.with_timeouts(&server, limits.0, limits.1)).map_err(message)?;
+    Ok(body(&mut InsightCloud { session, sign_in }))
 }
 
 impl InsightCloud<'_> {

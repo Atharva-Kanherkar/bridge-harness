@@ -1370,6 +1370,10 @@ pub fn dispatch(
             let p: wire::DecideOrgChangeParams = decode(method, params)?;
             reply(api::decide_org_change(core, &p))
         }
+        MethodName::CallCloudProjects => {
+            let p: wire::CallCloudProjectsParams = decode(method, params)?;
+            reply(api::call_cloud_projects(core, &p))
+        }
         MethodName::ListCompanions => reply(api::list_companions(core)),
         MethodName::BeginCompanionPairing => reply(api::begin_companion_pairing(core)),
         MethodName::RemoveCompanion => { let p:wire::RemoveCompanionParams=decode(method,params)?; reply(api::remove_companion(core,&p)) },

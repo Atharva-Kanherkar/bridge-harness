@@ -2740,6 +2740,17 @@ async fn decide_org_change(id: String, decision: bridge_protocol::messages::Arti
 }
 
 #[tauri::command]
+async fn call_cloud_projects(
+    verb: bridge_protocol::messages::CloudProjectsVerb,
+    path: String,
+    body: Option<serde_json::Value>,
+    core: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::CloudProjectsAnswer, BridgeError> {
+    let core = core.inner().clone();
+    blocking("call cloud projects", move || api::call_cloud_projects(&core, &bridge_protocol::messages::CallCloudProjectsParams { verb, path, body })).await
+}
+
+#[tauri::command]
 async fn get_agent_artifact_change(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AgentArtifactChange, BridgeError> {
     let core = core.inner().clone();
     blocking("read an agent's share request", move || api::get_agent_artifact_change(&core, &bridge_protocol::messages::GetAgentArtifactChangeParams { id })).await
@@ -6284,6 +6295,7 @@ pub fn run() -> i32 {
             decide_agent_artifact_change,
             get_org_change,
             decide_org_change,
+            call_cloud_projects,
             create_database,
             update_schema,
             save_view,
