@@ -13661,9 +13661,7 @@ fn send_prepared_input(
         // fact, not a provider failure, so it must not go down the
         // recoverable-failure path that would mark the session degraded.
         drop(adapters);
-        return Err(BridgeError::Invalid(
-            "This provider does not accept image attachments in this session. Choose a provider with image support, or send the text on its own.".into(),
-        ));
+        return Err(BridgeError::Invalid(IMAGES_UNSUPPORTED.into()));
     }
     // An image-only send still needs a non-empty text block: Anthropic
     // content blocks require text of at least one character. A steer carries
@@ -14659,12 +14657,10 @@ fn submit_input_internal(
         .get(&session_id)
         .is_some_and(|runtime| runtime.supports_active_turn_steering());
     // Legacy callers without a preference stop the turn and run the message as the
-    // next one, on every provider: the text waits at the front of the queue and
-    // the interrupted turn's own boundary delivers it. Images cannot ride the
-    // queue, so a provider that can fold them into the live turn still does.
+    // next one, on every provider: the message waits at the front of the queue
+    // and the interrupted turn's own boundary delivers it.
     let stop_first = (preference.is_none() || (preference == Some(wire::ActiveTurnInput::Steer) && !steering_capable))
-        && session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing)
-            && (attachments.is_empty() || !steering_capable);
+        && session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing);
     // The legacy `send_turn` entry point forces a new turn, which is the one
     // thing a worker cannot absorb: its turn is the objective, and a second
     // `turn/start` underneath it races the typed result. Workers always route.
@@ -14785,8 +14781,8 @@ fn submit_input_internal(
                 // between routing and delivery, or never acknowledged. Hold the
                 // words at the front and redirect, as for a provider without
                 // native steering. A worker is never interrupted, so its
-                // guidance waits for the boundary. Images cannot be held.
-                Err(BridgeError::Invalid(_)) if prepared.images.is_empty() => {
+                // guidance waits for the boundary.
+                Err(BridgeError::Invalid(_)) => {
                     prepared.provider_text = original_provider_text;
                     let redirect = session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing);
                     let queued = hold_input(core, &session_id, &prepared, true, redirect)?;
@@ -14802,15 +14798,6 @@ fn submit_input_internal(
             }
         }
         session_input::InputRoute::Queue => {
-            // The durable queue stores text; there is no byte budget or shape
-            // for images on the boundary row. Holding them would mean either
-            // dropping the image silently or inventing a second queue format —
-            // so an image-carrying input refuses with the reason instead.
-            if !prepared.images.is_empty() {
-                return Err(BridgeError::Invalid(
-                    "Images cannot be held in the queue — wait for the current step to finish, then send again.".into(),
-                ));
-            }
             let queued = hold_input(core, &session_id, &prepared, stop_first, stop_first)?;
             if stop_first {
                 interrupt_for_steer(core, &session_id, &queued.id, interrupted_target);
@@ -14845,6 +14832,8 @@ fn submit_input_internal(
     })
 }
 
+const IMAGES_UNSUPPORTED: &str = "This provider does not accept image attachments in this session. Choose a provider with image support, or send the text on its own.";
+
 /// Persist input that waits for a turn boundary: the queue row and the visible
 /// message. `front` puts guidance ahead of ordinary follow-ups; `steered`
 /// labels it as redirecting the current turn rather than waiting behind it.
@@ -14855,9 +14844,19 @@ fn hold_input(
     front: bool,
     steered: bool,
 ) -> Result<session_input::QueuedInput, BridgeError> {
+    // Refused now, while the person still has the message in hand, rather
+    // than at a boundary nobody is watching.
+    if !prepared.images.is_empty()
+        && core.adapters.lock().unwrap().get(session_id).is_some_and(|runtime| !runtime.supports_images())
+    {
+        return Err(BridgeError::Invalid(IMAGES_UNSUPPORTED.into()));
+    }
     let repository_state = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
     let queued = {
         let (db, repository_state) = repository_state.lock_current(&core.db, session_id)?;
+        if let Some(reason) = session_input::queued_image_room(&db, session_id, &prepared.images)? {
+            return Err(BridgeError::Invalid(reason.into()));
+        }
         let enqueue = if front {
             session_input::enqueue_steer
         } else {
@@ -14869,6 +14868,7 @@ fn hold_input(
             &prepared.provider_text,
             &prepared.display_text,
         )?;
+        session_input::store_images(&db, &queued.id, &prepared.images)?;
         // Persist the message itself, not just the queue row: a
         // reconnect replays the conversation from durable history, and a
         // follow-up the user can no longer see is a follow-up they will
@@ -15186,14 +15186,30 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
     if !claimed {
         return false;
     }
+    let images = session_input::queued_images(&state.db.lock().unwrap(), &queued.id);
+    let images = match images {
+        Ok(images) => images,
+        Err(error) => {
+            let db = state.db.lock().unwrap();
+            let _ = session_input::release(&db, &queued.id);
+            let _ = store::event(&db, "session", "session.input.delivery_failed", session_id, &error.to_string());
+            return false;
+        }
+    };
+    // The chat's provider can change while the message waits. Holding the row
+    // would block every message behind it, so it is given up out loud.
+    if !images.is_empty()
+        && state.adapters.lock().unwrap().get(session_id).is_some_and(|runtime| !runtime.supports_images())
+    {
+        abandon_for_missing_image_support(core, session_id, &queued);
+        return drain_queued_input_claimed(core, session_id);
+    }
     let mut prepared = PreparedInput {
         display_text: queued.display_text.clone(),
         provider_text: queued.provider_text.clone(),
         // Policy already ran at submission time; the queued row is the result.
         outbound: queued.display_text.clone(),
-        // The queue refuses image-carrying inputs at submission, so a drained
-        // row is always plain text by construction.
-        images: Vec::new(),
+        images,
         windows: Vec::new(),
         interceptions: Vec::new(),
     };
@@ -15245,6 +15261,27 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
             }
             false
         }
+    }
+}
+
+fn abandon_for_missing_image_support(core: &Arc<BridgeCore>, session_id: &str, queued: &session_input::QueuedInput) {
+    let harness = {
+        let db = core.db.lock().unwrap();
+        let _ = session_input::abandon_claimed(&db, &queued.id);
+        let _ = store::event(&db, "session", "session.input.abandoned", session_id, &queued.id);
+        db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get::<_, String>(0)).ok()
+    };
+    core.events.publish(CoreEvent::StateChanged);
+    if let Some(harness) = harness {
+        let _ = emit_local_assistant(
+            core,
+            session_id,
+            &harness,
+            &format!(
+                "This queued message was not sent, because the agent now in this chat does not accept images. Its images are still in the message above. Switch to an agent with image support and send it again: “{}”",
+                queued.display_text
+            ),
+        );
     }
 }
 
@@ -18400,30 +18437,163 @@ mod submit_input_tests {
         assert!(latest_user_message_payload(&core).is_none(), "nothing persisted");
     }
 
+    fn jpeg_image() -> wire::TurnImage {
+        wire::TurnImage { media_type: "image/jpeg".into(), base64_data: "/9j/4AAQ".into() }
+    }
+
+    fn end_turn(core: &Arc<BridgeCore>) {
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='ready',active_turn_id=NULL WHERE id='chat'", []).unwrap();
+    }
+
+    fn stored_queued_images(core: &Arc<BridgeCore>) -> i64 {
+        core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM queued_session_input_image", [], |row| row.get(0)).unwrap()
+    }
+
+    fn images_json(images: &[wire::TurnImage]) -> serde_json::Value {
+        serde_json::json!(images.iter().map(|image| serde_json::json!({"mediaType": image.media_type, "base64Data": image.base64_data})).collect::<Vec<_>>())
+    }
+
     #[test]
-    fn images_are_refused_when_the_turn_would_be_queued() {
+    fn queued_images_reach_the_provider_once_in_order_after_the_turn() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, false);
+
+        let outcome = submit_input_with_preference(
+            &core,
+            "chat".into(),
+            "while it works, look at these".into(),
+            vec![png_image(), jpeg_image()],
+            Some(wire::ActiveTurnInput::Queue),
+        )
+        .unwrap();
+
+        assert_eq!(outcome.disposition, wire::InputDisposition::QueuedForPhaseBoundary);
+        assert!(handles.sent_images.lock().unwrap().is_empty(), "nothing reaches the provider mid-turn");
+        assert_eq!(stored_queued_images(&core), 2);
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert!(!drain_queued_input(&core, "chat"), "delivered exactly once");
+
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image(), jpeg_image()])]);
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["while it works, look at these".to_owned()]);
+        assert_eq!(stored_queued_images(&core), 0, "the bytes go once delivered");
+    }
+
+    #[test]
+    fn an_image_queued_without_text_is_delivered() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, false);
+
+        submit_input_with_preference(&core, "chat".into(), String::new(), vec![png_image()], Some(wire::ActiveTurnInput::Queue)).unwrap();
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn a_steer_with_an_image_on_a_provider_without_native_steering_runs_next() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, false);
+
+        let outcome = submit_input_with_preference(&core, "chat".into(), "use this layout".into(), vec![png_image()], Some(wire::ActiveTurnInput::Steer)).unwrap();
+
+        assert!(outcome.queued_input_id.is_some(), "held at the front, not refused");
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 1);
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn a_refused_native_steer_holds_its_image_for_the_next_turn() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, true);
+        handles.refuse_steer.store(true, Ordering::SeqCst);
+
+        let outcome = submit_input_with_preference(&core, "chat".into(), "use this layout".into(), vec![png_image()], Some(wire::ActiveTurnInput::Steer)).unwrap();
+
+        assert!(outcome.queued_input_id.is_some());
+        assert!(handles.sent_images.lock().unwrap().is_empty());
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn images_are_refused_at_queue_time_for_a_provider_without_image_support() {
         let (_fixture, core, _managed_root) = core_with_chat("working");
         attach_handles(&core, false);
 
-        let error = submit_input_with_attachments(
-            &core,
-            "chat".into(),
-            "while it works, look at this".into(),
-            vec![png_image()],
-        )
-        .unwrap_err();
+        let error = submit_input_with_preference(&core, "chat".into(), "look at this".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue))
+            .unwrap_err();
 
-        assert!(error.to_string().contains("held in the queue"), "{error}");
-        let db = core.db.lock().unwrap();
-        let queued: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM queued_session_input WHERE session_id='chat'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        drop(db);
-        assert_eq!(queued, 0, "the refusal happens before anything is enqueued");
+        assert!(error.to_string().contains("does not accept image attachments"), "{error}");
+        assert_eq!(session_input::pending_count(&core.db.lock().unwrap(), "chat").unwrap(), 0, "nothing is held");
+        assert_eq!(stored_queued_images(&core), 0);
+    }
+
+    #[test]
+    fn images_over_the_queue_budget_are_refused_with_the_reason() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        let large = wire::TurnImage { media_type: "image/png".into(), base64_data: "A".repeat(session_input::MAX_QUEUED_IMAGE_BYTES + 1) };
+
+        let error = submit_input_with_preference(&core, "chat".into(), "huge".into(), vec![large], Some(wire::ActiveTurnInput::Queue)).unwrap_err();
+
+        assert!(error.to_string().contains("too large"), "{error}");
+        assert_eq!(session_input::pending_count(&core.db.lock().unwrap(), "chat").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_queued_image_survives_a_restart_and_is_delivered_after_resume() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        submit_input_with_preference(&core, "chat".into(), "after restart".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue)).unwrap();
+        core.adapters.lock().unwrap().remove("chat");
+        end_turn(&core);
+        assert!(!drain_queued_input(&core, "chat"), "parked until the adapter is back");
+
+        let handles = attach_images(&core, false);
+        assert!(drain_queued_input(&core, "chat"));
+
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn a_provider_switch_that_loses_image_support_gives_the_message_up_out_loud() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        let first = submit_input_with_preference(&core, "chat".into(), "see the picture".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue))
+            .unwrap()
+            .queued_input_id
+            .unwrap();
+        submit_input_with_preference(&core, "chat".into(), "and then this".into(), Vec::new(), Some(wire::ActiveTurnInput::Queue)).unwrap();
+        let handles = attach_handles(&core, false);
+        end_turn(&core);
+
+        assert!(drain_queued_input(&core, "chat"), "the text behind it still goes");
+
+        assert_eq!(queued_state(&core, &first), session_input::STATE_ABANDONED);
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["and then this".to_owned()]);
+        assert_eq!(stored_queued_images(&core), 0);
+        let told: i64 = core.db.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM session_entries WHERE session_id='chat' AND payload LIKE '%does not accept images%'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(told, 1, "the person is told the message was not sent");
+    }
+
+    #[test]
+    fn clearing_the_queue_deletes_its_images() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        submit_input_with_preference(&core, "chat".into(), "later".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue)).unwrap();
+
+        session_input::discard_for_session(&core.db.lock().unwrap(), "chat").unwrap();
+
+        assert_eq!(stored_queued_images(&core), 0);
     }
 
     #[test]

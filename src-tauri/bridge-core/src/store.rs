@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 150;
+const LATEST_SCHEMA_VERSION: i64 = 151;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1169,6 +1169,8 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             149 => crate::taste::signals::install_corrections(&transaction)?,
             // Reading one chat for memory when a person asks.
             150 => crate::memory_extraction::install_asked_runs(&transaction)?,
+            // Images that wait in the queue with their message.
+            151 => crate::session_input::install_images(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -7776,6 +7778,29 @@ mod tests {
             "a legacy fixture must land on the current schema"
         );
         assert_eq!(backup_paths(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn migration_151_keeps_text_only_queued_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "DROP TRIGGER queued_session_input_image_settled;
+             DROP TRIGGER queued_session_input_image_deleted;
+             DROP TABLE queued_session_input_image;
+             DELETE FROM schema_version WHERE version>=151;
+             INSERT INTO queued_session_input(id,session_id,provider_text,display_text,state,created_at)
+                 VALUES('old','s','older words','older words','queued','now');",
+        )
+        .unwrap();
+        drop(db);
+
+        let db = open(&path).unwrap();
+        let queued = crate::session_input::next_queued(&db, "s").unwrap().unwrap();
+
+        assert_eq!((queued.id.as_str(), queued.provider_text.as_str()), ("old", "older words"));
+        assert!(crate::session_input::queued_images(&db, "old").unwrap().is_empty());
     }
 
     #[test]

@@ -289,7 +289,8 @@ describe("AsideChat", () => {
     expect(dialog().textContent).toContain("1 follow-up queued");
 
     await act(async () => { rejectSend?.(new Error("provider refused the send")); });
-    expect(box.value).toBe("keep this retry");
+    expect(box.value).toBe("keep this retry\n\nqueued follow-up");
+    expect(dialog().textContent).not.toContain("follow-up queued");
     expect(document.body.querySelectorAll("img")).toHaveLength(1);
     expect(dialog().textContent).toContain("Provider refused the send.");
   });
@@ -336,6 +337,42 @@ describe("AsideChat", () => {
     expect(onSend.mock.calls[1][0]).toBe("queued with image");
     expect(queuedAttachments).toHaveLength(1);
     expect(queuedAttachments![0].mediaType).toBe("image/png");
+  });
+
+  it("returns a failed queued follow-up and its image, not the message already sent", async () => {
+    let resolveFirst: (() => void) | undefined;
+    const onSend = vi.fn((text: string, _attachments?: ComposerAttachment[]) => text === "first send"
+      ? new Promise<void>(resolve => { resolveFirst = resolve; })
+      : Promise.reject(new Error("provider refused the send")));
+    await mount({ working: false, onSend });
+    const box = document.body.querySelector<HTMLTextAreaElement>("textarea")!;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
+    const type = (value: string) => act(async () => {
+      setter.call(box, value);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const enter = () => act(async () => {
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+
+    await type("first send");
+    await enter();
+    await type("queued with image");
+    const file = new File(["queued-image-bytes"], "queued.png", { type: "image/png" });
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: { items: [{ kind: "file", type: "image/png", getAsFile: () => file }] },
+    });
+    await act(async () => { box.dispatchEvent(pasteEvent); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    await enter();
+    expect(document.body.querySelectorAll("img")).toHaveLength(0);
+
+    await act(async () => { resolveFirst?.(); });
+
+    expect(onSend).toHaveBeenCalledTimes(2);
+    expect(box.value).toBe("queued with image");
+    expect(document.body.querySelectorAll("img")).toHaveLength(1);
   });
 
   it("routes an approval inside the panel through the aside's resolver", async () => {
