@@ -79,7 +79,7 @@ export { backgroundOutcome, backgroundTaskKey, describeBackgroundTask, formatEla
 export type { BackgroundTaskView } from "./backgroundTasks";
 export type { AdapterDescriptor, ChatToolItem, ChatTools, ChatToolSelection, ModelOption } from "./types";
 export type { ActiveTurnInput, AutoRunState, ChatAccess, ChatAgent, ChatLaunchTarget, ContextWindow, ContextWindowReading, ContextWindowsResult, ResolvedChatSettings, SessionPullRequest, SpeedTier } from "./protocol/generated/protocol";
-export { composerSlashMatches, composerSlashToken, insertComposerSlash } from "./composerSlash";
+export { composerSlashMatches, composerSlashToken, insertComposerSlash, isLocalSlashCommand } from "./composerSlash";
 export type { ComposerSlashToken } from "./composerSlash";
 export { slashCommandsForHarness, slashOwnershipBadge } from "./utils";
 export type { SlashCommand } from "./types";
@@ -88,7 +88,8 @@ export type { MentionCandidate } from "./fileMentions";
 export { markSegments, mentionMatch, splitMentionPath } from "./fileMentionRows";
 export type { MarkedSegment, MentionMatch, MentionPathParts } from "./fileMentionRows";
 export { formatReplyPrompt, parseReplyPrompt, replyTargetFor, withReplyEntry } from "./replyTo";
-export { folderName, shellCommand } from "./transcript/shellRun";
+export { folderName, isShellRunItem, shellCommand, shellDuration, shellRunView } from "./transcript/shellRun";
+export type { ShellRunView } from "./transcript/shellRun";
 export { queuedFollowUps } from "./sessionInput";
 export type { InputDelivery } from "./sessionInput";
 export { deliveryNotes } from "./conversation";

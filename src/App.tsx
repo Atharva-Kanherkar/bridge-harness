@@ -199,7 +199,7 @@ import { accountChoices, type AccountChoice } from "./providerAccounts";
 import { useComposerSuggestion } from "./useComposerSuggestion";
 import { ComposerSlashMenu } from "./components/ComposerSlashMenu";
 import { ComposerSuggestionStatus } from "./components/ComposerSuggestionStatus";
-import { composerSlashMatches, composerSlashToken, insertComposerSlash } from "./composerSlash";
+import { composerSlashMatches, composerSlashToken, insertComposerSlash, isLocalSlashCommand } from "./composerSlash";
 import { reduceConversation, undeliveredPending, userTurnWatermark, type ConversationItem } from "./conversation";
 import { projectSessionConversationCached } from "./transcript/projectionCache";
 import { folderName, shellCommand } from "./transcript/shellRun";
@@ -4285,7 +4285,7 @@ function AppContent() {
         if (flight.cancelled) { flight.stopIfCancelled(); return; }
         target = next.sessions.find(item => item.id === target.id) ?? target;
       }
-      localOnly = /^\/(usage|cost|stats|clear|new|reset|compact|recall|pins|unpin|pin)(\s|$)/i.test(text);
+      localOnly = isLocalSlashCommand(text);
       if (!localOnly && !liveStatuses.includes(target.status)) {
         flight.starting();
         startedRef.current.add(target.id);
@@ -4306,6 +4306,7 @@ function AppContent() {
       markSubmitted(latency);
       const outcome = await bridgeApi.submitInput(target.id, promptText, sentAttachments, activeTurnInput);
       markFlight(latency, "submit_input");
+      localOnly ||= outcome.handled === true;
       // A local command, steered or queued input has no first output of its own.
       if (localOnly || outcome.disposition !== "startedNewTurn") abandonFlight(latency);
       if (flight.cancelled) { flight.stopIfCancelled(); return; }

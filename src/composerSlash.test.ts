@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { composerSlashToken, composerSlashMatches, insertComposerSlash } from "./composerSlash";
+import { composerSlashToken, composerSlashMatches, insertComposerSlash, isLocalSlashCommand } from "./composerSlash";
 import type { SlashCommand } from "./types";
 
 describe("explicit slash discovery", () => {
@@ -30,5 +30,19 @@ describe("explicit slash discovery", () => {
     ];
     expect(composerSlashMatches(commands, composerSlashToken("use /")).map(c => c.name)).toEqual(["deploy", "review"]);
     expect(composerSlashMatches(commands, composerSlashToken("/")).map(c => c.name)).toEqual(["clear", "deploy", "review"]);
+  });
+});
+
+describe("isLocalSlashCommand", () => {
+  it("is true for the commands Bridge answers itself, with or without arguments", () => {
+    for (const text of ["/compact", "/usage", "/cost", "/stats", "/clear", "/new", "/reset", "/recall bug", "/pins", "/pin 3", "/unpin 3", "/COMPACT"]) {
+      expect(isLocalSlashCommand(text)).toBe(true);
+    }
+  });
+
+  it("is false for agent commands, prefixes and plain words", () => {
+    for (const text of ["/review", "/compacted", "/pinned", "compact", " /compact", "use /compact"]) {
+      expect(isLocalSlashCommand(text)).toBe(false);
+    }
   });
 });

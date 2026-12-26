@@ -34,3 +34,8 @@ export function insertComposerSlash(text: string, token: ComposerSlashToken, nam
   const next = text.slice(0, token.start) + inserted + separator + suffix;
   return { text: next, caret: token.start + inserted.length + 1 };
 }
+
+/** Commands Bridge answers on the Mac without the agent: they store no message of their own. */
+export function isLocalSlashCommand(text: string): boolean {
+  return /^\/(usage|cost|stats|clear|new|reset|compact|recall|pins|unpin|pin)(\s|$)/i.test(text);
+}
