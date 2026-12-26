@@ -116,10 +116,10 @@ pub(crate) mod fake {
 
     pub(crate) type Shared = Arc<Mutex<Log>>;
 
-    /// Holds warm spawns in flight while closed.
+    /// Holds warm spawns, or stops, in flight while closed.
     #[derive(Default)]
     pub(crate) struct Gate {
-        /// Closed, and how many spawns reached the gate.
+        /// Closed, and how many reached the gate.
         state: Mutex<(bool, usize)>,
         changed: Condvar,
     }
@@ -132,12 +132,12 @@ pub(crate) mod fake {
             self.state.lock().unwrap().0 = false;
             self.changed.notify_all();
         }
-        /// Wait until `count` warm spawns reached the gate.
+        /// Wait until `count` of them reached the gate.
         pub(crate) fn wait_entered(&self, count: usize) {
             let mut state = self.state.lock().unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             while state.1 < count {
-                assert!(std::time::Instant::now() < deadline, "no warm spawn reached the gate");
+                assert!(std::time::Instant::now() < deadline, "too few reached the gate");
                 state = self.changed.wait_timeout(state, Duration::from_millis(50)).unwrap().0;
             }
         }
@@ -189,6 +189,8 @@ pub(crate) mod fake {
         pub id: &'static str,
         pub log: Shared,
         pub gate: Arc<Gate>,
+        /// Holds processes in their stop while closed.
+        pub stops: Arc<Gate>,
         /// The settings stamp both fingerprints read.
         pub stamp: Arc<Mutex<String>>,
     }
@@ -222,7 +224,7 @@ pub(crate) mod fake {
                 sender.send(format!("{line}\n").into_bytes()).unwrap();
             }
             log.feeds.insert(provider.clone(), sender);
-            let runtime = FakeRuntime { provider: provider.clone(), turn: Arc::default(), log: self.log.clone() };
+            let runtime = FakeRuntime { provider: provider.clone(), turn: Arc::default(), log: self.log.clone(), stops: self.stops.clone() };
             let started = StartedAdapter {
                 runtime: Box::new(runtime),
                 reader: Box::new(std::io::BufReader::new(feed)),
@@ -362,6 +364,7 @@ pub(crate) mod fake {
         provider: String,
         turn: Arc<Mutex<Option<String>>>,
         log: Shared,
+        stops: Arc<Gate>,
     }
 
     impl AdapterRuntime for FakeRuntime {
@@ -388,6 +391,7 @@ pub(crate) mod fake {
         }
         /// Stopping ends the process: its stdout closes.
         fn stop(&mut self, _: ShutdownReason) {
+            self.stops.pass();
             let mut log = self.log.lock().unwrap();
             log.events.push(format!("{} stop", self.provider));
             log.feeds.remove(&self.provider);
@@ -399,6 +403,7 @@ pub(crate) mod fake {
         pub core: Arc<BridgeCore>,
         pub log: Shared,
         pub gate: Arc<Gate>,
+        pub stops: Arc<Gate>,
         pub stamp: Arc<Mutex<String>>,
     }
 
@@ -408,6 +413,7 @@ pub(crate) mod fake {
     /// thread limit.
     impl Drop for World {
         fn drop(&mut self) {
+            self.stops.open();
             self.core.retire();
             self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).feeds.clear();
         }
@@ -423,10 +429,11 @@ pub(crate) mod fake {
         core.chat_prewarm = crate::chat_prewarm::ChatPrewarm::new(enabled);
         let log = Shared::default();
         let gate = Arc::new(Gate::default());
+        let stops = Arc::new(Gate::default());
         let stamp = Arc::new(Mutex::new("stamp-1".to_owned()));
         let mut registry = AdapterRegistry::empty();
         for id in ["claude", "codex", "opencode"] {
-            let fake = FakeClaude { id, log: log.clone(), gate: gate.clone(), stamp: stamp.clone() };
+            let fake = FakeClaude { id, log: log.clone(), gate: gate.clone(), stops: stops.clone(), stamp: stamp.clone() };
             registry.register(Box::new(fake)).unwrap();
         }
         core.adapter_registry = Arc::new(registry);
@@ -442,7 +449,7 @@ pub(crate) mod fake {
             )
             .unwrap();
         }
-        World { dir, core: Arc::new(core), log, gate, stamp }
+        World { dir, core: Arc::new(core), log, gate, stops, stamp }
     }
 
     /// One draft as the app holds it.
@@ -678,8 +685,86 @@ fn a_touch_keeps_the_process_and_new_settings_replace_it() {
     assert_eq!((changed.outcome, changed.reserved_id.as_deref()), (PrewarmOutcome::Warming, Some(id.as_str())));
     settle(&world);
     let log = world.log.lock().unwrap();
-    assert_eq!(log.events, ["warm-1 spawn", "warm-1 stop", "warm-2 spawn"], "the old stops before the new spawns");
+    assert_eq!((log.count("warm-1 stop"), log.count("warm-2 spawn"), log.events.len()), (1, 1, 3), "{:?}", log.events);
     assert_eq!(log.warm[1].0.effort.as_deref(), Some("low"));
+}
+
+fn effort(level: &str) -> Draft {
+    direct().with("effort", json!({"value": level}))
+}
+
+/// T9: the next process is up while the one it replaces is still ending, and
+/// a third waits until that one is gone.
+#[test]
+fn a_replaced_process_ends_while_the_next_one_starts() {
+    let world = world();
+    let id = warm(&world, &direct());
+    world.stops.close();
+    prewarm(&world, &effort("low"), Some(&id));
+    world.stops.wait_entered(1);
+    eventually("the next process is up", || world.log.lock().unwrap().count("warm-2 spawn") == 1 && world.core.chat_prewarm.warm_id().is_some());
+    assert_eq!(world.log.lock().unwrap().count("warm-1 stop"), 0, "the old one is still ending");
+
+    // The draft's folder is the new process's now.
+    let scratch = world.core.chat_scratch_dir(&id);
+    assert!(scratch.is_dir());
+
+    // One at a time: the third does not start before the first is gone.
+    prewarm(&world, &effort("high"), Some(&id));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(world.log.lock().unwrap().count("warm-3 spawn"), 0);
+    world.stops.open();
+    settle(&world);
+    {
+        let log = world.log.lock().unwrap();
+        assert!(log.position("warm-1 stop") < log.position("warm-3 spawn"), "{:?}", log.events);
+        assert_eq!((log.count("warm-2 stop"), log.count("warm-3 stop")), (1, 0), "{:?}", log.events);
+    }
+    assert!(scratch.is_dir(), "a stop never removes the folder of the process that took over");
+    assert_eq!(ledger(&world), [("claude.prewarm".to_owned(), id.clone())]);
+
+    // The last one inherited the folder: with the draft gone, so is it.
+    assert!(world.core.chat_prewarm.cancel(&world.core, &id));
+    assert!(!scratch.exists());
+    assert!(ledger(&world).is_empty());
+}
+
+/// T9: the shutdown waits for a process that is still ending.
+#[test]
+fn shutdown_waits_for_a_replaced_process() {
+    let world = world();
+    let id = warm(&world, &direct());
+    world.stops.close();
+    prewarm(&world, &effort("low"), Some(&id));
+    world.stops.wait_entered(1);
+    let core = world.core.clone();
+    let retired = std::thread::spawn(move || core.retire());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!retired.is_finished());
+    world.stops.open();
+    retired.join().unwrap();
+    let log = world.log.lock().unwrap();
+    assert_eq!(log.count("warm-1 stop"), 1, "{:?}", log.events);
+    assert!(log.feeds.is_empty(), "every warm process is gone");
+}
+
+/// The shutdown waits for a spawn still in flight, which lands superseded and
+/// is stopped before the shutdown returns.
+#[test]
+fn shutdown_waits_for_a_spawn_in_flight() {
+    let world = world();
+    world.gate.close();
+    prewarm(&world, &direct(), None);
+    world.gate.wait_entered(1);
+    let core = world.core.clone();
+    let retired = std::thread::spawn(move || core.retire());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!retired.is_finished());
+    world.gate.open();
+    retired.join().unwrap();
+    let log = world.log.lock().unwrap();
+    assert_eq!(log.count("warm-1 stop"), 1, "{:?}", log.events);
+    assert!(log.feeds.is_empty(), "every warm process is gone");
 }
 
 /// T3

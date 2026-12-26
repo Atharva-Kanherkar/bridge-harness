@@ -56,7 +56,7 @@ impl RunningDaemon {
     }
 
     fn stop(mut self) {
-        self.daemon.state.shutting_down.store(true, Ordering::SeqCst);
+        self.daemon.state.shutting_down.request();
         if let Some(handle) = self.accept_loop.take() {
             handle.join().unwrap();
         }
@@ -589,7 +589,7 @@ fn a_killed_daemons_interrupted_turn_is_surfaced_after_restart() {
     // workspace off 'working' — the session is restartable, not wedged.
     assert_eq!(state["result"]["workspaces"][0]["status"], json!("ready"));
 
-    daemon.state.shutting_down.store(true, Ordering::SeqCst);
+    daemon.state.shutting_down.request();
     accept_loop.join().unwrap();
     daemon.shutdown(Duration::from_secs(5));
 }
@@ -920,10 +920,14 @@ fn requests_after_shutdown_are_refused_with_their_own_id() {
     // Discovery can notify this connection before the shutdown refusal. Queue
     // that traffic explicitly so it cannot be mistaken for a null-id reply.
     running.daemon.core.events.publish(bridge_core::events::CoreEvent::AdaptersChanged);
-    running.daemon.state.shutting_down.store(true, Ordering::SeqCst);
-    client.send(json!({"jsonrpc": "2.0", "id": 41, "method": "health/health"}));
-    // The read loop may close the connection on an idle poll before reading
-    // the frame; a refusal, when one arrives, must carry the request's id.
+    running.daemon.state.shutting_down.request();
+    // The daemon may close the connection before the frame is sent or read; a
+    // refusal, when one arrives, must carry the request's id.
+    let request = json!({"jsonrpc": "2.0", "id": 41, "method": "health/health"});
+    if let Err(error) = writeln!(client.writer, "{request}") {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        return running.stop();
+    }
     loop {
         let mut line = String::new();
         match client.reader.read_line(&mut line) {
@@ -1127,9 +1131,9 @@ fn shutdown_drains_open_connections_before_completing() {
     client.handshake(&running.token);
 
     // An idle-but-open connection: the drain must not need the client's
-    // cooperation — the read loop notices the flag on its next poll.
+    // cooperation — the request ends its wait.
     let daemon = running.daemon.clone();
-    daemon.state.shutting_down.store(true, Ordering::SeqCst);
+    daemon.state.shutting_down.request();
     let drained_by = Instant::now() + Duration::from_secs(5);
     while daemon.state.connections.load(Ordering::SeqCst) > 0 {
         assert!(Instant::now() < drained_by, "the idle connection never drained");

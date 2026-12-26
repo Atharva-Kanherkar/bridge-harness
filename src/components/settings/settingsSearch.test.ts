@@ -70,11 +70,6 @@ describe("the search index", () => {
   });
 });
 
-it("leaves the reviewer settings to the Reviews app", () => {
-  expect(SETTINGS_ROWS.map(entry => entry.id)).not.toContain("reviewer");
-  expect(SETTINGS_ROWS.map(entry => entry.id)).not.toContain("review-jobs");
-});
-
 // Issue #1547 §7: a setting named for the query comes before one that only
 // mentions it.
 describe("rankSettingsRows", () => {

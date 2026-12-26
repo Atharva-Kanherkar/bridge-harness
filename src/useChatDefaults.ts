@@ -11,6 +11,8 @@ type Resolution = {
   error?: string;
 };
 
+const draftKey = (workspaceId: string | null, overrides: ChatDefaults) => JSON.stringify([workspaceId, overrides]);
+
 /** Responses are bound to both scope and choices, including during retargeting.
  *
  *  The last resolution for the same project stays on screen while a new one is
@@ -23,7 +25,7 @@ export function useResolvedChatDraft(workspaceId: string | null, overrides: Chat
   const [result, setResult] = useState<Resolution>();
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
-  const key = JSON.stringify([workspaceId, overrides]);
+  const key = draftKey(workspaceId, overrides);
   // The serialized key decides when to ask again; the request reads the
   // overrides that key was made from.
   const latestOverrides = useLatest(overrides);
@@ -46,6 +48,10 @@ export function useResolvedChatDraft(workspaceId: string | null, overrides: Chat
     settings: current?.settings,
     error: current?.key === key ? current.error : undefined,
     loading: enabled && current?.key !== key,
+    /** The answer held for exactly this project and these choices, so a send
+     *  need not ask again. The create still refuses a revision that moved. */
+    settingsFor: (forWorkspaceId: string | null, forOverrides: ChatDefaults) =>
+      result?.key === draftKey(forWorkspaceId, forOverrides) ? result.settings : undefined,
     reload: useCallback(() => setRefresh(value => value + 1), []),
   };
 }

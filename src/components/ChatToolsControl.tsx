@@ -17,6 +17,7 @@ import { normalizeAccount } from "../providerAccounts";
 import type { ChatToolItem, ChatTools, ChatToolSelection, ChatToolsDraft } from "../types";
 import { RowButton } from "@/components/ui/row";
 import { SwitchTrack } from "@/components/ui/switch";
+import { useLatest } from "../useLatest";
 
 /**
  * The connectors and skills a chat starts with, beside the access control.
@@ -26,10 +27,28 @@ import { SwitchTrack } from "@/components/ui/switch";
  * busy chat refuses and keeps its old choice. A draft has no chat yet, so its
  * choice stays with the caller and travels inside the create of the chat.
  */
-export type ChatToolsControlProps = { disabled?: boolean } & (
+export type ChatToolsControlProps = { disabled?: boolean; host?: ChatToolsHost } & (
   | { sessionId: string; harness: string; account?: string | null; draft?: undefined }
   | { draft: ChatToolsDraft; choice: ChatToolSelection | null; onChoiceChange: (choice: ChatToolSelection | null) => void; sessionId?: undefined }
 );
+
+/** What the tools say about themselves on the trigger of the control that hosts them. */
+export type ChatToolsSummary = {
+  /** Short words for a choice that differs from all on, such as "3 tools off". Null at all on. */
+  change: string | null;
+  /** The row's own words in the host's panel. */
+  status: string;
+  loading: boolean;
+};
+
+/** Another control draws the trigger and opens the panel: the Options menu. */
+export type ChatToolsHost = {
+  trigger: RefObject<HTMLButtonElement>;
+  /** Each new value opens the panel. */
+  openRequest: number;
+  /** Null when this chat has no tools to list. */
+  onSummary: (summary: ChatToolsSummary | null) => void;
+};
 
 type Notice = { tone: "saved" | "refusal" | "error"; text: string };
 /** A server and a skill can share a name, so a row is its kind and its id. */
@@ -42,8 +61,8 @@ const describeTarget = (harness: string, account: string | null) =>
   `${HARNESS_LABEL[harness] ?? harness} (${account ? `account ${account}` : "own login"})`;
 
 export function ChatToolsControl(props: ChatToolsControlProps) {
-  const { disabled } = props;
-  const menu = useMenuPanel<HTMLButtonElement>({ width: 376, height: 480, beside: true });
+  const { disabled, host } = props;
+  const menu = useMenuPanel<HTMLButtonElement>({ width: 376, height: 480, beside: true, anchorTo: host?.trigger });
   const sessionId = props.sessionId;
   const draftHarness = props.draft?.harness;
   const draftAccount = props.draft?.account ?? null;
@@ -151,7 +170,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
   const unitless = !!data && data.items.length === 0 && data.sources.length === 0;
   // A harness with no units lists nothing and reads nothing. The create refuses a draft
   // choice for another target, so that choice stays in view until the person clears it.
-  if (unitless && !draftTarget) return null;
+  const hidden = unitless && !draftTarget;
 
   const account = data ? normalizeAccount(data.harness, data.account) : null;
   const own = !!data && fits(saved, data.harness, account);
@@ -239,6 +258,13 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
 
   const loading = !data && !loadError;
   const chipLabel = loading ? "Tools: loading" : choiceNotApplied ? "Tools: not applied" : offCount ? `Tools: ${offCount} left out` : "Tools: all on";
+  const summaryChange = loading ? null : choiceNotApplied ? "Tools not applied" : offCount ? `${offCount} ${offCount === 1 ? "tool" : "tools"} off` : null;
+  const status = loading ? "Loading" : choiceNotApplied ? "Not applied" : offCount ? `${offCount} off` : loadError ? "Couldn't load" : "All on";
+  const onSummary = host?.onSummary;
+  useEffect(() => {
+    onSummary?.(hidden ? null : { change: summaryChange, status, loading });
+  }, [onSummary, hidden, summaryChange, status, loading]);
+  useEffect(() => () => onSummary?.(null), [onSummary]);
   const toggle = () => {
     if (!menu.open) {
       setNotice(null);
@@ -249,12 +275,20 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
     }
     menu.toggle();
   };
+  const toggleRef = useLatest(toggle);
+  const openRequest = host?.openRequest ?? 0;
+  const handledRequest = useRef(openRequest);
+  useEffect(() => {
+    if (openRequest === handledRequest.current) return;
+    handledRequest.current = openRequest;
+    if (!menu.open) toggleRef.current();
+  }, [openRequest, toggleRef, menu.open]);
+  if (hidden) return null;
 
   return <>
-    <Button
+    {!host && <Button
       ref={menu.triggerRef}
-      variant="quiet"
-      size="sm"
+      variant="ghost"
       disabled={disabled}
       onClick={toggle}
       aria-haspopup="menu"
@@ -272,7 +306,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
         ? <span className="whitespace-nowrap text-warning">not applied</span>
         : offCount > 0 && <span className="whitespace-nowrap rounded-full bg-accent px-1.5 tabular-nums text-foreground">{offCount} off</span>}
       <ChevronDown size={14} className={cn("shrink-0 transition-transform @max-md/composer:hidden", menu.open && "rotate-180")} aria-hidden="true" />
-    </Button>
+    </Button>}
     {/* A long list keeps its height, so the search field stays in place while the results change. */}
     <MenuPanel controller={menu} label="Tools of this chat" className={cn("@container flex flex-col", long && "h-120")}>
       <div className="shrink-0 px-2 pb-1.5 pt-1">
@@ -280,7 +314,6 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
           <p className="text-ui font-medium text-foreground">Tools of this chat</p>
           {base && leavesOut(base) && <Button
             variant="ghost"
-            size="xs"
             role="menuitem"
             tabIndex={-1}
             disabled={!!pending || disabled}
@@ -298,7 +331,6 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
         {/* The create refuses a draft choice for another target, so the draft can drop it. */}
         {props.draft && draftTarget && <Button
           variant="outline"
-          size="xs"
           role="menuitem"
           tabIndex={-1}
           disabled={disabled}
@@ -313,7 +345,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       {loading && <SkeletonRows label="Loading tools" rows={4} meta={false} trailing framed={false} density="menu" />}
       {!data && loadError && <div className="px-2 py-1.5">
         <p role="alert" className="text-caption leading-4 text-destructive">{loadError}</p>
-        <Button variant="ghost" size="xs" role="menuitem" tabIndex={-1} onClick={() => void load()} className="-ml-2 mt-1">
+        <Button variant="ghost" role="menuitem" tabIndex={-1} onClick={() => void load()} className="-ml-2 mt-1">
           <RotateCw className="size-3" aria-hidden="true" />Try again
         </Button>
       </div>}
@@ -353,7 +385,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
                 }}
                 onRemove={() => void change(removed(base, item), { kind: item.kind, id: item.id, on: null })}
               />)}
-              {folds && <Button variant="ghost" size="xs" aria-expanded={open} aria-label={open ? `Show less of ${group}` : `Show all ${entries.length} of ${group}`}
+              {folds && <Button variant="ghost" aria-expanded={open} aria-label={open ? `Show less of ${group}` : `Show all ${entries.length} of ${group}`}
                 onClick={() => setExpanded(open ? expanded.filter(entry => entry !== id) : [...expanded, id])}>
                 {open ? "Show less" : `Show all ${entries.length}`}
                 <ChevronDown className={cn("size-3", open && "rotate-180")} aria-hidden="true" />
@@ -402,7 +434,7 @@ function ToolSearch({ query, onQuery, trigger }: { query: string; onQuery: (quer
     <Search size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
     <Input unstyled size="bare" ref={input} className="min-w-0 flex-1" value={query} onChange={event => onQuery(event.target.value)} onKeyDown={onKeyDown}
       placeholder="Search tools" aria-label="Search tools" autoComplete="off" autoCorrect="off" spellCheck={false} />
-    {query && <Button variant="quiet" size="icon-xs" aria-label="Clear search" tooltip="Clear search" onClick={() => { onQuery(""); input.current?.focus(); }}><X aria-hidden="true" /></Button>}
+    {query && <Button variant="ghost" size="icon" aria-label="Clear search" tooltip="Clear search" onClick={() => { onQuery(""); input.current?.focus(); }}><X aria-hidden="true" /></Button>}
   </div>;
 }
 
@@ -419,8 +451,8 @@ function ToolRow({ item, pending, busy, onSwitch, onRemove }: {
 }) {
   const figure = figureText(item);
   const remove = !item.seen && <Button
-    variant="quiet"
-    size="icon-xs"
+    variant="ghost"
+    size="icon"
     role="menuitem"
     tabIndex={-1}
     disabled={busy}

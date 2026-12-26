@@ -38,7 +38,7 @@ pub use builtin::{builtin, builtins, BadgeSource, BuiltinApp};
 
 /// `bridge` server tools that belong to Bridge itself, not to an app. They
 /// cannot be turned off. `(name, asks_first)`.
-pub const CORE_TOOLS: [(&str, bool); 22] = [
+pub const CORE_TOOLS: [(&str, bool); 33] = [
     ("apps_draft", false),
     ("apps_open", false),
     ("html_preview", false),
@@ -62,6 +62,19 @@ pub const CORE_TOOLS: [(&str, bool); 22] = [
     ("device_press", true),
     ("device_app", true),
     ("device_shut_down", true),
+    ("slack_channels", false),
+    ("slack_messages", false),
+    // Offered only to a chat that answers in Slack, whose own policy names
+    // each one it may call (`slack_bot::chats::policy_for_session`).
+    ("slack_thread", true),
+    ("slack_search", true),
+    ("project_list", true),
+    ("project_search", true),
+    ("project_files", true),
+    ("project_read", true),
+    ("project_log", true),
+    ("work_status", true),
+    ("work_plan", true),
 ];
 
 /// The app an attention kind's badge belongs to. Every current kind is about

@@ -10,7 +10,9 @@ import { Card, CardAction, CardDescription, CardFooter, CardHeader, CardPanel, C
 import { DataCell } from "@/components/ui/data-cell";
 import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { DisclosureRow } from "@/components/ui/disclosure";
 import { FilterMenu } from "@/components/ui/filter-menu";
+import { ImagePreview } from "@/components/ui/image-preview";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { ListRow } from "@/components/ui/list-row";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
@@ -18,8 +20,10 @@ import { MoreMenu } from "@/components/ui/more-menu";
 import { PaneState } from "@/components/ui/pane";
 import { Popover, PopoverClose, PopoverDescription, PopoverPopup, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { SectionRail } from "@/components/ui/section-rail";
 import { SkeletonCards, SkeletonDot, SkeletonPanel, SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skeleton";
 import { SwitchTrack } from "@/components/ui/switch";
+import { UndoBar, type UndoNotice } from "@/components/ui/undo-bar";
 
 export function Menus() {
   const [range, setRange] = useState<"7" | "30">("30");
@@ -41,6 +45,30 @@ export function Menus() {
     ]} />
     {pinned && <span className="flex items-center gap-1 text-meta"><Pinned aria-hidden="true" />Pinned</span>}
     {details && <KbdGroup aria-label={modKey("K")}><Kbd>{isMacPlatform() ? MAC_GLYPHS.meta : "Ctrl"}</Kbd><Kbd>K</Kbd></KbdGroup>}
+  </div>;
+}
+
+const PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><rect width="640" height="400" fill="slategray"/><circle cx="320" cy="200" r="90" fill="lightgray"/></svg>')}`;
+
+const NOTES = ["Ship the release notes every Friday, before anyone asks where they are and before the announcement goes out.", "Check the numbers twice."];
+
+export function Folds() {
+  const [section, setSection] = useState<"all" | "done">("all");
+  const [open, setOpen] = useState<number | null>(0);
+  const [removed, setRemoved] = useState<number>();
+  const [notice, setNotice] = useState<UndoNotice>();
+  // Rows and sections reach 12px past their text, into a screen's own margin.
+  return <div className="grid grid-cols-[minmax(0,1fr)] gap-x-12 px-3 @min-[760px]/main:grid-cols-[208px_minmax(0,1fr)]">
+    <SectionRail label="Note sections" value={section} onChange={setSection}
+      groups={[{ items: [{ value: "all", label: "All notes", count: 2 }] }, { label: "Older", items: [{ value: "done", label: "Done" }] }]} />
+    <div>
+      {section === "done" ? <p className="py-3 text-ui">Nothing here yet.</p> : NOTES.map((note, index) => index !== removed && <DisclosureRow key={note} title={note} meta="From a chat"
+        open={open === index} onToggle={() => setOpen(open === index ? null : index)}
+        end={<Button variant="ghost" size="compact" onClick={() => { setRemoved(index); setNotice({ key: Date.now(), message: "Note removed", seconds: 5 }); }}>Remove</Button>}>
+        <p className="pb-4 text-ui">Added on Monday.</p>
+      </DisclosureRow>)}
+    </div>
+    <UndoBar notice={notice} onUndo={() => { setRemoved(undefined); setNotice(undefined); }} />
   </div>;
 }
 
@@ -68,6 +96,7 @@ export function Overlays() {
         <PopoverClose render={<Button variant="outline" size="compact" className="mt-3" />}>Done</PopoverClose>
       </PopoverPopup>
     </Popover>
+    <ImagePreview src={PICTURE} alt="sample picture" className="size-8" />
     <Button variant="outline" onClick={() => setNotice(true)}>Show notification</Button>
     {notice && <TransientAlert title="Workflow paused" message="Scheduled runs are on hold." variant="success" onDismiss={() => setNotice(false)} />}
   </div>;

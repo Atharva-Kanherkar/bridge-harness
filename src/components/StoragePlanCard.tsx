@@ -103,7 +103,7 @@ export function StoragePlanCard({ body }: { body: string }) {
           </div>
           <div className="flex shrink-0 flex-col items-end gap-1">
             <span className="tabular-nums text-foreground">{diskBytes(item.sizeBytes)}</span>
-            {host && <Button variant="quiet" size="icon-2xs" onClick={() => host.reveal(item.path)} aria-label={`Show ${name} on the page`}><FolderOpen size={13} aria-hidden="true" /></Button>}
+            {host && <Button variant="ghost" size="icon-compact" onClick={() => host.reveal(item.path)} aria-label={`Show ${name} on the page`}><FolderOpen size={13} aria-hidden="true" /></Button>}
           </div>
         </li>;
       })}
@@ -122,7 +122,7 @@ export function StoragePlanCard({ body }: { body: string }) {
             {command.frees !== null && <span className="tabular-nums text-foreground">{diskBytes(command.frees)}</span>}
             {host && (done
               ? <span className="inline-flex items-center gap-1 text-caption text-success"><Check size={12} aria-hidden="true" />Approved</span>
-              : <Button variant="quiet" size="2xs" onClick={() => approve([command])}>Run it</Button>)}
+              : <Button variant="ghost" size="compact" onClick={() => approve([command])}>Run it</Button>)}
           </div>
         </li>;
       })}
@@ -131,15 +131,15 @@ export function StoragePlanCard({ body }: { body: string }) {
     {host
       ? <footer className="flex flex-wrap items-center gap-2 border-t border-border bg-muted/40 px-3 py-2">
         {live.length > 0 && <>
-          <Button variant="default" size="xs" disabled={working || host.busy || chosen.length === 0} onClick={() => void trash()}>
+          <Button variant="default" disabled={working || host.busy || chosen.length === 0} onClick={() => void trash()}>
             <Trash2 size={13} aria-hidden="true" />
             {chosen.length === 0 ? "Nothing ticked" : `Move ${chosen.length} to Trash · ${diskBytes(chosenBytes)}`}
           </Button>
-          <Button variant="quiet" size="xs" disabled={chosen.length === 0} onClick={() => host.select(chosen)}>
+          <Button variant="ghost" disabled={chosen.length === 0} onClick={() => host.select(chosen)}>
             <MousePointerClick size={13} aria-hidden="true" />Select on page
           </Button>
         </>}
-        {pendingCommands.length > 1 && <Button variant="quiet" size="xs" onClick={() => approve(pendingCommands)}>Run all {pendingCommands.length}</Button>}
+        {pendingCommands.length > 1 && <Button variant="ghost" onClick={() => approve(pendingCommands)}>Run all {pendingCommands.length}</Button>}
         {outcome && <p role="status" className="w-full px-1 pt-1 text-caption text-muted-foreground">{outcome}</p>}
       </footer>
       : <p className="border-t border-border px-4 py-2 text-caption text-muted-foreground">Open Settings → Data &amp; storage to act on this plan.</p>}

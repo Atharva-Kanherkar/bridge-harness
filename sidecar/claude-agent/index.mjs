@@ -51,6 +51,10 @@ const { query } = sdkEntry
 
 const sdkImportedMs = Math.round(performance.now() - bootStarted);
 
+// Node opened this process's module cache when it started. Claude Code and the
+// commands it runs inherit the environment, and must not fill the same folder.
+delete process.env.NODE_COMPILE_CACHE;
+
 // A closed pipe means the parent can no longer receive protocol frames. Exit
 // unsuccessfully instead of trying to report another frame to that same pipe.
 process.stdout.on("error", () => process.exit(1));
@@ -134,7 +138,7 @@ const asks = createAskRelay(writeFrame);
 const commitRules = createCommitRules();
 const options = config.catalog === true
   ? catalogOptions()
-  : buildOptions({ ...config, projectTrusted: isTrustedFolder(config.cwd) }, asks.ask, commitRules);
+  : buildOptions({ ...config, projectTrusted: config.folderTrusted === true || isTrustedFolder(config.cwd) }, asks.ask, commitRules);
 
 // An interactive chat serves Bridge's stdio servers in-process, so Claude Code
 // starts without waiting for every connector first (see mcp-proxy.mjs).

@@ -840,6 +840,64 @@ pub struct MemoryTopics {
     pub sorted_at: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetMemoryStoryParams {
+    pub record_id: String,
+}
+
+/// A chat a memory's story names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryStoryChat {
+    pub session_id: String,
+    pub title: String,
+    /// When the memory was saved there, or when that chat was last given it.
+    pub at: String,
+}
+
+/// The chats the person's memories and rules came from, newest first. A chat
+/// that was deleted is not in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySources {
+    pub chats: Vec<MemoryStoryChat>,
+}
+
+/// Where a memory came from, and which chats have been given it since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryStory {
+    pub record_id: String,
+    /// The chat it came from. Absent when it was typed on the Memory screen,
+    /// or that chat is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<MemoryStoryChat>,
+    /// The person's own message behind it, shortened when long. Absent when
+    /// none is cited, or when the message holds a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// Chats started with this memory, or with a version it replaced, newest
+    /// first. Workers and the source chat are not listed.
+    pub chats: Vec<MemoryStoryChat>,
+    /// How many such chats there are; `chats` names only the newest.
+    pub chat_count: i64,
+}
+
+/// What a chat started now, in no repository, would be told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NewChatMemories {
+    /// Whether new chats are given memory at all.
+    pub enabled: bool,
+    /// In the order the chat reads them.
+    pub items: Vec<MemoryPacketItem>,
+    /// Memories and rules that did not fit.
+    pub left_out: i64,
+    pub chars_used: i64,
+    pub chars_max: i64,
+}
+
 /// Settled runs, newest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

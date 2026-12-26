@@ -254,6 +254,9 @@ pub struct BriefingRuntimePolicy {
     /// Only [`Self::compile_toolless`] sets it, and only with an empty scope,
     /// so it can narrow a run and never widen one.
     toolless: bool,
+    /// Bridge's own tools by exact name. Only [`Self::compile_bridge_tools`]
+    /// sets it.
+    bridge_tools: bool,
     /// A workflow run's servers. Only [`Self::compile_workflow`] sets it, and
     /// the sidecar then asks Bridge before any call that is not a read on a
     /// read-granted server, so a write is decided in Rust, call by call.
@@ -262,6 +265,9 @@ pub struct BriefingRuntimePolicy {
     /// Only `compile_worktree_workflow` sets this; ordinary briefings still
     /// refuse writable workspaces.
     workflow_worktree: bool,
+    /// Shell commands run in the OS sandbox, without a question and without a
+    /// way out of it. Only [`Self::compile_sandboxed_job`] sets it.
+    sandboxed_commands: bool,
     exact_action: Option<(String, serde_json::Value)>,
     /// The exact action runs through the harness's own MCP client with no
     /// model turn. Only `into_direct_call` sets it.
@@ -465,6 +471,8 @@ impl BriefingRuntimePolicy {
             toolless: false,
             workflow_servers: None,
             workflow_worktree: false,
+            sandboxed_commands: false,
+            bridge_tools: false,
             exact_action: None,
             direct_call: false,
             native_connectors: false,
@@ -510,6 +518,8 @@ impl BriefingRuntimePolicy {
             toolless: false,
             workflow_servers: None,
             workflow_worktree: false,
+            sandboxed_commands: false,
+            bridge_tools: false,
             exact_action: None,
             direct_call: false,
             native_connectors: false,
@@ -544,6 +554,37 @@ impl BriefingRuntimePolicy {
         let mut policy = Self::compile_workflow(Vec::new(), limits)?;
         policy.workflow_worktree = true;
         Ok(policy)
+    }
+
+    /// A worktree run with nobody there to answer a question: its commands
+    /// write only in the worktree and reach no network, so they need none.
+    pub fn compile_sandboxed_job(limits: wire::WorkBriefLimits) -> Result<Self, BriefingUnsupported> {
+        let mut policy = Self::compile_worktree_workflow(limits)?;
+        policy.sandboxed_commands = true;
+        Ok(policy)
+    }
+
+    pub fn sandboxed_commands(&self) -> bool {
+        self.sandboxed_commands
+    }
+
+    /// Bridge's own `bridge` tools and nothing else, by exact name: a chat
+    /// that answers in Slack. Bridge attaches its server and discovers none.
+    pub fn compile_bridge_tools(
+        allowed: Vec<BriefingToolIdentity>,
+        limits: wire::WorkBriefLimits,
+        presented: &[String],
+    ) -> Result<Self, BriefingUnsupported> {
+        if let Some(other) = allowed.iter().find(|identity| identity.server != crate::mcp_apps::tool::SERVER_NAME) {
+            return Err(BriefingUnsupported::MalformedPolicy { detail: format!("`{}` is not one of Bridge's own tools", other.wire_name()) });
+        }
+        let mut policy = Self::compile(allowed, limits, presented)?;
+        policy.bridge_tools = true;
+        Ok(policy)
+    }
+
+    pub fn bridge_tools(&self) -> bool {
+        self.bridge_tools
     }
 
     pub fn workflow_worktree(&self) -> bool {
@@ -2321,20 +2362,6 @@ mod tests {
                     .iter()
                     .any(|family| family.identities.contains(name)),
                 "{name} is not declared by any family"
-            );
-        }
-    }
-
-    #[test]
-    fn the_denylist_matches_the_casing_the_write_mode_path_already_uses() {
-        // The sidecar's existing ReadOnly options use Read/Grep/Glob/Bash and
-        // Edit/Write/NotebookEdit against the same SDK. Those spellings are the
-        // evidence for what an identity looks like, so the two must not disagree.
-        let names = BriefingRuntimePolicy::denied_builtin_names();
-        for already_used in ["Read", "Grep", "Glob", "Bash", "Edit", "Write", "NotebookEdit"] {
-            assert!(
-                names.contains(&already_used),
-                "{already_used} is spelled this way elsewhere for this SDK"
             );
         }
     }

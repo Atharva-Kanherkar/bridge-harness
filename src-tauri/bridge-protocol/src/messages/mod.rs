@@ -39,6 +39,7 @@ mod live_pages;
 mod browser;
 mod clones;
 mod companion;
+mod slack;
 mod phone;
 mod keys;
 mod common;
@@ -92,6 +93,7 @@ pub use app_preferences::*;
 pub use approvals::*;
 pub use artifacts::*;
 pub use companion::*;
+pub use slack::*;
 pub use phone::*;
 pub use attention::*;
 pub use auth::*;
@@ -399,6 +401,9 @@ typed_methods![
     (GetCleanupSuggestions, _, MemoryCleanupSuggestions),
     (CleanUp, CleanUpParams, MemoryCleanUpResult),
     (GetTopics, _, MemoryTopics),
+    (GetMemorySources, _, MemorySources),
+    (GetMemoryStory, GetMemoryStoryParams, MemoryStory),
+    (GetNewChatMemories, _, NewChatMemories),
     (ListMemoryProjects, _, ListMemoryProjectsResult),
     (MoveMemoryRecord, MoveMemoryRecordParams, MemoryRecord),
     (LearnFromChat, LearnFromChatParams, ChatLearning),
@@ -495,6 +500,10 @@ typed_methods![
     (PreviewTrailBrief, PreviewTrailBriefParams, PreviewTrailBriefResult),
     (CarryTrailBrief, CarryTrailBriefParams, CarryTrailBriefResult),
     (ListTrailCandidates, ListTrailCandidatesParams, ListTrailCandidatesResult),
+    (GetTrailGrouping, GetTrailGroupingParams, GetTrailGroupingResult),
+    (SetTrailGrouping, SetTrailGroupingParams, SetTrailGroupingResult),
+    (AnswerTrailSuggestion, AnswerTrailSuggestionParams, AnswerTrailSuggestionResult),
+    (DissolveTrail, DissolveTrailParams, DissolveTrailResult),
     (CreateFactoryInitiative, InitiativeCreateParams, InitiativeCreateResult),
     (ListFactoryInitiatives, InitiativeListParams, InitiativeListResult),
     (ReadFactoryInitiative, InitiativeGetParams, InitiativeGetResult),
@@ -617,6 +626,13 @@ typed_methods![
     (RemoveCompanion, RemoveCompanionParams, CompanionList),
     (SaveCompanionSettings, SaveCompanionSettingsParams, CompanionSettings),
     (SendCompanionTest, _, CompanionTestResult),
+    (SlackStatus, _, SlackStatus),
+    (ConnectSlack, ConnectSlackParams, SlackStatus),
+    (DisconnectSlack, _, SlackStatus),
+    (SlackDirectory, _, SlackDirectory),
+    (SetSlackChannel, SetSlackChannelParams, SlackStatus),
+    (SetSlackPerson, SetSlackPersonParams, SlackStatus),
+    (SetSlackTeamKey, SetSlackTeamKeyParams, SlackStatus),
     (PhoneLinkStatus, _, PhoneLinkStatus),
     (SavePhoneLinkSettings, SavePhoneLinkSettingsParams, PhoneLinkStatus),
     (CreatePhoneOffer, _, PhoneOffer),
@@ -626,6 +642,7 @@ typed_methods![
     (ResetPhoneLink, _, PhoneLinkStatus),
     (GetAppPreferences, _, AppPreferences),
     (SaveAppPreferences, SaveAppPreferencesParams, AppPreferences),
+    (GetFolderTrust, GetFolderTrustParams, FolderTrust),
     (ListThemes, _, ThemeLibrary),
     (SaveTheme, SaveThemeParams, ThemeWriteResult),
     (RemoveTheme, RemoveThemeParams, ThemeWriteResult),

@@ -536,6 +536,8 @@ pub struct BridgeCore {
     pub team_telemetry: crate::team_telemetry::TeamTelemetryRuntime,
     /// Forwards notifications and agent limits to paired iPhones.
     pub companion: crate::companion::CompanionRuntime,
+    /// The Slack bot's connection. See `slack_bot`.
+    pub slack: crate::slack_bot::SlackRuntime,
     /// The Bridge phone app on the local network: the listener's report,
     /// signed-in phones and the sign-in throttle. See `phone_link`.
     pub phone_link: Arc<crate::phone_link::PhoneLinkRuntime>,
@@ -767,6 +769,7 @@ impl BridgeCore {
         self.retired.store(true, std::sync::atomic::Ordering::SeqCst);
         self.wake_limit_recovery();
         crate::team_telemetry::wake(self);
+        crate::slack_bot::wake(self);
         // A warm process is no chat's yet; nothing else would stop it.
         self.chat_prewarm.shutdown(self);
         self.auto_runs.cancel_all();
@@ -982,6 +985,7 @@ impl BridgeCore {
             sync: Default::default(),
             team_telemetry: Default::default(),
             companion: Default::default(),
+            slack: Default::default(),
             phone_link: Default::default(),
             session_context: Mutex::new(Default::default()),
             shell_runs: Default::default(),
@@ -1046,6 +1050,7 @@ impl BridgeCore {
         // `DatabaseDamaged` so the host can offer recovery; every other
         // failure is unchanged.
         let connection = store::open(&db_path).map_err(crate::database_recovery::mark_damage)?;
+        crate::folder_trust::remember(crate::app_preferences::read(&connection)?.values.folder_trust.as_ref());
         let telemetry_connection = store::open_telemetry(&telemetry_db_path)?;
         session_supervisor::SessionSupervisor::recover_tracked_adapter_processes(&connection)?;
         // Children beyond the per-session claims — discovery and control
@@ -1056,7 +1061,7 @@ impl BridgeCore {
         let ledger_root = config.data_dir.join("process-ledger");
         crate::process_ledger::register_ledger_root(&ledger_root);
         crate::claude_adapter::register_node_compile_cache_root(
-            config.data_dir.join("node-compile-cache"),
+            config.data_dir.join(crate::claude_adapter::SIDECAR_CACHE_DIR),
         );
         // Agents build inside their checkouts, which is what makes a worktree
         // cost gigabytes rather than megabytes. One cache per repository, kept
@@ -1112,6 +1117,12 @@ impl BridgeCore {
                 &config.data_dir,
                 Some(Arc::new(move || events.publish(CoreEvent::AdaptersChanged))),
             );
+        }
+        // Read every harness's version now, off this thread, so the answers
+        // are cached by the time a client first asks for health.
+        {
+            let registry = adapter_registry.clone();
+            std::thread::spawn(move || registry.descriptors());
         }
         let credential_broker = Arc::new(credential_broker::CredentialBroker::new()?);
         // Names and sites only; values stay in the Keychain until a call.
@@ -1225,6 +1236,7 @@ impl BridgeCore {
             sync,
             team_telemetry: Default::default(),
             companion: Default::default(),
+            slack: Default::default(),
             phone_link: Default::default(),
             session_context: Mutex::new(Default::default()),
             shell_runs: Default::default(),

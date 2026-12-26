@@ -435,8 +435,7 @@ pub fn command(program: &Path, sandbox: Option<&ReadOnlySandbox>) -> Result<Comm
 }
 
 /// [`command`] for a process Bridge waits for itself, with its own deadline:
-/// the same boundary without the watchdog, which only notices an exit every
-/// two seconds.
+/// the same boundary without the watchdog.
 pub fn brief_command(program: &Path, sandbox: &ReadOnlySandbox) -> Result<Command, BridgeError> {
     crate::runtime::assert_not_holding_db_for_process("sandboxed command");
     sandboxed_command(program, sandbox, |program, arguments| {

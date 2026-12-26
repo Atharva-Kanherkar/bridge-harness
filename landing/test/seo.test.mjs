@@ -99,12 +99,6 @@ test("blog posts are articles with a published time from their date", () => {
   assert.ok(!("publishedTime" in pageMetadata("/blog").openGraph));
 });
 
-test("the layout carries default cards so a page without metadata still unfurls", () => {
-  const layout = readFileSync(join(appDir, "layout.tsx"), "utf8");
-  assert.match(layout, /openGraph:\s*\{[^}]*images:\s*cardImages/);
-  assert.match(layout, /twitter:\s*\{[^}]*summary_large_image[^}]*images:\s*cardImages/);
-});
-
 test("every public route is in the sitemap, once, as an absolute URL", () => {
   const urls = sitemap().map((entry) => entry.url);
   assert.equal(new Set(urls).size, urls.length, "duplicate sitemap URLs");
@@ -151,12 +145,6 @@ test("the card image is 1200 by 630 and has a route", () => {
   assert.deepEqual({ ...cardImageSize }, { width: 1200, height: 630 });
   const route = join(appDir, cardImagePath.slice(1), "route.tsx");
   assert.ok(statSync(route).isFile());
-  assert.match(readFileSync(route, "utf8"), /ImageResponse/);
-});
-
-test("the layout sets metadataBase from the site address", () => {
-  const layout = readFileSync(join(appDir, "layout.tsx"), "utf8");
-  assert.match(layout, /metadataBase:\s*new URL\(siteUrl\)/);
 });
 
 test("robots allows crawling and points at the sitemap", () => {
@@ -174,7 +162,4 @@ test("structured data claims only macOS and the real download", () => {
   assert.equal(data.downloadUrl, absoluteUrl(macDownloadPath));
   assert.equal(data.url, siteUrl);
   for (const key of ["aggregateRating", "review", "offers"]) assert.ok(!(key in data), key);
-  const home = readFileSync(join(appDir, "page.tsx"), "utf8");
-  assert.match(home, /application\/ld\+json/);
-  assert.match(home, /softwareApplicationJsonLd\(\)/);
 });

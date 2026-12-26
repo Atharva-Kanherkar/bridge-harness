@@ -1,0 +1,1 @@
+{"envelope_id": "env-9", "type": "events_api", "payload": {"type": "event_callback", "team_id": "T1", "event_id": "Ev9", "event": {"type": "agent_session_stopped", "user": "U1", "channel": "D1", "thread_ts": "1.1", "event_ts": "3.3", "streaming_message_ts": ["2.1"]}}}

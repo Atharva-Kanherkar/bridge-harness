@@ -912,9 +912,7 @@ impl BridgeCore {
         }
         let descriptor = self
             .adapter_registry
-            .descriptors()
-            .into_iter()
-            .find(|descriptor| descriptor.id == adapter_id)
+            .launch_descriptor(&adapter_id)
             .ok_or_else(|| {
                 BridgeError::Invalid(format!("No model adapter is registered for {adapter_id}"))
             })?;
@@ -1620,10 +1618,12 @@ impl BridgeCore {
     pub fn refresh_account_usage(&self) -> Result<(), BridgeError> {
         // Claude: a global, read-only account query — no running session
         // required. The probe shells out and can be slow; it runs on its own
-        // thread and publishes when it returns.
-        if binary::resolve("claude").is_some() {
+        // thread and publishes when it returns. A request that arrives during
+        // a check is answered by that check.
+        if let Some(check) = binary::resolve("claude").and_then(|_| claude_adapter::begin_usage_check()) {
             let events = self.events.clone();
             std::thread::spawn(move || {
+                let _check = check;
                 let cwd = std::env::temp_dir();
                 let cwd = cwd.to_string_lossy();
                 if let Some(data) = claude_adapter::read_usage_snapshot(cwd.as_ref()) {
@@ -2535,7 +2535,7 @@ pub(crate) fn fork_session_records(
     // do neither. An imported chat is the same: it is history that never
     // starts, and a fork of it is an ordinary chat that can.
     let from_import = kind == "imported";
-    let kind = if kind == crate::workflow_run::WORKFLOW_SESSION_KIND || from_import { "direct".to_owned() } else { kind };
+    let kind = if kind == crate::workflow_run::WORKFLOW_SESSION_KIND || kind == crate::slack_bot::chats::SLACK_SESSION_KIND || from_import { "direct".to_owned() } else { kind };
     let fork_harness = harness.map(|value| store::harness_name(value).into_owned());
     let child_harness = fork_harness.as_deref().unwrap_or(&parent_harness);
     let child_model = match (model, parent_model.as_deref()) {
@@ -2800,7 +2800,7 @@ fn resolve_direct_selection(
     harness: Option<&Harness>,
     model: Option<&str>,
 ) -> Result<OrchestratorSelection, BridgeError> {
-    let descriptors = registry.descriptors();
+    let descriptors = registry.launch_descriptors();
     let selected_id = harness.map(store::harness_name);
     let descriptor = descriptors
         .iter()
@@ -2836,7 +2836,7 @@ pub fn resolve_orchestrator_selection(
     db: &Connection,
     registry: &adapters::AdapterRegistry,
 ) -> Result<OrchestratorSelection, BridgeError> {
-    let descriptors = registry.descriptors();
+    let descriptors = registry.launch_descriptors();
     let configured_agent = agent_config::default_orchestrator(db);
     if let Some(agent) = configured_agent.as_ref() {
         // Any harness the registry actually runs may be the configured

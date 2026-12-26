@@ -34,6 +34,7 @@ mod events;
 mod phone;
 mod remote;
 mod server;
+mod shutdown;
 
 use bridge_core::events::EventBus;
 use bridge_core::ownership::{DataDirLease, OwnerKind};
@@ -49,6 +50,7 @@ use std::time::Duration;
 pub use events::EventHub;
 pub use remote::{RemoteConfig, RemoteListener};
 pub use server::{serve, serve_with_remote};
+pub use shutdown::Shutdown;
 
 /// Hard cap on a single request frame (one line). A frame beyond this is
 /// answered with `invalid_request` and the connection is closed. Sized for a
@@ -120,10 +122,10 @@ pub struct DaemonConfig {
 }
 
 /// Cross-thread daemon state: the readiness flag `/readyz` reports, the
-/// shutdown flag every accept/read loop polls, and the live connection count.
+/// shutdown request every accept/read loop ends on, and the live connection count.
 pub struct DaemonState {
     pub ready: AtomicBool,
-    pub shutting_down: AtomicBool,
+    pub shutting_down: Shutdown,
     pub connections: AtomicUsize,
     connections_drained_lock: Mutex<()>,
     connections_drained: Condvar,
@@ -181,7 +183,7 @@ impl DaemonState {
         let millis = write_timeout.as_millis().clamp(1, u64::MAX as u128) as u64;
         Arc::new(DaemonState {
             ready: AtomicBool::new(true),
-            shutting_down: AtomicBool::new(false),
+            shutting_down: Shutdown::new().expect("a socket pair opens"),
             connections: AtomicUsize::new(0),
             connections_drained_lock: Mutex::new(()),
             connections_drained: Condvar::new(),
@@ -433,9 +435,11 @@ impl Daemon {
         )?;
         bridge_core::worker_sandbox::register_daemon_socket(&socket_path);
 
+        let shutting_down = Shutdown::new()
+            .map_err(|error| StartupError::SocketBind { path: socket_path.clone(), error })?;
         let state = Arc::new(DaemonState {
             ready: AtomicBool::new(false),
-            shutting_down: AtomicBool::new(false),
+            shutting_down,
             connections: AtomicUsize::new(0),
             connections_drained_lock: Mutex::new(()),
             connections_drained: Condvar::new(),
@@ -482,6 +486,7 @@ impl Daemon {
         bridge_core::cloud_sync::start_cloud_sync(core.clone());
         bridge_core::team_telemetry::start_team_telemetry(core.clone());
         bridge_core::companion::start_companion_relay(core.clone());
+        bridge_core::slack_bot::start_slack_bot(core.clone());
         bridge_core::notes::live::start_note_maintenance(core.clone());
         bridge_core::live_turn::start_queued_input_maintenance(core.clone());
         bridge_core::live_turn::start_worktree_maintenance(core.clone());
@@ -494,13 +499,13 @@ impl Daemon {
         ))
     }
 
-    /// Graceful shutdown: refuse new work, drain in-flight connections (their
-    /// read loops poll the flag and close), then stop every live adapter so
+    /// Graceful shutdown: refuse new work, drain in-flight connections (the
+    /// request ends their waits and they close), then stop every live adapter so
     /// sessions land in a recoverable stopped state, and remove the socket.
     /// The lease releases when the daemon drops.
     pub fn shutdown(&self, drain_timeout: Duration) {
         self.state.ready.store(false, Ordering::SeqCst);
-        self.state.shutting_down.store(true, Ordering::SeqCst);
+        self.state.shutting_down.request();
         // Agent telemetry still waiting goes now, within a bounded wait; the
         // rest goes at the next start.
         bridge_core::team_telemetry::flush_on_quit(&self.core, bridge_core::team_telemetry::QUIT_FLUSH_BUDGET);

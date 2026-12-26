@@ -1665,7 +1665,7 @@ pub fn observe_with_candidates_checked(
     if depth != 0 {
         return Ok(Decision::Ignore("worker"));
     }
-    if crate::workflow_run::is_workflow_session(db, session_id) {
+    if crate::slack_bot::chats::is_unattended(db, session_id) {
         return Ok(Decision::Ignore("not a chat"));
     }
     let prior = get(db, session_id)?;

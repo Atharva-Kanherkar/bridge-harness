@@ -86,6 +86,9 @@ pub fn server_for(
     read_only_sandbox: Option<&ReadOnlySandbox>,
     briefing: Option<&BriefingRuntimePolicy>,
 ) -> Option<ServerLaunch> {
+    if briefing.is_some_and(BriefingRuntimePolicy::bridge_tools) {
+        return ServerLaunch::for_session(Some(session_id?)).map(|launch| ServerLaunch { org: false, ..launch });
+    }
     if attaches_to(interactive, write_mode, read_only_sandbox, briefing) {
         return ServerLaunch::for_session(session_id.filter(|_| interactive));
     }

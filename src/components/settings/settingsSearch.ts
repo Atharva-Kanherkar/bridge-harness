@@ -83,6 +83,8 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "iphone", id: "iphone-limits", label: "Agent limits on the Dynamic Island", description: "Claude, Codex and other limits as a Live Activity on your iPhone" },
   { page: "iphone", id: "iphone-notifications", label: "Notifications on iPhone", description: "Which notices this Mac sends to your iPhone" },
 
+  { page: "slack", id: "slack-connect", label: "Connect Slack", description: "Ask Bridge from Slack, and choose the channels and teammates it answers" },
+
   { page: "chatDefaults", id: "default-target", label: "Agent or chat mode", description: "Which agent a new chat starts with" },
   { page: "chatDefaults", id: "default-model", label: "Default model", description: "The model a new chat starts on" },
   { page: "chatDefaults", id: "default-effort", label: "Default thinking effort", description: "Thinking effort for new chats" },
@@ -101,6 +103,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "permissions", id: "auto-approve", label: "Let agents act without asking", description: "Accept provider permission requests automatically" },
   { page: "permissions", id: "instruction-proposals", label: "Suggested instruction changes", description: "Let background agents suggest improvements to their instructions" },
   { page: "permissions", id: "device-tools", label: "Let chats use Android devices", description: "Off by default" },
+  { page: "permissions", id: "folder-trust", label: "Trusted folders", description: "Whether Claude loads a project's CLAUDE.md, settings and hooks" },
   { page: "permissions", id: "personal-apps", label: "Allow personal apps through OpenCode", description: "Off by default, less safe" },
   { page: "permissions", id: "always-asks", label: "Sending or publishing from a browser", description: "Always asks, whatever the switch says" },
   { page: "permissions", id: "auto-approvals", label: "Recent auto-approvals", description: "The audit log of automatic decisions" },

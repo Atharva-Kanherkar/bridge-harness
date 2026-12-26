@@ -269,6 +269,22 @@ pub fn dispatch(
             let p: wire::ListTrailCandidatesParams = decode(method, params)?;
             reply(api::list_trail_candidates(core, &p))
         }
+        MethodName::GetTrailGrouping => {
+            let p: wire::GetTrailGroupingParams = decode(method, params)?;
+            reply(api::get_trail_grouping(core, p.preview))
+        }
+        MethodName::SetTrailGrouping => {
+            let p: wire::SetTrailGroupingParams = decode(method, params)?;
+            reply(api::set_trail_grouping(core, p.enabled))
+        }
+        MethodName::AnswerTrailSuggestion => {
+            let p: wire::AnswerTrailSuggestionParams = decode(method, params)?;
+            reply(api::answer_trail_suggestion(core, &p.session_id, p.accept))
+        }
+        MethodName::DissolveTrail => {
+            let p: wire::DissolveTrailParams = decode(method, params)?;
+            reply(api::dissolve_trail(core, &p.trail_id))
+        }
         MethodName::ListOutgoing => {
             let p: wire::ListOutgoingParams = decode(method, params)?;
             reply(api::list_outgoing(core, &p.session_id))
@@ -809,6 +825,12 @@ pub fn dispatch(
             reply(api::clean_up(core, &p.retire, &p.keep))
         }
         MethodName::GetTopics => reply(api::get_topics(core)),
+        MethodName::GetMemorySources => reply(api::get_memory_sources(core)),
+        MethodName::GetMemoryStory => {
+            let p: wire::GetMemoryStoryParams = decode(method, params)?;
+            reply(api::get_memory_story(core, &p.record_id))
+        }
+        MethodName::GetNewChatMemories => reply(api::get_new_chat_memories(core)),
         MethodName::ListMemoryProjects => reply(api::list_memory_projects(core)),
         MethodName::MoveMemoryRecord => {
             let p: wire::MoveMemoryRecordParams = decode(method, params)?;
@@ -1353,6 +1375,25 @@ pub fn dispatch(
         MethodName::RemoveCompanion => { let p:wire::RemoveCompanionParams=decode(method,params)?; reply(api::remove_companion(core,&p)) },
         MethodName::SaveCompanionSettings => { let p:wire::SaveCompanionSettingsParams=decode(method,params)?; reply(api::save_companion_settings(core,&p)) },
         MethodName::SendCompanionTest => reply(api::send_companion_test(core)),
+        MethodName::SlackStatus => reply(api::slack_status(core)),
+        MethodName::ConnectSlack => {
+            let p: wire::ConnectSlackParams = decode(method, params)?;
+            reply(api::connect_slack(core, &p))
+        }
+        MethodName::DisconnectSlack => reply(api::disconnect_slack(core)),
+        MethodName::SlackDirectory => reply(api::slack_directory(core)),
+        MethodName::SetSlackChannel => {
+            let p: wire::SetSlackChannelParams = decode(method, params)?;
+            reply(api::set_slack_channel(core, &p))
+        }
+        MethodName::SetSlackPerson => {
+            let p: wire::SetSlackPersonParams = decode(method, params)?;
+            reply(api::set_slack_person(core, &p))
+        }
+        MethodName::SetSlackTeamKey => {
+            let p: wire::SetSlackTeamKeyParams = decode(method, params)?;
+            reply(api::set_slack_team_key(core, &p))
+        }
         MethodName::PhoneLinkStatus => reply(api::phone_link_status(core)),
         MethodName::SavePhoneLinkSettings => { let p:wire::SavePhoneLinkSettingsParams=decode(method,params)?; reply(api::save_phone_link_settings(core,&p)) },
         MethodName::CreatePhoneOffer => reply(api::create_phone_offer(core)),
@@ -1361,6 +1402,7 @@ pub fn dispatch(
         MethodName::RevokePhoneDevice => { let p:wire::RevokePhoneDeviceParams=decode(method,params)?; reply(api::revoke_phone_device(core,&p)) },
         MethodName::ResetPhoneLink => reply(api::reset_phone_link(core)),
         MethodName::GetAppPreferences => reply(api::get_app_preferences(core)),
+        MethodName::GetFolderTrust => { let p:wire::GetFolderTrustParams=decode(method,params)?; reply(api::get_folder_trust(core,&p)) },
         MethodName::ListThemes => reply(api::list_themes(core)),
         MethodName::SaveTheme => { let p:wire::SaveThemeParams=decode(method,params)?; reply(api::save_theme(core,&p)) },
         MethodName::RemoveTheme => { let p:wire::RemoveThemeParams=decode(method,params)?; reply(api::remove_theme(core,&p)) },
@@ -2457,6 +2499,11 @@ mod tests {
         assert!(preview["budgetTokens"].as_u64().unwrap() > 0);
         let missing = dispatch(&core, MethodName::AddTrailMember, Some(json!({"trailId": id, "member": {"kind": "session", "ref": "nope"}})));
         assert!(missing.is_err());
+        assert_eq!(dispatch(&core, MethodName::GetTrailGrouping, Some(json!({}))).unwrap(), json!({"enabled": false}));
+        assert_eq!(dispatch(&core, MethodName::SetTrailGrouping, Some(json!({"enabled": true}))).unwrap(), json!({"enabled": true}));
+        assert_eq!(dispatch(&core, MethodName::AnswerTrailSuggestion, Some(json!({"sessionId": "nope", "accept": true}))).unwrap(), json!({}));
+        let made = dispatch(&core, MethodName::CreateTrail, Some(json!({"title": "Short lived"}))).unwrap();
+        assert_eq!(dispatch(&core, MethodName::DissolveTrail, Some(json!({"trailId": made["trail"]["id"]}))).unwrap(), json!({"chats": 0}));
         let refused = dispatch(&core, MethodName::ListTrails, Some(json!({"bogus": true})));
         assert!(refused.is_err(), "unknown fields are refused");
     }

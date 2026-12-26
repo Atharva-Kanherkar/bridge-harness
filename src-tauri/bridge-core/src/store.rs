@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 151;
+const LATEST_SCHEMA_VERSION: i64 = 152;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +70,7 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     connection.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
     )?;
+    connection.set_prepared_statement_cache_capacity(crate::cached_sql::STATEMENTS);
     // Per-frame lookups ask "does this session have any compaction marker?"
     // and "which entries of this kind exist?"; without this index each one
     // walked every entry of the session. Idempotent and cheap to build, so it
@@ -113,6 +114,9 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
         crate::screen_time::skip_waiting_agents(&transaction)?;
         transaction.commit()?;
     }
+    // Trails that make themselves: what a person kept apart, open questions,
+    // and which chats a model has read. See `trails::grouping`.
+    crate::trails::grouping::install_store(&connection)?;
     // Why a chat stopped when nobody stopped it. See `session_interruption`.
     crate::session_interruption::install_store(&mut connection)?;
     // Auto mode chat flags and plan proposal history. See `auto_run`.
@@ -1165,10 +1169,12 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             149 => crate::taste::signals::install_corrections(&transaction)?,
             // Reading one chat for memory when a person asks.
             150 => crate::memory_extraction::install_asked_runs(&transaction)?,
+            // The Slack messages already taken, so a repeat gives one answer.
+            151 => crate::slack_bot::store::install(&transaction)?,
             // Index usage_ledger by timestamp for cross-workspace range reads
             // and track usage/pricing mutations so overview caches survive
             // unrelated database writes.
-            151 => migration_151_usage_summary_index_and_version(&transaction)?,
+            152 => migration_152_usage_summary_index_and_version(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -1184,7 +1190,11 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
     Ok(migration_backup)
 }
 
-fn migration_151_usage_summary_index_and_version(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+fn migration_152_usage_summary_index_and_version(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    // Early usage builds also wrote version 151. Their databases skipped Slack.
+    if !table_exists(transaction, "slack_events")? {
+        crate::slack_bot::store::install(transaction)?;
+    }
     transaction.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_usage_ledger_created_at
             ON usage_ledger(created_at);
@@ -11113,6 +11123,31 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 0);
         assert!(crate::menu_bar::load(&db).unwrap().claude_enabled);
+    }
+
+    #[test]
+    fn migration_152_upgrades_both_versions_of_151() {
+        for missing in ["slack_events", "usage_summary_version"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("bridge.db");
+            let db = open(&path).unwrap();
+            db.execute_batch(&format!(
+                "DELETE FROM schema_version WHERE version >= 152;
+                 DROP TABLE {missing};"
+            )).unwrap();
+            drop(db);
+
+            let db = open(&path).unwrap();
+            db.prepare("SELECT event_id FROM slack_events").unwrap();
+            db.execute(
+                "INSERT INTO usage_ledger(workspace_id,source,output_tokens,created_at)
+                 VALUES('w','provider.codex',10,'now')", [],
+            ).unwrap();
+            let version: i64 = db.query_row(
+                "SELECT version FROM usage_summary_version WHERE id=1", [], |row| row.get(0),
+            ).unwrap();
+            assert!(version > 0);
+        }
     }
 
     #[test]

@@ -40,7 +40,7 @@ function PullRequestDetail({ pr, now, onFix, onOpenGithub, onRetry, retrying }: 
     {pr.stale && <div role="status" className="my-1.5 flex items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 text-caption text-muted-foreground">
       <CloudOff size={12} className="shrink-0" aria-hidden="true" />
       <span className="min-w-0 flex-1">GitHub didn’t answer, so this is the last state Bridge saw{staleReason ? <Tip label={staleReason}><span className="block truncate text-micro text-faint">{staleReason}</span></Tip> : null}</span>
-      <Button variant="outline" size="2xs" onClick={onRetry} disabled={retrying} loading={retrying}>
+      <Button variant="outline" size="compact" onClick={onRetry} disabled={retrying} loading={retrying}>
         <RotateCw size={11} aria-hidden="true" /> Retry
       </Button>
     </div>}
@@ -64,11 +64,11 @@ function PullRequestDetail({ pr, now, onFix, onOpenGithub, onRetry, retrying }: 
       </ul>
       : <p className="py-1.5 text-meta text-faint">{pr.state === "open" ? "No checks reported yet." : "Checks no longer matter on a settled pull request."}</p>}
     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-      {failing && onFix && <Button variant="default" size="xs" onClick={() => onFix(pr)}>Fix the failing check</Button>}
-      {onOpenGithub && <Button variant="outline" size="xs" onClick={() => onOpenGithub(pr.number, failing ? "checks" : "conversation")}>
+      {failing && onFix && <Button variant="default" onClick={() => onFix(pr)}>Fix the failing check</Button>}
+      {onOpenGithub && <Button variant="outline" onClick={() => onOpenGithub(pr.number, failing ? "checks" : "conversation")}>
         <PanelRight size={12} aria-hidden="true" /> Open in GitHub pane
       </Button>}
-      <Button variant="outline" size="xs" render={<a href={pr.url} target="_blank" rel="noreferrer" />}>GitHub <ArrowUpRight size={11} aria-hidden="true" /></Button>
+      <Button variant="outline" render={<a href={pr.url} target="_blank" rel="noreferrer" />}>GitHub <ArrowUpRight size={11} aria-hidden="true" /></Button>
       <Tip label={pr.fetchedAt ?? undefined}><span className="ml-auto text-caption tabular-nums text-faint">{pr.stale ? "last known · " : "updated "}{freshness(pr.fetchedAt, now)}</span></Tip>
     </div>
   </div>;
@@ -150,7 +150,7 @@ function TaskRow({ task, harness, open, onToggle, stop, onStop }: {
       {/* A sibling of the row, never inside it: pressing Stop must not open the row. */}
       {onStop && <Button
         variant="ghost"
-        size="2xs"
+        size="compact"
         className="shrink-0"
         loading={stopping}
         aria-label={`Stop ${task.label}`}
@@ -289,7 +289,7 @@ export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onA
       <div className="flex items-center justify-between gap-2 pr-1">
         <h3 className={SECTION}>In the background<span className="tabular-nums">{tasks.length}</span></h3>
         {/* One request per task: each refusal lands on its own row. */}
-        {stops.stop && tasks.length > 1 && <Button variant="ghost" size="2xs" className="mt-2" disabled={!stoppable.length} onClick={() => stoppable.forEach(stops.stop!)}>Stop all</Button>}
+        {stops.stop && tasks.length > 1 && <Button variant="ghost" size="compact" className="mt-2" disabled={!stoppable.length} onClick={() => stoppable.forEach(stops.stop!)}>Stop all</Button>}
       </div>
       <ul className="grid gap-px">
         {tasks.map(task => <TaskRow
