@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use bridge_protocol::messages::OutgoingFormat;
 use regex::Regex;
 
-use super::lint::{fenced_lines, map_prose};
+use super::lint::{fenced_lines, map_prose, prose_only};
 
 /// The fence character of a fence line, if `line` is one.
 fn fence_marker(line: &str) -> Option<String> {
@@ -48,6 +48,13 @@ fn patterns() -> &'static Patterns {
 /// Marks a converted bold run while single-star italics are rewritten.
 const BOLD: char = '\u{1}';
 
+/// Mark bold that runs across inline code, which [`map_prose`] hands over in
+/// pieces: neither piece holds both ends.
+fn mark_bold_around_code(line: &str) -> String {
+    let paired = line.contains('`') && !line.contains("***") && prose_only(line).matches("**").count() % 2 == 0;
+    if paired { map_prose(line, |part| part.replace("**", &BOLD.to_string())) } else { line.to_owned() }
+}
+
 fn slack_prose(text: &str) -> String {
     let p = patterns();
     let text = p.link.replace_all(text, "<$2|$1>");
@@ -68,7 +75,7 @@ fn plain_prose(text: &str) -> String {
     });
     let text = p.italic_star.replace_all(&text, "$1");
     let text = p.italic_underscore.replace_all(&text, "$1$2$3");
-    p.strike.replace_all(&text, "$1").into_owned()
+    p.strike.replace_all(&text, "$1").replace(BOLD, "")
 }
 
 /// `body` as `format` shows it.
@@ -90,6 +97,7 @@ pub fn render(body: &str, format: OutgoingFormat) -> String {
             out.push(line.to_owned());
             continue;
         }
+        let line = &mark_bold_around_code(line);
         let rendered = if let Some(caps) = p.heading.captures(line) {
             let title = map_prose(&caps[1], plain_prose);
             if format == OutgoingFormat::Slack { format!("*{title}*") } else { title }
@@ -119,6 +127,15 @@ mod tests {
             render(body, OutgoingFormat::Slack),
             "*Deploy done*\n\u{2022} *All* green, _mostly_ ~red~\n\u{2022} see <https://ci.example/run_1?a=b|the run>\n\u{2022} *third*"
         );
+    }
+
+    #[test]
+    fn bold_around_code_is_bold() {
+        assert_eq!(render("- **`cargo test`:** failed", OutgoingFormat::Slack), "\u{2022} *`cargo test`:* failed");
+        assert_eq!(render("**`a`** and **`b`**", OutgoingFormat::Slack), "*`a`* and *`b`*");
+        assert_eq!(render("## The **`a`** file", OutgoingFormat::Slack), "*The `a` file*");
+        assert_eq!(render("**`a`:** done", OutgoingFormat::Plain), "a: done");
+        assert_eq!(render("***both***", OutgoingFormat::Slack), "_*both*_");
     }
 
     #[test]

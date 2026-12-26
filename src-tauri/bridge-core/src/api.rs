@@ -5696,7 +5696,7 @@ fn resolve_provider_permission(
     if actor == "policy" && crate::chat_defaults::effective_access(&db,session_id)? != wire::ChatAccess::Full {
         return Err(BridgeError::Invalid("Automatic permission grant is no longer authorized".into()));
     }
-    let workflow_session = crate::workflow_run::is_workflow_session(&db, session_id);
+    let workflow_session = crate::slack_bot::chats::is_unattended(&db, session_id);
     if actor == "workflow" && !workflow_session {
         return Err(BridgeError::Invalid("Only a workflow run's own decisions use the workflow resolver".into()));
     }
@@ -12789,6 +12789,34 @@ pub fn save_companion_settings(core: &Arc<BridgeCore>, params: &wire::SaveCompan
 }
 pub fn send_companion_test(core: &Arc<BridgeCore>) -> Result<wire::CompanionTestResult, BridgeError> {
     crate::companion::send_test(core)
+}
+/// The Slack bot's connection on this Mac. Never waits on Slack.
+pub fn slack_status(core: &Arc<BridgeCore>) -> Result<wire::SlackStatus, BridgeError> {
+    crate::slack_bot::status(core)
+}
+/// Check both tokens with Slack, keep them in the Keychain and connect.
+pub fn connect_slack(core: &Arc<BridgeCore>, params: &wire::ConnectSlackParams) -> Result<wire::SlackStatus, BridgeError> {
+    crate::slack_bot::connect(core, params)
+}
+/// Close the connection and forget the tokens and the linked person.
+pub fn disconnect_slack(core: &Arc<BridgeCore>) -> Result<wire::SlackStatus, BridgeError> {
+    crate::slack_bot::disconnect(core)
+}
+/// The channels and people Settings can pick from. Asks Slack.
+pub fn slack_directory(core: &Arc<BridgeCore>) -> Result<wire::SlackDirectory, BridgeError> {
+    crate::slack_bot::settings::directory(core)
+}
+/// Choose the one project a channel's questions may read.
+pub fn set_slack_channel(core: &Arc<BridgeCore>, params: &wire::SetSlackChannelParams) -> Result<wire::SlackStatus, BridgeError> {
+    crate::slack_bot::settings::set_channel(core, &params.channel_id, params.project_id.as_deref())
+}
+/// Let a person ask, or stop letting them.
+pub fn set_slack_person(core: &Arc<BridgeCore>, params: &wire::SetSlackPersonParams) -> Result<wire::SlackStatus, BridgeError> {
+    crate::slack_bot::settings::set_person(core, &params.person_id, params.allowed)
+}
+/// Keep or forget the Claude API key that teammates' questions run on.
+pub fn set_slack_team_key(core: &Arc<BridgeCore>, params: &wire::SetSlackTeamKeyParams) -> Result<wire::SlackStatus, BridgeError> {
+    crate::slack_bot::settings::set_team_key(core, params.key.as_deref())
 }
 /// The phone listener runs in `bridged`; an embedded host reports it off.
 pub fn phone_link_status(core: &Arc<BridgeCore>) -> Result<wire::PhoneLinkStatus, BridgeError> {

@@ -13,7 +13,7 @@ names a family, in either the enum or the string form. If you find yourself
 wanting `if family == Gmail` somewhere, that is the test telling you the
 behaviour belongs in the registry instead.
 
-Outgoing sends have a separate provider adapter in `outgoing/slack.rs`: it resolves recipients, validates remote receipts and stages image uploads. Provider dispatch stays in `outgoing/send.rs`; every Slack tool call still uses the shared connector run layer and its exact-argument SDK gate. Keep provider-specific behavior out of the generic Inbox modules when adding another Outgoing destination.
+Outgoing sends have a separate provider adapter in `outgoing/slack.rs`: it resolves recipients, validates remote receipts and stages image uploads. Provider dispatch stays in `outgoing/send.rs`; every Slack tool call still uses the shared connector run layer and its exact-argument SDK gate. When the person's own Slack bot is connected, `slack_bot/outgoing.rs` resolves and posts instead ([`slack-bot.md`](slack-bot.md)). Keep provider-specific behavior out of the generic Inbox modules when adding another Outgoing destination.
 
 ## The short version
 

@@ -1,0 +1,347 @@
+use super::event::tests::{direct, envelope};
+use super::*;
+use serde_json::{json, Value};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc;
+use std::time::Instant;
+use tungstenite::{Message, WebSocket};
+
+pub(super) const APP: &str = "xapp-1-A1-1-secretapp";
+pub(super) const BOT: &str = "xoxb-1-secretbot";
+const LIMIT: Duration = Duration::from_secs(15);
+
+/// A local Slack: the Web API on one port, Socket Mode on another. The test
+/// holds each socket the bot opens.
+pub(super) struct Slack {
+    pub(super) api: &'static str,
+    sockets: mpsc::Receiver<WebSocket<TcpStream>>,
+    pub(super) posts: mpsc::Receiver<Value>,
+    /// Methods that answer with this error instead.
+    pub(super) refuse: Arc<Mutex<Vec<(&'static str, &'static str)>>>,
+    /// Every other call that writes: the method and its fields.
+    pub(super) writes: Arc<Mutex<Vec<(String, Value)>>>,
+    /// What the reading methods answer.
+    pub(super) reads: Arc<Mutex<std::collections::HashMap<&'static str, Value>>>,
+}
+
+pub(super) fn slack() -> Slack {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ws = format!("ws://{}/link?ticket=secretticket", listener.local_addr().unwrap());
+    let (socket_tx, sockets) = mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            if let Ok(socket) = tungstenite::accept(stream) {
+                socket.get_ref().set_read_timeout(Some(LIMIT)).unwrap();
+                if socket_tx.send(socket).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let api: &'static str = Box::leak(format!("http://{}", server.server_addr().to_ip().unwrap()).into_boxed_str());
+    let (post_tx, posts) = mpsc::channel();
+    let refuse: Arc<Mutex<Vec<(&'static str, &'static str)>>> = Arc::default();
+    let refusals = refuse.clone();
+    let writes: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let reads: Arc<Mutex<std::collections::HashMap<&'static str, Value>>> = Arc::default();
+    let (written, canned) = (writes.clone(), reads.clone());
+    let mut posted = 0;
+    std::thread::spawn(move || {
+        for mut request in server.incoming_requests() {
+            let method = request.url().trim_start_matches('/').to_owned();
+            let bearer = request.headers().iter().find(|h| h.field.equiv("Authorization")).map(|h| h.value.to_string()).unwrap_or_default();
+            let mut body = String::new();
+            request.as_reader().read_to_string(&mut body).unwrap();
+            let fields: std::collections::HashMap<String, String> =
+                reqwest::Url::parse(&format!("http://x/?{body}")).unwrap().query_pairs().into_owned().collect();
+            let wanted = if method == "apps.connections.open" { APP } else { BOT };
+            let refusal = refusals.lock().unwrap().iter().find(|(name, _)| *name == method).map(|(_, error)| *error);
+            let answer = if let Some(error) = refusal {
+                json!({ "ok": false, "error": error })
+            } else if bearer != format!("Bearer {wanted}") {
+                json!({ "ok": false, "error": "invalid_auth" })
+            } else if method == "chat.update" && fields.get("parse").map(String::as_str) != Some("none") {
+                // Without it Slack turns `main.rs:2` into an address and breaks the code around it.
+                json!({ "ok": false, "error": "bridge_test_parse_missing" })
+            } else if fields.get("blocks").is_some_and(|blocks| !matches!(serde_json::from_str(blocks), Ok(Value::Array(_)))) {
+                json!({ "ok": false, "error": "invalid_blocks_format" })
+            } else {
+                match method.as_str() {
+                    "auth.test" => json!({ "ok": true, "url": "https://acme.slack.com/", "team_id": "T1", "team": "Bridge", "user_id": "UBOT", "user": "bridge", "bot_id": "B1" }),
+                    "bots.info" => json!({ "ok": true, "bot": { "app_id": "A1" } }),
+                    "apps.connections.open" => json!({ "ok": true, "url": ws }),
+                    "users.info" => json!({ "ok": true, "user": { "name": "sam", "profile": { "display_name": "Sam" } } }),
+                    "chat.postMessage" => {
+                        posted += 1;
+                        let mut post = json!(fields);
+                        post["posted"] = json!(format!("9.{posted}"));
+                        post_tx.send(post).ok();
+                        let to = fields["channel"].replace('U', "D");
+                        json!({ "ok": true, "ts": format!("9.{posted}"), "channel": to })
+                    }
+                    "chat.update" | "chat.postEphemeral" => {
+                        written.lock().unwrap().push((method.clone(), json!(fields)));
+                        json!({ "ok": true })
+                    }
+                    read if canned.lock().unwrap().contains_key(read) => {
+                        written.lock().unwrap().push((method.clone(), json!(fields)));
+                        canned.lock().unwrap()[read].clone()
+                    }
+                    "conversations.replies" | "conversations.history" => json!({ "ok": true, "messages": [] }),
+                    other => panic!("unexpected {other}"),
+                }
+            };
+            request.respond(tiny_http::Response::from_string(answer.to_string())).ok();
+        }
+    });
+    Slack { api, sockets, posts, refuse, writes, reads }
+}
+
+impl Slack {
+    fn socket(&self) -> WebSocket<TcpStream> {
+        let mut socket = self.sockets.recv_timeout(LIMIT).expect("the bot opens a connection");
+        socket.send(Message::Text(json!({ "type": "hello" }).to_string().into())).unwrap();
+        socket
+    }
+
+    pub(super) fn post(&self) -> Value {
+        self.posts.recv_timeout(LIMIT).expect("the bot posts")
+    }
+
+    pub(super) fn silent(&self) {
+        assert!(self.posts.recv_timeout(Duration::from_millis(700)).is_err(), "the bot must not post");
+    }
+}
+
+/// Send one event and wait until the bot acknowledges it.
+pub(super) fn deliver(socket: &mut WebSocket<TcpStream>, event: &Value) {
+    socket.send(Message::Text(event.to_string().into())).unwrap();
+    loop {
+        if let Message::Text(text) = socket.read().expect("an acknowledgement") {
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({ "envelope_id": event["envelope_id"] }));
+            return;
+        }
+    }
+}
+
+pub(super) fn eventually(what: &str, check: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(start.elapsed() < LIMIT, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+pub(super) fn install() -> (tempfile::TempDir, Arc<BridgeCore>) {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(BridgeCore::for_tests(dir.path()));
+    (dir, core)
+}
+
+pub(super) fn tokens(app: &str, bot: &str) -> ConnectSlackParams {
+    ConnectSlackParams { app_token: app.into(), bot_token: bot.into() }
+}
+
+/// Connected, linked to U1, with the link's own reply already read.
+pub(super) fn linked(core: &Arc<BridgeCore>, slack: &Slack) -> WebSocket<TcpStream> {
+    let code = connect_with(core, &tokens(APP, BOT), slack.api).unwrap().link_code.unwrap();
+    start_with(core.clone(), slack.api);
+    let mut socket = slack.socket();
+    deliver(&mut socket, &direct("EvLink", "U1", &format!(" {} ", code.to_lowercase())));
+    assert_eq!(slack.post()["text"], answers::LINKED);
+    socket
+}
+
+#[test]
+fn the_code_links_its_sender_and_a_direct_message_gets_connected() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    let now = status(&core).unwrap();
+    assert_eq!(now.state, SlackConnectionState::Connected);
+    assert_eq!(now.owner.unwrap().name, "Sam");
+    assert_eq!((now.link_code, now.last_error), (None, None));
+
+    let hello = direct("Ev1", "U1", "hello");
+    deliver(&mut socket, &hello);
+    let post = slack.post();
+    assert_eq!((&post["text"], &post["channel"], &post["thread_ts"]), (&json!(answers::CONNECTED), &json!("D1"), &Value::Null));
+    deliver(&mut socket, &hello);
+    slack.silent();
+    core.retire();
+}
+
+#[test]
+fn only_the_owner_in_the_connected_workspace_gets_an_answer() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    deliver(&mut socket, &direct("Ev1", "U2", "hello"));
+    assert_eq!(slack.post()["text"], "I answer only people that <@U1> has added. They can add you in Bridge, in Settings, Slack.");
+    let mut elsewhere = direct("Ev2", "U1", "hello");
+    elsewhere["payload"]["team_id"] = json!("T2");
+    deliver(&mut socket, &elsewhere);
+    slack.silent();
+    let kept: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM slack_events WHERE event_id='Ev2'", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, 0, "another workspace's message is not kept");
+    deliver(&mut socket, &envelope("Ev3", json!({ "type": "app_mention", "user": "U1", "channel": "C1", "ts": "5.5", "text": "<@UBOT> hi" })));
+    assert_eq!(slack.post()["thread_ts"], "5.5", "a mention is answered in its thread");
+    core.retire();
+}
+
+#[test]
+fn a_wrong_code_or_one_posted_in_a_channel_links_nobody() {
+    let ((_dir, core), slack) = (install(), slack());
+    let code = connect_with(&core, &tokens(APP, BOT), slack.api).unwrap().link_code.unwrap();
+    start_with(core.clone(), slack.api);
+    let mut socket = slack.socket();
+    deliver(&mut socket, &envelope("Ev1", json!({ "type": "app_mention", "user": "U2", "channel": "C1", "ts": "5.5", "text": format!("<@UBOT> {code}") })));
+    slack.silent();
+    deliver(&mut socket, &direct("Ev2", "U2", "ZZZZZZZZ"));
+    assert_eq!(slack.post()["text"], answers::SEND_CODE);
+    assert_eq!(status(&core).unwrap().owner, None);
+    core.retire();
+}
+
+#[test]
+fn a_dropped_connection_comes_back_and_a_repeat_after_it_is_known() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    let hello = direct("Ev1", "U1", "hello");
+    deliver(&mut socket, &hello);
+    slack.post();
+    drop(socket);
+    let mut socket = slack.socket();
+    eventually("connected again", || status(&core).unwrap().state == SlackConnectionState::Connected);
+    deliver(&mut socket, &hello);
+    slack.silent();
+    socket.send(Message::Text(json!({ "type": "disconnect", "reason": "refresh_requested" }).to_string().into())).unwrap();
+    let mut socket = slack.socket();
+    deliver(&mut socket, &direct("Ev2", "U1", "hello"));
+    slack.post();
+    core.retire();
+}
+
+#[test]
+fn a_message_that_slack_would_not_take_is_answered_later() {
+    let ((_dir, core), slack) = (install(), slack());
+    let connected = store::Connected {
+        id: "later".into(),
+        workspace: SlackWorkspace { id: "T1".into(), ..Default::default() },
+        bot_user_id: "UBOT".into(),
+        owner: Some(bridge_protocol::messages::SlackPerson { id: "U1".into(), name: "Sam".into() }),
+        link_code: None,
+        url: None,
+    };
+    store::save_tokens("later", APP, BOT).unwrap();
+    {
+        let db = core.db.lock().unwrap();
+        store::save(&db, &connected).unwrap();
+        let event::Frame::Envelope { ask: Some(ask), .. } = event::decode(&direct("Ev1", "U1", "hello").to_string()) else { panic!() };
+        assert!(store::take(&db, &ask, chrono::Utc::now()).unwrap());
+    }
+    assert!(answers::pass(&core, "http://127.0.0.1:1").is_err(), "Slack is out of reach");
+    assert_eq!(answers::pass(&core, slack.api), Ok(true));
+    assert_eq!(slack.post()["text"], answers::CONNECTED);
+    assert_eq!(answers::pass(&core, slack.api), Ok(false));
+    let text: String = core.db.lock().unwrap().query_row("SELECT ask FROM slack_events", [], |r| r.get(0)).unwrap();
+    assert_eq!(text, "", "what was written is not kept after the answer");
+}
+
+#[test]
+fn a_revoked_token_stops_the_retries_and_says_so() {
+    let ((_dir, core), slack) = (install(), slack());
+    connect_with(&core, &tokens(APP, BOT), slack.api).unwrap();
+    slack.refuse.lock().unwrap().push(("apps.connections.open", "token_revoked"));
+    start_with(core.clone(), slack.api);
+    eventually("the failure shows", || status(&core).unwrap().state == SlackConnectionState::Failed);
+    assert!(status(&core).unwrap().last_error.unwrap().contains("turned off a token"));
+    // New tokens start it again without a restart.
+    slack.refuse.lock().unwrap().clear();
+    connect_with(&core, &tokens(APP, BOT), slack.api).unwrap();
+    let _socket = slack.socket();
+    eventually("connected", || status(&core).unwrap().state == SlackConnectionState::Connected);
+    core.retire();
+}
+
+#[test]
+fn refused_tokens_are_never_kept() {
+    let ((_dir, core), slack) = (install(), slack());
+    for (app, bot, says) in [
+        (BOT, APP, "starts with xapp-"),
+        (APP, "xoxp-1-user", "starts with xoxb-"),
+        (APP, "xoxb-1 2", "starts with xoxb-"),
+        (APP, "xoxb-wrong", "did not accept a token"),
+        ("xapp-1-A1-wrong", BOT, "did not accept a token"),
+    ] {
+        let error = connect_with(&core, &tokens(app, bot), slack.api).unwrap_err().to_string();
+        assert!(error.contains(says), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+        assert_eq!(status(&core).unwrap(), SlackStatus { can_save: true, ..Default::default() });
+    }
+}
+
+#[test]
+fn two_apps_tokens_are_refused_together() {
+    let ((_dir, core), slack) = (install(), slack());
+    assert_eq!(app_of_token(APP), Some("A1"));
+    assert_eq!(app_of_token("xapp-odd"), None);
+    slack.refuse.lock().unwrap().push(("bots.info", "missing_scope"));
+    assert!(connect_with(&core, &tokens(APP, BOT), slack.api).is_ok(), "Slack may not say which app a bot is from");
+}
+
+#[test]
+fn new_tokens_keep_the_owner_and_disconnect_forgets_everything() {
+    let ((_dir, core), slack) = (install(), slack());
+    let _socket = linked(&core, &slack);
+    let first = store::load(&core.db.lock().unwrap()).unwrap().unwrap().id;
+    let again = connect_with(&core, &tokens(APP, BOT), slack.api).unwrap();
+    assert_eq!(again.owner.unwrap().id, "U1");
+    assert_eq!(again.link_code, None);
+    let second = store::load(&core.db.lock().unwrap()).unwrap().unwrap().id;
+    assert!(store::read_tokens(&first).is_none(), "the old tokens are gone");
+    assert!(store::read_tokens(&second).is_some());
+    let mut socket = slack.socket();
+
+    assert_eq!(disconnect(&core).unwrap(), SlackStatus { can_save: true, ..Default::default() });
+    assert!(store::read_tokens(&second).is_none());
+    let left: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM slack_events", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
+    while let Ok(message) = socket.read() {
+        if matches!(message, Message::Close(_)) {
+            break;
+        }
+    }
+    core.retire();
+}
+
+#[test]
+fn no_table_holds_a_token() {
+    let ((_dir, core), slack) = (install(), slack());
+    connect_with(&core, &tokens(APP, BOT), slack.api).unwrap();
+    let db = core.db.lock().unwrap();
+    let payload: String = db.query_row("SELECT payload FROM configuration_entries WHERE kind='slack_bot'", [], |r| r.get(0)).unwrap();
+    assert!(!payload.contains("secret") && !payload.contains("xoxb") && !payload.contains("xapp"), "{payload}");
+}
+
+#[test]
+fn link_codes_are_readable_and_differ() {
+    let codes: std::collections::HashSet<String> = (0..200).map(|_| store::new_link_code()).collect();
+    assert_eq!(codes.len(), 200);
+    assert!(codes.iter().all(|code| code.len() == 8 && !code.contains(['0', '1', 'I', 'O'])));
+}
+
+#[test]
+fn done_messages_are_forgotten_after_two_days_and_waiting_ones_are_not() {
+    let (_dir, core) = install();
+    let db = core.db.lock().unwrap();
+    let old = chrono::Utc::now() - chrono::Duration::days(3);
+    for id in ["done", "waiting"] {
+        let event::Frame::Envelope { ask: Some(ask), .. } = event::decode(&direct(id, "U1", "x").to_string()) else { panic!() };
+        store::take(&db, &ask, old).unwrap();
+    }
+    store::finish(&db, "done").unwrap();
+    store::prune(&db, chrono::Utc::now()).unwrap();
+    assert_eq!(store::waiting(&db).unwrap()[0].event_id, "waiting");
+    let left: i64 = db.query_row("SELECT COUNT(*) FROM slack_events", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 1);
+}

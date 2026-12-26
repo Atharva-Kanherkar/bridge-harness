@@ -19,6 +19,15 @@ pub enum Target {
         upload_arguments: Option<serde_json::Value>,
         complete_arguments: Option<serde_json::Value>,
     },
+    /// The person's own bot, connected in Settings, posts it.
+    SlackBot {
+        team: String,
+        workspace: String,
+        bot: String,
+        channel: String,
+        thread: Option<String>,
+        label: String,
+    },
     Github {
         host: String,
         repo: String,
@@ -42,8 +51,15 @@ impl Target {
                     .map(|ts| format!(" · thread {ts}"))
                     .unwrap_or_default()
             ),
+            Self::SlackBot { .. } => format!("Send to {}:\n{text}", self.bot_place()),
             _ => "Unsupported connector destination".into(),
         }
+    }
+
+    fn bot_place(&self) -> String {
+        let Self::SlackBot { workspace, bot, thread, label, .. } = self else { return String::new() };
+        let thread = if thread.is_some() { " · in a thread" } else { "" };
+        format!("Slack · {workspace} · {label}{thread} · posted by @{bot}")
     }
 
     /// The `app.event` a successful send records: a summary naming the
@@ -51,7 +67,7 @@ impl Target {
     /// is never part of it.
     pub(crate) fn app_event(&self) -> (String, serde_json::Value) {
         let (family, destination, summary) = match self {
-            Self::Slack { channel, thread, label, .. } => {
+            Self::Slack { channel, thread, label, .. } | Self::SlackBot { channel, thread, label, .. } => {
                 let label: String = label.trim().chars().take(200).collect();
                 let summary = if thread.is_some() {
                     format!("Replied in a Slack thread in {label}")
@@ -85,6 +101,7 @@ impl Target {
                     .map(|ts| format!(" · thread {ts}"))
                     .unwrap_or_default()
             ),
+            Self::SlackBot { .. } => self.bot_place(),
             Self::Github {
                 host,
                 repo,
@@ -478,7 +495,7 @@ fn log_sent(db: &Connection, item: &OutgoingMessage, id: &str, revision: u32, ta
         &item.session_id,
         head.as_deref(),
         "outgoing.sent",
-        &serde_json::json!({"id":id,"revision":revision,"family":if matches!(target, Target::Slack { .. }) {"slack"} else {"github"},"remoteRef":item.remote_ref,"permalink":item.permalink}),
+        &serde_json::json!({"id":id,"revision":revision,"family":if matches!(target, Target::Slack { .. } | Target::SlackBot { .. }) {"slack"} else {"github"},"remoteRef":item.remote_ref,"permalink":item.permalink}),
         None,
         "excluded",
         Some(0),
@@ -690,7 +707,7 @@ pub fn execute_target(
     target: &Target,
 ) -> Result<(Receipt, Option<String>), String> {
     match target {
-        Target::Slack { .. } => {
+        Target::Slack { .. } | Target::SlackBot { .. } => {
             let authorized = authorize_slack_post(item, target)?;
             super::slack::execute_outgoing(core, &authorized, item)
         }

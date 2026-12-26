@@ -2535,7 +2535,7 @@ pub(crate) fn fork_session_records(
     // do neither. An imported chat is the same: it is history that never
     // starts, and a fork of it is an ordinary chat that can.
     let from_import = kind == "imported";
-    let kind = if kind == crate::workflow_run::WORKFLOW_SESSION_KIND || from_import { "direct".to_owned() } else { kind };
+    let kind = if kind == crate::workflow_run::WORKFLOW_SESSION_KIND || kind == crate::slack_bot::chats::SLACK_SESSION_KIND || from_import { "direct".to_owned() } else { kind };
     let fork_harness = harness.map(|value| store::harness_name(value).into_owned());
     let child_harness = fork_harness.as_deref().unwrap_or(&parent_harness);
     let child_model = match (model, parent_model.as_deref()) {
