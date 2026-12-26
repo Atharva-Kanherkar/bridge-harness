@@ -269,6 +269,29 @@ describe("theme tokens", () => {
     expect(files.find(file => file.name === "App.tsx")!.text).toMatch(/<main className="[^"]*\bcontain-layout\b[^"]*\banimate-page-mount\b/);
   });
 
+  it("fades the main chat into the top bar and the composer, picture themes included", () => {
+    const app = files.find(file => file.name === "App.tsx")!.text;
+    const conversation = files.find(file => file.name === "components/AgentConversation.tsx")!.text;
+    // Plain themes: gradients beside the scroller that take no clicks and are not read out.
+    for (const edge of ["top", "bottom"]) {
+      expect(app, edge).toMatch(new RegExp(`<div aria-hidden="true" data-edge-fade="${edge}" className="pointer-events-none absolute [^"]*\\bfrom-background\\b[^"]*\\bpicture:hidden"`));
+    }
+    expect(app).toMatch(/data-edge-fade="top"[^>]*peer-data-\[scrolled-from-top\]\/transcript:opacity-100/);
+    // Picture themes: the text itself fades, since a gradient would paint a band.
+    expect(app).toMatch(/<AgentConversation\s+besideOverview=\{overviewShown\}\s+edgeFade\b/);
+    expect(conversation).toMatch(/const EDGE_FADE = "[^"]*\bpicture:mask-b-from-/);
+    expect(conversation).toMatch(/const EDGE_FADE = "[^"]*\bpicture:data-\[scrolled-from-top\]:mask-t-from-/);
+  });
+
+  it("brings the chat column's shade in as the top bar's shade fades out", () => {
+    const stops = (rule: string) => css.slice(css.indexOf(rule)).match(/mask-image: ([^;]+);/)![1];
+    const strip = stops("html[data-picture] .u-picture-strip::before {");
+    const column = stops("html[data-picture] .u-picture-column::before {");
+    expect(strip).toContain("rgb(0 0 0 / 0.8) calc(100% - 3.75rem), rgb(0 0 0 / 0.2) calc(100% - 1.25rem), transparent");
+    expect(column).toContain("linear-gradient(transparent, rgb(0 0 0 / 0.2) 1.25rem, rgb(0 0 0 / 0.8) 3.75rem, #000 5rem)");
+    expect(css.slice(css.indexOf("html[data-picture] .u-picture-column::before {")).match(/mask-composite: ([^;]+);/)![1]).toBe("intersect");
+  });
+
   it("defines the full ladder in both modes", () => {
     for (const token of ["sidebar", "background", "card", "popover", "border", "foreground", "muted-foreground", "primary", "ring"]) {
       expect(tokenValue(":root {", token), `light --${token}`).toBeTruthy();

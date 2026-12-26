@@ -938,10 +938,13 @@ html[data-native-fullscreen] .u-traffic-inset {
     pointer-events: none;
     background: var(--picture-behind);
   }
-  /* The stops count from the middle, so a narrow window is covered in full. */
+  /* The stops count from the middle, so a narrow window is covered in full.
+     The column comes in as the bar's shade above it fades out, by the same
+     stops: the two shades would add up into a step under the bar. */
   html[data-picture] .u-picture-column::before {
     --picture-half: calc(var(--container-conversation-frame) / 2);
-    mask-image: linear-gradient(90deg, transparent calc(50% - var(--picture-half) - 5rem), #000 calc(50% - var(--picture-half) + 1rem), #000 calc(50% + var(--picture-half) - 1rem), transparent calc(50% + var(--picture-half) + 5rem));
+    mask-image: linear-gradient(90deg, transparent calc(50% - var(--picture-half) - 5rem), #000 calc(50% - var(--picture-half) + 1rem), #000 calc(50% + var(--picture-half) - 1rem), transparent calc(50% + var(--picture-half) + 5rem)), linear-gradient(transparent, rgb(0 0 0 / 0.2) 1.25rem, rgb(0 0 0 / 0.8) 3.75rem, #000 5rem);
+    mask-composite: intersect;
   }
   html[data-picture] .u-picture-panel::before {
     inset: -9rem;

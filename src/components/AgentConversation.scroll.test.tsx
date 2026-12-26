@@ -89,6 +89,29 @@ describe("AgentConversation scroll placement", () => {
     await act(async () => { el.dispatchEvent(new Event("scroll")); });
   };
 
+  // The main chat's top fade waits for something scrolled above, so the first
+  // message of a chat is never dimmed; over a picture the text fades itself.
+  it("marks the edge-faded scroller while anything is scrolled above it", async () => {
+    const entries = history("fade", 40);
+    const el = await show({ session: chat("fade"), forestEntries: entries, activeLeafId: entries[entries.length - 1].id, edgeFade: true }, 40);
+    expect(el.className).toContain("peer/transcript");
+    expect(el.className).toContain("picture:mask-b-from-[calc(100%-2rem)]");
+    expect(el.className).toContain("picture:data-[scrolled-from-top]:mask-t-from-[calc(100%-2rem)]");
+    expect(el.hasAttribute("data-scrolled-from-top")).toBe(true);
+
+    await scrollTo(el, 0);
+    expect(el.hasAttribute("data-scrolled-from-top")).toBe(false);
+    await scrollTo(el, 200);
+    expect(el.hasAttribute("data-scrolled-from-top")).toBe(true);
+  });
+
+  it("leaves a chat without edge fades unmasked", async () => {
+    const entries = history("plain", 4);
+    const el = await show({ session: chat("plain"), forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 4);
+    expect(el.className).not.toContain("peer/transcript");
+    expect(el.className).not.toContain("mask-");
+  });
+
   // The bug: history arrives from the forest snapshot after the first commit,
   // so the transcript used to mount at `scrollTop = 0` and stay there.
   it("lands on the latest message when history arrives after mount", async () => {
