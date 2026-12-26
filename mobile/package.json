@@ -7,12 +7,14 @@
   "scripts": {
     "start": "expo start",
     "ios": "expo run:ios",
+    "android": "expo run:android",
     "web": "expo start --web",
     "mock-server": "bun scripts/mock-server.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.shared.json && tsc --noEmit",
     "lint": "oxlint -c .oxlintrc.json src app scripts",
-    "bundle:ios": "expo export --platform ios --output-dir dist-ios"
+    "bundle:ios": "expo export --platform ios --output-dir dist-ios",
+    "bundle:android": "expo export --platform android --output-dir dist-android"
   },
   "dependencies": {
     "@expo/metro-runtime": "~58.0.18",

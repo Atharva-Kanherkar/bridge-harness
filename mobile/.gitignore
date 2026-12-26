@@ -2,6 +2,7 @@ node_modules/
 .expo/
 dist/
 dist-ios/
+dist-android/
 dist-web/
 ios/
 android/

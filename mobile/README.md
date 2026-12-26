@@ -1,8 +1,8 @@
-# Bridge for iPhone
+# Bridge phone app
 
 The Bridge phone app: pair with a Mac by scanning a QR code, then follow and
 drive its agents from the phone. Nothing runs on the phone but the viewer;
-code, shells and agents stay on the Mac. iOS only.
+code, shells and agents stay on the Mac. Runs on iOS and Android.
 
 This directory is its own package with its own install, so the desktop app
 never pulls React Native. Expo (SDK 58, New Architecture, React Compiler),
@@ -10,13 +10,15 @@ Expo Router, TanStack Query, zod at every wire boundary, i18next.
 
 ## Run it
 
-Needs Node 22.13+ and bun. The iOS Simulator needs Xcode.
+Needs Node 22.13+ and bun. The iOS Simulator needs Xcode and CocoaPods. The
+Android Emulator needs JDK 17 and the Android SDK with `ANDROID_HOME` set.
 
 ```sh
 cd mobile
 bun install
 bun run mock-server   # a stand-in Mac: prints a pairing link and QR code
 bun run ios           # builds the dev client and opens the Simulator
+bun run android       # builds the dev client and opens the running Emulator
 ```
 
 In the app choose Paste code and paste the link the mock server printed (the
@@ -27,10 +29,11 @@ It serves a few sample chats: one finished, one waiting on an approval, one on
 a question, one failed and one long enough to page.
 
 Against a real Mac: in Bridge on the Mac, Settings > iPhone, turn on Control
-from your iPhone and choose Pair iPhone.
+from your phone and choose Pair phone.
 
 `bun run web` serves the same screens in a browser for quick layout checks.
-Pairings there live in memory only; the phone app keeps them in the Keychain.
+Pairings there live in memory only; the phone app keeps them in the iOS
+Keychain or the Android Keystore.
 
 ## Check it
 
@@ -38,7 +41,8 @@ Pairings there live in memory only; the phone app keeps them in the Keychain.
 bun run test        # vitest, including the golden vectors shared with the Mac and a real-socket test
 bun run typecheck
 bun run lint
-bun run bundle:ios  # Metro bundles every module the app ships
+bun run bundle:ios      # Metro bundles every module the app ships
+bun run bundle:android  # the same for Android
 ```
 
 ## Where things are

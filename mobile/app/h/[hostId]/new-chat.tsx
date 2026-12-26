@@ -34,7 +34,7 @@ export default function NewChatScreen() {
   if (!host) {
     return (
       <Screen>
-        <Notice text={t('host.missing', 'This Mac is not paired with this iPhone.')} />
+        <Notice text={t('host.missing', 'This Mac is not paired with this phone.')} />
         <Button label={t('host.home', 'Back to Macs')} onPress={() => router.dismissTo('/')} />
       </Screen>
     )

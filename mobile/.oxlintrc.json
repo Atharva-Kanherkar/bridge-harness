@@ -17,5 +17,5 @@
     "unicorn/no-array-sort": "off",
     "unicorn/no-array-reverse": "off"
   },
-  "ignorePatterns": ["node_modules", ".expo", "dist", "dist-ios", "dist-web"]
+  "ignorePatterns": ["node_modules", ".expo", "dist", "dist-ios", "dist-android", "dist-web"]
 }
