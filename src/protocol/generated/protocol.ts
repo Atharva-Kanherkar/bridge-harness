@@ -8100,6 +8100,7 @@ export interface SubmitInputParams {
 
 export interface SubmitInputResult {
   disposition: InputDisposition;
+  handled?: boolean;
   interceptions: SecretInterception[];
   queuedInputId?: string | null;
 }
