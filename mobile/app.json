@@ -110,7 +110,8 @@
           }
         }
       ],
-      "./plugins/with-local-network"
+      "./plugins/with-local-network",
+      "expo-audio"
     ],
     "experiments": {
       "typedRoutes": true,

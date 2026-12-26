@@ -21,7 +21,11 @@ import type {
   SessionForestSnapshot,
   SessionPullRequest,
   Session,
-  TurnImage
+  SlashCommand,
+  SuggestCompletionResult,
+  TurnImage,
+  VoiceProviderId,
+  VoiceStartResult
 } from '@bridge/shared'
 import * as z from 'zod'
 
@@ -215,6 +219,36 @@ const AdapterShape = z.looseObject({
 })
 const HealthShape = z.looseObject({ version: text, adapters: z.array(AdapterShape).optional() })
 
+const SlashCommandShape = z.looseObject({ name: text, description: text, harness: text, kind: text })
+const SlashResolveShape = z.looseObject({ name: text, harness: text, kind: text, switchHarness: z.boolean() }).nullable()
+const ShellRunShape = z.looseObject({ itemId: text })
+const UploadShape = z.looseObject({ path: text })
+const SuggestionSettingsShape = z.looseObject({
+  configured: z.boolean(),
+  settings: z.looseObject({ enabled: z.boolean(), model: text, provider: text })
+})
+const SuggestionShape = z.looseObject({ suggestion: text, usedFallback: z.boolean(), fallbackReason: maybeText })
+const QueuedShape = z.looseObject({ disposition: z.enum(['delivered', 'nothingQueued', 'afterCurrentTurn', 'other']) })
+const VoiceProviderShape = z.looseObject({
+  provider: z.enum(['local', 'cloud', 'codex']),
+  state: z.enum(['ready', 'needsSetup', 'unsupported', 'failed']),
+  unavailableReason: maybeText,
+  recoveryAction: z.unknown().optional()
+})
+const VoiceCapabilitiesShape = z.looseObject({ providers: z.array(VoiceProviderShape) })
+const VoiceConfigShape = z.looseObject({ provider: z.enum(['local', 'cloud', 'codex']) })
+const VoiceStartShape = z.looseObject({
+  voiceSessionId: text,
+  ownerKey: text,
+  provider: z.enum(['local', 'cloud', 'codex']),
+  sampleRate: count,
+  channels: count,
+  encoding: text,
+  maxChunkBytes: count,
+  maxSessionBytes: count,
+  sessionId: maybeText
+})
+
 const anything = z.unknown()
 
 /** Method, the fields sent, and the reply. The one list methods.test.ts checks. */
@@ -223,7 +257,30 @@ export const METHODS = {
   forest: { method: 'sessions/get_session_forest', params: ['sessionId', 'limit'], reply: ForestShape },
   forestDigest: { method: 'sessions/get_session_forest_digest', params: ['sessionId'], reply: DigestShape },
   earlier: { method: 'sessions/get_earlier_entries', params: ['sessionId', 'beforeEntryId', 'limit'], reply: EarlierShape },
-  submit: { method: 'sessions/submit_input', params: ['sessionId', 'text', 'attachments'], reply: SubmitShape },
+  submit: {
+    method: 'sessions/submit_input',
+    params: ['sessionId', 'text', 'attachments', 'activeTurnInput'],
+    reply: SubmitShape
+  },
+  deliverQueued: { method: 'sessions/deliver_queued_input', params: ['sessionId'], reply: QueuedShape },
+  slashCommands: { method: 'slash/list_slash_commands', params: ['sessionId'], reply: z.array(SlashCommandShape) },
+  resolveSlash: { method: 'slash/resolve_slash_command', params: ['sessionId', 'text'], reply: SlashResolveShape },
+  workspaceFiles: { method: 'workspaces/list_workspace_files', params: ['sessionId'], reply: z.array(text) },
+  runShell: { method: 'sessions/run_shell_command', params: ['sessionId', 'command'], reply: ShellRunShape },
+  stopShell: { method: 'sessions/stop_shell_command', params: ['sessionId', 'itemId'], reply: anything },
+  saveUpload: { method: 'sessions/save_chat_upload', params: ['sessionId', 'name', 'data'], reply: UploadShape },
+  suggestionSettings: { method: 'models/get_suggestion_settings', params: [], reply: SuggestionSettingsShape },
+  suggest: { method: 'models/suggest_completion', params: ['text'], reply: SuggestionShape },
+  voiceCapabilities: { method: 'voice/voice_capabilities', params: ['sessionId'], reply: VoiceCapabilitiesShape },
+  voiceConfig: { method: 'voice/voice_config_get', params: [], reply: VoiceConfigShape },
+  voiceStart: { method: 'voice/voice_start', params: ['ownerKey', 'sessionId', 'provider'], reply: VoiceStartShape },
+  voiceAppend: {
+    method: 'voice/voice_append',
+    params: ['voiceSessionId', 'sequence', 'data', 'samplesPerChannel'],
+    reply: anything
+  },
+  voiceStop: { method: 'voice/voice_stop', params: ['voiceSessionId'], reply: anything },
+  voiceCancel: { method: 'voice/voice_cancel', params: ['voiceSessionId'], reply: anything },
   interrupt: { method: 'sessions/interrupt_turn', params: ['sessionId'], reply: anything },
   resolveApproval: {
     method: 'approvals/resolve_approval',
@@ -287,6 +344,9 @@ export type NewChatChoice = {
   toolSelection?: ChatToolSelection | null
 }
 export type SubmitReply = z.infer<typeof SubmitShape>
+export type SlashResolution = z.infer<typeof SlashResolveShape>
+export type SuggestionSettingsReply = z.infer<typeof SuggestionSettingsShape>
+export type VoiceCapabilities = z.infer<typeof VoiceCapabilitiesShape>
 export type Forest = Pick<SessionForestSnapshot, 'sessionId' | 'entries' | 'head'>
 export type EarlierPage = { entries: SessionEntry[]; hasMore: boolean }
 
@@ -341,12 +401,80 @@ export class MacApi {
     return (await this.call('earlier', { sessionId, beforeEntryId, limit })) as unknown as EarlierPage
   }
 
-  submit(sessionId: string, message: string, attachments: readonly TurnImage[]): Promise<SubmitReply> {
+  /** `activeTurnInput` left out lets the Mac use the chat's own choice. */
+  submit(
+    sessionId: string,
+    message: string,
+    attachments: readonly TurnImage[],
+    activeTurnInput?: ActiveTurnInput
+  ): Promise<SubmitReply> {
     return this.call('submit', {
       sessionId,
       text: message,
-      attachments: attachments.length ? attachments : undefined
+      attachments: attachments.length ? attachments : undefined,
+      activeTurnInput
     })
+  }
+
+  async deliverQueued(sessionId: string): Promise<void> {
+    await this.call('deliverQueued', { sessionId })
+  }
+
+  async slashCommands(sessionId: string): Promise<SlashCommand[]> {
+    return (await this.call('slashCommands', { sessionId })) as SlashCommand[]
+  }
+
+  resolveSlash(sessionId: string, message: string): Promise<SlashResolution> {
+    return this.call('resolveSlash', { sessionId, text: message })
+  }
+
+  workspaceFiles(sessionId: string): Promise<string[]> {
+    return this.call('workspaceFiles', { sessionId })
+  }
+
+  async runShell(sessionId: string, command: string): Promise<string> {
+    return (await this.call('runShell', { sessionId, command })).itemId
+  }
+
+  async stopShell(sessionId: string, itemId: string): Promise<void> {
+    await this.call('stopShell', { sessionId, itemId })
+  }
+
+  /** Saves a picked file in the Mac's uploads folder; the path is what the message mentions. */
+  async saveUpload(sessionId: string, name: string, base64: string): Promise<string> {
+    return (await this.call('saveUpload', { sessionId, name, data: base64 })).path
+  }
+
+  suggestionSettings(): Promise<SuggestionSettingsReply> {
+    return this.call('suggestionSettings')
+  }
+
+  async suggest(draft: string): Promise<SuggestCompletionResult> {
+    return (await this.call('suggest', { text: draft })) as SuggestCompletionResult
+  }
+
+  voiceCapabilities(sessionId: string | undefined): Promise<VoiceCapabilities> {
+    return this.call('voiceCapabilities', { sessionId })
+  }
+
+  async voiceProvider(): Promise<VoiceProviderId> {
+    return (await this.call('voiceConfig')).provider
+  }
+
+  async voiceStart(ownerKey: string, provider: VoiceProviderId, sessionId: string | undefined): Promise<VoiceStartResult> {
+    return (await this.call('voiceStart', { ownerKey, provider, sessionId })) as unknown as VoiceStartResult
+  }
+
+  async voiceAppend(voiceSessionId: string, sequence: number, data: string, samplesPerChannel: number): Promise<void> {
+    await this.call('voiceAppend', { voiceSessionId, sequence, data, samplesPerChannel })
+  }
+
+  async voiceStop(voiceSessionId: string): Promise<void> {
+    await this.call('voiceStop', { voiceSessionId })
+  }
+
+  async voiceCancel(voiceSessionId: string): Promise<void> {
+    await this.call('voiceCancel', { voiceSessionId })
   }
 
   async interrupt(sessionId: string): Promise<void> {

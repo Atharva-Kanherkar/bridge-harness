@@ -94,7 +94,7 @@ export type { InputDelivery } from "./sessionInput";
 export { deliveryNotes } from "./conversation";
 export type { DeliveryNote } from "./conversation";
 export { createSuggestionQueue, scheduleSuggestion } from "./suggestionTypeahead";
-export type { SuggestCompletionResult } from "./protocol/generated/protocol";
+export type { SuggestCompletionResult, VoiceProviderId, VoiceStartResult, VoiceTranscriptEvent } from "./protocol/generated/protocol";
 export { VoiceDictationController, VOICE_MAX_DURATION_MS, buildVoiceDraftSegments, insertDictation, voiceProviderLabel } from "./voiceDictation";
 export type { VoiceCaptureHandle, VoiceDraft, VoiceDraftSegments, VoiceState, VoiceTransport, VoiceView } from "./voiceDictation";
 export { applyVoiceTranscriptDraft, pcm16Level, pcm16ToBase64, renderVoiceDraft } from "./voiceTranscript";
