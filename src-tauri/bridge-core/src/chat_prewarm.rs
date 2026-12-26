@@ -391,8 +391,9 @@ struct State {
     spawning: Option<(String, String)>,
     epoch: u64,
     warm: Option<Warm>,
-    /// A replaced process is ending on its own thread ([`retire`]).
-    stopping: bool,
+    /// Processes ending outside the slot lock: one replaced ([`retire`]), and
+    /// a spawn that landed after it was superseded.
+    stopping: usize,
     worker: bool,
     shut: bool,
 }
@@ -419,19 +420,36 @@ impl Shared {
     /// The state once no replaced process is ending.
     fn lock_with_none_stopping(&self) -> MutexGuard<'_, State> {
         let mut state = self.lock();
-        while state.stopping {
+        while state.stopping > 0 {
+            state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        state
+    }
+
+    /// The state once no spawn is in flight and no process is ending.
+    fn lock_when_settled(&self) -> MutexGuard<'_, State> {
+        let mut state = self.lock();
+        while state.spawning.is_some() || state.stopping > 0 {
             state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
         state
     }
 }
 
-/// Marks a replaced process as ending until it is dropped.
+/// Counts a process as ending until it is dropped.
 struct Stopping(Arc<Shared>);
+
+impl Stopping {
+    /// Count one more ending process in `state`, the lock of `shared`.
+    fn begin(state: &mut State, shared: &Arc<Shared>) -> Self {
+        state.stopping += 1;
+        Self(shared.clone())
+    }
+}
 
 impl Drop for Stopping {
     fn drop(&mut self) {
-        self.0.lock().stopping = false;
+        self.0.lock().stopping -= 1;
         self.0.changed.notify_all();
     }
 }
@@ -497,7 +515,7 @@ impl ChatPrewarm {
     pub fn wait_idle(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut state = self.shared.lock();
-        while state.pending.is_some() || state.spawning.is_some() || state.stopping {
+        while state.pending.is_some() || state.spawning.is_some() || state.stopping > 0 {
             let now = Instant::now();
             if now >= deadline {
                 return false;
@@ -818,7 +836,8 @@ impl ChatPrewarm {
         self.shared.changed.notify_all();
         drop(state);
         self.stop_all_of(core, stopped, ShutdownReason::AppShutdown);
-        drop(self.shared.lock_with_none_stopping());
+        // A spawn in flight lands superseded, and the worker stops it.
+        drop(self.shared.lock_when_settled());
     }
 
     /// Apply the TTL, the pin and process death as of `now`. The worker calls
@@ -980,8 +999,8 @@ fn retire(core: &Arc<BridgeCore>, shared: &Arc<Shared>, mut warm: Warm, next: &s
     let same_draft = warm.reserved_id == next;
     let inherited = if same_draft { warm.scratch.take() } else { None };
     shared.stops.fetch_add(1, Ordering::SeqCst);
-    shared.lock_with_none_stopping().stopping = true;
-    let ending = Arc::new(Mutex::new(Some((warm, Stopping(shared.clone())))));
+    let stopping = Stopping::begin(&mut shared.lock_with_none_stopping(), shared);
+    let ending = Arc::new(Mutex::new(Some((warm, stopping))));
     let stop = {
         let core = core.clone();
         move || {
@@ -1087,6 +1106,7 @@ fn worker(core: Weak<BridgeCore>, shared: Arc<Shared>) {
         drop(state);
         let Some(core) = core.upgrade() else {
             shared.lock().spawning = None;
+            shared.changed.notify_all();
             return;
         };
         let inherited = replaced.and_then(|replaced| retire(&core, &shared, replaced, &request.reserved_id));
@@ -1135,6 +1155,8 @@ fn worker(core: Weak<BridgeCore>, shared: Arc<Shared>) {
             state.warm = Some(warm);
             shared.changed.notify_all();
         } else {
+            // Counted before the lock goes, so a shutdown waits for this stop.
+            let _stopping = Stopping::begin(&mut state, &shared);
             shared.changed.notify_all();
             drop(state);
             shared.stops.fetch_add(1, Ordering::SeqCst);
