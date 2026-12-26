@@ -100,7 +100,7 @@ export function ModelSheet(props: {
         on={chosen}
         disabled={locked || !selectable}
         onPress={() => props.onModel({ harness: adapter.id, model: option.id || null, account: null })}
-        trailing={
+        action={
           favorite ? (
             <Pressable
               accessibilityRole="button"
