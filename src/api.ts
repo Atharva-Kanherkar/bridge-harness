@@ -5731,9 +5731,8 @@ export const bridgeApi = {
     if (hasBackend()) return call("sessions/submit_input", { sessionId, text, attachments: images.length > 0 ? images : undefined, windows: windows.length > 0 ? windows : undefined, activeTurnInput });
     const session = mockState.sessions.find(item => item.id === sessionId); if (!session) throw new Error("Structured adapter session is not running");
     if (session.activeTurnId && activeTurnInput === "queue") {
-      if (images.length) throw new Error("Images cannot be held in the queue; wait for the current step to finish.");
       const queuedInputId = `mock-queued-${nextEventId}`;
-      appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text, data: { delivery: "queued" } });
+      appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text, data: { delivery: "queued", ...(images.length > 0 ? { attachments: images.map(image => ({ mediaType: image.mediaType, dataUri: `data:${image.mediaType};base64,${image.base64Data}` })) } : {}) } });
       mockState.events.unshift({ id: nextEventId++, source: "session", kind: "session.input.queued", entityId: sessionId, body: queuedInputId, createdAt: new Date().toISOString() });
       emitState();
       return { disposition: "queuedForPhaseBoundary", queuedInputId, interceptions: [] };
