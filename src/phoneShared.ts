@@ -29,6 +29,7 @@ export { humanizeApprovalReason, humanizeResolution } from "./humanize";
 export { offeredPermissionActions, resolutionCopy } from "./permissionActions";
 export type { PermissionAction } from "./permissionActions";
 export type { ApprovalDecision, AppStateDelta, ChatModelChoice, QuestionAction, TurnImage } from "./protocol/generated/protocol";
+export { PROTOCOL_VERSION } from "./protocol/generated/protocol";
 export { answerSummary, canSubmit, cleanAnswers, fieldAnswered, initialAnswers, questionFields } from "./questionFields";
 export type { QuestionField } from "./questionFields";
 export { readWireKind } from "./transcript/wire";

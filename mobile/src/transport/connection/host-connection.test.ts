@@ -8,6 +8,7 @@ import { utf8 } from '../encryption/bytes'
 import { isRequestError } from '../rpc/errors'
 import { LIVENESS_IDLE_MS, LIVENESS_TIMEOUT_MS, THROTTLED_RETRY_MS } from './host-connection'
 import { THROTTLE_FAILURES } from '../../testing/mock-mac/mac'
+import { PHONE_RPC_VERSION } from './version-gate'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -245,8 +246,8 @@ describe('host connection', () => {
 
     // A refused handshake names the Mac's version: the side behind is the one to update.
     for (const [refuseRpcAt, reason] of [
-      [{ major: 1, minor: 101 }, 'update_mac'],
-      [{ major: 1, minor: 140 }, 'update_phone'],
+      [{ major: 1, minor: PHONE_RPC_VERSION.minor - 1 }, 'update_mac'],
+      [{ major: 1, minor: PHONE_RPC_VERSION.minor }, 'update_phone'],
       [{ major: 2, minor: 0 }, 'update_phone']
     ] as const) {
       const refusing = new MockMac({ hostSecret: phoneTooOld.mac.hostSecret, devices: phoneTooOld.mac.paired(), refuseRpcAt })

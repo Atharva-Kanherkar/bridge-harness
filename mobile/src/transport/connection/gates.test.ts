@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { BACKOFF_MAX_MS, backoffStep, reconnectDelay } from './backoff'
 import { endpointOrder } from './host-connection'
+import { PROTOCOL_VERSION } from '@bridge/shared'
 import { gateHandshake, gateHandshakeError, gateSignIn, PHONE_RPC_VERSION } from './version-gate'
 
 describe('reconnect schedule', () => {
@@ -55,6 +56,13 @@ function answer(major: number) {
 }
 
 describe('version gate', () => {
+  // A Mac refuses any client below its newest minimum-client boundary, which
+  // can be as new as the protocol itself. Pinning an older minor here once
+  // left every current Mac answering "Update Bridge on this phone".
+  it('asks for the protocol its shared code was built with', () => {
+    expect(PHONE_RPC_VERSION).toEqual(PROTOCOL_VERSION)
+  })
+
   it('lets matching versions through', () => {
     expect(gateSignIn({ protocolVersion: 1, minPhoneVersion: 1 })).toEqual({ ok: true })
     expect(gateSignIn({ protocolVersion: 3, minPhoneVersion: 1 })).toEqual({ ok: true })

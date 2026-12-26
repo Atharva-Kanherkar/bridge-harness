@@ -4,6 +4,7 @@
 // transport: the WebSocket server and the in-memory dialer both drive it.
 // Development and tests only; Metro never bundles this directory.
 
+import { PROTOCOL_VERSION } from '@bridge/shared'
 import {
   hashTicket,
   parseAuthRequest,
@@ -279,7 +280,7 @@ export class MockMac {
     if (method === 'protocol/handshake') {
       return {
         result: {
-          protocolVersion: this.options.rpcVersion ?? { major: 1, minor: 113 },
+          protocolVersion: this.options.rpcVersion ?? PROTOCOL_VERSION,
           server: { name: 'bridged', version: this.options.serverVersion ?? '0.0.0-mock' },
           capabilities: ['health', 'protocol']
         }
