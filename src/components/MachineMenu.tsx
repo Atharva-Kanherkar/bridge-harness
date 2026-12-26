@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronsUpDown, Laptop, Plus, RefreshCw, Server, Trash2 } from "lucide-react";
+import { Check, ChevronsUpDown, Cloud, Laptop, Plus, RefreshCw, Server, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
 import { RowButton } from "@/components/ui/row";
+import { FlyMachines } from "./FlyMachines";
 import {
   THIS_COMPUTER, addMachine, connectMachine, forgetMachine, machineFailure, readMachines, readSshHosts, showThisComputer,
-  type Connecting, type Machine, type MachineFailure, type MachinesState, type SshHost,
+  type Attempt, type Machine, type MachineFailure, type MachinesState, type SshHost,
 } from "../machines";
 
 const MENU_WIDTH = 220;
@@ -16,9 +17,10 @@ const MENU_ROW = 28;
 
 type Step =
   | { kind: "add"; error?: string }
-  | { kind: "connecting"; machine: Machine; progress: string; attempt: Connecting }
+  | { kind: "connecting"; machine: Machine; progress: string; attempt: Attempt<void> }
   | { kind: "failed"; machine: Machine; failure: MachineFailure }
   | { kind: "replace"; machine: Machine }
+  | { kind: "fly" }
   | { kind: "problem"; title: string; text: string };
 
 /** Hosts matching what is typed. A picked host keeps the whole list, so the
@@ -68,7 +70,7 @@ export function MachineMenu() {
   const [step, setStep] = useState<Step | null>(null);
   const [address, setAddress] = useState("");
   const [name, setName] = useState("");
-  const rows = (state?.machines.length ?? 0) + 5;
+  const rows = (state?.machines.length ?? 0) + 6;
   const menu = useMenuPanel<HTMLButtonElement>({ width: MENU_WIDTH, height: rows * MENU_ROW });
 
   useEffect(() => {
@@ -118,6 +120,7 @@ export function MachineMenu() {
       setStep({ kind: "problem", title: `Could not go back to ${THIS_COMPUTER}`, text: machineFailure(error).text });
     }
   };
+  const refresh = () => void readMachines().then(next => { if (next) setState(next); });
   const close = () => setStep(null);
   const pick = (act: () => void) => () => { menu.close(); act(); };
 
@@ -138,8 +141,9 @@ export function MachineMenu() {
         ))}
         <MenuSeparator />
         <MenuItem label="Add a machine" leading={<Plus size={13} aria-hidden="true" />} onClick={pick(() => setStep({ kind: "add" }))} />
+        <MenuItem label="Fly.io machines" leading={<Cloud size={13} aria-hidden="true" />} onClick={pick(() => { refresh(); setStep({ kind: "fly" }); })} />
         {active && <MenuItem label="Reinstall its server" leading={<RefreshCw size={13} aria-hidden="true" />} onClick={pick(() => setStep({ kind: "replace", machine: active }))} />}
-        {active && <MenuItem label={`Forget ${active.name}`} destructive leading={<Trash2 size={13} aria-hidden="true" />} onClick={pick(() => void forget(active))} />}
+        {active && !active.fly && <MenuItem label={`Forget ${active.name}`} destructive leading={<Trash2 size={13} aria-hidden="true" />} onClick={pick(() => void forget(active))} />}
       </MenuPanel>
 
       <Dialog open={step !== null} onOpenChange={open => { if (!open) close(); }}>
@@ -188,7 +192,9 @@ export function MachineMenu() {
                 <DialogDescription role="alert" className="select-text">{step.failure.text}</DialogDescription>
               </DialogHeader>
               <DialogFooter variant="bare">
-                <Button variant="ghost" onClick={() => void forget(step.machine)}>Forget machine</Button>
+                {step.machine.fly
+                  ? <Button variant="ghost" onClick={() => setStep({ kind: "fly" })}>Fly.io machines</Button>
+                  : <Button variant="ghost" onClick={() => void forget(step.machine)}>Forget machine</Button>}
                 {step.failure.needsUpdate
                   ? <Button onClick={() => setStep({ kind: "replace", machine: step.machine })}>Update its server</Button>
                   : <Button onClick={() => connect(step.machine)}>Try again</Button>}
@@ -206,6 +212,11 @@ export function MachineMenu() {
                 <Button onClick={() => connect(step.machine, true)}>Stop work and replace</Button>
               </DialogFooter>
             </>
+          )}
+          {step?.kind === "fly" && (
+            <FlyMachines machines={state.machines.filter(machine => machine.fly)} onClose={close} onDeleted={setState} onFailed={refresh}
+              onOpen={machine => { if (machine.id === active?.id) close(); else connect(machine); }}
+              onMade={machine => { setState({ ...state, machines: [...state.machines, machine] }); connect(machine); }} />
           )}
           {step?.kind === "problem" && (
             <>

@@ -8,6 +8,7 @@ import { THIS_COMPUTER, addMachine, connectMachine, forgetMachine, readMachines,
 vi.mock("../machines", async original => ({
   ...await original<typeof import("../machines")>(),
   readMachines: vi.fn(), readSshHosts: vi.fn(), addMachine: vi.fn(), connectMachine: vi.fn(), forgetMachine: vi.fn(), showThisComputer: vi.fn(),
+  flyAccount: async () => null,
 }));
 
 const box = { id: "m1", name: "devbox", address: "me@devbox" };
@@ -162,6 +163,22 @@ describe("MachineMenu", () => {
     await open();
     await click(button(THIS_COMPUTER));
     expect(document.querySelector('[role="alert"]')?.textContent).toBe("Bridge is quitting.");
+  });
+
+  it("does not offer to forget a Fly.io machine, which would go on costing money", async () => {
+    const fly = { ...box, fly: { region: "nrt", size: "small" as const } };
+    await mount({ machines: [fly], active: "m1" });
+    await open();
+    expect(button("Forget devbox")).toBeUndefined();
+  });
+
+  it("leads from a Fly.io machine that cannot be reached to the list where it can be deleted", async () => {
+    await mount({ machines: [{ ...box, fly: { region: "nrt", size: "small" } }], active: null });
+    await open();
+    await click(button("devbox"));
+    await act(async () => attempts[0].fail("Fly.io no longer has this machine."));
+    expect(button("Forget machine")).toBeUndefined();
+    expect(button("Fly.io machines")).toBeDefined();
   });
 
   it("stops a connection whose dialog is gone", async () => {

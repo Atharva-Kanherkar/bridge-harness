@@ -1,7 +1,10 @@
 //! Working on another machine. The window shows one machine at a time: this
 //! computer, or one reached over SSH that runs its own Bridge server. This
 //! computer's server keeps running meanwhile, so its chats go on.
+//!
+//! A machine is one the person has, or one Bridge makes on their Fly.io account.
 
+mod fly;
 mod hosts;
 mod link;
 mod ssh;
@@ -17,6 +20,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::daemon_host::DaemonProxy;
 use crate::DaemonHostRuntime;
+use fly::{Fly, FlyMachine, FlyState, Size, Wish};
 use hosts::SshHost;
 use link::{Build, Link, LinkError, Source};
 use ssh::{Ssh, Target};
@@ -64,6 +68,8 @@ impl Attempts {
 }
 
 pub struct Machines {
+    /// Bridge's data folder on this computer.
+    folder: PathBuf,
     store: Mutex<Result<Store, String>>,
     active: RwLock<Option<Active>>,
     /// Held while anything decides which machine is shown.
@@ -112,6 +118,7 @@ fn stopped() -> String {
 impl Machines {
     pub fn new(data_dir: &Path) -> Machines {
         Machines {
+            folder: data_dir.to_owned(),
             store: Mutex::new(Store::open(data_dir)),
             active: RwLock::new(None),
             attempts: Mutex::new(Attempts::default()),
@@ -207,17 +214,50 @@ impl Machines {
     }
 
     fn remove(&self, id: &str) -> Result<(), String> {
-        let previous = {
+        self.hide_after(id, || self.with_store(|store| store.remove(id)))
+    }
+
+    /// Show this computer when the window shows machine `id`, and end any
+    /// attempt to connect to it.
+    fn hide(&self, id: &str) {
+        self.hide_after::<()>(id, || Ok(())).ok();
+    }
+
+    /// `act` runs first and under the same lock; its failure changes nothing.
+    fn hide_after<T>(&self, id: &str, act: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let (done, previous) = {
             let mut attempts = self.attempts();
-            self.with_store(|store| store.remove(id))?;
+            let done = act()?;
             if attempts.current.as_ref().is_some_and(|current| current.machine == id) {
                 attempts.end();
             }
             let shown = self.active.read().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|active| active.id == id);
-            if shown { self.replace(None) } else { None }
+            (done, if shown { self.replace(None) } else { None })
         };
         end(previous);
-        Ok(())
+        Ok(done)
+    }
+
+    fn fly(&self, id: &str) -> Result<FlyMachine, String> {
+        let machine = self.with_store(|store| store.find(id).cloned().ok_or_else(forgotten))?;
+        machine.fly.ok_or_else(|| format!("Bridge did not make {}, so it cannot do that.", machine.name))
+    }
+
+    /// Take a machine off the list. One on Fly.io costs money until it is
+    /// deleted there, so it is not only forgotten.
+    fn forget(&self, id: &str) -> Result<(), String> {
+        if self.fly(id).is_ok() {
+            return Err("This machine is on your Fly.io account. Delete it under Fly.io machines.".into());
+        }
+        self.remove(id)
+    }
+
+    /// The attempt that made a machine is over.
+    fn finish(&self, attempt: &str) {
+        let mut attempts = self.attempts();
+        if attempts.current.as_ref().is_some_and(|current| current.id == attempt) {
+            attempts.current = None;
+        }
     }
 
     pub fn shutdown(&self) {
@@ -313,7 +353,7 @@ async fn machines_ssh_hosts(app: AppHandle) -> Result<Vec<SshHost>, String> {
 #[tauri::command]
 async fn machines_remove(app: AppHandle, id: String) -> Result<MachinesState, String> {
     off_main(app, move |_, machines| {
-        machines.remove(&id)?;
+        machines.forget(&id)?;
         machines.state()
     })
     .await
@@ -330,13 +370,16 @@ fn connect(app: &AppHandle, machines: &Machines, id: String, update: bool, attem
     let stop = machines.begin(attempt.clone(), id.clone())?;
     let _one = machines.connecting.lock().unwrap_or_else(PoisonError::into_inner);
     let machine = machines.with_store(|store| store.find(&id).cloned().ok_or_else(forgotten))?;
-    let progress_app = app.clone();
-    let progress = Box::new(move |text: &str| {
-        if let Err(error) = progress_app.emit(PROGRESS_EVENT, Progress { attempt: &attempt, text }) {
-            eprintln!("bridge: could not show the connection progress: {error}");
+    let progress = progress(app, attempt);
+    let mut ssh = Ssh::system();
+    if let Some(fly) = &machine.fly {
+        ssh.config = Some(fly::ssh_config_path(&machines.folder, fly));
+        // Signed out of Fly.io, a machine that is on still works.
+        if let Some(account) = bridge_core::fly_account::read() {
+            fly::wake(&Fly::new(&account)?, fly, &stop, &progress)?;
         }
-    });
-    let mut link = Link::new(Ssh::system(), Target::parse(&machine.address)?, build()?, progress)?;
+    }
+    let mut link = Link::new(ssh, Target::parse(&machine.address)?, build()?, progress)?;
     let clients = link.open(update, &stop)?;
     machines.show(&stop, &id, || {
         let shown = Arc::new(AtomicBool::new(false));
@@ -345,6 +388,74 @@ fn connect(app: &AppHandle, machines: &Machines, id: String, update: bool, attem
         Ok(Active { id: id.clone(), shown, runtime })
     })?;
     Ok(machines.state()?)
+}
+
+fn progress(app: &AppHandle, attempt: String) -> Box<dyn Fn(&str) + Send> {
+    let app = app.clone();
+    Box::new(move |text: &str| {
+        if let Err(error) = app.emit(PROGRESS_EVENT, Progress { attempt: &attempt, text }) {
+            eprintln!("bridge: could not show the connection progress: {error}");
+        }
+    })
+}
+
+fn fly() -> Result<Fly, String> {
+    Fly::new(&bridge_core::fly_account::read().ok_or("Sign in to Fly.io first.")?)
+}
+
+/// The Fly.io organization Bridge is signed in to, if any.
+#[tauri::command]
+async fn machines_fly_account(app: AppHandle) -> Result<Option<String>, String> {
+    off_main(app, |_, _| Ok(bridge_core::fly_account::read().map(|account| account.org))).await
+}
+
+#[tauri::command]
+async fn machines_fly_sign_in(app: AppHandle, token: String) -> Result<String, String> {
+    off_main(app, move |_, _| {
+        let account = Fly::sign_in(&token)?;
+        bridge_core::fly_account::save(&account).map_err(|error| error.to_string())?;
+        Ok(account.org)
+    })
+    .await
+}
+
+/// Forget the token. Machines stay as they are.
+#[tauri::command]
+async fn machines_fly_sign_out(app: AppHandle) -> Result<(), String> {
+    off_main(app, |_, _| bridge_core::fly_account::delete().map_err(|error| error.to_string())).await
+}
+
+#[tauri::command]
+async fn machines_fly_create(app: AppHandle, name: String, region: String, size: Size, attempt: String) -> Result<Machine, String> {
+    off_main(app, move |app, machines| {
+        let api = fly()?;
+        let stop = machines.begin(attempt.clone(), String::new())?;
+        let made = fly::create(&api, machines, &Wish { name, region, size }, &stop, &progress(app, attempt.clone()));
+        machines.finish(&attempt);
+        made
+    })
+    .await
+}
+
+#[tauri::command]
+async fn machines_fly_states(app: AppHandle) -> Result<Vec<FlyState>, String> {
+    off_main(app, |_, machines| Ok(fly::states(&fly()?, machines.with_store(|store| Ok(store.all().to_vec()))?))).await
+}
+
+/// Turn a machine off. The work it is doing ends.
+#[tauri::command]
+async fn machines_fly_stop(app: AppHandle, id: String) -> Result<(), String> {
+    off_main(app, move |_, machines| fly::turn_off(&fly()?, machines, &id)).await
+}
+
+/// Delete a machine with everything on it.
+#[tauri::command]
+async fn machines_fly_delete(app: AppHandle, id: String) -> Result<MachinesState, String> {
+    off_main(app, move |_, machines| {
+        fly::delete(&fly()?, machines, &id)?;
+        machines.state()
+    })
+    .await
 }
 
 /// Stop one connection attempt, if it is still running.
@@ -363,23 +474,36 @@ async fn machines_leave(app: AppHandle) -> Result<MachinesState, String> {
     .await
 }
 
-pub const COMMANDS: &[&str] = &["machines_state", "machines_ssh_hosts", "machines_add", "machines_remove", "machines_connect", "machines_cancel", "machines_leave"];
+/// Each command, once, for the handler and for the list that names them.
+macro_rules! machine_commands {
+    ($($command:ident),* $(,)?) => {
+        pub const COMMANDS: &[&str] = &[$(stringify!($command)),*];
 
-/// Answered by this process, never by a server: which server to ask is
-/// what these decide.
-pub fn commands(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
-    let handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
-        Box::new(tauri::generate_handler![
-            machines_state,
-            machines_ssh_hosts,
-            machines_add,
-            machines_remove,
-            machines_connect,
-            machines_cancel,
-            machines_leave
-        ]);
-    handler(invoke)
+        /// Answered by this process, never by a server: which server to ask is
+        /// what these decide.
+        pub fn commands(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
+            let handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Box::new(tauri::generate_handler![$($command),*]);
+            handler(invoke)
+        }
+    };
 }
+
+machine_commands![
+    machines_state,
+    machines_ssh_hosts,
+    machines_add,
+    machines_remove,
+    machines_connect,
+    machines_cancel,
+    machines_leave,
+    machines_fly_account,
+    machines_fly_sign_in,
+    machines_fly_sign_out,
+    machines_fly_create,
+    machines_fly_states,
+    machines_fly_stop,
+    machines_fly_delete,
+];
 
 #[cfg(test)]
 mod tests {
@@ -398,7 +522,7 @@ mod tests {
         (folder, machines, id)
     }
 
-    fn active(id: &str) -> Active {
+    pub(super) fn active(id: &str) -> Active {
         let runtime = Arc::new(DaemonHostRuntime::idle());
         Active { id: id.to_owned(), shown: Arc::new(AtomicBool::new(false)), runtime }
     }

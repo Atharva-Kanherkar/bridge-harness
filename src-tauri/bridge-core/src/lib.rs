@@ -141,6 +141,7 @@ pub mod import_worktrees;
 pub mod import_sqlite;
 pub mod import_placement;
 pub mod import_sources;
+pub mod fly_account;
 pub mod frame_queue;
 pub mod git;
 pub mod source_control;
