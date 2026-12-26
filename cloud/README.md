@@ -1258,6 +1258,45 @@ npx wrangler rollback <version> --config viewer/wrangler.jsonc --env staging
 Migrations are additive only: they run before the new code is live and the
 old code keeps serving in between. A migration is never rolled back.
 
+## Cloud projects
+
+`projects/` is a Worker of its own, `bridge-projects-<env>`: a person connects a
+repository, an agent sets it up on a computer Bridge runs, and a bot opens the
+pull requests. It shares no data with the API above; it only checks the same
+WorkOS tokens. The types it shares with the app are in `shared/cloud-projects/`.
+
+| Durable Object | Holds |
+| --- | --- |
+| `Account` (one per person) | the GitHub connection, the list of projects |
+| `Project` (one per project) | its keys (encrypted), sites, recipe, tasks and activity; drives its computers from an alarm |
+| `Operator` (one) | the GitHub App's credentials (encrypted) |
+
+What the agent may do:
+
+- **Ask.** The `bridge` command on the computer (`src/computer/bridge.py.txt`)
+  asks for a key, a website or an answer, hands in the recipe, and asks for a
+  pull request. The Worker reads those requests; the computer cannot call it.
+- **Open websites on the list.** Package registries, toolchains and GitHub
+  for reading (`src/sites.ts`), plus what the person allowed.
+- **Not push.** The Worker reads the commit, refuses key values, workflow files
+  and links, and the bot opens the pull request. It never merges.
+- **Not mark its own work.** A setup counts when the recipe works on an empty
+  computer with only the repository, the recipe and the keys.
+
+Keys are in memory on the computer (`/run/bridge`), never on its disk, and are
+removed from everything the agent writes. The agent itself can read them, so
+give it test keys.
+
+`src/prompts.ts` is the same for every project. It names no project, framework
+or service, and a test keeps it so.
+
+```bash
+npx wrangler deploy --config projects/wrangler.jsonc --env preview   # by hand; secrets are listed in that file
+```
+
+`bun run dev:staging` runs the desktop app signed in to staging, which uses the preview.
+`BRIDGE_PROJECTS_URL` points it elsewhere.
+
 ## Logs
 
 One line per request: method, route template, status, error code, duration.

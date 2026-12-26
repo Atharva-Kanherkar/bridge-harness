@@ -1,0 +1,12 @@
+#!/bin/bash
+# Makes a new computer ready for any project: tools an agent needs to look at
+# an app and show what it did. Nothing here knows which project comes next.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+sudo apt-get update -qq
+sudo apt-get install -y -qq python3 psmisc tmux git jq curl ffmpeg xvfb libnss3-tools fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji >/dev/null
+sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/bridge
+cd /opt/bridge
+npm init -y >/dev/null
+npm install --no-audit --no-fund --silent playwright
+npx playwright install --with-deps chromium >/dev/null

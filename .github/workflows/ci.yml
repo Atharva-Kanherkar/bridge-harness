@@ -386,6 +386,7 @@ jobs:
           sparse-checkout: |
             /cloud/
             /shared/interactive/
+            /shared/cloud-projects/
             /testing/fixtures/org-insights/
             /testing/fixtures/org-playbooks/
             /src-tauri/bridge-core/src/usage_rates.json
@@ -407,7 +408,7 @@ jobs:
             # A new branch: everything since it left main.
             base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
           fi
-          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud shared/interactive testing/fixtures/org-insights testing/fixtures/org-playbooks src-tauri/bridge-core/src/usage_rates.json src/themes src/protocol/generated/protocol.ts)" ]; then
+          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud shared/interactive shared/cloud-projects testing/fixtures/org-insights testing/fixtures/org-playbooks src-tauri/bridge-core/src/usage_rates.json src/themes src/protocol/generated/protocol.ts)" ]; then
             echo "cloud=true" >> "$GITHUB_OUTPUT"
           else
             echo "cloud=false" >> "$GITHUB_OUTPUT"
@@ -428,6 +429,7 @@ jobs:
           sparse-checkout: |
             /cloud/
             /shared/interactive/
+            /shared/cloud-projects/
             /testing/fixtures/org-insights/
             /testing/fixtures/org-playbooks/
             /src-tauri/bridge-core/src/usage_rates.json
