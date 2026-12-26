@@ -1165,7 +1165,8 @@ describe("deliveryNotes", () => {
     removed: new Set(removed),
   });
   const notes = (events: AgentEvent[], waiting: number | string[], active: boolean, removed: string[] = []) =>
-    [...deliveryNotes(reduceConversation(events), queue(waiting, removed), active)].map(([key, note]) => `${key}:${note}`);
+    // Keyed by row, so the order the notes were found in carries no meaning.
+    [...deliveryNotes(reduceConversation(events), queue(waiting, removed), active)].map(([key, note]) => `${key}:${note}`).sort();
 
   it("labels the newest queued rows while their follow-ups still wait", () => {
     const events = [user(1, "start"), user(2, "then lint", "queued"), user(3, "then test", "queued")];
