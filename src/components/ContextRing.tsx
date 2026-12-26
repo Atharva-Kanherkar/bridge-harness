@@ -4,6 +4,7 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { contextTone, TONE_TEXT, type ContextTone } from "../contextWindows";
+import { contextRingText } from "../contextReading";
 
 export function ContextGauge({ percent, size = 20, className, fillClassName }: {
   percent: number | null | undefined;
@@ -29,17 +30,17 @@ export function ContextGauge({ percent, size = 20, className, fillClassName }: {
 export function ContextRing({ percent, model, active = false, onOpen }: { percent: number | null | undefined; model?: string | null; active?: boolean; onOpen: () => void }) {
   const known = percent != null;
   const tone = contextTone(percent);
-  const label = known ? `Context window: ${Math.round(percent)}% used` : "Context window: no reading yet";
+  const words = contextRingText(percent, model);
   return <Button
     variant="ghost"
     onClick={onOpen}
-    aria-label={label}
+    aria-label={words.label}
     aria-pressed={active}
-    tooltip={known ? `${Math.round(percent)}% of ${model ?? "this model"}'s context window` : "No context reading yet"}
+    tooltip={words.tooltip}
   >
     <ContextGauge percent={percent} />
     <span className={cn("pr-0.5 text-left font-mono text-caption tabular-nums @max-md/composer:hidden", known ? TONE_TEXT[tone] : "text-muted-foreground")}>
-      {known ? `${Math.round(percent)}%` : "–"}
+      {words.text}
     </span>
   </Button>;
 }

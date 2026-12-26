@@ -3,15 +3,11 @@ import { Badge } from "@/components/ui/badge";
 import { SegmentedRadio } from "@/components/ui/segmented";
 import { Tip } from "@/components/ui/tooltip";
 import type { AutoRunState, WorkspaceSessionKind } from "../types";
+import { AUTO_RUN_UNATTENDED, autoRunPresentation, CHAT_RUN_MODE_TEXT, chatRunModeDescription, SESSION_MODE_TEXT, sessionModeDescription, type ChatRunMode } from "../composerModes";
 
-export const SESSION_MODES: ReadonlyArray<{ id: WorkspaceSessionKind; label: string; description: string; icon: typeof Network }> = [
-  { id: "orchestrator", label: "Orchestrator", description: "Bridge plans the work and delegates to workers.", icon: Network },
-  { id: "direct", label: "Direct", description: "Talk to the selected harness directly, with no Bridge orchestration.", icon: MessageSquare },
-];
-
-export function sessionModeDescription(mode: WorkspaceSessionKind): string {
-  return SESSION_MODES.find(item => item.id === mode)!.description;
-}
+const SESSION_MODE_ICONS: Record<WorkspaceSessionKind, typeof Network> = { orchestrator: Network, direct: MessageSquare };
+export const SESSION_MODES = SESSION_MODE_TEXT.map(mode => ({ ...mode, icon: SESSION_MODE_ICONS[mode.id] }));
+export { sessionModeDescription };
 
 /** How a new workspace chat runs. Chosen once, before the first message: the
  *  session keeps its kind for every later turn. */
@@ -35,16 +31,10 @@ export function SessionModeToggle({ value, onChange, disabled, describedBy }: {
   />;
 }
 
-export type ChatRunMode = "normal" | "auto";
-
-export const CHAT_RUN_MODES: ReadonlyArray<{ id: ChatRunMode; label: string; description: string; icon: typeof MessageSquare }> = [
-  { id: "normal", label: "Normal", description: "Interactive chat, turn by turn with normal prompts.", icon: MessageSquare },
-  { id: "auto", label: "Auto", description: "Inspects the repo read-only to draft a plan for your approval, then runs unattended in an isolated worktree, keeps this Mac awake, and returns with a draft PR and command proof.", icon: Sparkles },
-];
-
-export function chatRunModeDescription(mode: ChatRunMode): string {
-  return CHAT_RUN_MODES.find(item => item.id === mode)!.description;
-}
+export type { ChatRunMode };
+const CHAT_RUN_MODE_ICONS: Record<ChatRunMode, typeof MessageSquare> = { normal: MessageSquare, auto: Sparkles };
+export const CHAT_RUN_MODES = CHAT_RUN_MODE_TEXT.map(mode => ({ ...mode, icon: CHAT_RUN_MODE_ICONS[mode.id] }));
+export { chatRunModeDescription };
 
 /** Top-centered `Normal | Auto` switch inside the regular chat pane.
  *  Pairs with either `Direct` or `Orchestrator` and locks after the first message. */
@@ -74,26 +64,16 @@ export function AutoModeToggle({ value, onChange, disabled, describedBy, classNa
   />;
 }
 
-const AUTO_RUN_STATE_PRESENTATION: Record<AutoRunState, { label: string; variant: "info" | "success" | "error" | "muted" }> = {
-  planning: { label: "Planning", variant: "muted" },
-  awaiting_plan_approval: { label: "Awaiting approval", variant: "info" },
-  running: { label: "Running", variant: "info" },
-  verifying: { label: "Verifying", variant: "info" },
-  completed: { label: "Completed", variant: "success" },
-  failed: { label: "Failed", variant: "error" },
-  cancelled: { label: "Cancelled", variant: "muted" },
-};
-
 /** Where an Auto chat's run stands, beside the locked run-mode switch. Renders
  *  nothing for a state this build does not know. */
 export function AutoRunStatePill({ state }: { state: AutoRunState | null | undefined }) {
-  const presentation = state && Object.hasOwn(AUTO_RUN_STATE_PRESENTATION, state) ? AUTO_RUN_STATE_PRESENTATION[state] : undefined;
+  const presentation = autoRunPresentation(state);
   if (!presentation) return null;
-  const badge = <Badge variant={presentation.variant} size="sm" data-auto-run-state={state}>
+  const badge = <Badge variant={presentation.tone} size="sm" data-auto-run-state={state}>
     <span className="sr-only">Auto run: </span>{presentation.label}
   </Badge>;
-  if (state === "running" || state === "verifying") {
-    return <Tip label="Running unattended — keeping this Mac awake until the turn ends"><span className="inline-flex">{badge}</span></Tip>;
+  if (presentation.unattended) {
+    return <Tip label={AUTO_RUN_UNATTENDED}><span className="inline-flex">{badge}</span></Tip>;
   }
   return badge;
 }

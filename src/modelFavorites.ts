@@ -8,16 +8,13 @@
 // that no longer exists, so a retired model never shows as a dead row.
 
 import { useCallback, useEffect, useRef, useState, useLayoutEffect } from "react";
+import { isModelFavorite, MODEL_FAVORITES_STORAGE_KEY, parseModelFavorites, serializeModelFavorites, toggleModelFavorite, type ModelFavorite } from "./modelFavoriteList";
 
-export const MODEL_FAVORITES_STORAGE_KEY = "bridge.modelFavorites";
+export { isModelFavorite, MODEL_FAVORITES_STORAGE_KEY, toggleModelFavorite };
+export type { ModelFavorite };
 
 /** Fired on `window` after a write, so every open picker repaints at once. */
 export const MODEL_FAVORITES_EVENT = "bridge-model-favorites";
-
-/** Enough for anyone's short list; a corrupt or runaway value stays bounded. */
-const MAX_FAVORITES = 50;
-
-export type ModelFavorite = { harness: string; model: string; account: string | null };
 
 function defaultStorage(): Storage | null {
   try {
@@ -27,18 +24,6 @@ function defaultStorage(): Storage | null {
   }
 }
 
-function sameFavorite(a: ModelFavorite, b: ModelFavorite): boolean {
-  return a.harness === b.harness && a.model === b.model && (a.account ?? null) === (b.account ?? null);
-}
-
-function parseFavorite(value: unknown): ModelFavorite | null {
-  if (!value || typeof value !== "object") return null;
-  const { harness, model, account } = value as Record<string, unknown>;
-  if (typeof harness !== "string" || !harness || typeof model !== "string" || !model) return null;
-  if (account != null && typeof account !== "string") return null;
-  return { harness, model, account: account || null };
-}
-
 export function readModelFavorites(storage: Pick<Storage, "getItem"> | null = defaultStorage()): ModelFavorite[] {
   let raw: string | null = null;
   try {
@@ -46,46 +31,20 @@ export function readModelFavorites(storage: Pick<Storage, "getItem"> | null = de
   } catch {
     return [];
   }
-  if (!raw) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(parsed)) return [];
-  const favorites: ModelFavorite[] = [];
-  for (const entry of parsed) {
-    const favorite = parseFavorite(entry);
-    if (favorite && !favorites.some(existing => sameFavorite(existing, favorite))) favorites.push(favorite);
-    if (favorites.length >= MAX_FAVORITES) break;
-  }
-  return favorites;
+  return parseModelFavorites(raw);
 }
 
 /** True when the list was stored. */
 export function writeModelFavorites(favorites: readonly ModelFavorite[], storage: Pick<Storage, "setItem"> | null = defaultStorage()): boolean {
   if (!storage) return false;
   try {
-    storage.setItem(MODEL_FAVORITES_STORAGE_KEY, JSON.stringify(favorites.slice(0, MAX_FAVORITES)));
+    storage.setItem(MODEL_FAVORITES_STORAGE_KEY, serializeModelFavorites(favorites));
     return true;
   } catch {
     // A read-only storage should never stop the picker from working; the star
     // just does not survive a reload.
     return false;
   }
-}
-
-export function isModelFavorite(favorites: readonly ModelFavorite[], candidate: ModelFavorite): boolean {
-  return favorites.some(favorite => sameFavorite(favorite, candidate));
-}
-
-/** Adds the model at the end, or removes it if it was already starred. */
-export function toggleModelFavorite(favorites: readonly ModelFavorite[], candidate: ModelFavorite): ModelFavorite[] {
-  const normalized = { harness: candidate.harness, model: candidate.model, account: candidate.account ?? null };
-  return isModelFavorite(favorites, normalized)
-    ? favorites.filter(favorite => !sameFavorite(favorite, normalized))
-    : [...favorites, normalized].slice(0, MAX_FAVORITES);
 }
 
 /** The starred models and a toggle that persists and broadcasts the change. */

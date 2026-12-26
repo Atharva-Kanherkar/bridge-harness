@@ -3,6 +3,8 @@ import { Skeleton, SkeletonRows } from "@/components/ui/skeleton";
 import { Check, ChevronDown, RefreshCw, Search, Star } from "lucide-react";
 import type { AdapterDescriptor, Harness, ModelOption } from "../types";
 import { harnessLabel } from "../utils";
+import { cleanModelLabel } from "../composerModes";
+import { chatAdapters, favoriteModelRows, modelGroups } from "../modelPickerList";
 import { friendlyError } from "../errors";
 import { accountLabel, normalizeAccount, type AccountChoice } from "../providerAccounts";
 import { HarnessMark } from "./harnessMarks";
@@ -18,26 +20,13 @@ import { Tip } from "@/components/ui/tooltip";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
 
-// Vendor noise at the tail of a catalog label. OpenCode Zen's free tier
-// suffixes "(Unlimited)": it names the plan, not the model. Cursor reports a
-// model whose variant brackets came through empty ("default[]"), which read as
-// a rendering bug in the pill. Both are noise wherever Bridge shows the label
-// as a name — the pill, the picker rows, and modelDisplayName alike. Repeated
-// so a label carrying both, in either order, comes out clean.
-const LABEL_NOISE_SUFFIX = /(?:\s*(?:\(unlimited\)|\[\s*\]))+\s*$/i;
 
 /** Why a harness cannot be picked, in its adapter's words when it gave some. */
 function unavailableNote(adapter: AdapterDescriptor): string {
   return adapter.unavailableReason ? friendlyError(adapter.unavailableReason, "unavailable") : "unavailable";
 }
 
-/** Display-only cleanup of a catalog label. Ids and what `onChange` emits are
- *  never touched — only the text Bridge renders. */
-export function cleanModelLabel(label: string): string {
-  const cleaned = label.replace(LABEL_NOISE_SUFFIX, "").trim();
-  // A label that is nothing but noise still has to name something.
-  return cleaned || label.trim();
-}
+export { cleanModelLabel };
 
 /** Exact-match lookup of a session's configured model, for display outside
  *  the control itself (e.g. a tooltip or a plain-text mention). */
@@ -289,17 +278,14 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, closeRef]);
-  // The backend descriptor is the authority. A provider is a chat runtime when
-  // it advertises messages or a model catalog; adding a new adapter must not
-  // require another frontend provider-name allowlist.
-  const chatAdapters = adapters.filter(adapter => adapter.capabilities.includes("messages") || adapter.models.length > 0);
+  const runtimes = chatAdapters(adapters);
   // What the picker treats as selected: the optimistic pick while the host
   // switches, else the host's own model.
   const activeHarness = pending?.harness ?? harness;
   const activeModel = pending ? pending.model : model;
   const activeAccount = pending ? pending.account : currentAccount;
   const activeAccountLabel = accountLabel(accounts, activeHarness, activeAccount);
-  const current = chatAdapters.find(adapter => adapter.id === activeHarness);
+  const current = runtimes.find(adapter => adapter.id === activeHarness);
   const currentModel = current?.models.find(option => option.id === (activeModel ?? current.defaultModel));
   // A label remembered from an earlier catalog read names the model before
   // discovery lands; the live catalog always wins once it has the entry.
@@ -365,7 +351,6 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     if (!effortSurface) closePicker();
   };
   const q = query.trim().toLowerCase();
-  const matchesQuery = (label: string) => !q || cleanModelLabel(label).toLowerCase().includes(q);
   // Nothing names this model yet: the host is still resolving the chat's
   // defaults and no catalog entry or remembered label exists. Say so, after a
   // short grace period so a fast local read never flashes a spinner.
@@ -378,33 +363,8 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     return () => clearTimeout(timer);
   }, [awaitingModel]);
 
-  // One list, every harness in it. The user's own login first, then one group
-  // per extra account on the same harness, sharing its catalog. The rail
-  // beside it jumps between harnesses rather than hiding the others, so a
-  // search still finds a model wherever it lives.
-  const groups = chatAdapters
-    .flatMap(adapter => [
-      { adapter, account: null as string | null, label: adapter.label },
-      ...accounts.filter(choice => choice.harness === adapter.id).map(choice => ({ adapter, account: choice.id as string | null, label: `${adapter.label} · ${choice.label}` })),
-    ])
-    .map(({ adapter, account: groupAccount, label }) => {
-      const catalog: ModelOption[] = adapter.models.length ? adapter.models : [{ id: "", label: "Default", tier: "fast", defaultForTier: true }];
-      const groupMatches = matchesQuery(label);
-      return { adapter, groupAccount, label, models: catalog.filter(option => groupMatches || matchesQuery(option.label)) };
-    })
-    .filter(group => group.models.length > 0);
-  // Starred models, resolved against the live catalog. A favorite whose model
-  // or account is gone is skipped rather than drawn as a dead row.
-  const favoriteRows = favorites.flatMap(favorite => {
-    const adapter = chatAdapters.find(item => item.id === favorite.harness);
-    const option = adapter?.models.find(item => item.id === favorite.model);
-    if (!adapter || !option) return [];
-    const choice = favorite.account ? accounts.find(item => item.harness === adapter.id && item.id === favorite.account) : null;
-    if (favorite.account && !choice) return [];
-    const label = choice ? `${adapter.label} · ${choice.label}` : adapter.label;
-    if (!matchesQuery(label) && !matchesQuery(option.label)) return [];
-    return [{ adapter, groupAccount: favorite.account, option, accountName: choice?.label ?? null }];
-  });
+  const groups = modelGroups(runtimes, accounts, query);
+  const favoriteRows = favoriteModelRows(favorites, runtimes, accounts, query);
   const showFavorites = !showAwaiting && favoriteRows.length > 0;
 
   // The rail: favorites, then one mark per harness. Which one is lit follows
@@ -413,7 +373,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   const railSection = section ?? activeHarness;
   const railItems = [
     { section: FAVORITES_SECTION, label: "Favorites", title: "Favorites", dim: false, icon: <Star size={15} aria-hidden="true" className={cn("text-muted-foreground", favoriteRows.length > 0 && "fill-current")} /> },
-    ...chatAdapters.map(adapter => ({
+    ...runtimes.map(adapter => ({
       section: adapter.id,
       label: adapter.label,
       title: adapter.available ? adapter.label : `${adapter.label} · ${unavailableNote(adapter)}`,
