@@ -14847,7 +14847,7 @@ fn hold_input(
     // Refused now, while the person still has the message in hand, rather
     // than at a boundary nobody is watching.
     if !prepared.images.is_empty()
-        && core.adapters.lock().unwrap().get(session_id).is_some_and(|runtime| !runtime.supports_images())
+        && core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(session_id).is_some_and(|runtime| !runtime.supports_images())
     {
         return Err(BridgeError::Invalid(IMAGES_UNSUPPORTED.into()));
     }
@@ -15186,20 +15186,24 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
     if !claimed {
         return false;
     }
-    let images = session_input::queued_images(&state.db.lock().unwrap(), &queued.id);
+    let images = session_input::queued_images(&state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &queued.id);
     let images = match images {
         Ok(images) => images,
         Err(error) => {
-            let db = state.db.lock().unwrap();
-            let _ = session_input::release(&db, &queued.id);
-            let _ = store::event(&db, "session", "session.input.delivery_failed", session_id, &error.to_string());
+            let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(release_error) = session_input::release(&db, &queued.id) {
+                eprintln!("[queue] could not release {} in {session_id}: {release_error}", queued.id);
+            }
+            if let Err(event_error) = store::event(&db, "session", "session.input.delivery_failed", session_id, &error.to_string()) {
+                eprintln!("[queue] could not record a failed delivery in {session_id}: {event_error}");
+            }
             return false;
         }
     };
     // The chat's provider can change while the message waits. Holding the row
     // would block every message behind it, so it is given up out loud.
     if !images.is_empty()
-        && state.adapters.lock().unwrap().get(session_id).is_some_and(|runtime| !runtime.supports_images())
+        && state.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(session_id).is_some_and(|runtime| !runtime.supports_images())
     {
         abandon_for_missing_image_support(core, session_id, &queued);
         return drain_queued_input_claimed(core, session_id);
@@ -15266,22 +15270,27 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
 
 fn abandon_for_missing_image_support(core: &Arc<BridgeCore>, session_id: &str, queued: &session_input::QueuedInput) {
     let harness = {
-        let db = core.db.lock().unwrap();
-        let _ = session_input::abandon_claimed(&db, &queued.id);
-        let _ = store::event(&db, "session", "session.input.abandoned", session_id, &queued.id);
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(error) = session_input::abandon_claimed(&db, &queued.id) {
+            eprintln!("[queue] could not give up {} in {session_id}: {error}", queued.id);
+        }
+        if let Err(error) = store::event(&db, "session", "session.input.abandoned", session_id, &queued.id) {
+            eprintln!("[queue] could not record a given-up message in {session_id}: {error}");
+        }
         db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get::<_, String>(0)).ok()
     };
     core.events.publish(CoreEvent::StateChanged);
-    if let Some(harness) = harness {
-        let _ = emit_local_assistant(
-            core,
-            session_id,
-            &harness,
-            &format!(
-                "This queued message was not sent, because the agent now in this chat does not accept images. Its images are still in the message above. Switch to an agent with image support and send it again: “{}”",
-                queued.display_text
-            ),
-        );
+    let Some(harness) = harness else { return };
+    if let Err(error) = emit_local_assistant(
+        core,
+        session_id,
+        &harness,
+        &format!(
+            "This queued message was not sent, because the agent now in this chat does not accept images. Its images are still in the message above. Switch to an agent with image support and send it again: “{}”",
+            queued.display_text
+        ),
+    ) {
+        eprintln!("[queue] could not tell {session_id} why a message was given up: {error}");
     }
 }
 
