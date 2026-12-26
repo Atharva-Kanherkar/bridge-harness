@@ -54,7 +54,7 @@ function NewChat(props: { host: HostEntry }) {
   const [picking, setPicking] = useState<'project' | 'model' | null>(null)
   const defaults = useQuery({
     queryKey: hostKeys.chatSettings(host.hostId, workspaceId),
-    queryFn: () => new MacApi(host.connection).chatSettings(workspaceId, null),
+    queryFn: () => new MacApi(host.connection).chatSettings(workspaceId, { model: null }),
     enabled: online
   })
 
@@ -65,7 +65,7 @@ function NewChat(props: { host: HostEntry }) {
   const noProject = t('chats.noProject', 'No project')
 
   const start = async (text: string, photos: readonly Photo[]): Promise<void> => {
-    const created = await new MacApi(host.connection).createChat(workspaceId, model)
+    const created = await new MacApi(host.connection).createChat(workspaceId, { model })
     // The chat exists now: its screen opens at once and shows the message on
     // its way, rather than this one waiting out the agent's start.
     void sessionFeed(host.connection, created.id).sendFirst(

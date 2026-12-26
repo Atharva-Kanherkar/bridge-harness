@@ -78,4 +78,4 @@ export type { ContextPressure } from "./usage";
 export { backgroundOutcome, backgroundTaskKey, describeBackgroundTask, formatElapsed } from "./backgroundTasks";
 export type { BackgroundTaskView } from "./backgroundTasks";
 export type { AdapterDescriptor, ChatToolItem, ChatTools, ChatToolSelection, ModelOption } from "./types";
-export type { ContextWindowReading, ContextWindowsResult, ResolvedChatSettings, SessionPullRequest, SpeedTier } from "./protocol/generated/protocol";
+export type { ActiveTurnInput, ChatAccess, ChatAgent, ChatLaunchTarget, ContextWindow, ContextWindowReading, ContextWindowsResult, ResolvedChatSettings, SessionPullRequest, SpeedTier } from "./protocol/generated/protocol";

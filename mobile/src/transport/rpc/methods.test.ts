@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import * as z from 'zod'
+import { isMissingMethod, RequestError, RPC_CODES } from './errors'
 import { MacApi, METHODS, UnreadableReply } from './methods'
 
 const root = path.resolve(__dirname, '../../../..')
@@ -17,6 +18,7 @@ type Schema = {
   required?: string[]
   items?: Schema
   anyOf?: Schema[]
+  allOf?: Schema[]
   type?: string | string[]
   enum?: string[]
   oneOf?: Schema[]
@@ -37,8 +39,9 @@ const kebab = (name: string): string => name.replaceAll(/(?<=[a-z0-9])(?=[A-Z])/
 function resolve(schema: Schema | undefined, defs: Record<string, Schema>): Schema {
   let current = schema ?? {}
   for (;;) {
-    const named = current.$ref ?? current.anyOf?.find((one) => one.type !== 'null')?.$ref
-    const next = named ? defs[named.split('/').at(-1) ?? ''] : current.anyOf?.find((one) => one.type !== 'null')
+    const wrapped = current.allOf?.length === 1 ? current.allOf[0] : current.anyOf?.find((one) => one.type !== 'null')
+    const named = current.$ref ?? wrapped?.$ref
+    const next = named ? defs[named.split('/').at(-1) ?? ''] : wrapped
     if (!next || next === current) {
       return current
     }
@@ -132,11 +135,19 @@ describe('the calls', () => {
       request: async (method, params) => {
         sent.push({ method, params })
         return method.endsWith('resolve_chat_settings')
-          ? { model: { harness: 'codex', model: 'm' }, revision: { application: 4, project: 2 } }
+          ? {
+              access: 'ask',
+              activeTurnInput: 'steer',
+              createWorktree: true,
+              model: { harness: 'codex', model: 'm' },
+              revision: { application: 4, project: 2 },
+              sources: {},
+              target: { kind: 'direct' }
+            }
           : { session, configuration: {} }
       }
     })
-    await expect(api.createChat('w1', { harness: 'codex', model: 'm' })).resolves.toMatchObject({ id: 'n' })
+    await expect(api.createChat('w1', { model: { harness: 'codex', model: 'm' } })).resolves.toMatchObject({ id: 'n' })
     const overrides = { target: { kind: 'direct' }, model: { harness: 'codex', model: 'm' }, effort: { value: null } }
     expect(sent).toEqual([
       { method: 'sessions/resolve_chat_settings', params: { workspaceId: 'w1', overrides } },
@@ -145,5 +156,75 @@ describe('the calls', () => {
         params: { workspaceId: 'w1', overrides, expectedRevision: { application: 4, project: 2 } }
       }
     ])
+  })
+
+  it('makes a chat with what was picked over the Mac’s defaults', async () => {
+    const session = { id: 'n', label: 'New chat', harness: 'claude', kind: 'chat', status: 'idle' }
+    const resolved = {
+      access: 'full',
+      activeTurnInput: 'queue',
+      createWorktree: true,
+      model: { harness: 'claude', model: 'o' },
+      revision: { application: 1, project: 1 },
+      sources: {},
+      target: { kind: 'orchestrator' }
+    }
+    const sent: { method: string; params: unknown }[] = []
+    const replies = [resolved, { session, configuration: {} }]
+    const answering = new MacApi({
+      request: async (method, params) => {
+        sent.push({ method, params })
+        return replies.shift()
+      }
+    })
+    await answering.createChat('w1', {
+      model: { harness: 'claude', model: 'o' },
+      effort: 'high',
+      access: 'full',
+      activeTurnInput: 'queue',
+      createWorktree: true,
+      target: { kind: 'orchestrator' },
+      autoMode: true,
+      toolSelection: { harness: 'claude', serversOff: ['github'] }
+    })
+    expect(sent[1]).toEqual({
+      method: 'sessions/create_configured_chat_session',
+      params: {
+        workspaceId: 'w1',
+        overrides: {
+          target: { kind: 'orchestrator' },
+          createWorktree: true,
+          model: { harness: 'claude', model: 'o' },
+          effort: { value: 'high' },
+          access: 'full',
+          activeTurnInput: 'queue'
+        },
+        expectedRevision: { application: 1, project: 1 },
+        autoMode: true,
+        toolSelection: { harness: 'claude', serversOff: ['github'] }
+      }
+    })
+  })
+
+  it('a chat with no project never asks for a worktree', async () => {
+    const { api, sent } = caller({})
+    await api.chatSettings(null, { model: null, createWorktree: true }).catch(() => undefined)
+    expect(sent[0]?.params).toEqual({ overrides: { target: { kind: 'direct' }, createWorktree: false } })
+  })
+
+  it('changes only the part of a chat’s model that was given', async () => {
+    const { api, sent } = caller({ projects: [], workspaces: [], sessions: [], events: [] })
+    await api.updateChatModel('s', { harness: 'claude', model: 'o', speed: 'fast' })
+    expect(sent).toEqual([{ method: 'sessions/update_chat_model', params: { sessionId: 's', harness: 'claude', model: 'o', speed: 'fast' } }])
+  })
+})
+
+describe('a missing method', () => {
+  it('is one an older Mac does not know', () => {
+    const missing = RequestError.rpc('sessions/get_chat_tools', { code: RPC_CODES.methodNotFound, message: 'unknown method' })
+    const refused = RequestError.rpc('sessions/get_chat_tools', { code: 1000, message: 'no' })
+    expect(isMissingMethod(missing)).toBe(true)
+    expect(isMissingMethod(refused)).toBe(false)
+    expect(isMissingMethod(new Error('x'))).toBe(false)
   })
 })
