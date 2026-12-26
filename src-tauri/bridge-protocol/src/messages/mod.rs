@@ -591,6 +591,7 @@ typed_methods![
     (GetChatLayout, _, ChatLayout),
     (ArrangeChats, ArrangeChatsParams, ChatLayout),
     (RunShellCommand, RunShellCommandParams, RunShellCommandResult),
+    (SaveChatUpload, SaveChatUploadParams, SaveChatUploadResult),
     (StopShellCommand, StopShellCommandParams, StopShellCommandResult),
     (StopBackgroundTask, StopBackgroundTaskParams, StopBackgroundTaskResult),
     (GetWorkerSettings, GetWorkerSettingsParams, WorkerSettings),

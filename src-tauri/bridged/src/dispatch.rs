@@ -861,6 +861,10 @@ pub fn dispatch(
             let p: wire::RunShellCommandParams = decode(method, params)?;
             reply(api::run_shell_command(core, &p))
         }
+        MethodName::SaveChatUpload => {
+            let p: wire::SaveChatUploadParams = decode(method, params)?;
+            reply(api::save_chat_upload(core, &p))
+        }
         MethodName::StopShellCommand => {
             let p: wire::StopShellCommandParams = decode(method, params)?;
             reply(api::stop_shell_command(core, &p))

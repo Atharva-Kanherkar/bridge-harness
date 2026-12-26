@@ -52,8 +52,12 @@ use tungstenite::{Error as WsError, Message, WebSocket};
 
 /// What a phone may call: read chats, start and answer them, approve, change
 /// one chat's own model, options and tools, and drive the Mac's terminals.
-/// Never the Mac's defaults, settings, accounts, keys, sync, pairing or
-/// workflow management. Widening this list is a security change.
+/// Its composer may list a chat's commands and files, run a `!` command in
+/// the chat's folder, ask for a suggestion, dictate through the Mac's voice
+/// provider, and hand over a file for the uploads folder. Never the Mac's
+/// defaults, settings, accounts, keys, sync, pairing or workflow management,
+/// and never the voice setup or its keys. Widening this list is a security
+/// change.
 pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::Health,
     MethodName::GetAppState,
@@ -81,6 +85,21 @@ pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::SubmitInput,
     MethodName::SendTurn,
     MethodName::InterruptTurn,
+    MethodName::DeliverQueuedInput,
+    MethodName::ListSlashCommands,
+    MethodName::ResolveSlashCommand,
+    MethodName::ListWorkspaceFiles,
+    MethodName::RunShellCommand,
+    MethodName::StopShellCommand,
+    MethodName::SaveChatUpload,
+    MethodName::GetSuggestionSettings,
+    MethodName::SuggestCompletion,
+    MethodName::VoiceCapabilities,
+    MethodName::VoiceConfigGet,
+    MethodName::VoiceStart,
+    MethodName::VoiceAppend,
+    MethodName::VoiceStop,
+    MethodName::VoiceCancel,
     MethodName::ResolveApproval,
     MethodName::ResolveQuestion,
     MethodName::ListAttention,
@@ -96,7 +115,7 @@ pub(crate) const PHONE_METHODS: &[MethodName] = &[
 ];
 
 /// What a phone hears: chat and terminal streams, refetch hints for state
-/// and attention, and the lag marker.
+/// and attention, dictated words, and the lag marker.
 pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
     NotificationName::AgentEvent,
     NotificationName::StateChanged,
@@ -105,6 +124,7 @@ pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
     NotificationName::TerminalFrame,
     NotificationName::TerminalExited,
     NotificationName::AttentionChanged,
+    NotificationName::VoiceTranscript,
     NotificationName::StreamLagged,
 ];
 

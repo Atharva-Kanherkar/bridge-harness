@@ -1073,6 +1073,25 @@ pub struct RunShellCommandResult {
     pub item_id: String,
 }
 
+/// A file a person picked on another device, for one chat. The Mac keeps it
+/// in its own uploads folder, so the next message can mention it by path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveChatUploadParams {
+    pub session_id: String,
+    /// The file's own name, without any folder.
+    pub name: String,
+    /// The file's bytes, base64.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveChatUploadResult {
+    /// Where the Mac saved it: an absolute path to mention.
+    pub path: String,
+}
+
 /// `sessions/stop_shell_command` — stop a running `!` command and everything
 /// it started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
