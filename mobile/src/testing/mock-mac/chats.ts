@@ -12,6 +12,7 @@ export type MockChat = {
   entries: SessionEntry[]
   options: { revision: number; access: 'ask' | 'full'; activeTurnInput: 'steer' | 'queue' }
   tools: { revision: number; selection: Json | null }
+  pullRequests: Json[]
 }
 
 const TOOLS = [
@@ -125,7 +126,8 @@ export class MockChats {
       session,
       entries: [],
       options: { revision: 1, access: 'ask', activeTurnInput: 'steer' },
-      tools: { revision: 0, selection: null }
+      tools: { revision: 0, selection: null },
+      pullRequests: []
     }
     this.chats.set(session.id, chat)
     return chat
@@ -259,7 +261,7 @@ export class MockChats {
       case 'sessions/get_context_windows':
         return this.contextWindows(sessionId)
       case 'github/github_session_prs':
-        return { pullRequests: [] }
+        return { pullRequests: this.chat(sessionId).pullRequests }
       case 'workspaces/list_workspace_branches':
         return { branches: ['main', 'feat/phone'], current: 'main' }
       case 'workspaces/checkout_workspace_branch':
