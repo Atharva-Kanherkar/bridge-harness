@@ -25,7 +25,8 @@ export interface Step {
 
 export interface Look {
   offset: number;
-  events: { kind: "session" | "text" | "tool" | "result"; text: string; error?: boolean }[];
+  /** What the agent wrote since `offset`, in its own format: one JSON object each. */
+  lines: string[];
   outbox: Request[];
   /** Set once the agent's turn is over and nothing it asked for is left to handle. */
   exit: number | null;
@@ -37,6 +38,9 @@ export interface Look {
 const LOGIN_LINK = /^https:\/\/(claude\.ai|claude\.com|platform\.claude\.com|console\.anthropic\.com)\/\S+$/;
 const LOGIN_CODE = /^[A-Za-z0-9_#.~-]{10,400}$/;
 const SETTINGS = JSON.stringify({ includeCoAuthoredBy: false, attribution: { commit: "", pr: "" } });
+
+/** Tells one version of the program on the computer from another. */
+export const PROGRAM = [...bridge].reduce((sum, char) => Math.imul(sum ^ char.charCodeAt(0), 16777619), 2166136261);
 
 /** The provider takes at most 64 variables of 8 KB each. */
 const PIECE = 7_500;
@@ -51,6 +55,13 @@ function pieces(content: string): Record<string, string> {
   const count = Math.ceil(encoded.length / PIECE);
   if (count > MAX_PIECES) throw new ComputerError(413, "too_large");
   return Object.fromEntries(Array.from({ length: count }, (_, at) => [`BRIDGE_PUT_${at}`, encoded.slice(at * PIECE, (at + 1) * PIECE)]));
+}
+
+/** How one turn of the agent runs. */
+export interface TurnOptions {
+  session: string | null;
+  model: string | null;
+  effort: string | null;
 }
 
 /** One of a project's computers, by what Bridge does with it. */
@@ -70,12 +81,16 @@ export class Computer {
     return this.must("bridge _put", { env: pieces(JSON.stringify(files)) });
   }
 
-  /** Puts Bridge's own program and a preparation job on a new computer. */
-  async startPreparing(): Promise<void> {
+  /** Puts this version of Bridge's own program on the computer, also under an agent that is working. */
+  async install(): Promise<void> {
     await this.must(
       'at=0; while eval "piece=\\$BRIDGE_PUT_$at"; [ -n "$piece" ]; do printf %s "$piece"; at=$((at+1)); done | base64 -d > /tmp/bridge-program && sudo install -m 755 /tmp/bridge-program /usr/local/bin/bridge && rm /tmp/bridge-program',
       { env: pieces(bridge) },
     );
+  }
+
+  async startPreparing(): Promise<void> {
+    await this.install();
     await this.put({ "~/.bridge/prepare.sh": { text: prepare } });
     await this.background("bash ~/.bridge/prepare.sh > ~/.bridge/prepare.log 2>&1; echo $? > ~/.bridge/prepared");
   }
@@ -155,9 +170,18 @@ git config user.email "$E"
     await this.put({ "~/.bridge/recipe.json": { text: JSON.stringify(recipe, null, 2) } });
   }
 
-  async startTurn(prompt: string, session: string | null, seconds: number): Promise<void> {
+  async startTurn(prompt: string, { session, model, effort }: TurnOptions, seconds: number): Promise<void> {
     await this.put({ "~/.bridge/turn/prompt": { text: prompt } });
-    await this.must(`bridge _turn ${seconds}${session ? ` ${session}` : ""}`);
+    await this.must('bridge _turn "$SECONDS_LEFT" "$SESSION" "$MODEL" "$EFFORT"', { env: { SECONDS_LEFT: String(seconds), SESSION: session ?? "-", MODEL: model ?? "-", EFFORT: effort ?? "-" } });
+  }
+
+  /** Puts the open branch's unfinished work aside. */
+  async leaveBranch(): Promise<void> {
+    await this.must("bridge _leave");
+  }
+
+  async openBranch(branch: string): Promise<void> {
+    await this.must('bridge _back "$BRANCH"', { env: { BRANCH: branch } });
   }
 
   async stopTurn(): Promise<void> {

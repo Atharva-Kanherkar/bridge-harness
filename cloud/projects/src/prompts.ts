@@ -65,7 +65,7 @@ const TASK = `This project is already set up here. The recipe that sets it up is
 - \`bridge run services\` starts the app, and does nothing for what already runs: restart what your change needs restarted. \`bridge run tests\` and \`bridge run proof\` run the project's checks. If the change adds dependencies, install them.
 - You are on a new branch from the latest version of the project.
 
-Do what the person asks below, and only that. Work the way this project's own code and contributing guide do.
+You are in a chat with the person: what you write is shown to them. Do what they ask, and only that. A question gets an answer, not a change. For a change, work the way this project's own code and contributing guide do:
 1. Understand the request in the running app first. For a bug, make it happen before you fix it.
 2. Make the change, and add or update tests where the project has them for this kind of thing.
 3. Prove it in the running app, with the real services it uses, the way a user would meet it. Run the project's tests.
@@ -101,13 +101,13 @@ export function answersPrompt(answers: Answer[]): string {
   return `From the person:\n${lines.join("\n")}\n\nCarry on.`;
 }
 
+export const followUpPrompt = (text: string): string => `${text}\n\n(This computer may have slept since your last turn: look whether what you need is still running.)`;
+
 /** After a stop, a sign-in or a restart in the middle of a turn. */
 export const carryOnPrompt = "You were interrupted. Programs you started may have stopped, so look at the state of things first, then carry on from where you were.";
 
-export const unfinishedPrompt = (kind: "setup" | "task"): string =>
-  kind === "setup"
-    ? "You ended your turn, but no recipe has been accepted and nothing is waiting for the person. Carry on until the recipe is handed in with `bridge recipe`. If you need something from the person, ask with `bridge need-key`, `bridge need-site` or `bridge ask`."
-    : "You ended your turn without a pull request, and nothing is waiting for the person. If the work is not finished, carry on and open it with `bridge pr`. If it cannot be done, say why in a few sentences and end your turn.";
+export const unfinishedPrompt =
+  "You ended your turn, but no recipe has been accepted and nothing is waiting for the person. Carry on until the recipe is handed in with `bridge recipe`. If you need something from the person, ask with `bridge need-key`, `bridge need-site` or `bridge ask`.";
 
 export const failedCheckPrompt = (part: string, command: string, code: number, tail: string): string =>
   `Bridge followed your recipe on an empty computer and it failed.\n\nPart: ${part}\nCommand: ${command}\nExit code: ${code}\nEnd of its output:\n${tail}\n\nThat computer had only the repository, the recipe and the keys. Find out what it was missing, fix the recipe, and hand it in again with \`bridge recipe\`.`;

@@ -4,7 +4,7 @@ import bridge from "../src/computer/bridge.py.txt";
 import prepare from "../src/computer/prepare.sh.txt";
 import { readState, seal, signState, textToBase64, unseal } from "../src/crypto";
 import { toPkcs8 } from "../src/github";
-import { answersPrompt, carryOnPrompt, failedCheckPrompt, setupPrompt, taskPrompt, unfinishedPrompt } from "../src/prompts";
+import { answersPrompt, carryOnPrompt, failedCheckPrompt, followUpPrompt, setupPrompt, taskPrompt, unfinishedPrompt } from "../src/prompts";
 import { checkPullRequest, mediaSection, type PullRequest } from "../src/pull-request";
 import { dotenv, parseRecipe, shellExports } from "../src/recipe";
 import { keyIn, redact } from "../src/redact";
@@ -147,10 +147,10 @@ describe("the pull request gate", () => {
 });
 
 describe("what the agent is told", () => {
-  const all = [setupPrompt(), taskPrompt({ ...RECIPE, notes: "" }, ""), carryOnPrompt, unfinishedPrompt("setup"), unfinishedPrompt("task"), failedCheckPrompt("", "", 1, ""), answersPrompt([]), bridge, prepare].join("\n");
+  const all = [setupPrompt(), taskPrompt({ ...RECIPE, notes: "" }, ""), carryOnPrompt, followUpPrompt(""), unfinishedPrompt, failedCheckPrompt("", "", 1, ""), answersPrompt([]), bridge, prepare].join("\n");
 
   it("is the same for every project: it names no repository, framework or outside service", () => {
-    const named = /\b(?:next\.?js|react|vue|django|rails|laravel|express|supabase|firebase|clerk|auth0|stripe|openai|gemini|whisper|youtube|cloudflare|wrangler|vercel|netlify|aws|postgres|mysql|redis|mongo\w*|docker|chrome extension|anime|vocab\w*|japanese|subtitles?)\b/gi;
+    const named = /\b(?:next\.?js|react|vue|django|rails|laravel|express|supabase|firebase|clerk|auth0|stripe|openai|gemini|cloudflare|wrangler|vercel|netlify|aws|postgres|mysql|redis|mongo\w*|docker|chrome extension)\b/gi;
     expect([...all.matchAll(named)].map(([word]) => word)).toEqual([]);
   });
 

@@ -6,7 +6,7 @@ import { resetAuthCache } from "../../src/auth";
 import { base64ToBytes, bytesToBase64, textToBase64 } from "../src/crypto";
 import type { ChangedFile } from "../src/pull-request";
 import type { NetworkRule } from "../src/sites";
-import type { HomeView, ProjectView } from "../../../shared/cloud-projects/view";
+import type { ChatView, HomeView, ProjectView } from "../../../shared/cloud-projects/view";
 
 const CLIENT = "client_projects_test";
 const ISSUER = `https://api.workos.com/user_management/${CLIENT}`;
@@ -16,7 +16,7 @@ export const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 
 /** What the agent does in one turn. */
 export interface Turn {
-  events?: { kind: string; text: string; error?: boolean }[];
+  lines?: Record<string, unknown>[];
   outbox?: Record<string, unknown>[];
   exit?: number;
 }
@@ -31,7 +31,7 @@ interface Machine {
 }
 
 /** Any answer, by the fields the tests read from it. */
-type Answered = HomeView & ProjectView & { url: string; code: string; id: string; error: string; removed: boolean };
+type Answered = HomeView & ProjectView & ChatView & { url: string; code: string; id: string; error: string; removed: boolean };
 
 const decode = (given: Record<string, string>) => {
   let text = "";
@@ -45,6 +45,7 @@ export class World {
   readonly github: { method: string; path: string; token: string | null; body: Record<string, unknown> | null }[] = [];
   readonly prompts: string[] = [];
   readonly sessions: (string | null)[] = [];
+  readonly models: string[] = [];
   readonly replies: Record<string, { ok: boolean; message: string }> = {};
   /** Every exec command, to prove that no secret is ever part of one. */
   readonly commands: string[] = [];
@@ -141,6 +142,8 @@ export class World {
     }
     if (command === "claude auth status") return { out: this.signedIn ? '"loggedIn": true' : "" };
     if (command.includes("git fetch")) machine.checkouts.push(given.BR ?? "");
+    if (command === "bridge _leave") machine.checkouts.push("(leave)");
+    if (command.startsWith("bridge _back")) machine.checkouts.push(given.BRANCH ?? "");
     if (command === "bridge _keys") {
       const files = JSON.parse(decode(given)) as Pick<Machine, "env" | "shell" | "files">;
       Object.assign(machine, { env: files.env, shell: files.shell, files: files.files });
@@ -152,7 +155,8 @@ export class World {
       }
     }
     if (command.startsWith("bridge _turn")) {
-      this.sessions.push(command.split(" ")[3] ?? null);
+      this.sessions.push(given.SESSION === "-" ? null : (given.SESSION ?? null));
+      this.models.push(`${given.MODEL} ${given.EFFORT}`);
       state.turn = this.turns.shift() ?? { exit: 0 };
       state.handled.clear();
     }
@@ -172,10 +176,11 @@ export class World {
 
   private look(state: { turn: Turn | null; handled: Set<string>; steps: unknown }): unknown {
     const outbox = (state.turn?.outbox ?? []).filter(request => !state.handled.has(String(request.id)));
-    const events = state.handled.has("seen") ? [] : [{ kind: "session", text: "5e551011-aaaa" }, ...(state.turn?.events ?? [])];
+    const said = [{ type: "system", subtype: "init", session_id: `5e551011-${this.sessions.length}` }, ...(state.turn?.lines ?? []), ...(state.turn?.lines?.some(line => line.type === "result") ? [] : [{ type: "result", subtype: "success", result: "Done" }])];
+    const lines = state.handled.has("seen") ? [] : said.map(line => JSON.stringify(line));
     state.handled.add("seen");
     const exit = outbox.length === 0 ? (state.turn?.exit ?? 0) : null;
-    return { offset: 1, events, outbox, exit, stderr: "", alive: exit === null, steps: state.steps };
+    return { offset: 1, lines, outbox, exit, stderr: "", alive: exit === null, steps: state.steps };
   }
 
   // What a person's app does.
@@ -213,13 +218,31 @@ export class World {
     for (let round = 0; round < 400; round++) {
       await runDurableObjectAlarm(stub);
       const seen = await this.project(id);
-      if (["signin", "waiting", "ready", "stopped"].includes(seen.project.phase)) return seen;
+      if (["signin", "waiting", "ready", "stopped"].includes(seen.phase)) return seen;
     }
     throw new Error("the project never came to rest");
   }
 
-  async project(id: string, after = 0): Promise<ProjectView> {
-    return (await this.call<ProjectView>("GET", `/v1/projects/${id}?after=${after}`)).body;
+  async project(id: string): Promise<ProjectView> {
+    return (await this.call<ProjectView>("GET", `/v1/projects/${id}`)).body;
+  }
+
+  /** Writes in a chat of `octo/shop`. */
+  async say(chat: number, text: string, more: Record<string, unknown> = {}): Promise<{ status: number; body: Answered }> {
+    return this.call("POST", `/v1/chats/${chatId(chat)}`, { repo: REPO.full_name, message: crypto.randomUUID(), text, ...more });
+  }
+
+  async chat(chat: number, after = 0): Promise<ChatView> {
+    return (await this.call<ChatView>("GET", `/v1/chats/${chatId(chat)}?after=${after}`)).body;
+  }
+
+  /** What a chat shows, in short: texts, commands with how they ended, and how each turn ended. */
+  async shown(chat: number): Promise<string[]> {
+    return (await this.chat(chat)).lines.flatMap(({ line }) => {
+      const event = JSON.parse(line) as { type: string; subtype: string; result: string; message?: { content: { type: string; text?: string; input?: { command: string }; content?: string; is_error?: boolean }[] } };
+      if (event.type === "result") return [`= ${event.subtype}: ${event.result}`];
+      return (event.message?.content ?? []).map(part => part.text ?? (part.input ? `$ ${part.input.command}` : `> ${part.is_error ? "failed: " : ""}${part.content}`));
+    });
   }
 
   /** A project that waits for the sign-in to Claude. */
@@ -230,9 +253,10 @@ export class World {
     return body.id;
   }
 
-  /** A project that is set up and ready for a task, with one key. */
+  /** A project that chat 1 had set up, with one key. */
   async ready(): Promise<string> {
     const id = await this.start();
+    await this.say(1, "Hello");
     await this.call("POST", `/v1/projects/${id}/keys`, { values: { SHOP_KEY: "shop-secret-value" } });
     this.turns = [{ outbox: [{ id: "1-a", kind: "recipe", recipe: RECIPE }] }];
     await this.call("POST", `/v1/projects/${id}/claude`, { code: "good-code-123" });
@@ -240,6 +264,8 @@ export class World {
     return id;
   }
 }
+
+export const chatId = (at: number) => `00000000-0000-4000-8000-${String(at).padStart(12, "0")}`;
 
 export const RECIPE = {
   summary: "A small shop.",

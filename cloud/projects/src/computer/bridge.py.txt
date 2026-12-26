@@ -30,6 +30,8 @@ KEYS = Path("/run/bridge")
 NETWORK_CA = Path("/.fly/run/egress/extra-ca.pem")
 MEDIA_KINDS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm"}
 MEDIA_LIMIT = 7_000_000
+TEXT_LIMIT = 16_000
+LINES_LIMIT = 1_000_000
 COMMAND_SECONDS = 1500
 READY_SECONDS = 240
 
@@ -304,55 +306,51 @@ def steps(parts):
     write(STATE / "steps.json", json.dumps({"steps": done, "finished": True}))
 
 
-def short(text, size):
-    text = str(text).strip()
-    return text if len(text) <= size else text[:size] + "…"
+def trimmed(value):
+    """`value` without pictures and without the middle of very long texts: it is shown to a person, not worked with."""
+    if isinstance(value, str):
+        return value if len(value) <= TEXT_LIMIT else f"{value[:TEXT_LIMIT // 2]}\n… {len(value) - TEXT_LIMIT} characters left out …\n{value[-TEXT_LIMIT // 2:]}"
+    if isinstance(value, list):
+        return [trimmed(entry) for entry in value]
+    if isinstance(value, dict):
+        if value.get("type") == "image":
+            return {"type": "text", "text": "[picture]"}
+        return {key: trimmed(entry) for key, entry in value.items()}
+    return value
 
 
-def describe(name, given):
-    if not isinstance(given, dict):
-        return name
-    for field in ("description", "command", "file_path", "pattern", "url", "query", "prompt"):
-        if isinstance(given.get(field), str) and given[field].strip():
-            return f"{name}: {short(given[field].splitlines()[0], 300)}"
-    return name
-
-
-def compact(line):
-    """The part of one line of the agent's log that a person wants to read."""
+def shown(line):
+    """One line of the agent's log the way Bridge keeps it, or None when nobody reads it."""
     try:
         event = json.loads(line)
     except ValueError:
-        return []
-    kind = event.get("type")
-    if kind == "system" and event.get("subtype") == "init":
-        return [{"kind": "session", "text": event.get("session_id", "")}]
-    if kind == "result":
-        return [{"kind": "result", "text": short(event.get("result") or event.get("subtype") or "", 4000), "error": bool(event.get("is_error"))}]
-    if kind != "assistant" or event.get("parent_tool_use_id"):
-        return []
-    found = []
-    for block in event.get("message", {}).get("content", []):
-        if block.get("type") == "text" and block.get("text", "").strip():
-            found.append({"kind": "text", "text": short(block["text"], 4000)})
-        elif block.get("type") == "tool_use":
-            found.append({"kind": "tool", "text": describe(block.get("name", "tool"), block.get("input"))})
-    return found
+        return None
+    kind, about = event.get("type"), event.get("subtype") or ""
+    if kind == "system" and about == "init":
+        return json.dumps({field: event.get(field) for field in ("type", "subtype", "session_id", "model")})
+    if kind not in ("assistant", "user", "result") and not (kind == "system" and about.startswith("task_")):
+        return None
+    if len(json.dumps(event.get("tool_use_result"))) > 4_000:
+        del event["tool_use_result"]
+    return json.dumps(trimmed(event))
 
 
 def poll(args):
     offset = int(args[0])
-    events = []
+    lines, sent = [], 0
     log = STATE / "turn" / "events.jsonl"
     if log.exists():
         with open(log, "rb") as file:
             file.seek(offset)
-            while len(events) < 200:
+            while sent < LINES_LIMIT:
                 line = file.readline()
                 if not line.endswith(b"\n"):
                     break
                 offset = file.tell()
-                events += compact(line)
+                kept = shown(line)
+                if kept:
+                    lines.append(kept)
+                    sent += len(kept)
     outbox = []
     size = 0
     for path in sorted((STATE / "outbox").glob("[0-9]*.json"))[:20]:
@@ -364,7 +362,7 @@ def poll(args):
     error = STATE / "turn" / "stderr"
     print(json.dumps({
         "offset": offset,
-        "events": events,
+        "lines": lines,
         "outbox": outbox,
         "exit": int(code.read_text() or 1) if code.exists() and not outbox else None,
         "stderr": tail(error, 600) if code.exists() else "",
@@ -430,19 +428,22 @@ def keys():
 
 
 def turn(args):
-    """Starts the agent on the prompt in turn/prompt, on its own, and returns at once."""
+    """Starts the agent on the prompt in turn/prompt, on its own, and returns at once.
+
+    SECONDS SESSION MODEL EFFORT, where "-" leaves the choice to the agent."""
     folder = STATE / "turn"
     if alive():
         fail("the agent is already working")
     for name in ("exit", "events.jsonl", "stderr", "pid"):
         (folder / name).unlink(missing_ok=True)
-    seconds, session = int(args[0]), args[1] if len(args) > 1 else ""
-    if session and not re.fullmatch(r"[0-9a-f-]{8,64}", session):
-        sys.exit(2)
+    seconds, options = int(args[0]), []
+    for flag, value in zip(("--resume", "--model", "--effort"), args[1:]):
+        if not re.fullmatch(r"-|[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79}", value):
+            sys.exit(2)
+        if value != "-":
+            options += [flag, value]
     command = ["timeout", "--signal=INT", "--kill-after=30", str(seconds), "claude", "-p", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-               "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"]
-    if session:
-        command += ["--resume", session]
+               "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", *options]
     env = {key: value for key, value in os.environ.items() if not key.startswith(("BRIDGE_", "ANTHROPIC_", "CLAUDE"))}
     env |= {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_AUTOUPDATER": "1"}
     trust_network()
@@ -464,6 +465,25 @@ def stop():
         os.kill(int((STATE / "turn" / "pid").read_text()), signal.SIGINT)
     except (OSError, ValueError):
         pass
+
+
+def leave():
+    """Puts a chat's unfinished work aside in a commit of its own, so another chat can use this computer."""
+    branch = git("branch", "--show-current").strip()
+    git("add", "-A")
+    commit = git("-c", "user.name=bridge", "-c", "user.email=bridge@localhost", "commit-tree", git("write-tree").strip(), "-p", "HEAD", "-m", "unfinished work").strip()
+    git("update-ref", f"refs/unfinished/{branch}", commit)
+    git("reset", "-q", "--hard")
+
+
+def come_back(args):
+    """Opens a chat's branch again, with the work it had not committed."""
+    branch = args[0]
+    git("switch", "-q", "--discard-changes", branch)
+    git("clean", "-fdq")
+    if subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/unfinished/{branch}"], cwd=PROJECT, capture_output=True).returncode == 0:
+        git("read-tree", "-u", "--reset", f"refs/unfinished/{branch}")
+        git("reset", "-q")
 
 
 def pack(args):
@@ -492,8 +512,8 @@ def media(args):
 
 
 AGENT = {"need-key": need_key, "need-site": need_site, "ask": ask, "recipe": recipe, "run": run, "pr": pull_request}
-BRIDGE = {"_poll": poll, "_reply": reply, "_turn": turn, "_pack": pack, "_media": media, "_steps": steps}
-BARE = {"_put": put, "_keys": keys, "_stop": stop}
+BRIDGE = {"_poll": poll, "_reply": reply, "_turn": turn, "_pack": pack, "_media": media, "_steps": steps, "_back": come_back}
+BARE = {"_put": put, "_keys": keys, "_stop": stop, "_leave": leave}
 
 
 def main():

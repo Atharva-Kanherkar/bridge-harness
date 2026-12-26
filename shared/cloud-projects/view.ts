@@ -10,20 +10,27 @@ export interface HomeView {
 }
 
 export interface ProjectView {
-  project: {
-    id: string;
-    repo: string;
-    login: string;
-    phase: Phase;
-    work: "setup" | "task";
-    problem: string | null;
-    claudeLink: string | null;
-    setUp: { summary: string; skipped: { what: string; why: string }[]; services: string[]; tests: number; proof: number } | null;
-    steps: { part: string; name: string; running: boolean; code: number | null; seconds: number | null }[];
-    sites: string[];
-    keys: { name: string; at: number }[];
-    requests: { id: number; kind: "key" | "site" | "question" | "message"; name: string; why: string }[];
-    runs: { id: string; text: string; state: "working" | "done" | "stopped"; at: number; outcome: string; pr: { number: number; url: string } | null }[];
-  };
-  events: { seq: number; at: number; kind: string; text: string }[];
+  id: string;
+  repo: string;
+  login: string;
+  phase: Phase;
+  problem: string | null;
+  claudeLink: string | null;
+  /** Null until an agent has set the project up, which the first chat has it do. */
+  setUp: { summary: string; skipped: { what: string; why: string }[] } | null;
+  sites: string[];
+  keys: { name: string; at: number }[];
+  requests: { id: number; kind: "key" | "site" | "question" | "message"; name: string; why: string }[];
+}
+
+export interface ChatView {
+  project: ProjectView;
+  /** Whether the project's computer works for this chat. The others wait. */
+  active: boolean;
+  working: boolean;
+  pr: { number: number; url: string } | null;
+  /** What the agent wrote, in the Claude CLI's `stream-json` format. */
+  lines: { seq: number; line: string }[];
+  /** In the answer to a message that started new work: the last line that is not part of it. */
+  from?: number;
 }

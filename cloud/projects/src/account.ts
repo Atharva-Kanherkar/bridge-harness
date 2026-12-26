@@ -56,11 +56,28 @@ export class Account extends DurableObject<Env> {
     return this.ctx.storage.kv.get<string[]>("projects") ?? [];
   }
 
-  addProject(id: string): void {
+  /** The project of a repository: `id` when it had none. */
+  addProject(id: string, repo: string): string {
+    const name = `repo:${repo.toLowerCase()}`;
+    const known = this.ctx.storage.kv.get<string>(name);
+    if (known) return known;
+    this.ctx.storage.kv.put(name, id);
     this.ctx.storage.kv.put("projects", [id, ...this.projects()]);
+    return id;
   }
 
-  removeProject(id: string): void {
+  /** The project a chat belongs to. It never changes. */
+  chat(id: string): string | null {
+    return this.ctx.storage.kv.get<string>(`chat:${id}`) ?? null;
+  }
+
+  addChat(id: string, project: string): void {
+    this.ctx.storage.kv.put(`chat:${id}`, project);
+  }
+
+  removeProject(id: string, repo: string, chats: string[]): void {
+    this.ctx.storage.kv.delete(`repo:${repo.toLowerCase()}`);
+    for (const chat of chats) this.ctx.storage.kv.delete(`chat:${chat}`);
     this.ctx.storage.kv.put("projects", this.projects().filter(entry => entry !== id));
   }
 }

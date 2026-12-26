@@ -96,11 +96,12 @@ test("a turn runs the agent on its own, without Bridge's settings, and reports w
     path.join(home, "bin/claude"),
     `#!/bin/sh
 cat > "$HOME/asked"; echo "$@" > "$HOME/args"; env > "$HOME/env"
-cat <<'LOG'
-{"type":"system","subtype":"init","session_id":"0f0f0f0f-1"}
-{"type":"assistant","message":{"content":[{"type":"text","text":"Looking"},{"type":"tool_use","name":"Bash","input":{"command":"ls\\nrm"}}]}}
-{"type":"assistant","parent_tool_use_id":"x","message":{"content":[{"type":"text","text":"a helper"}]}}
-{"type":"user","message":{"content":"output with everything"}}
+cat <<LOG
+{"type":"system","subtype":"init","session_id":"0f0f0f0f-1","model":"m","tools":["Bash"]}
+{"type":"system","subtype":"hook_started"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Looking"},{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"image","source":{"data":"AAAA"}},{"type":"text","text":"$(printf 'x%.0s' $(seq 1 20000))"}]}]}}
+not json
 {"type":"result","result":"Done","is_error":false}
 LOG
 exit 3
@@ -110,19 +111,20 @@ exit 3
   await chmod(path.join(home, "bin/claude"), 0o755);
   await chmod(path.join(home, "bin/timeout"), 0o755);
   await bridge(["_put"], { BRIDGE_PUT_0: btoa(JSON.stringify({ "~/.bridge/turn/prompt": { text: "Do it" } })) });
-  assert.equal((await bridge(["_turn", "60", "0f0f0f0f-1"], { ANTHROPIC_API_KEY: "x", BRIDGE_PUT_0: "secret" })).code, 0);
+  assert.equal((await bridge(["_turn", "60", "0f0f0f0f-1", "claude-opus-5-6", "-"], { ANTHROPIC_API_KEY: "x", BRIDGE_PUT_0: "secret" })).code, 0);
   let seen = await look();
   while (seen.exit === null) seen = await look();
   assert.equal(seen.exit, 3);
-  assert.deepEqual(seen.events, [
-    { kind: "session", text: "0f0f0f0f-1" },
-    { kind: "text", text: "Looking" },
-    { kind: "tool", text: "Bash: ls" },
-    { kind: "result", text: "Done", error: false },
-  ]);
-  assert.deepEqual((await look(seen.offset)).events, []);
+  const [init, said, output, result, ...rest] = seen.lines.map(line => JSON.parse(line));
+  assert.deepEqual(init, { type: "system", subtype: "init", session_id: "0f0f0f0f-1", model: "m" });
+  assert.deepEqual(said.message.content.map(part => part.text ?? part.input.command), ["Looking", "ls"]);
+  const [picture, text] = output.message.content[0].content;
+  assert.deepEqual(picture, { type: "text", text: "[picture]" });
+  assert.match(text.text, /^x{8000}\n… 4000 characters left out …\nx{8000}$/);
+  assert.deepEqual([result.result, rest], ["Done", []]);
+  assert.deepEqual((await look(seen.offset)).lines, []);
   assert.equal(await readFile(path.join(home, "asked"), "utf8"), "Do it");
-  assert.match(await readFile(path.join(home, "args"), "utf8"), /--resume 0f0f0f0f-1/);
+  assert.match(await readFile(path.join(home, "args"), "utf8"), /--resume 0f0f0f0f-1 --model claude-opus-5-6$/m);
   assert.doesNotMatch(await readFile(path.join(home, "env"), "utf8"), /ANTHROPIC_API_KEY|BRIDGE_PUT/);
 });
 
@@ -152,6 +154,35 @@ test("keys are exported to tests and services, and not to install", async () => 
     assert.equal(code, 0, `${part}: ${stderr}`);
   }
   assert.equal(await readFile(path.join(home, "up"), "utf8"), "it's $5\n");
+});
+
+test("a chat finds its branch the way it left it", async () => {
+  const at = name => path.join(home, "project", name);
+  await git("init", "-q", "-b", "bridge/one");
+  await writeFile(at(".gitignore"), "cache\n");
+  for (const name of ["kept.txt", "gone.txt"]) await writeFile(at(name), "start");
+  await git("add", ".");
+  await git("commit", "-qm", "start");
+  const status = async () => (await git("status", "--porcelain")).stdout;
+  await writeFile(at("kept.txt"), "changed");
+  await writeFile(at("new.txt"), "new");
+  await writeFile(at("cache"), "ignored");
+  await rm(at("gone.txt"));
+  const before = await status();
+
+  assert.equal((await bridge(["_leave"])).code, 0);
+  assert.equal(await status(), "");
+  await git("switch", "-q", "-c", "bridge/two");
+  await writeFile(at("two.txt"), "two");
+  assert.equal((await bridge(["_leave"])).code, 0);
+
+  assert.equal((await bridge(["_back", "bridge/one"])).code, 0);
+  assert.equal(await status(), before);
+  assert.equal(await readFile(at("kept.txt"), "utf8"), "changed");
+  assert.equal(await readFile(at("cache"), "utf8"), "ignored");
+  assert.equal((await git("log", "--oneline")).stdout.trim().split("\n").length, 1);
+  assert.equal((await bridge(["_back", "bridge/two"])).code, 0);
+  assert.equal(await status(), "?? two.txt\n");
 });
 
 test("packs what the commits changed, with links marked as links", async () => {

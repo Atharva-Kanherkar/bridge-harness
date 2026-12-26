@@ -1267,9 +1267,18 @@ WorkOS tokens. The types it shares with the app are in `shared/cloud-projects/`.
 
 | Durable Object | Holds |
 | --- | --- |
-| `Account` (one per person) | the GitHub connection, the list of projects |
-| `Project` (one per project) | its keys (encrypted), sites, recipe, tasks and activity; drives its computers from an alarm |
+| `Account` (one per person) | the GitHub connection, the projects, which project each chat belongs to |
+| `Project` (one per project) | its keys (encrypted), sites, recipe and chats; drives its computers from an alarm |
 | `Operator` (one) | the GitHub App's credentials (encrypted) |
+
+In the app a cloud chat is an ordinary Claude chat. The app sends each message
+to `POST /v1/chats/:chat`, where `:chat` is its own chat id, and reads what the
+agent wrote from `GET /v1/chats/:chat?after=`, in the format the Claude CLI
+prints (`bridge-core/src/cloud_chat.rs`). A project comes into being with the
+first message about its repository, or in Settings, under Cloud. That first
+message has the agent set the project up before it does what the message asks.
+Each chat has a branch and a Claude session of its own. One chat has the
+project's computer at a time; the others wait.
 
 What the agent may do:
 

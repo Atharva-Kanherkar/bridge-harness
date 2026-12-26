@@ -4,6 +4,7 @@ import { account } from "./account";
 import { connect, connectRoute, isOneOf } from "./connect";
 import { randomHex } from "./crypto";
 import type { Env } from "./env";
+import type { Repo } from "./github";
 import { operator } from "./operator";
 import { project, type Reply } from "./project";
 import type { HomeView } from "../../../shared/cloud-projects/view";
@@ -14,6 +15,8 @@ export { Project } from "./project";
 
 const MAX_BODY = 200_000;
 const MAX_PROJECTS = 20;
+/** The app's own ids for a chat and a message. */
+const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 async function readBody(request: Request): Promise<Record<string, unknown>> {
   const text = await request.text();
@@ -54,20 +57,65 @@ async function createProject(env: Env, person: string, body: Record<string, unkn
   const found = await mine.repo(Number(body.repo));
   if (!found) throw new HttpError(404, "repo_not_connected");
   if ((await mine.projects()).length >= MAX_PROJECTS) throw new HttpError(409, "too_many_projects");
-  const id = randomHex(10);
-  await mine.addProject(id);
-  await project(env, id).create({ id, owner: person, login: found.login, repo: found.repo });
-  return json(201, { id });
+  return json(201, { id: await newProject(env, person, found) });
 }
 
-async function projectRoute(request: Request, env: Env, url: URL, person: string, id: string, action: string | undefined): Promise<Response> {
+async function newProject(env: Env, person: string, { repo, login }: { repo: Repo; login: string }): Promise<string> {
+  const id = await account(env, person).addProject(randomHex(10), repo.name);
+  await project(env, id).create({ id, owner: person, login, repo });
+  return id;
+}
+
+/** The project of the repository called `name`, made now if this is its first chat. */
+async function projectOf(env: Env, person: string, name: string): Promise<string> {
+  const mine = account(env, person);
+  const wanted = name.toLowerCase();
+  const ids = await mine.projects();
+  const known = (await Promise.all(ids.map(id => project(env, id).brief()))).find(entry => entry?.repo.toLowerCase() === wanted);
+  if (known) return known.id;
+  const connection = await mine.connection();
+  if (!connection) throw new HttpError(409, "github_not_connected");
+  const repo = connection.repos.find(entry => entry.name.toLowerCase() === wanted);
+  if (!repo) throw new HttpError(409, "repo_not_connected");
+  if (!env.SPRITES_TOKEN) throw new HttpError(503, "computers_unavailable");
+  if (ids.length >= MAX_PROJECTS) throw new HttpError(409, "too_many_projects");
+  return newProject(env, person, { repo, login: connection.login });
+}
+
+const choice = (value: unknown): string | null => {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,79}$/.test(value)) throw badRequest("model");
+  return value;
+};
+
+async function chatRoute(request: Request, env: Env, url: URL, person: string, id: string, action: string | undefined): Promise<Response> {
+  if (!ID.test(id)) throw notFound();
+  const mine = account(env, person);
+  const known = await mine.chat(id);
+  if (request.method === "GET" && !action) {
+    if (!known) throw notFound();
+    const after = url.searchParams.get("after");
+    return answer(await project(env, known).readChat(person, id, after === null ? null : Math.max(0, Number.parseInt(after, 10) || 0)));
+  }
+  if (request.method !== "POST") throw new HttpError(405, "method_not_allowed");
+  if (action === "stop") {
+    if (!known) throw notFound();
+    return answer(await project(env, known).stopChat(person, id));
+  }
+  if (action) throw notFound();
+  const body = await readBody(request);
+  const message = { id: field(body, "message"), text: field(body, "text"), model: choice(body.model), effort: choice(body.effort) };
+  if (!ID.test(message.id)) throw badRequest("message");
+  const target = known ?? (await projectOf(env, person, field(body, "repo")));
+  if (!known) await mine.addChat(id, target);
+  return answer(await project(env, target).send(person, id, message));
+}
+
+async function projectRoute(request: Request, env: Env, person: string, id: string, action: string | undefined): Promise<Response> {
   if (!/^[0-9a-f]{20}$/.test(id)) throw notFound();
   const target = project(env, id);
   if (!action) {
-    if (request.method === "GET") {
-      const after = url.searchParams.get("after");
-      return answer(await target.read(person, after === null ? null : Math.max(0, Number.parseInt(after, 10) || 0)));
-    }
+    if (request.method === "GET") return answer(await target.read(person));
     if (request.method === "DELETE") return answer(await target.remove(person));
     throw new HttpError(405, "method_not_allowed");
   }
@@ -87,12 +135,6 @@ async function projectRoute(request: Request, env: Env, url: URL, person: string
       if (!Array.isArray(body.sites) || !body.sites.every(site => typeof site === "string")) throw badRequest("sites");
       return answer(await target.setSites(person, body.sites));
     }
-    case "tasks":
-      return answer(await target.startTask(person, field(body, "text")));
-    case "tell":
-      return answer(await target.tell(person, field(body, "text")));
-    case "stop":
-      return answer(await target.stop(person));
     case "retry":
       return answer(await target.retry(person));
     default:
@@ -121,8 +163,9 @@ async function route(request: Request, env: Env): Promise<Response> {
       return json(200, {});
     }
   }
+  if (second === "chats" && third) return chatRoute(request, env, url, person, third, fourth);
   if (second === "projects") {
-    if (third) return projectRoute(request, env, url, person, third, fourth);
+    if (third) return projectRoute(request, env, person, third, fourth);
     if (request.method === "POST") return createProject(env, person, await readBody(request));
   }
   throw notFound();
