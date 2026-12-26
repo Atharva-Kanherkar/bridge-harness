@@ -2922,10 +2922,10 @@ mod tests {
         assert_eq!(error.code, ErrorCode::InvalidParams.code());
         let error = dispatch(&core, MethodName::DeliverQueuedInput, Some(json!({"sessionId": "s", "queueId": "missing"})))
             .expect_err("a named row the chat does not hold is refused");
-        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        assert_eq!(error.code, ErrorCode::Invalid.code());
         let error = dispatch(&core, MethodName::DiscardQueuedInput, Some(json!({"sessionId": "s", "queueId": "missing"})))
             .expect_err("a named row the chat does not hold is refused");
-        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        assert_eq!(error.code, ErrorCode::Invalid.code());
         let error = dispatch(&core, MethodName::DiscardQueuedInput, Some(json!({"sessionId": "s"})))
             .expect_err("a removal names its row");
         assert_eq!(error.code, ErrorCode::InvalidParams.code());

@@ -14895,7 +14895,8 @@ fn hold_input(
             &prepared.images,
             &prepared.windows,
             Some(repository_state.value()),
-            Some(&queued.id),
+            // Only a queued row offers Send now and Remove; a steer is already next.
+            (!steered).then_some(queued.id.as_str()),
         )? {
             core.events.publish(CoreEvent::Agent(event));
         }
