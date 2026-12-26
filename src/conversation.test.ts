@@ -1156,12 +1156,16 @@ describe("userTurnWatermark", () => {
 });
 
 describe("deliveryNotes", () => {
-  const user = (id: number, text: string, delivery?: string) =>
-    event(id, "message.completed", { itemId: `u${id}`, role: "user", text, ...(delivery ? { data: { delivery } } : {}) });
+  const user = (id: number, text: string, delivery?: string, queueId?: string) =>
+    event(id, "message.completed", { itemId: `u${id}`, role: "user", text, ...(delivery ? { data: { delivery, ...(queueId ? { queueId } : {}) } } : {}) });
   const reply = (id: number, text: string, status = "completed") =>
     event(id, "message.completed", { itemId: `a${id}`, role: "assistant", text, status });
-  const notes = (events: AgentEvent[], waiting: number, active: boolean) =>
-    [...deliveryNotes(reduceConversation(events), waiting, active)].map(([key, note]) => `${key}:${note}`);
+  const queue = (waiting: number | string[], removed: string[] = []) => ({
+    waiting: typeof waiting === "number" ? Array.from({ length: waiting }, (_, index) => `legacy-${index}`) : waiting,
+    removed: new Set(removed),
+  });
+  const notes = (events: AgentEvent[], waiting: number | string[], active: boolean, removed: string[] = []) =>
+    [...deliveryNotes(reduceConversation(events), queue(waiting, removed), active)].map(([key, note]) => `${key}:${note}`);
 
   it("labels the newest queued rows while their follow-ups still wait", () => {
     const events = [user(1, "start"), user(2, "then lint", "queued"), user(3, "then test", "queued")];
@@ -1169,6 +1173,23 @@ describe("deliveryNotes", () => {
     // The queue drains oldest first: one delivered, the older label goes.
     expect(notes(events, 1, true)).toEqual(["u3:queued"]);
     expect(notes(events, 0, true)).toEqual([]);
+  });
+
+  it("follows each row's own queue id when a later follow-up was sent first", () => {
+    const events = [user(1, "start"), user(2, "then lint", "queued", "q-lint"), user(3, "then test", "queued", "q-test")];
+    expect(notes(events, ["q-lint"], true)).toEqual(["u2:queued"]);
+    expect(notes(events, ["q-test"], true)).toEqual(["u3:queued"]);
+  });
+
+  it("says a removed follow-up was not sent", () => {
+    const events = [user(1, "then lint", "queued", "q-lint"), user(2, "then test", "queued", "q-test")];
+    expect(notes(events, ["q-test"], true, ["q-lint"])).toEqual(["u1:removed", "u2:queued"]);
+  });
+
+  it("counts only the waiting ids no stamped row claims for older rows", () => {
+    const events = [user(1, "old one", "queued"), user(2, "new one", "queued", "q-new")];
+    expect(notes(events, ["q-new"], true)).toEqual(["u2:queued"]);
+    expect(notes(events, ["q-old", "q-new"], true)).toEqual(["u1:queued", "u2:queued"]);
   });
 
   it("never labels more queued rows than there are", () => {

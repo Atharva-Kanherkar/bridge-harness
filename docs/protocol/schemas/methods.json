@@ -1654,6 +1654,13 @@
       "resultSchema": "deliver-queued-input-result.json"
     },
     {
+      "command": "discard_queued_input",
+      "domain": "sessions",
+      "method": "sessions/discard_queued_input",
+      "paramsSchema": "discard-queued-input-params.json",
+      "resultSchema": "discard-queued-input-result.json"
+    },
+    {
       "command": "start_provider_login",
       "domain": "auth",
       "method": "auth/start_provider_login",
@@ -4141,7 +4148,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 146
+    "minor": 147
   },
   "reserved": {
     "cancel": "$/cancel",

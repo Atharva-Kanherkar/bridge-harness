@@ -883,6 +883,10 @@ pub fn dispatch(
             let p: wire::DeliverQueuedInputParams = decode(method, params)?;
             reply(api::deliver_queued_input(core, &p))
         }
+        MethodName::DiscardQueuedInput => {
+            let p: wire::DiscardQueuedInputParams = decode(method, params)?;
+            reply(api::discard_queued_input(core, &p))
+        }
         MethodName::MarkAttentionSeen => {
             let p: wire::MarkAttentionSeenParams = decode(method, params)?;
             reply(api::mark_attention_seen(core, &p))
@@ -2915,6 +2919,15 @@ mod tests {
         assert_eq!(nothing, json!({"disposition": "nothingQueued"}), "nothing queued, nothing resumed");
         let error = dispatch(&core, MethodName::DeliverQueuedInput, Some(json!({"sessionId": "s", "force": true})))
             .expect_err("unknown fields are refused");
+        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        let error = dispatch(&core, MethodName::DeliverQueuedInput, Some(json!({"sessionId": "s", "queueId": "missing"})))
+            .expect_err("a named row the chat does not hold is refused");
+        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        let error = dispatch(&core, MethodName::DiscardQueuedInput, Some(json!({"sessionId": "s", "queueId": "missing"})))
+            .expect_err("a named row the chat does not hold is refused");
+        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        let error = dispatch(&core, MethodName::DiscardQueuedInput, Some(json!({"sessionId": "s"})))
+            .expect_err("a removal names its row");
         assert_eq!(error.code, ErrorCode::InvalidParams.code());
     }
 

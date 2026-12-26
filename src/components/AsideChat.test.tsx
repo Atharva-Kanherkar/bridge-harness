@@ -187,7 +187,7 @@ describe("AsideChat", () => {
   it("follows the New chats default like the main composer, and shows fallback and durable queue count", async () => {
     const setDefault = (activeTurnInput: "steer" | "queue") => acceptApplicationChatDefaults({ application: { revision: 1, defaults: { activeTurnInput } } });
     await act(async () => setDefault("steer"));
-    await mount({ working: true, adapters: adapters.map(adapter => ({ ...adapter, capabilities: ["steering"] })), queuedFollowUpCount: 2 });
+    await mount({ working: true, adapters: adapters.map(adapter => ({ ...adapter, capabilities: ["steering"] })), followUps: { waiting: ["q-1", "q-2"], removed: new Set() } });
     expect(document.body.querySelector('button[aria-label="Steer"]')).not.toBeNull();
     await act(async () => setDefault("queue"));
     expect(document.body.querySelector('button[aria-label="Queue"]')).not.toBeNull();

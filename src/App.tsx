@@ -172,7 +172,7 @@ import { ComposerHarnessLabel, ComposerPill, useCaretRequest } from "./component
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
 import { IncognitoBadge, IncognitoIntro, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
-import { activeTurnAction, queuedFollowUps } from "./sessionInput";
+import { activeTurnAction, EMPTY_FOLLOW_UP_QUEUE, followUpQueue, type FollowUpAction } from "./sessionInput";
 import { OrchestratorCreateDialog } from "./components/OrchestratorCreateDialog";
 import { ForkDialog } from "./components/ForkDialog";
 import { RouterSettingsDialog } from "./components/RouterSettingsDialog";
@@ -2326,9 +2326,23 @@ function AppContent() {
   });
   // Folded from the durable event feed, so a reconnect reports the same waiting
   // follow-ups the composer showed before it.
-  const queuedFollowUpCount = useMemo(
-    () => (session ? queuedFollowUps(session.id, state.events).length : 0),
+  const followUps = useMemo(
+    () => (session ? followUpQueue(session.id, state.events) : EMPTY_FOLLOW_UP_QUEUE),
     [session, state.events],
+  );
+  const queuedFollowUpCount = followUps.waiting.length;
+  // Send now stops the running step and runs this follow-up next; Remove takes
+  // it out of the queue. The event feed retires the row either way, so only a
+  // failure needs saying.
+  const actOnQueuedFollowUp = useCallback((sessionId: string, queueId: string, action: FollowUpAction) => {
+    const request = action === "send"
+      ? bridgeApi.deliverQueuedInput(sessionId, queueId)
+      : bridgeApi.discardQueuedInput(sessionId, queueId);
+    void request.catch(value => setError(errorMessage(value)));
+  }, []);
+  const actOnOwnQueuedFollowUp = useCallback(
+    (queueId: string, action: FollowUpAction) => { if (session) actOnQueuedFollowUp(session.id, queueId, action); },
+    [session, actOnQueuedFollowUp],
   );
   const slashToken = composerSlashToken(composer, composerSelection?.[0] ?? composer.length, composerSelection?.[1] ?? composer.length);
   const slashQuery = slashToken?.query;
@@ -3316,7 +3330,8 @@ function AppContent() {
         accounts={providerAccounts}
         events={events}
         pendingMessages={storagePending}
-        queuedFollowUpCount={queuedFollowUps(storageSession.id, state.events).length}
+        followUps={followUpQueue(storageSession.id, state.events)}
+        onQueuedFollowUp={(queueId, action) => actOnQueuedFollowUp(storageSession.id, queueId, action)}
         working={storageWorking}
         suggestionSettings={suggestionSettings}
         modelSwitch={modelSwitch?.sessionId === storageSession.id ? modelSwitch : null}
@@ -3380,7 +3395,8 @@ function AppContent() {
         adapters={adapters}
         events={events}
         pendingMessages={pending.filter(item => item.sessionId === chatSession.id)}
-        queuedFollowUpCount={queuedFollowUps(chatSession.id, state.events).length}
+        followUps={followUpQueue(chatSession.id, state.events)}
+        onQueuedFollowUp={(queueId, action) => actOnQueuedFollowUp(chatSession.id, queueId, action)}
         working={!!chatSession.activeTurnId || chatSession.status === "working"}
         suggestionSettings={suggestionSettings}
         modelSwitch={modelSwitch?.sessionId === chatSession.id ? modelSwitch : null}
@@ -5432,7 +5448,8 @@ function AppContent() {
             accounts={providerAccounts}
             events={events}
             pendingMessages={asidePending}
-            queuedFollowUpCount={queuedFollowUps(asideSession.id, state.events).length}
+            followUps={followUpQueue(asideSession.id, state.events)}
+        onQueuedFollowUp={(queueId, action) => actOnQueuedFollowUp(asideSession.id, queueId, action)}
             working={!!asideSession.activeTurnId || asideSession.status === "working"}
             workspaceFiles={asideFiles}
             onMentionStart={freshenAsideFiles}
@@ -5541,7 +5558,8 @@ function AppContent() {
                   working={turnActive}
                   modelSwitch={modelSwitch?.sessionId === session?.id ? modelSwitch : null}
                    pendingMessages={pendingForSession}
-                   queuedFollowUps={queuedFollowUpCount}
+                   followUps={followUps}
+                   onQueuedFollowUp={actOnOwnQueuedFollowUp}
                    onResolve={resolveApproval}
                    onAnswerQuestion={resolveQuestion}
                    onApproveAutoPlan={session.autoMode ? handleApproveAutoPlan : undefined}
@@ -5587,6 +5605,8 @@ function AppContent() {
                   <div className="u-glass-soft inline-flex items-center gap-2 h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <Clock3 size={12} aria-hidden="true" />
                     <span>{`${queuedFollowUpCount} follow-up${queuedFollowUpCount === 1 ? "" : "s"} queued — sent when this step finishes`}</span>
+                    <Button variant="ghost" size="compact" onClick={() => actOnOwnQueuedFollowUp(followUps.waiting[0], "send")}>{queuedFollowUpCount === 1 ? "Send now" : "Send next now"}</Button>
+                    <Button variant="ghost" size="icon-compact" aria-label={queuedFollowUpCount === 1 ? "Remove the queued follow-up" : "Remove the next queued follow-up"} tooltip="Remove from the queue" onClick={() => actOnOwnQueuedFollowUp(followUps.waiting[0], "remove")}><X aria-hidden="true" /></Button>
                   </div>
                 </div>}
                 {!isWorkerView && <LimitRecoveryBanner sessionId={session.id} sessionStatus={session.status} adapters={adapters} onError={message => setError(message)} />}

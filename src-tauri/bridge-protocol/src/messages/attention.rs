@@ -112,6 +112,11 @@ pub struct MarkAttentionUnreadResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeliverQueuedInputParams {
     pub session_id: String,
+    /// Send this one follow-up now: it moves to the front of the queue and a
+    /// running turn is stopped so it runs next. Absent, the oldest waiting
+    /// input is delivered once the chat is between turns, as before 1.147.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_id: Option<String>,
 }
 
 /// What Deliver now did. Each value means the queue is handled; a delivery
@@ -124,6 +129,10 @@ pub enum QueuedInputDelivery {
     NothingQueued,
     /// The agent is live and mid-turn; its next boundary delivers the input.
     AfterCurrentTurn,
+    /// The chosen follow-up is next, and the running turn is being stopped.
+    Redirected,
+    /// The chosen follow-up is next, after a checkpoint that is never cut short.
+    AfterCheckpoint,
     /// A value added after this client was built.
     #[serde(other)]
     Other,
@@ -133,6 +142,32 @@ pub enum QueuedInputDelivery {
 #[serde(rename_all = "camelCase")]
 pub struct DeliverQueuedInputResult {
     pub disposition: QueuedInputDelivery,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiscardQueuedInputParams {
+    pub session_id: String,
+    pub queue_id: String,
+}
+
+/// What removing one queued follow-up did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum QueuedInputDiscard {
+    /// It left the queue and never reaches the agent.
+    Removed,
+    /// Delivery had already started, so nothing was removed.
+    AlreadySent,
+    /// A value added after this client was built.
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardQueuedInputResult {
+    pub outcome: QueuedInputDiscard,
 }
 
 /// What is still unread. A chat counts while its newest row is unseen and
@@ -319,5 +354,25 @@ mod tests {
         let wire = serde_json::to_value(AttentionKind::Posted).unwrap();
         assert_eq!(wire, "posted");
         assert_eq!(serde_json::from_value::<AttentionKindV128>(wire).unwrap(), AttentionKindV128::Other);
+    }
+
+    #[test]
+    fn deliver_now_takes_an_optional_queue_id_and_keeps_the_old_shape() {
+        let old: DeliverQueuedInputParams = serde_json::from_str(r#"{"sessionId":"chat"}"#).unwrap();
+        assert_eq!(old.queue_id, None);
+        assert_eq!(serde_json::to_value(&old).unwrap(), serde_json::json!({ "sessionId": "chat" }), "an old daemon sees what it always saw");
+        let chosen: DeliverQueuedInputParams = serde_json::from_str(r#"{"sessionId":"chat","queueId":"q-1"}"#).unwrap();
+        assert_eq!(chosen.queue_id.as_deref(), Some("q-1"));
+        assert_eq!(serde_json::to_value(QueuedInputDelivery::AfterCheckpoint).unwrap(), "afterCheckpoint");
+        assert_eq!(serde_json::from_value::<QueuedInputDelivery>("laterValue".into()).unwrap(), QueuedInputDelivery::Other);
+    }
+
+    #[test]
+    fn discard_needs_a_queue_id_and_tolerates_a_newer_outcome() {
+        assert!(serde_json::from_str::<DiscardQueuedInputParams>(r#"{"sessionId":"chat"}"#).is_err());
+        assert!(serde_json::from_str::<DiscardQueuedInputParams>(r#"{"sessionId":"chat","queueId":"q","extra":1}"#).is_err());
+        let result: DiscardQueuedInputResult = serde_json::from_str(r#"{"outcome":"alreadySent"}"#).unwrap();
+        assert_eq!(result.outcome, QueuedInputDiscard::AlreadySent);
+        assert_eq!(serde_json::from_value::<QueuedInputDiscard>("laterValue".into()).unwrap(), QueuedInputDiscard::Other);
     }
 }

@@ -2345,9 +2345,15 @@ async fn list_attention(after_sequence: Option<i64>, limit: Option<u32>, unseen_
 
 /// Resuming an adapter spawns a provider process, so off the async runtime.
 #[tauri::command]
-async fn deliver_queued_input(session_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeliverQueuedInputResult, BridgeError> {
+async fn deliver_queued_input(session_id: String, queue_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeliverQueuedInputResult, BridgeError> {
     let core = state.inner().clone();
-    blocking("Queued input delivery", move || api::deliver_queued_input(&core, &bridge_protocol::messages::DeliverQueuedInputParams { session_id })).await
+    blocking("Queued input delivery", move || api::deliver_queued_input(&core, &bridge_protocol::messages::DeliverQueuedInputParams { session_id, queue_id })).await
+}
+
+#[tauri::command]
+async fn discard_queued_input(session_id: String, queue_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DiscardQueuedInputResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Queued input removal", move || api::discard_queued_input(&core, &bridge_protocol::messages::DiscardQueuedInputParams { session_id, queue_id })).await
 }
 
 #[tauri::command]
@@ -6234,6 +6240,7 @@ pub fn run() -> i32 {
             post,
             wait,
             deliver_queued_input,
+            discard_queued_input,
             get_attribution_settings,
             save_attribution_settings,
             get_chat_search_settings,

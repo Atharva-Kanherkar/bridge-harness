@@ -5,7 +5,7 @@ import { ArrowUpRight, X } from "lucide-react";
 import { AgentConversation } from "./AgentConversation";
 import type { PendingMessage } from "../conversation";
 import { useActiveTurnInput } from "../activeTurnSettings";
-import { activeTurnAction } from "../sessionInput";
+import { activeTurnAction, EMPTY_FOLLOW_UP_QUEUE, type FollowUpAction, type FollowUpQueue } from "../sessionInput";
 import { ComposerPill, useCaretRequest } from "./ComposerPill";
 import { ChatModelControl } from "./ChatModelControl";
 import type { AccountChoice } from "../providerAccounts";
@@ -43,7 +43,7 @@ import { useResetOnChange } from "../useResetOnChange";
 // real chat in the sidebar after the panel closes. The panel is the delegation
 // surface, not the session's home; reopening later is ordinary navigation.
 
-export function AsideChat({ session, adapters, accounts, events, pendingMessages, working, queuedFollowUpCount = 0, modelSwitch = null, lifecycle, initialDraft, workspaceFiles = [], onMentionStart, slashCommands = [], suggestionSettings, onSend, onChangeModel, onChangeEffort, onResolve, onAnswerQuestion = async () => undefined, onRetryCompaction, onPromote, onClose, docked = false, tag = "aside", leading, placeholder, headerActions }: {
+export function AsideChat({ session, adapters, accounts, events, pendingMessages, working, followUps = EMPTY_FOLLOW_UP_QUEUE, onQueuedFollowUp, modelSwitch = null, lifecycle, initialDraft, workspaceFiles = [], onMentionStart, slashCommands = [], suggestionSettings, onSend, onChangeModel, onChangeEffort, onResolve, onAnswerQuestion = async () => undefined, onRetryCompaction, onPromote, onClose, docked = false, tag = "aside", leading, placeholder, headerActions }: {
   session: Session;
   /** The chat adapters, for the header model picker. */
   adapters: AdapterDescriptor[];
@@ -54,7 +54,10 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   events: AgentEvent[];
   pendingMessages: readonly PendingMessage[];
   working: boolean;
-  queuedFollowUpCount?: number;
+  /** The aside's durable follow-up queue, folded from the event feed. */
+  followUps?: FollowUpQueue;
+  /** Send one waiting follow-up now, or remove it. */
+  onQueuedFollowUp?: (queueId: string, action: FollowUpAction) => void;
   /** Workspace paths for the same `@` mention typeahead the main composer uses. */
   workspaceFiles?: readonly string[];
   /** The reader began an `@` mention: a moment to refresh `workspaceFiles`. */
@@ -359,7 +362,8 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
             activeLeafId={forest?.head?.activeEntryId ?? null}
             working={working}
             pendingMessages={pendingMessages}
-            queuedFollowUps={queuedFollowUpCount}
+            followUps={followUps}
+            onQueuedFollowUp={onQueuedFollowUp}
             modelSwitch={modelSwitch}
             onResolve={onResolve}
             onAnswerQuestion={onAnswerQuestion}
@@ -377,7 +381,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
             {lifecycle.fidelity === "projected_at_boundary" ? " · projected at the handoff boundary" : ""}
           </p>}
           {(lifecycle?.phase === "switching" || sending) && <SkeletonRegion label={sending ? "Sending" : "Switching models"} className="mb-2 px-1"><Skeleton className="h-2.5 w-40" /></SkeletonRegion>}
-          {queuedFollowUpCount > 0 && <p className="mb-2 px-1 text-caption text-muted-foreground" role="status">{queuedFollowUpCount} follow-up{queuedFollowUpCount === 1 ? "" : "s"} queued; sent when this step finishes</p>}
+          {followUps.waiting.length > 0 && <p className="mb-2 px-1 text-caption text-muted-foreground" role="status">{followUps.waiting.length} follow-up{followUps.waiting.length === 1 ? "" : "s"} queued; sent when this step finishes</p>}
           {queuedFollowUps.length > 0 && <p className="mb-2 px-1 text-caption text-muted-foreground" role="status">{queuedFollowUps.length} follow-up{queuedFollowUps.length === 1 ? "" : "s"} queued — sent when this send finishes</p>}
           {lifecycle?.error && !composerError && <p className="mb-2 px-1 text-caption text-destructive">{friendlyError(lifecycle.error, "The side chat couldn't start.")} You can retry below.</p>}
           <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
