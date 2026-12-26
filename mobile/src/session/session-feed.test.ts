@@ -153,6 +153,21 @@ describe('the live stream', () => {
     expect(shown(feed)).toEqual(['assistant: Hello there'])
   })
 
+  it('finds the stored entry of a reply drawn from the stream, reading the forest again for it', async () => {
+    const { chats, feed } = await openChat()
+    chats.stream('s1', 'message.delta', { itemId: 'a', role: 'assistant', text: 'Hello there' })
+    await vi.advanceTimersByTimeAsync(150)
+    const live = feed.getSnapshot().items.find((item) => item.role === 'assistant')
+    expect(live?.entryId).toBeUndefined()
+    const stored = chats.addEntry('s1', 'assistant.message', { role: 'assistant', text: 'Hello there', itemId: 'a' })
+    let found: string | null = null
+    if (live) {
+      void feed.entryOf(live).then((entryId) => (found = entryId))
+    }
+    await vi.advanceTimersByTimeAsync(200)
+    expect(found).toBe(stored.id)
+  })
+
   it('draws once for a burst', async () => {
     const { chats, feed } = await openChat()
     const drawn = vi.fn<() => void>()

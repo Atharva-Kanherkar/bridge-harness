@@ -290,6 +290,24 @@ export class MockChats {
         this.changed()
         return { session: chat.session, configuration: {} }
       }
+      case 'sessions/fork_session': {
+        const parent = this.chat(sessionId)
+        const at = parent.entries.findIndex((entry) => entry.id === input['entryId'])
+        if (at < 0) {
+          throw new MacRefusal('That message is not in this chat.')
+        }
+        const name = parent.session.title ?? parent.session.label
+        const fork = this.addChat({
+          id: `fork-${this.nextId++}`,
+          workspaceId: parent.session.workspaceId ?? null,
+          harness: parent.session.harness,
+          model: parent.session.model ?? null,
+          title: (input['title'] as string | null | undefined) ?? `Fork of ${name}`
+        })
+        fork.entries = parent.entries.slice(0, at + 1).map((entry) => ({ ...entry, sessionId: fork.session.id }))
+        this.changed()
+        return { sessionId: fork.session.id, fidelity: 'native', snapshot: {}, state: {} }
+      }
       case 'sessions/get_chat_settings':
         return this.sessionSettings(sessionId)
       case 'sessions/update_chat_options': {
@@ -453,6 +471,13 @@ export class MockChats {
   }
 
   private reply(sessionId: string, prompt: string): void {
+    if (prompt.includes('[fail]')) {
+      this.later(() => {
+        this.emit(sessionId, 'error', { status: 'failed', text: 'API Error: 529 Overloaded' })
+        this.finish(sessionId, 'turn.completed')
+      })
+      return
+    }
     const itemId = `m${this.nextId++}`
     const words = `Here is what I found about **${prompt.slice(0, 60)}**.\n\n- The stream arrives in pieces\n- \`agent-event\` carries each one\n\nThat is all of it.`.split(/(?<= )/)
     const step = (index: number): void => {

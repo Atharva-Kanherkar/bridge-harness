@@ -54,9 +54,9 @@ use tungstenite::{Error as WsError, Message, WebSocket};
 /// one chat's own model, options and tools, and drive the Mac's terminals.
 /// Its composer may list a chat's commands and files, run a `!` command in
 /// the chat's folder, ask for a suggestion, dictate through the Mac's voice
-/// provider, and hand over a file for the uploads folder. Never the Mac's
-/// defaults, settings, accounts, keys, sync, pairing or workflow management,
-/// and never the voice setup or its keys. Widening this list is a security
+/// provider, and hand over a file for the uploads folder. It may fork a chat
+/// at a message. Never the Mac's defaults, settings, accounts, keys, sync,
+/// pairing or workflow management, and never the voice setup or its keys. Widening this list is a security
 /// change.
 pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::Health,
@@ -82,6 +82,7 @@ pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::ListWorkspaceBranches,
     MethodName::CheckoutWorkspaceBranch,
     MethodName::StopSession,
+    MethodName::ForkSession,
     MethodName::SubmitInput,
     MethodName::SendTurn,
     MethodName::InterruptTurn,

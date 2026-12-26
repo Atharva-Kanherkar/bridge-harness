@@ -30,3 +30,8 @@ export function restoredText(failed: string, current: string): string {
   }
   return failed.trim() ? `${failed}\n\n${current}` : current
 }
+
+/** A `data:` URI as the Mac takes an image: its type and its base64 bytes. */
+export function imageData(uri: string): { mediaType: string; base64Data: string } {
+  return { mediaType: uri.slice('data:'.length, uri.indexOf(';')), base64Data: uri.slice(uri.indexOf(',') + 1) }
+}

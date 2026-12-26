@@ -258,6 +258,9 @@ const VoiceStartShape = z.looseObject({
 
 const anything = z.unknown()
 
+/** Where a fork works: the parent's checkout, or a new worktree and branch. */
+export type ForkWorktree = 'shared' | 'new'
+
 /** Method, the fields sent, and the reply. The one list methods.test.ts checks. */
 export const METHODS = {
   appStateDelta: { method: 'state/get_app_state_delta', params: ['since'], reply: AppStateDeltaShape },
@@ -268,6 +271,11 @@ export const METHODS = {
     method: 'sessions/submit_input',
     params: ['sessionId', 'text', 'attachments', 'activeTurnInput'],
     reply: SubmitShape
+  },
+  fork: {
+    method: 'sessions/fork_session',
+    params: ['sessionId', 'entryId', 'title', 'worktreePolicy'],
+    reply: z.looseObject({ sessionId: text })
   },
   deliverQueued: { method: 'sessions/deliver_queued_input', params: ['sessionId'], reply: QueuedShape },
   slashCommands: { method: 'slash/list_slash_commands', params: ['sessionId'], reply: z.array(SlashCommandShape) },
@@ -422,6 +430,11 @@ export class MacApi {
       attachments: attachments.length ? attachments : undefined,
       activeTurnInput
     })
+  }
+
+  /** A new chat with this one's history up to `entryId`; the Mac never changes this one. Resolves to its id. */
+  async fork(sessionId: string, entryId: string, title: string | null, worktree: ForkWorktree): Promise<string> {
+    return (await this.call('fork', { sessionId, entryId, title, worktreePolicy: worktree })).sessionId
   }
 
   async deliverQueued(sessionId: string): Promise<void> {

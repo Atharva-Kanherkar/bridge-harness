@@ -3,7 +3,9 @@
 // goes out while a turn runs. The desktop send flow, in the same order.
 
 import {
+  attachmentUris,
   deliveryNotes,
+  failedTurn,
   folderName,
   formatReplyPrompt,
   queuedFollowUps,
@@ -26,6 +28,7 @@ import type { FeedSnapshot, SessionFeed } from '../../session/session-feed'
 import type { HostConnection } from '../../transport/connection/host-connection'
 import { MacApi } from '../../transport/rpc/methods'
 import type { ComposerExtras } from '../Composer'
+import { imageData } from '../composer-state'
 import type { Photo } from '../photos'
 import { t } from '../../i18n'
 import { pickFiles } from './files'
@@ -137,12 +140,24 @@ export function useChatInput(input: {
   const queued = useMemo(() => queuedFollowUps(sessionId, events ?? []), [sessionId, events])
   const delivery = useMemo(() => deliveryNotes(chat.items, queued.length, turnActive), [chat.items, queued.length, turnActive])
   const deliver = useCallback(() => api.deliverQueued(sessionId), [api, sessionId])
+  // As on the desktop: nothing to retry while a turn runs or a message is still on its way.
+  const pending = chat.sent.some((message) => message.status === 'sending' || message.status === 'sent')
+  const failed = useMemo(() => (turnActive || pending ? null : failedTurn(chat.items)), [turnActive, pending, chat.items])
   const actions = useMemo(
-    (): RowActions => ({ onReply: setReply, onStopShell: (itemId) => api.stopShell(sessionId, itemId) }),
-    [api, sessionId]
+    (): RowActions => ({
+      onReply: setReply,
+      onCite: setReply,
+      onStopShell: (itemId) => api.stopShell(sessionId, itemId),
+      onRun: async (command) => {
+        await api.runShell(sessionId, command)
+      },
+      failed,
+      onRetry: (prompt) => retryTurn(feed, prompt, activeTurnInput)
+    }),
+    [api, sessionId, failed, feed, activeTurnInput]
   )
 
-  return { extras, send, queued: queued.length, delivery, deliver, actions }
+  return { extras, send, queued: queued.length, delivery, deliver, actions, answer: setReply }
 }
 
 export type SendContext = {
@@ -181,4 +196,9 @@ export async function sendFromChat(context: SendContext, text: string, photos: r
     context.activeTurnInput
   )
   return reply
+}
+
+/** A failed turn's message again, as it was stored: its words, any reply it carried, and its photos. */
+export async function retryTurn(feed: Pick<SessionFeed, 'send'>, prompt: ConversationItem, activeTurnInput: ActiveTurnInput): Promise<void> {
+  await feed.send(prompt.text.trim(), attachmentUris(prompt.data).map(imageData), activeTurnInput)
 }

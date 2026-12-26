@@ -16,7 +16,7 @@ vi.mock('../services', () => ({
 }))
 vi.mock('./photos', () => ({
   pickPhotos: async () => [{ id: 'p', uri: 'data:image/png;base64,aGk=', mediaType: 'image/png', base64Data: 'aGk=' }],
-  photoFrom: () => ({})
+  photoFrom: (id: string, uri: string) => ({ id, uri, mediaType: 'image/png', base64Data: 'aGk=' })
 }))
 vi.mock('expo-audio', () => ({
   useAudioStream: () => ({ stream: { start: async () => {}, stop: () => {} } }),
@@ -82,5 +82,17 @@ it('a drafted message goes above what was typed and is not sent', async () => {
   expect((view.labelled('Message') as HTMLTextAreaElement).value).toBe('Fix it\n\nand the lint')
   expect(onSend).not.toHaveBeenCalled()
   expect(held.get('d')).toBe('Fix it\n\nand the lint')
+  await view.close()
+})
+
+it('Edit puts a failed turn back once, ahead of what was typed, with its photos', async () => {
+  const ref = createRef<ComposerHandle>()
+  const view = await render(<Composer {...box} chatId="e" ref={ref} onSend={async () => {}} />)
+  await view.type('Message', 'and the lint')
+  const photo = 'data:image/png;base64,aGk='
+  await act(async () => ref.current?.edit('Fix the failing checks', [photo]))
+  await act(async () => ref.current?.edit('Fix the failing checks', [photo]))
+  expect((view.labelled('Message') as HTMLTextAreaElement).value).toBe('Fix the failing checks\n\nand the lint')
+  expect(view.host.querySelectorAll('[aria-label="Remove photo"]')).toHaveLength(1)
   await view.close()
 })

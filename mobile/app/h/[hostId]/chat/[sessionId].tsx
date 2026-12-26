@@ -1,10 +1,10 @@
 // One chat: its transcript as it streams, what waits on the person, and the
 // message box.
 
-import { chatName, harnessLabel, isWorkerSession } from '@bridge/shared'
+import { attachmentUris, chatName, harnessLabel, isWorkerSession, parseReplyPrompt, type ConversationItem, type ReplyTarget } from '@bridge/shared'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { useEffect, useMemo, useRef } from 'react'
-import { ActivityIndicator, StyleSheet, View } from 'react-native'
+import { useEffect, useRef, useState } from 'react'
+import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native'
 import { AskPanel } from '../../../../src/approvals/AskPanel'
 import { Button } from '../../../../src/components/Button'
 import { failureText } from '../../../../src/components/failure'
@@ -20,6 +20,7 @@ import { t } from '../../../../src/i18n'
 import { modelFavorites } from '../../../../src/services'
 import { useConnectionState, useHost, useHostHealth, useHostState, useSessionFeed } from '../../../../src/services/hooks'
 import { ConnectionBar } from '../../../../src/session/ConnectionBar'
+import { ForkSheet } from '../../../../src/session/native-chat/ForkSheet'
 import { Transcript } from '../../../../src/session/native-chat/Transcript'
 import { turnRunning } from '../../../../src/session/turn'
 import { space } from '../../../../src/theme'
@@ -89,13 +90,38 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
   })
 
   const worker = isWorkerSession(session)
-  const actions = useMemo(
-    () => ({
-      ...input.actions,
-      onOpenWorker: (child: string) => router.push({ pathname: '/h/[hostId]/chat/[sessionId]', params: { hostId, sessionId: child } })
-    }),
-    [input.actions, router, hostId]
-  )
+  const [forkAt, setForkAt] = useState<string | null>(null)
+  const { answer } = input
+  const actions = {
+    ...input.actions,
+    onCite: (target: ReplyTarget) => {
+      answer(target)
+      composerRef.current?.focus()
+    },
+    onEdit: (prompt: { text: string; data: Record<string, unknown> }) => {
+      // A failed reply comes back as its words and its target, not the raw quote.
+      const reply = parseReplyPrompt(prompt.text.trim())
+      composerRef.current?.edit(reply ? reply.text : prompt.text.trim(), attachmentUris(prompt.data))
+      if (reply) {
+        answer(reply.target)
+      }
+    },
+    // A worker is steered, not forked: the desktop leaves the action off its rows too.
+    ...(worker
+      ? {}
+      : {
+          onFork: (item: ConversationItem) => {
+            void feed.entryOf(item).then(
+              (entryId) =>
+                entryId
+                  ? setForkAt(entryId)
+                  : Alert.alert(t('fork.notStored', 'This message is not stored on your Mac yet. Try again in a moment.')),
+              (error: unknown) => Alert.alert(failureText(error, t('fork.failed', 'Couldn’t fork the chat.')))
+            )
+          }
+        }),
+    onOpenWorker: (child: string) => router.push({ pathname: '/h/[hostId]/chat/[sessionId]', params: { hostId, sessionId: child } })
+  }
 
   const asks = (
     <AskPanel
@@ -154,6 +180,20 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
       }
     >
       <Stack.Screen options={{ title: session ? chatName(session) : '' }} />
+      <ForkSheet
+        visible={forkAt !== null}
+        chatName={session ? chatName(session) : t('fork.thisChat', 'this chat')}
+        online={online}
+        onClose={() => setForkAt(null)}
+        onFork={async (title, worktree) => {
+          if (!forkAt) {
+            return
+          }
+          const fork = await new MacApi(connection).fork(sessionId, forkAt, title, worktree)
+          setForkAt(null)
+          router.replace({ pathname: '/h/[hostId]/chat/[sessionId]', params: { hostId, sessionId: fork } })
+        }}
+      />
       <ConnectionBar state={link} onPress={() => router.push({ pathname: '/h/[hostId]/connection', params: { hostId } })} />
       {chat.phase === 'failed' ? (
         <View style={styles.message}>
