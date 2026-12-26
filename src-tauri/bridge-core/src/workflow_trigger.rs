@@ -391,6 +391,16 @@ fn claim_in(
     if paused(db)? {
         return Ok(ClaimOutcome::Refused("Workflows are paused".into()));
     }
+    // Run now means this Mac, now. A slot belongs to whichever scheduler owns
+    // the workflow, and while it is handed off that is not Bridge: refused
+    // rather than recorded as skipped, because Bridge never offered it.
+    let scheduled = matches!(occasion.kind, wire::WorkflowTriggerKind::Schedule | wire::WorkflowTriggerKind::CatchUp);
+    if scheduled && crate::workflow_handoff::handed_off(db, workflow_id)? {
+        return Ok(ClaimOutcome::Refused(format!(
+            "{} is handed to Claude Code's scheduler",
+            workflow.definition.name
+        )));
+    }
 
     if let Some(active) = active_run(db, workflow_id)? {
         // Run now gets the active run back; an event waits for it to finish.
@@ -885,8 +895,10 @@ fn schedule_of(workflow: &wire::Workflow) -> Option<Schedule> {
     }
 }
 
-fn schedulable(workflow: &wire::Workflow) -> bool {
-    workflow.enabled && workflow.approved
+/// Is this workflow Bridge's to fire? A handed-off workflow is Claude Code's,
+/// and two schedulers never run the same occasion.
+fn schedulable(db: &Connection, workflow: &wire::Workflow) -> Result<bool, BridgeError> {
+    Ok(workflow.enabled && workflow.approved && !crate::workflow_handoff::handed_off(db, &workflow.id)?)
 }
 
 /// At most one occasion per scheduled workflow: the latest slot since its
@@ -902,7 +914,7 @@ pub fn due_occasions(db: &Connection, now: DateTime<Utc>) -> Result<Vec<(String,
     let mut due = Vec::new();
     for id in ids {
         let Some(workflow) = workflows::get(db, &id)? else { continue };
-        if !schedulable(&workflow) {
+        if !schedulable(db, &workflow)? {
             continue;
         }
         let Some(schedule) = schedule_of(&workflow) else { continue };
@@ -932,7 +944,7 @@ pub fn due_occasions(db: &Connection, now: DateTime<Utc>) -> Result<Vec<(String,
 
 /// When the workflow will next fire on its schedule, if it can.
 pub fn next_run_at(db: &Connection, workflow: &wire::Workflow, now: DateTime<Utc>) -> Result<Option<String>, BridgeError> {
-    if !schedulable(workflow) || paused(db)? {
+    if !schedulable(db, workflow)? || paused(db)? {
         return Ok(None);
     }
     Ok(schedule_of(workflow).and_then(|schedule| schedule.next_after(now)).map(stamp))
@@ -1405,6 +1417,81 @@ mod tests {
         for bad in [-1, 91] {
             assert!(write_settings(&db, wire::WorkflowSettings { paused: false, quota_reserve_percent: bad, max_concurrent_runs: 2 }, now).is_err());
         }
+    }
+
+    /// Record a hand-off the way `workflow_handoff::hand_off` does, without
+    /// writing a native task file: these tests are about what Bridge stops
+    /// doing once the row is there.
+    fn hand_off(db: &Connection, workflow: &wire::Workflow) {
+        db.execute(
+            "INSERT INTO workflow_handoffs(workflow_id,provider,revision_id,native_task_id,cron,timezone,created_at,updated_at)
+             VALUES(?1,'claude',?2,'task-1','0 9 * * *','UTC',?3,?3)",
+            params![workflow.id, workflow.revision_id, "2026-10-27T00:00:00Z"],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_handed_off_workflow_is_never_due_and_has_no_next_run() {
+        let (dir, db) = db();
+        let workflow = approved(&db, dir.path(), "2026-10-27T00:00:00Z", "0 9 * * *");
+        let now = at("2026-10-29T12:00:00Z");
+        assert_eq!(due_occasions(&db, now).unwrap().len(), 1);
+        assert!(next_run_at(&db, &workflow, now).unwrap().is_some());
+
+        hand_off(&db, &workflow);
+        assert!(due_occasions(&db, now).unwrap().is_empty(), "Claude Code runs it now");
+        assert!(next_run_at(&db, &workflow, now).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_handed_off_workflow_refuses_a_slot_and_still_runs_now() {
+        let (dir, db) = db();
+        let workflow = approved(&db, dir.path(), "2026-10-27T00:00:00Z", "0 9 * * *");
+        hand_off(&db, &workflow);
+        let now = at("2026-10-29T09:00:20Z");
+
+        let slot = Occasion::slot(&workflow.id, at("2026-10-29T09:00:00Z"), wire::WorkflowTriggerKind::Schedule, 0);
+        match claim(&db, &workflow.id, &slot, false, now).unwrap() {
+            ClaimOutcome::Refused(reason) => assert!(reason.contains("handed to Claude Code"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        let catch_up = Occasion::slot(&workflow.id, at("2026-10-28T09:00:00Z"), wire::WorkflowTriggerKind::CatchUp, 1);
+        assert!(matches!(claim(&db, &workflow.id, &catch_up, false, now).unwrap(), ClaimOutcome::Refused(_)));
+        let runs: i64 = db.query_row("SELECT COUNT(*) FROM workflow_runs", [], |row| row.get(0)).unwrap();
+        assert_eq!(runs, 0, "a refused slot is not even recorded as skipped");
+
+        // Run now means this Mac, now.
+        claimed(claim(&db, &workflow.id, &Occasion::manual(&workflow.id, "r1"), false, now).unwrap());
+    }
+
+    #[test]
+    fn a_tick_claims_nothing_for_a_handed_off_workflow_and_catches_up_nothing_after() {
+        let (scratch, core) = test_support::core();
+        let home = tempfile::tempdir().unwrap();
+        let workflow = {
+            let db = core.db.lock().unwrap();
+            let mut definition = test_support::definition();
+            definition.trigger = wire::WorkflowTrigger::Schedule { cron: "0 9 * * *".into(), timezone: "UTC".into() };
+            definition.grants.clear();
+            let workflow = test_support::save_approved(&db, scratch.path(), &definition);
+            db.execute("UPDATE workflow_approvals SET approved_at=?2 WHERE revision_id=?1", params![workflow.revision_id, "2026-10-27T00:00:00Z"]).unwrap();
+            db.execute("UPDATE workflows SET updated_at=?2 WHERE id=?1", params![workflow.id, "2026-10-27T00:00:00Z"]).unwrap();
+            crate::workflow_handoff::hand_off(&db, home.path(), &workflow.id, "UTC", at("2026-10-27T00:00:00Z")).unwrap();
+            workflow
+        };
+        assert!(tick(&core, at("2026-10-29T12:00:00Z")).unwrap().is_empty());
+
+        // Taking it back removes the native task and moves the anchor, so the
+        // slots Claude Code already ran are not run a second time here.
+        let back = at("2026-10-29T13:00:00Z");
+        {
+            let db = core.db.lock().unwrap();
+            assert!(crate::workflow_handoff::take_back(&db, home.path(), &workflow.id, back).unwrap());
+        }
+        assert!(tick(&core, back).unwrap().is_empty(), "no catch-up for the handed-off stretch");
+        // The next slot is Bridge's again.
+        assert_eq!(tick(&core, at("2026-10-30T09:00:10Z")).unwrap().len(), 1);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 150;
+const LATEST_SCHEMA_VERSION: i64 = 151;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1169,6 +1169,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             149 => crate::taste::signals::install_corrections(&transaction)?,
             // Reading one chat for memory when a person asks.
             150 => crate::memory_extraction::install_asked_runs(&transaction)?,
+            // Which workflows Claude Code's own scheduler runs, so Bridge's
+            // tick leaves them alone. See `workflow_handoff`.
+            151 => crate::workflow_handoff::install_store(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -11083,6 +11086,58 @@ mod tests {
         // Re-running install_store directly is a no-op.
         let tx = db.transaction().unwrap();
         crate::workflow_repo_file::install_store(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn migration_151_workflow_handoffs_is_additive_and_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "INSERT INTO workflows(id,name,project_id,enabled,disabled_reason,current_revision_id,created_at,updated_at)
+                VALUES('wf-handoff','Daily',NULL,1,NULL,'rev-1','now','now');
+             DROP TABLE workflow_handoffs;
+             DELETE FROM schema_version WHERE version>=151;",
+        )
+        .unwrap();
+        drop(db);
+
+        let mut db = open(&path).unwrap();
+        assert_eq!(current_schema_version(&db).unwrap(), LATEST_SCHEMA_VERSION);
+        db.execute(
+            "INSERT INTO workflow_handoffs(workflow_id,provider,revision_id,native_task_id,cron,timezone,created_at,updated_at)
+             VALUES('wf-handoff','claude','rev-1','task-1','0 9 * * *','UTC','now','now')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO workflow_handoffs(workflow_id,provider,revision_id,native_task_id,cron,timezone,created_at,updated_at)
+                 VALUES('wf-handoff','claude','rev-1','task-2','0 9 * * *','UTC','now','now')",
+                [],
+            )
+            .is_err(),
+            "at most one hand-off row per workflow"
+        );
+        assert!(
+            db.execute(
+                "INSERT INTO workflow_handoffs(workflow_id,provider,revision_id,native_task_id,cron,timezone,created_at,updated_at)
+                 VALUES('wf-other','codex','rev-1','task-2','0 9 * * *','UTC','now','now')",
+                [],
+            )
+            .is_err(),
+            "provider check accepts only claude"
+        );
+        db.execute("DELETE FROM workflows WHERE id='wf-handoff'", []).unwrap();
+        let remaining: i64 = db
+            .query_row("SELECT COUNT(*) FROM workflow_handoffs WHERE workflow_id='wf-handoff'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0, "deleting a workflow cascades its hand-off row");
+
+        // Re-running install_store directly is a no-op.
+        let tx = db.transaction().unwrap();
+        crate::workflow_handoff::install_store(&tx).unwrap();
         tx.commit().unwrap();
     }
 
