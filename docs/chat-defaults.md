@@ -29,13 +29,13 @@ Existing sessions retain their snapshot when defaults change or are reset.
 | Steer / Queue | Saved per project and snapshotted per chat; providers without steer use the existing safe fallback. |
 | Instructions | Select an existing agent ID. Instructions remain in the existing preset/prompt surfaces. |
 | Project, branch, checkout identity | Transient execution context. Active processes keep their checkout. Use a continuation/new chat to change context. No branch operation is stored as a preference. |
-| Agent/mode after a conversation begins | Chat settings offers a visible continuation with handoff. A running provider is never relabeled as another mode. |
+| Agent/mode after a conversation begins | Options offers a visible continuation with handoff. A running provider is never relabeled as another mode. |
 | Worker notices | Existing global/session notification controls keep their independent delivery semantics. |
 | Browser, microphone, connector or credential grants | Independent grants, never defaulted by this feature. |
 | Message text, attachments, pending approvals, worker IDs | Transient, never exported by Save as defaults. |
 | Theme, layout, typing suggestions, voice setup | Existing application preferences; not execution settings. |
 
-Chat settings exposes explicit Save as this project's defaults and Save as
+Options exposes explicit Save as this project's defaults and Save as
 application defaults actions. Editing a model or sending a message does not save
 preferences. A draft whose reviewed defaults became stale refuses the send,
 refreshes its choices, and keeps the user's text for review and retry.

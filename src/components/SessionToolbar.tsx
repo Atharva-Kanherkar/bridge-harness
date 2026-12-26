@@ -143,8 +143,8 @@ export function SessionToolbar({
 
       {onOpenNav && (
         <Button
-          variant="quiet"
-          size="icon-sm"
+          variant="ghost"
+          size="icon"
           onClick={onOpenNav}
           className="sm:hidden"
           aria-label="Open navigation"
@@ -174,7 +174,7 @@ export function SessionToolbar({
           align="end"
           trigger={<Button
             variant="secondary"
-            size="2xs"
+            size="compact"
             onClick={() => onOpenTrail(trail.id)}
             aria-label={`Open trail ${trail.title}`}
             data-testid="trail-chip"
@@ -211,8 +211,8 @@ export function SessionToolbar({
             the dock and back. A pane that needs you marks it while neither
             the card nor the dock is showing. */}
         <Tip label="Dock" shortcut={formatShortcut({ meta: true, alt: true }, "0")} side="bottom"><Button
-          variant="quiet"
-          size="icon-xs"
+          variant="ghost"
+          size="icon"
           onClick={onToggleDock}
           aria-pressed={dockOpen}
           aria-label="Toggle dock"
@@ -225,8 +225,8 @@ export function SessionToolbar({
 
         {onToggleRecall && (
           <Button
-            variant="quiet"
-            size="icon-xs"
+            variant="ghost"
+            size="icon"
             onClick={onToggleRecall}
             aria-pressed={recallOpen}
             aria-label="Search this chat"
@@ -239,8 +239,8 @@ export function SessionToolbar({
 
         <Button
           ref={menu.triggerRef}
-          variant="quiet"
-          size="icon-xs"
+          variant="ghost"
+          size="icon"
           onClick={menu.toggle}
           aria-expanded={menu.open}
           aria-haspopup="menu"

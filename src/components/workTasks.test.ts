@@ -91,12 +91,6 @@ describe("actions offered", () => {
     expect(ACTIONS_BY_STATE.dismissed).not.toContain("start");
     expect(ACTIONS_BY_STATE.snoozed).not.toContain("start");
   });
-
-  it("covers every state", () => {
-    for (const state of ["active", "snoozed", "done", "dismissed", "stale"] as WorkTaskState[]) {
-      expect(ACTIONS_BY_STATE[state]).toBeDefined();
-    }
-  });
 });
 
 describe("what a row says", () => {

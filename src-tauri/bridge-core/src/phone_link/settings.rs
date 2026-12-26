@@ -2,6 +2,7 @@
 //! `configuration_entries` on this Mac; it never syncs, because letting phones
 //! in is a choice made per Mac.
 
+use crate::cached_sql::CachedSql;
 use crate::BridgeError;
 use bridge_protocol::messages::PhoneLinkSettings;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -15,7 +16,7 @@ pub const DEFAULT_PORT: u16 = 4319;
 
 pub(crate) fn load(db: &Connection) -> Result<PhoneLinkSettings, BridgeError> {
     let payload: Option<String> = db
-        .query_row("SELECT payload FROM configuration_entries WHERE kind=?1 AND id=?2", params![KIND, ID], |row| row.get(0))
+        .cached_row("SELECT payload FROM configuration_entries WHERE kind=?1 AND id=?2", params![KIND, ID], |row| row.get(0))
         .optional()?;
     // A record this build cannot read (written by a newer one) reads as off,
     // never as on with a port nobody chose.

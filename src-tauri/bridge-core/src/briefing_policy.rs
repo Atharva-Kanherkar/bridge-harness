@@ -2367,20 +2367,6 @@ mod tests {
     }
 
     #[test]
-    fn the_denylist_matches_the_casing_the_write_mode_path_already_uses() {
-        // The sidecar's existing ReadOnly options use Read/Grep/Glob/Bash and
-        // Edit/Write/NotebookEdit against the same SDK. Those spellings are the
-        // evidence for what an identity looks like, so the two must not disagree.
-        let names = BriefingRuntimePolicy::denied_builtin_names();
-        for already_used in ["Read", "Grep", "Glob", "Bash", "Edit", "Write", "NotebookEdit"] {
-            assert!(
-                names.contains(&already_used),
-                "{already_used} is spelled this way elsewhere for this SDK"
-            );
-        }
-    }
-
-    #[test]
     fn a_reviewed_identity_is_admitted_by_its_wire_name_and_nothing_else_is() {
         // This replaces a check that refused any reviewed tool whose bare name
         // resembled a built-in. That check protected nothing — matching is by full

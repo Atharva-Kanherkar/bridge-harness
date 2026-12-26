@@ -258,6 +258,23 @@ describe("ChangesPanel", () => {
     expect(read.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 
+  it("skips polls while the window is hidden and catches up when it is shown", async () => {
+    vi.useFakeTimers();
+    let state: DocumentVisibilityState = "visible";
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
+    const read = vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl());
+    await act(async () => root.render(<ChangesPanel workspace={workspace()} visible />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(read).toHaveBeenCalledTimes(1);
+    state = "hidden";
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHANGES_POLL_MS * 5); });
+    expect(read).toHaveBeenCalledTimes(1);
+    state = "visible";
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(0); });
+    expect(read).toHaveBeenCalledTimes(2);
+    visibility.mockRestore();
+  });
+
   it("keeps the last good list when a poll fails", async () => {
     const read = vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl());
     await mount(<ChangesPanel workspace={workspace()} />);

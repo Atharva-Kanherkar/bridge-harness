@@ -4,7 +4,7 @@ import { ContinuousPcm16Resampler } from "./voiceResampler";
 export type VoiceChunk = {
   data: string;
   samplesPerChannel: number;
-  /** Normalized input activity, calculated from the same captured PCM. */
+  /** Loudness (RMS, 0 to 1), calculated from the same captured PCM. */
   level?: number;
 };
 
@@ -61,7 +61,7 @@ export function pcm16Level(samples: Int16Array): number {
   if (!samples.length) return 0;
   let energy = 0;
   for (const sample of samples) energy += (sample / 32768) ** 2;
-  return Math.min(1, Math.sqrt(energy / samples.length) * 8);
+  return Math.sqrt(energy / samples.length);
 }
 
 function microphoneError(error: unknown): Error {

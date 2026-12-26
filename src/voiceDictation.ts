@@ -2,6 +2,7 @@ import type { VoiceConfigResult, VoiceStartResult, VoiceProviderId } from "./pro
 import type { VoiceTranscriptPayload as VoiceTranscriptEvent } from "./api";
 import { applyVoiceTranscriptDraft, type VoiceChunk, type VoiceDraftTranscript } from "./voiceCapture";
 import { friendlyError } from "./errors";
+import { VoiceMeter } from "./voiceMeter";
 
 export type VoiceState = "idle" | "starting" | "recording" | "stopping" | "error";
 /** Exact parts of `draftPreview` so the composer can style finalized vs provisional words separately. */
@@ -19,7 +20,6 @@ export type VoiceView = {
   preview: string;
   draftPreview?: string;
   segments?: VoiceDraftSegments;
-  audioLevel?: number;
   startingPhase?: "microphone" | "model";
   error?: string;
   notice?: string;
@@ -102,8 +102,6 @@ type Take = {
   /** Shown once the take has finished, when it ended for a reason of its own. */
   notice?: string;
   limitReached?: boolean;
-  audioLevel?: number;
-  lastMeterUpdate: number;
   startingPhase: "microphone" | "model";
   queue: VoiceChunk[];
   queuedBytes: number;
@@ -168,6 +166,8 @@ function nextAppend(queue: VoiceChunk[], maxBytes: number): VoiceChunk {
 /** A take object is its generation token. No continuation may act on a newer take. */
 export class VoiceDictationController {
   private take?: Take;
+  /** The current take's loudness, for the waveform. */
+  readonly meter = new VoiceMeter();
 
   constructor(private readonly deps: Dependencies) {}
 
@@ -182,11 +182,12 @@ export class VoiceDictationController {
   async start(provider: VoiceProviderId): Promise<void> {
     if (this.take) return;
     const take: Take = {
-      draft: { ...this.deps.readDraft() }, provider, state: "starting", ready: false, startingPhase: "microphone", lastMeterUpdate: -Infinity,
+      draft: { ...this.deps.readDraft() }, provider, state: "starting", ready: false, startingPhase: "microphone",
       queue: [], queuedBytes: 0, totalBytes: 0, sequence: 0,
       transcript: { finalized: "", provisional: "" }, early: [], earlyChars: 0, timers: new Set(),
     };
     this.take = take;
+    this.meter.reset();
     this.publish(take);
     take.startTimer = this.timer(take, VOICE_PERMISSION_TIMEOUT_MS, () => this.fail(take, "The microphone did not open. Check microphone permission and retry."));
     try {
@@ -335,14 +336,7 @@ export class VoiceDictationController {
     }
     take.queue.push(chunk);
     take.queuedBytes += bytes;
-    if (!take.stopRequested && chunk.level !== undefined && Date.now() - take.lastMeterUpdate >= 200) {
-      const level = Math.ceil(Math.max(0, Math.min(1, chunk.level)) * 5) / 5;
-      if (level !== take.audioLevel) {
-        take.audioLevel = level;
-        take.lastMeterUpdate = Date.now();
-        this.publish(take);
-      }
-    }
+    if (!take.stopRequested && chunk.level !== undefined) this.meter.push(chunk.level);
     this.pump(take);
   }
 
@@ -464,7 +458,6 @@ export class VoiceDictationController {
     this.deps.changed({ state: take.state, preview,
       ...(draftPreview !== undefined ? { draftPreview } : {}),
       ...(segments ? { segments } : {}),
-      ...(take.audioLevel !== undefined ? { audioLevel: take.audioLevel } : {}),
       ...(take.state === "starting" ? { startingPhase: take.startingPhase } : {}),
     });
   }

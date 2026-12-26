@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "./api";
 import { selectActiveBranch } from "./conversation";
 import { EARLIER_PAGE_ENTRIES, earlierAnchor, mergeEntries, useEarlierHistory, type EarlierHistory } from "./earlierHistory";
-import { READING_FROM, chatViewState } from "./chatViewState";
+import { READING_BACK, chatViewState } from "./chatViewState";
 import { HistoryCursors, RETAINED_HISTORY_ENTRIES } from "./sessionHistory";
 import type { EarlierEntries, SessionEntry } from "./types";
 
@@ -196,24 +196,24 @@ describe("useEarlierHistory", () => {
     await probe.unmount();
   });
 
-  it("keeps the rows a reader scrolled back to, and bounds them once the reader comes down", async () => {
+  it("drops nothing above a reader who is scrolled up, and bounds the history once they come down", async () => {
     const live = chain("s", 6000);
     vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(async (_sessionId, before, limit) => pageOf(live, before, limit));
     const probe = await mount({ sessionId: "s", entries: live.slice(700, 1000), leaf: "s-999" });
     await load();
-    // The reader is on entry 450, in the page they loaded.
-    chatViewState.set("s", READING_FROM, "s-450");
+    chatViewState.set("s", READING_BACK, true);
+    const oldest = latest.entries![0]!.id;
     let end = 1000;
     for (let poll = 0; poll < 50; poll += 1) {
       end += 40;
       await probe.update({ sessionId: "s", entries: live.slice(end - 300, end), leaf: `s-${end - 1}` });
     }
-    // Everything from a little above their row stays, so their screen never
-    // loses a row, and the branch never has a gap.
-    expect(latest.entries![0]!.id).toBe("s-300");
+    // A row that drops above them moves their text, and the branch never has
+    // a gap.
+    expect(latest.entries![0]!.id).toBe(oldest);
     expect(branchLength(`s-${end - 1}`)).toBe(end - 300);
     // Back at the newest message: the next poll trims to the bound.
-    chatViewState.set("s", READING_FROM, undefined);
+    chatViewState.set("s", READING_BACK, undefined);
     end += 40;
     await probe.update({ sessionId: "s", entries: live.slice(end - 300, end), leaf: `s-${end - 1}` });
     expect(latest.entries).toHaveLength(RETAINED_HISTORY_ENTRIES);

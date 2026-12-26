@@ -378,7 +378,6 @@ mod tests {
         let init = server.handle(&request(3, "initialize", json!({}))).unwrap();
         let instructions = init["result"]["instructions"].as_str().unwrap();
         assert!(instructions.contains("notes_*"));
-        // Claude cuts these after about 2000 characters: what "my page" means comes well before.
         assert!(instructions.find(crate::mcp_apps::notes_tools::NOTES_LEAD).is_some_and(|at| at < 500), "{instructions}");
         assert!(!BridgeServer::default().instructions().contains(crate::mcp_apps::notes_tools::NOTES_LEAD));
         // A core that cannot be asked lists no notes tools rather than tools that only fail.
@@ -387,6 +386,27 @@ mod tests {
         // Env-driven construction needs both variables.
         std::env::remove_var(crate::notes::tool::ENV_URL);
         assert!(NotesLink::from_env().is_none());
+    }
+
+    /// Claude cuts a server's instructions without a word, so a paragraph past
+    /// the cut is a rule no chat has.
+    #[test]
+    fn a_chat_with_every_tool_but_the_opt_in_ones_gets_whole_instructions() {
+        struct Everything;
+        impl notes_tools::NotesTransport for Everything {
+            fn get(&self, _path: &str) -> Result<Value, (u16, String)> {
+                let tools: Vec<_> = crate::notes::tool::Access::Write.tools().into_iter().filter(|name| !name.starts_with("device_")).collect();
+                Ok(json!({"access": "write", "tools": tools}))
+            }
+            fn post(&self, _path: &str, _body: &Value) -> Result<Value, (u16, String)> {
+                unreachable!()
+            }
+        }
+        let text = BridgeServer::with_notes(Some(NotesLink::new(Box::new(Everything)))).instructions();
+        assert!(text.len() <= notes_tools::CLAUDE_SHOWS, "{} characters: {text}", text.len());
+        for rule in ["apps_open", "Never write new Mermaid", "artifacts_open", "memory_propose", "outgoing_draft", "notify_user", "settings_change", "chats_history"] {
+            assert!(text.contains(rule), "{rule}");
+        }
     }
 
     #[test]

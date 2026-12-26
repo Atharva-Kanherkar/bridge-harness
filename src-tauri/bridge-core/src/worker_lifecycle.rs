@@ -299,13 +299,6 @@ mod tests {
                 assert!(validate_transition(terminal, target).is_err());
             }
         }
-
-        for non_terminal in WorkerLifecycleState::ALL
-            .into_iter()
-            .filter(|state| !state.is_terminal())
-        {
-            assert!(!non_terminal.is_terminal());
-        }
     }
 
     #[test]

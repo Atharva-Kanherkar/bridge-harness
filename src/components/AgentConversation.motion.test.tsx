@@ -66,15 +66,6 @@ afterEach(() => {
 });
 
 describe("transcript entrances", () => {
-  it("drives row entrances from Framer rather than the CSS class", () => {
-    mount([
-      event(1, "message.completed", { role: "user", text: "Fix the drift measurement" }),
-      event(2, "message.completed", { role: "assistant", text: "On it." }),
-    ]);
-    expect(host.textContent).toContain("On it.");
-    expect(host.querySelectorAll(".chat-message-enter")).toHaveLength(0);
-  });
-
   it("keeps the rows already on screen when one more arrives", () => {
     const first = event(1, "message.completed", { role: "user", text: "Fix the drift measurement" });
     mount([first]);

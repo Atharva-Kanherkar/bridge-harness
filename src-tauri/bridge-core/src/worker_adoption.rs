@@ -530,7 +530,7 @@ const LEFT_TO_PERSON: &str = "worker.adoption_left_to_person";
 /// waived check is not a passed one. **Reads the worktree's `.git` file**, no
 /// Git command.
 pub(crate) fn ready_to_adopt(db: &Connection) -> Result<Vec<WorkerRepositoryBinding>, BridgeError> {
-    let mut statement = db.prepare(&format!(
+    let mut statement = db.prepare_cached(&format!(
         "{SELECT} a WHERE state=?1
            AND EXISTS(SELECT 1 FROM sessions p WHERE p.id=a.parent_session_id AND p.active_turn_id IS NULL
                       AND p.status IN ('ready','waiting','idle'))

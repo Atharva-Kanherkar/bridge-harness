@@ -80,7 +80,7 @@ import { createGrouper } from "../transcript/grouping";
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
-import { READING_FROM, chatViewState } from "../chatViewState";
+import { READING_BACK, chatViewState } from "../chatViewState";
 import { fitHeight, imageSize } from "../imageSize";
 
 /** What the transcript needs to page in history past the snapshot window. */
@@ -147,15 +147,11 @@ const WELL = "block select-text rounded-md border border-border bg-code px-2.5 p
 /// so a row present on the first render appears without animating and only the
 /// rows that actually arrive later rise in — switching sessions must not replay
 /// the whole history.
-function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, rowKey, instant = false, isMessage = false, children }: {
+function TranscriptRow({ tone = "quiet", className, id, entryId, rowKey, instant = false, isMessage = false, children }: {
   tone?: "quiet" | "alert";
   className?: string;
   id?: string;
   entryId?: string;
-  /** The entry a reader on this row is reading, for a row that is not one
-   *  entry (a group): history retention keeps from it. Not an owner, so
-   *  selection actions never attribute the row's text to it. */
-  anchorEntryId?: string;
   /** The row's transcript key: what a remembered reading position points at. */
   rowKey?: string;
   /** Mount in place without an entrance animation: the row was already part of
@@ -176,7 +172,6 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, anchorEntryId, 
     <motion.div
       id={id}
       data-entry-id={entryId}
-      data-anchor-entry={anchorEntryId}
       data-row-key={rowKey}
       data-own-look={isMessage ? undefined : ""}
       className={className}
@@ -476,14 +471,14 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
           {/* flex-1 from a zero basis, so the path gives up room before the label does. */}
           {path && (fileRef
             ? <Button
-                variant="text" size="inline"
+                variant="link" size="inline"
                 onClick={() => links!.open(fileRef.path, fileRef.line)}
                 aria-label={`Open ${fileRef.path} in Files`}
                 tooltip={`Open ${fileRef.path} in Files`}
-                className="hidden min-h-8 min-w-0 flex-1 justify-start sm:flex"
+                className="hidden min-w-0 flex-1 justify-start self-stretch sm:flex"
               ><span className="min-w-0 truncate">{directory}</span></Button>
             : <Tip label={path}><span data-tool-path className="hidden min-w-0 flex-1 truncate text-muted-foreground sm:block">{directory}</span></Tip>)}
-          <Button variant="quiet" size="sm" className="ml-auto shrink-0"
+          <Button variant="ghost" className="ml-auto shrink-0"
             disabled={!body}
             aria-label={open ? "Collapse tool output" : "Expand tool output"}
             aria-expanded={body ? open : undefined}
@@ -995,8 +990,8 @@ function StallNotice({ onStop }: { onStop?: () => void }) {
     <div data-own-look="" role="status" className={NOTICE}>
       <p>This turn has gone quiet. Stop it, or keep waiting.</p>
       <div className="mt-2 flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" onClick={() => onStop?.()}>Stop</Button>
-        <Button variant="outline" size="sm" onClick={() => setKeepWaiting(true)}>Keep waiting</Button>
+        <Button variant="outline" onClick={() => onStop?.()}>Stop</Button>
+        <Button variant="outline" onClick={() => setKeepWaiting(true)}>Keep waiting</Button>
       </div>
     </div>
   );
@@ -1511,7 +1506,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
         : earlier?.failed
         ? <div data-own-look="" role="alert" className={cn(NOTICE, "flex items-center gap-3")}>
           <span className="min-w-0 flex-1">Couldn&apos;t load earlier messages.</span>
-          <Button variant="outline" size="sm" className="shrink-0" onClick={earlier.load}>Try again</Button>
+          <Button variant="outline" className="shrink-0" onClick={earlier.load}>Try again</Button>
         </div>
         : leading}
       {preview && <div className="w-fit mx-auto mb-[22px] px-2.5 py-1 border border-dashed border-border rounded-full text-muted-foreground text-caption">Design preview — sample conversation</div>}
@@ -1594,10 +1589,10 @@ function AdoptionCard({ binding, onResolve }: { binding: WorkerRepositoryBinding
     </details>
 
     <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-      <Button disabled={!!busy || settling || !onResolve} loading={busy === "discard"} variant="outline" size="sm" onClick={() => act("discard")}>
+      <Button disabled={!!busy || settling || !onResolve} loading={busy === "discard"} variant="outline" onClick={() => act("discard")}>
         <X className="size-3" aria-hidden="true" /> Discard
       </Button>
-      <Button disabled={!!busy || settling || !onResolve} loading={busy === "adopt"} size="sm" onClick={() => act("adopt")}>
+      <Button disabled={!!busy || settling || !onResolve} loading={busy === "adopt"} onClick={() => act("adopt")}>
         <Check className="size-3" aria-hidden="true" /> Adopt changes
       </Button>
     </div>
@@ -1634,11 +1629,11 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
         {summary.checks.map(check => <div key={check.checkId} className="flex items-start gap-2 text-xs text-muted-foreground">{statusIcon(check.status)}<div className="min-w-0 flex-1"><div className="flex flex-wrap gap-x-2"><span className="text-foreground">{check.command || check.checkId}</span><span>{humanizeCheckKind(check.kind)}</span>{check.verifierFamily && <span>· {check.verifierFamily}</span>}</div>{check.detail && <p className="mt-0.5 truncate font-mono text-caption">{check.detail}</p>}</div><span className="shrink-0 text-caption">{humanizeCheckStatus(check.status)}</span></div>)}
         {summary.waiverReason && <p className="mt-2 rounded-md border border-border bg-background px-2 py-1.5 text-xs text-warning">Waiver: {summary.waiverReason}</p>}
         {onWaive && waiverChecks.length > 0 && !["verified", "waived"].includes(summary.verdict) && (summary.verdict !== "superseded" || summary.canWaiveSuperseded) && <div className="pt-2">
-          {!waiverOpen ? <Button variant="outline" size="sm" onClick={() => setWaiverOpen(true)}>{summary.verdict === "superseded" ? "Waive all required checks" : "Waive unresolved checks"}</Button> : <form onSubmit={event => { event.preventDefault(); const reason = waiverReason.trim(); if (!reason) { setWaiverError("Explain why these checks can be waived."); return; } setWaiving(true); setWaiverError(undefined); void onWaive(summary.attemptId, waiverChecks.map(check => check.checkId), reason).then(() => { setWaiverOpen(false); setWaiverReason(""); }).catch(error => setWaiverError(friendlyError(error, "Couldn't record the waiver."))).finally(() => setWaiving(false)); }} className="space-y-2 rounded-lg border border-border bg-background p-2.5">
+          {!waiverOpen ? <Button variant="outline" onClick={() => setWaiverOpen(true)}>{summary.verdict === "superseded" ? "Waive all required checks" : "Waive unresolved checks"}</Button> : <form onSubmit={event => { event.preventDefault(); const reason = waiverReason.trim(); if (!reason) { setWaiverError("Explain why these checks can be waived."); return; } setWaiving(true); setWaiverError(undefined); void onWaive(summary.attemptId, waiverChecks.map(check => check.checkId), reason).then(() => { setWaiverOpen(false); setWaiverReason(""); }).catch(error => setWaiverError(friendlyError(error, "Couldn't record the waiver."))).finally(() => setWaiving(false)); }} className="space-y-2 rounded-lg border border-border bg-background p-2.5">
             <p className="text-xs text-warning">This records human-approved risk for: {waiverChecks.map(check => check.command || check.checkId).join(", ")}. It remains distinct from Verified.</p>
             <Textarea autoFocus size="sm" value={waiverReason} onChange={event => setWaiverReason(event.target.value)} rows={2} placeholder="Reason for waiver" aria-label="Waiver reason"/>
             {waiverError && <p role="alert" className="text-xs text-destructive">{waiverError}</p>}
-            <div className="flex flex-wrap gap-2"><Button variant="quiet" size="sm" type="submit" disabled={waiving} loading={waiving}>{`Waive ${waiverChecks.length} check${waiverChecks.length === 1 ? "" : "s"}`}</Button><Button variant="outline" size="sm" disabled={waiving} onClick={() => { setWaiverOpen(false); setWaiverError(undefined); }}>Cancel</Button></div>
+            <div className="flex flex-wrap gap-2"><Button variant="ghost" type="submit" disabled={waiving} loading={waiving}>{`Waive ${waiverChecks.length} check${waiverChecks.length === 1 ? "" : "s"}`}</Button><Button variant="outline" disabled={waiving} onClick={() => { setWaiverOpen(false); setWaiverError(undefined); }}>Cancel</Button></div>
           </form>}
         </div>}
       </div>
@@ -1657,7 +1652,7 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
 /// for when that one is gone: an earlier page can complete the group of tool
 /// calls at the top of the chat, which then goes by its new first call.
 interface RowPlace { key: string; offset: number }
-interface ReadPosition { top: number; pinned: boolean; anchor?: RowPlace & { entryId?: string; next?: RowPlace } }
+interface ReadPosition { top: number; pinned: boolean; anchor?: RowPlace & { next?: RowPlace } }
 const readPositions = new Map<string, ReadPosition>();
 const READ_POSITION_LIMIT = 64;
 
@@ -1691,15 +1686,10 @@ function readingAnchor(el: HTMLElement): ReadPosition["anchor"] {
   const rect = row.getBoundingClientRect();
   if (rect.bottom <= top || rect.top >= box.bottom) return undefined;
   const key = row.dataset.rowKey;
-  // The entry the row starts with, so history retention keeps it.
-  // A row with none (a live row) names the next entry below it on the page.
-  const named = (item: HTMLElement) => item.dataset.entryId ?? item.dataset.anchorEntry;
-  let entryId = named(row) ?? row.querySelector<HTMLElement>("[data-entry-id]")?.dataset.entryId;
-  for (let next = low + 1; !entryId && next < rows.length; next += 1) entryId = named(rows[next]!);
   if (!key) return undefined;
   const under = rows[low + 1];
   const next = under?.dataset.rowKey ? { key: under.dataset.rowKey, offset: under.getBoundingClientRect().top - top } : undefined;
-  return { key, offset: rect.top - top, entryId, next };
+  return { key, offset: rect.top - top, next };
 }
 
 /// Where a remembered anchor row now sits, as a scroll offset; undefined when
@@ -1750,6 +1740,16 @@ function scrollInstantly(el: HTMLElement, top: number): number {
   if (typeof el.scrollTo === "function") el.scrollTo({ top: target, behavior: "instant" });
   else el.scrollTop = target;
   return target;
+}
+
+/// Make where the viewport is now the last move asked for. WebKit scrolls a
+/// wheel on its own thread, and a move the page asked for just before can still
+/// be on its way there: it then takes the reader back at their next tick. Only
+/// a newer move replaces it, and one to the current offset is not a move.
+function settle(el: HTMLElement) {
+  const top = el.scrollTop;
+  scrollInstantly(el, top - 1);
+  scrollInstantly(el, top);
 }
 
 /// Whether the reader has scrolled since the viewport was at `top`. A viewport
@@ -1862,8 +1862,8 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     lastTop.current = target;
     lastBox.current = { width: el.clientWidth, height: el.clientHeight, content: el.scrollHeight };
     beforeCommit.current = undefined;
-    // Following the newest message again: no row up the chat needs keeping.
-    if (pin && chatViewState.get(sessionKey, READING_FROM) !== undefined) chatViewState.set(sessionKey, READING_FROM, undefined);
+    // Following the newest message again: the top of the chat may be trimmed.
+    if (pin && chatViewState.get(sessionKey, READING_BACK)) chatViewState.set(sessionKey, READING_BACK, undefined);
     viewAnchor.current = readView(el);
     for (const listener of placedListeners.current) listener();
     return target;
@@ -1877,7 +1877,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     viewAnchor.current = view;
     if (!view || pinned.current) return;
     rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: false, anchor: view.anchor });
-    chatViewState.set(sessionKey, READING_FROM, view.anchor.entryId);
+    chatViewState.set(sessionKey, READING_BACK, true);
   }, [sessionKey]);
 
   const drift = useCallback((): number | undefined => {
@@ -2132,13 +2132,18 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
   // only a control that opens something counts, because rows grow by
   // themselves then.
   const liveRef = useRef(live);
+  // The wheel that stopped following a running answer, until its scroll is here.
+  const leaving = useRef(false);
   useEffect(() => { liveRef.current = live; }, [live]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const onWheel = (event: WheelEvent) => {
       if (!pinned.current || event.defaultPrevented || event.ctrlKey || event.deltaY > -1 || Math.abs(event.deltaX) > -event.deltaY) return;
-      if (el.scrollTop > 0 && !scrollsInside(event.target, el)) stay(el);
+      if (el.scrollTop > 0 && !scrollsInside(event.target, el)) {
+        stay(el);
+        leaving.current = liveRef.current;
+      }
     };
     const onClick = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
@@ -2170,11 +2175,11 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     clicked.current = null;
     const top = toNewest(el);
     // Our own move never reaches the scroll handler, so forget the row the
-    // reader left here: a return lands on the newest message, and history
-    // retention no longer keeps that row.
+    // reader left here: a return lands on the newest message, and the top of
+    // the chat may be trimmed again.
     heldAnchor.current = null;
     rememberReadPosition(sessionKey, { top, pinned: true });
-    chatViewState.set(sessionKey, READING_FROM, undefined);
+    chatViewState.set(sessionKey, READING_BACK, undefined);
   }, [toNewest, sessionKey]);
 
   // A jump to an entry (search, a reply card) whose row was not mounted: it is
@@ -2191,7 +2196,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     const target = place(el, top, pin);
     const anchor = pin ? undefined : viewAnchor.current?.anchor;
     rememberReadPosition(sessionKey, { top: target, pinned: pin, anchor });
-    chatViewState.set(sessionKey, READING_FROM, anchor?.entryId);
+    chatViewState.set(sessionKey, READING_BACK, pin ? undefined : true);
   }, [place, sessionKey]);
 
   const subscribe = useCallback((listener: () => void) => {
@@ -2231,12 +2236,14 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     const fits = el.scrollHeight - el.clientHeight <= 1;
     if (moved < 0) pinned.current = fits || (pinned.current && below <= 1);
     else if (moved > 0) pinned.current ||= below < FOLLOW_SLACK;
+    if (moved < 0 && leaving.current) settle(el);
+    leaving.current = false;
     setAway(!pinned.current);
     const reading = readingAnchor(el);
     viewAnchor.current = reading ? { anchor: reading, top: el.scrollTop } : null;
     const anchor = pinned.current ? undefined : reading;
     rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: pinned.current, anchor });
-    chatViewState.set(sessionKey, READING_FROM, anchor?.entryId);
+    chatViewState.set(sessionKey, READING_BACK, pinned.current ? undefined : true);
     askAbove(el);
   }}><ScrollerContext.Provider value={handle}>{children}</ScrollerContext.Provider></div>
   {/* A sibling of the scroller, not a child: it holds still while the
@@ -2329,7 +2336,7 @@ function ChatHistoryError({ message, onRetry }: { message: string; onRetry: () =
     <div className="flex w-full max-w-[440px] flex-col items-center">
       <h2 className="text-balance font-display text-xl font-medium leading-tight tracking-tight text-foreground">Couldn&apos;t load this conversation</h2>
       <p className="mt-2.5 max-w-[380px] text-ui leading-relaxed text-muted-foreground">{message}</p>
-      <Button variant="outline" size="sm" className="mt-4" onClick={onRetry}>Try again</Button>
+      <Button variant="outline" className="mt-4" onClick={onRetry}>Try again</Button>
     </div>
   </div>;
 }
@@ -2510,8 +2517,8 @@ function UserText({ text, onRevealEntry }: { text: string; onRevealEntry?: (entr
 /// One icon in a message's action bar: 28px, with the name in a tooltip.
 function ReplyAction({ label, title, onClick, children }: { label: string; title?: string; onClick: () => void; children: ReactNode }) {
   return <Button
-    variant="quiet"
-    size="icon-xs"
+    variant="ghost"
+    size="icon"
     aria-label={label}
     tooltip={title ?? label}
     onClick={onClick}
@@ -3060,14 +3067,14 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
     : null;
   // An absorbed worker row can still be its turn's last row; the turn's end
   // (changes card and turn line) keeps its place instead of vanishing with it.
-  if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.item.entryId}>{trailingEnd}</TranscriptRow> : null;
+  if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant} rowKey={entry.key}>{trailingEnd}</TranscriptRow> : null;
   // A group names its first entry for retention: a collapsed group draws
   // none of its own.
-  if (entry.kind === "group") return <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.items.find(item => item.entryId)?.entryId}>
+  if (entry.kind === "group") return <TranscriptRow instant={instant} rowKey={entry.key}>
     <ActivityGroup items={entry.items} turnActive={itemProps.turnActive} openRun={itemProps.openRun} autoExpandEditActivity={itemProps.autoExpandEditActivity}/>
     {trailingEnd}
   </TranscriptRow>;
-  if (entry.kind === "raw-group") return <TranscriptRow instant={instant} rowKey={entry.key} anchorEntryId={entry.items.find(item => item.entryId)?.entryId}><RawEventGroup items={entry.items}/></TranscriptRow>;
+  if (entry.kind === "raw-group") return <TranscriptRow instant={instant} rowKey={entry.key}><RawEventGroup items={entry.items}/></TranscriptRow>;
   return <TranscriptRow
     instant={instant}
     isMessage={entry.item.type === "message"}
@@ -3135,11 +3142,11 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
       <div className="flex min-w-0 items-start gap-2">
         <b className="min-w-0 flex-1 text-meta">{degraded ? item.title ?? "Unavailable history entry" : described.title}</b>
         {retryPrompt && ((onRetryTurn && offerRetry) || onEditTurn) && <div className="-my-1 -mr-1 flex shrink-0 items-center gap-0.5">
-          {onRetryTurn && offerRetry && <Button disabled={retrying} loading={retrying} variant="quiet" size="2xs" aria-label="Retry the same message" tooltip="Send the same message again" onClick={retry}>
+          {onRetryTurn && offerRetry && <Button disabled={retrying} loading={retrying} variant="ghost" size="compact" aria-label="Retry the same message" tooltip="Send the same message again" onClick={retry}>
             <RotateCcw className="size-2.75" aria-hidden="true"/>
             Retry
           </Button>}
-          {onEditTurn && <Button disabled={retrying} variant="quiet" size="2xs" aria-label="Edit in composer" tooltip="Put the message back in the composer to add to it" onClick={() => onEditTurn(retryPrompt)}>
+          {onEditTurn && <Button disabled={retrying} variant="ghost" size="compact" aria-label="Edit in composer" tooltip="Put the message back in the composer to add to it" onClick={() => onEditTurn(retryPrompt)}>
             <PenLine className="size-2.75" aria-hidden="true"/>Edit
           </Button>}
         </div>}
@@ -3333,7 +3340,7 @@ function ForestCard({ item, onRetryCompaction }: { item: ConversationItem; onRet
     {recoveryAction && <p className="mt-1.5 text-muted-foreground text-caption leading-relaxed">{recoveryAction}</p>}
     {retryError && <p className="mt-1.5 text-destructive text-caption leading-relaxed">{retryError}</p>}
     {retryable && <div className="mt-2.5 flex justify-end">
-      <Button disabled={retrying || retryAccepted} loading={retrying} variant="outline" size="sm" onClick={() => void retry()}>
+      <Button disabled={retrying || retryAccepted} loading={retrying} variant="outline" onClick={() => void retry()}>
         {retryAccepted ? <Check className="size-3" aria-hidden="true"/> : <RotateCcw className="size-3" aria-hidden="true"/>}
         {retryAccepted ? "Retry requested" : "Retry compaction"}
       </Button>
@@ -3513,7 +3520,7 @@ function PermissionCard({ item, onResolve }: { item: ConversationItem; onResolve
       {actions.map(action => <Button
         key={`${action.optionId ?? "bridge"}:${action.decision}`}
         disabled={!!busy}
-        variant={action.decision === "accept" ? "default" : "outline"} size="sm"
+        variant={action.decision === "accept" ? "default" : "outline"}
         loading={busy === (action.optionId ?? action.decision)}
         onClick={() => void act(action)}
       >{action.decision === "decline" ? <X className="size-3" aria-hidden="true" /> : action.decision === "accept" ? <Check className="size-3" aria-hidden="true" /> : null}{action.label}</Button>)}
@@ -3588,9 +3595,9 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
             exit={{ opacity: 0 }}
             transition={transition}
           >
-            <Button disabled={!!busy} variant="outline" size="sm" onClick={() => { setBusy("decline"); setError(null); void Promise.resolve(onResolve(item.eventId, "decline")).catch(decisionFailed).finally(() => setBusy(null)); }}><X className="size-3" aria-hidden="true" /> Decline</Button>
-            {item.data.approvalType !== "delegation_path_scope" && <Button disabled={!!busy} variant="outline" size="sm" onClick={() => { setBusy("acceptForSession"); setError(null); void Promise.resolve(onResolve(item.eventId, "acceptForSession")).catch(decisionFailed).finally(() => setBusy(null)); }}>Allow for session</Button>}
-            <Button disabled={!!busy} loading={busy === "accept"} size="sm" onClick={() => { setBusy("accept"); setError(null); void Promise.resolve(onResolve(item.eventId, "accept")).catch(decisionFailed).finally(() => setBusy(null)); }}><Check className="size-3" aria-hidden="true" /> Allow once</Button>
+            <Button disabled={!!busy} variant="outline" onClick={() => { setBusy("decline"); setError(null); void Promise.resolve(onResolve(item.eventId, "decline")).catch(decisionFailed).finally(() => setBusy(null)); }}><X className="size-3" aria-hidden="true" /> Decline</Button>
+            {item.data.approvalType !== "delegation_path_scope" && <Button disabled={!!busy} variant="outline" onClick={() => { setBusy("acceptForSession"); setError(null); void Promise.resolve(onResolve(item.eventId, "acceptForSession")).catch(decisionFailed).finally(() => setBusy(null)); }}>Allow for session</Button>}
+            <Button disabled={!!busy} loading={busy === "accept"} onClick={() => { setBusy("accept"); setError(null); void Promise.resolve(onResolve(item.eventId, "accept")).catch(decisionFailed).finally(() => setBusy(null)); }}><Check className="size-3" aria-hidden="true" /> Allow once</Button>
           </motion.div>
         : <motion.div
             key="resolved"
@@ -3657,7 +3664,7 @@ function StaleBaseCard({ item, onRefresh }: { item: ConversationItem; onRefresh?
         ? <div className="px-3.5 pb-3 pt-2.5 text-meta leading-relaxed text-muted-foreground sm:px-4">{blocker}</div>
         : <div className="flex flex-wrap items-center justify-end gap-1.75 px-3.5 py-3 sm:px-4">
             <span className="mr-auto text-meta text-muted-foreground">Or continue on the current revision.</span>
-            <Button disabled={busy || !onRefresh} loading={busy} size="sm" onClick={refresh}>Refresh workspace</Button>
+            <Button disabled={busy || !onRefresh} loading={busy} onClick={refresh}>Refresh workspace</Button>
           </div>}
   </div>;
 }
@@ -3727,7 +3734,7 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
       {paths.length > 0 && <small className="mt-1 block font-mono text-caption break-all text-muted-foreground">write scope: {paths.join(", ")}</small>}
       {childSessionId && onOpenSession
         ? <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button onClick={() => onOpenSession(childSessionId)} size="sm"><CornerDownRight className="size-3" aria-hidden="true" /> Open worker to approve</Button>
+            <Button onClick={() => onOpenSession(childSessionId)}><CornerDownRight className="size-3" aria-hidden="true" /> Open worker to approve</Button>
             <span className="text-muted-foreground">The worker is idle until you do.</span>
           </div>
         : <p className="mt-1 text-muted-foreground">Open the worker&apos;s conversation to allow or decline. The worker is idle until you do.</p>}
@@ -3772,7 +3779,6 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
       </RowButton>
       {childSessionId && onOpenAgent && <Button
         variant="outline"
-        size="xs"
         onClick={() => onOpenAgent(childSessionId)}
         tooltip="Show this agent's chat in the Agents pane"
       ><PanelRight className="size-2.75" aria-hidden="true" /> Show in Agents</Button>}
@@ -3828,7 +3834,7 @@ function SteerChip({ item, onOpenSession }: { item: ConversationItem; onOpenSess
       ? <span className="shrink-0 text-caption font-medium text-warning">NOT DELIVERED</span>
       : queued && <span className="shrink-0 text-caption font-medium text-muted-foreground">AT NEXT STEP</span>}
     {!undelivered && unnotified && <span className="shrink-0 text-caption text-muted-foreground">ORCHESTRATOR NOT TOLD</span>}
-    {childSessionId && onOpenSession && <Button onClick={() => onOpenSession(childSessionId)} variant="outline" size="2xs">Open</Button>}
+    {childSessionId && onOpenSession && <Button onClick={() => onOpenSession(childSessionId)} variant="outline" size="compact">Open</Button>}
   </div>;
 }
 
@@ -3873,7 +3879,7 @@ function DelegationFailureCard({ item }: { item: ConversationItem }) {
     <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3.5 py-1.5 sm:px-4">
       <span className="inline-flex min-w-0 items-center gap-1.5 py-1 text-meta text-muted-foreground">{status.icon}<span className="min-w-0">{status.text}</span></span>
       {reason && <Button
-        variant="quiet" size="xs"
+        variant="ghost"
         aria-expanded={showDetails}
         aria-controls={detailsId}
         onClick={() => setShowDetails(open => !open)}
@@ -3886,7 +3892,7 @@ function DelegationFailureCard({ item }: { item: ConversationItem }) {
         <Button
           onClick={copy}
           aria-label={copied ? "Copied" : "Copy error"}
-          variant="outline" size="2xs" className="absolute right-1.5 top-1.5"
+          variant="outline" size="compact" className="absolute right-1.5 top-1.5"
         >{copied ? <Check className="size-2.75" aria-hidden="true"/> : <Copy className="size-2.75" aria-hidden="true"/>}{copied ? "Copied" : "Copy"}</Button>
       </div>
     </div>}
@@ -3948,9 +3954,8 @@ function WorkerFailureRow({ title, summary, cause, failureClass, childSessionId,
         disabled={busy}
         loading={busy}
         onClick={() => { setBusy(true); setError(undefined); void onRetryWorker(childSessionId).catch((cause: unknown) => setError(friendlyError(cause, "Couldn't retry the task."))).finally(() => setBusy(false)); }}
-        size="sm"
       ><RotateCcw className="size-3" aria-hidden="true" /> Retry this task</Button>}
-      {childSessionId && onOpenSession && <Button onClick={() => onOpenSession(childSessionId)} variant="outline" size="xs"><CornerDownRight className="size-3" aria-hidden="true" /> Open the worker</Button>}
+      {childSessionId && onOpenSession && <Button onClick={() => onOpenSession(childSessionId)} variant="outline"><CornerDownRight className="size-3" aria-hidden="true" /> Open the worker</Button>}
     </div>
     {error && <p className="mt-1.5 text-destructive">{error}</p>}
   </div>;

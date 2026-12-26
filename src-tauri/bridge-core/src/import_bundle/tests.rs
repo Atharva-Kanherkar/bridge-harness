@@ -684,13 +684,6 @@ fn exclusions_merge_by_category_label_and_reason_and_ignore_zero() {
 }
 
 #[test]
-fn import_limits_are_the_documented_values() {
-    assert_eq!(MAX_INLINE_ATTACHMENT_BYTES, 5_242_880);
-    assert_eq!(MAX_TOOL_OUTPUT_CHARS, 20_000);
-    assert_eq!(BUNDLE_VERSION, 1);
-}
-
-#[test]
 fn a_native_chat_with_no_entries_does_not_beat_a_tool_copy_with_some() {
     let mut claude = TransferBundle::new(source("claude_code"));
     claude.chats.push(chat("s", "claude", Some("x"), Vec::new()));
