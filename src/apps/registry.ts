@@ -4,7 +4,7 @@
 // cannot be reachable from one and missing from another. Later slices load
 // this from core as manifests; until then it is the frontend's own list.
 
-import { AppWindow, ChartLine, Cpu, FileCheck2, FilePenLine, Folders, GitPullRequestArrow, Grid2X2, Layers3, Package, PanelsTopLeft, Send, Spline, Terminal, Waypoints, type LucideIcon } from "lucide-react";
+import { AppWindow, ChartLine, Cloud, Cpu, FileCheck2, FilePenLine, Folders, GitPullRequestArrow, Grid2X2, Layers3, Package, PanelsTopLeft, Send, Spline, Terminal, Waypoints, type LucideIcon } from "lucide-react";
 import type { AppView } from "../navigationHistory";
 import type { PersonalAppSummary } from "../protocol/generated/protocol";
 
@@ -19,6 +19,7 @@ export type AppId =
   | "terminals"
   | "usage"
   | "projects"
+  | "cloud"
   | "agents"
   | "store";
 
@@ -50,6 +51,7 @@ export const APP_GLYPHS: Readonly<Record<AppId, LucideIcon>> = {
   terminals: Terminal,
   usage: ChartLine,
   projects: Folders,
+  cloud: Cloud,
   agents: Cpu,
   store: Package,
 };
@@ -65,6 +67,7 @@ export const BUILTIN_APPS: readonly BuiltinApp[] = [
   { id: "terminals", name: "Terminals", description: "A shell for each stream of work", icon: APP_GLYPHS.terminals, view: "agent-fleet", slots: ["screen", "dock"], keywords: ["shell", "fleet", "console"] },
   { id: "usage", name: "Usage", description: "Spend and limits per provider", icon: APP_GLYPHS.usage, view: "usage", slots: ["screen"], keywords: ["cost", "tokens", "limits", "quota"] },
   { id: "projects", name: "Projects", description: "Your repositories and folders", icon: APP_GLYPHS.projects, view: "projects", slots: ["screen"], keywords: ["repositories", "folders", "workspaces"] },
+  { id: "cloud", name: "Cloud", description: "Projects an agent sets up and works on, on computers Bridge runs", icon: APP_GLYPHS.cloud, view: "cloud", slots: ["screen"], keywords: ["sandbox", "remote", "github", "background agent", "pull request"] },
   { id: "agents", name: "Agents", description: "Your own agents and Bridge's built-in ones", icon: APP_GLYPHS.agents, view: "saved-setups", slots: ["screen"], keywords: ["setups", "orchestrator", "presets"] },
   { id: "store", name: "Store", description: "Apps, plugins and skills", icon: APP_GLYPHS.store, view: "marketplace", slots: ["screen"], keywords: ["marketplace", "plugins", "skills", "install"] },
 ];
