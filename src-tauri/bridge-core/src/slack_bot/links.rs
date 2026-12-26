@@ -4,11 +4,8 @@
 use super::event::Ask;
 use crate::BridgeError;
 use bridge_protocol::messages::{SlackChannelProject, SlackPerson};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
-
-/// Loose direct messages continue one chat until it rests this long.
-const DIRECT_REST: Duration = Duration::hours(8);
 
 pub(super) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
@@ -97,20 +94,17 @@ pub(super) fn of_session(db: &Connection, session_id: &str) -> Result<Option<Lin
 }
 
 /// The chat of a conversation, unless the person deleted or archived it.
-pub(super) fn find(db: &Connection, channel: &str, thread: &str, team: bool, now: DateTime<Utc>) -> Result<Option<Link>, BridgeError> {
-    let found: Option<(Link, String)> = db
+pub(super) fn find(db: &Connection, channel: &str, thread: &str, team: bool) -> Result<Option<Link>, BridgeError> {
+    Ok(db
         .query_row(
             &format!(
-                "SELECT {LINK}, used_at FROM slack_links JOIN sessions ON sessions.id=slack_links.session_id
+                "SELECT {LINK} FROM slack_links JOIN sessions ON sessions.id=slack_links.session_id
                  WHERE channel=?1 AND thread=?2 AND team=?3 AND sessions.archived_at IS NULL ORDER BY used_at DESC LIMIT 1"
             ),
             params![channel, thread, team],
-            |row| Ok((link(row)?, row.get(6)?)),
+            link,
         )
-        .optional()?;
-    Ok(found
-        .filter(|(_, used)| !thread.is_empty() || DateTime::parse_from_rfc3339(used).is_ok_and(|used| now.signed_duration_since(used) < DIRECT_REST))
-        .map(|(link, _)| link))
+        .optional()?)
 }
 
 pub(super) fn add(db: &Connection, link: &Link, now: DateTime<Utc>) -> Result<(), BridgeError> {
@@ -123,12 +117,6 @@ pub(super) fn add(db: &Connection, link: &Link, now: DateTime<Utc>) -> Result<()
 
 pub(super) fn seen(db: &Connection, session_id: &str, ts: &str, now: DateTime<Utc>) -> Result<(), BridgeError> {
     db.execute("UPDATE slack_links SET seen_ts=?2, used_at=?3 WHERE session_id=?1", params![session_id, ts, now.to_rfc3339()])?;
-    Ok(())
-}
-
-/// End the running direct-message chat, so the next message starts a new one.
-pub(super) fn rest(db: &Connection, channel: &str, team: bool) -> Result<(), BridgeError> {
-    db.execute("UPDATE slack_links SET used_at='1970-01-01T00:00:00+00:00' WHERE channel=?1 AND thread='' AND team=?2", params![channel, team])?;
     Ok(())
 }
 

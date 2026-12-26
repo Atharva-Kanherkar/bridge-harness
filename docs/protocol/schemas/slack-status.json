@@ -137,6 +137,13 @@
     "state": {
       "$ref": "#/definitions/SlackConnectionState"
     },
+    "streamError": {
+      "description": "Why answers do not appear while the agent writes them. Each answer then shows once it is complete.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "teamKey": {
       "default": false,
       "description": "Whether a Claude API key is saved for those people's questions. The owner's own sign-in never runs them.",

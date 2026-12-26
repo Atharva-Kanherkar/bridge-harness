@@ -121,4 +121,14 @@ describe("SlackPage", () => {
     await mount({ ...LINKED, state: "failed", lastError: "Slack no longer accepts the tokens." });
     expect(host.textContent).toContain("Slack no longer accepts the tokens.");
   });
+
+  it("says why answers appear only once complete when Slack refuses live answers", async () => {
+    await mount(LINKED);
+    expect(host.textContent).not.toContain("Answers appear when complete");
+    act(() => root.unmount());
+    root = createRoot(host);
+    await mount({ ...LINKED, streamError: "Slack does not show answers while they are written (not_allowed)." });
+    expect(host.textContent).toContain("Answers appear when complete");
+    expect(host.textContent).toContain("(not_allowed)");
+  });
 });

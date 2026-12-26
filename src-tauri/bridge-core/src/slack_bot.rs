@@ -17,6 +17,8 @@ pub(crate) mod outgoing;
 pub(crate) mod settings;
 pub(crate) mod store;
 pub(crate) mod tools;
+mod reply;
+mod stream;
 mod turn;
 mod web;
 mod work;
@@ -60,6 +62,9 @@ pub struct SlackRuntime {
     names: Mutex<HashMap<String, String>>,
     /// One connect or disconnect at a time.
     changing: Mutex<()>,
+    /// Why Slack refused to show an answer while it is written.
+    stream_error: Mutex<Option<String>>,
+    appends: stream::Gate,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -138,6 +143,7 @@ pub fn status(core: &Arc<BridgeCore>) -> Result<SlackStatus, BridgeError> {
         owner: connected.owner,
         link_code: connected.link_code,
         last_error: live.last_error.clone(),
+        stream_error: locked(&core.slack.stream_error).clone(),
         ..base
     })
 }
@@ -231,6 +237,7 @@ pub fn disconnect(core: &Arc<BridgeCore>) -> Result<SlackStatus, BridgeError> {
         before
     };
     core.slack.show(SlackConnectionState::Off, None);
+    locked(&core.slack.stream_error).take();
     wake(core);
     if let Some(before) = before {
         store::delete_tokens(&before.id)?;

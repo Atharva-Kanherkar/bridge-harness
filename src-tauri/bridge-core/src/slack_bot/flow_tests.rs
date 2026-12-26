@@ -96,41 +96,229 @@ fn written(slack: &Slack, method: &str) -> Vec<Value> {
     slack.writes.lock().unwrap().iter().filter(|(name, _)| name == method).map(|(_, fields)| fields.clone()).collect()
 }
 
-/// The last text of a message the bot posted and then replaced.
+/// What a message of the bot shows once it is finished, its buttons too.
 fn settled(slack: &Slack, ts: &str, what: &str) -> String {
-    let find = || written(slack, "chat.update").iter().rev().find(|fields| fields["ts"] == ts).map(|fields| format!("{}{}", fields["text"].as_str().unwrap(), fields["blocks"].as_str().unwrap()));
+    let find = || slack.finished(ts).map(|message| format!("{}{}", message.text, message.blocks));
     eventually(what, || find().is_some_and(|text| text.contains(what)));
     find().unwrap()
 }
 
+/// The next answer: a message that streams in the question's thread.
 fn answered(slack: &Slack, what: &str) -> Value {
     let post = slack.post();
-    assert_eq!(post["text"], answers::WORKING);
+    assert_eq!(post["method"], "chat.startStream", "{post}");
+    assert!(post["thread_ts"].is_string(), "an answer is in a thread");
     settled(slack, post["posted"].as_str().unwrap(), what);
     post
 }
 
+/// A direct message with its own timestamp, in `thread` when given.
+fn dm(event: &str, ts: &str, thread: Option<&str>, text: &str) -> Value {
+    let mut message = json!({ "type": "message", "channel_type": "im", "user": "U1", "channel": "D1", "ts": ts, "text": text });
+    if let Some(thread) = thread {
+        message["thread_ts"] = json!(thread);
+    }
+    envelope(event, message)
+}
+
+/// Text the agent streams, as the provider adapters publish it.
+fn delta(core: &BridgeCore, session: &str, item: &str, kind: &str, text: &str) {
+    core.events.publish(crate::events::CoreEvent::Agent(crate::model::AgentEvent {
+        id: 0,
+        session_id: session.into(),
+        sequence: 0,
+        protocol_version: 1,
+        kind: kind.into(),
+        item_id: Some(item.into()),
+        role: Some("assistant".into()),
+        status: Some("streaming".into()),
+        title: None,
+        text: Some(text.into()),
+        data: json!({}),
+        provider_meta: json!({}),
+        created_at: chrono::Utc::now().to_rfc3339(),
+    }));
+}
+
+/// What message `ts` shows while it is still being written.
+fn streaming(slack: &Slack, ts: &str) -> Option<String> {
+    slack.shown.lock().unwrap().get(ts).filter(|message| message.streaming).map(|message| message.text.clone())
+}
+
 #[test]
-fn a_question_gets_one_answer_in_place_and_a_follow_up_stays_in_its_chat() {
+fn a_question_gets_one_answer_in_its_thread_and_a_reply_there_goes_on() {
     let ((_dir, core), slack) = (install(), slack());
     let mut socket = linked(&core, &slack);
     agent(&core, Box::new(|core, session, text| {
         entry(core, session, "tool.started", &json!({ "title": "mcp__bridge__project_read", "data": { "input": { "path": "src/a.rs" } } }));
         Some(format!("**{session}** got <!channel> {}", text.rsplit('\n').next().unwrap()))
     }));
-    let ask = direct("Ev1", "U1", "Where is the limit?");
+    let ask = dm("Ev1", "1.1", None, "Where is the limit?");
     deliver(&mut socket, &ask);
     let first = answered(&slack, "got &lt;!channel&gt; Where is the limit?");
+    assert_eq!(first["thread_ts"], "1.1", "the answer starts a thread under the question");
+    assert_eq!(first.get("recipient_user_id"), None, "a direct message needs no recipient");
     deliver(&mut socket, &ask);
     slack.silent();
-    deliver(&mut socket, &direct("Ev2", "U1", "And the test?"));
+    deliver(&mut socket, &dm("Ev2", "1.2", Some("1.1"), "And the test?"));
     let second = answered(&slack, "And the test?");
+    assert_eq!(second["thread_ts"], "1.1");
     let chat = |post: &Value| settled(&slack, post["posted"].as_str().unwrap(), "got").split(' ').next().unwrap().to_owned();
-    assert_eq!(chat(&first), chat(&second), "a follow-up goes on in the same chat");
-    deliver(&mut socket, &direct("Ev3", "U1", "new"));
-    assert!(slack.post()["text"].as_str().unwrap().starts_with("New conversation."));
-    deliver(&mut socket, &direct("Ev4", "U1", "Start over"));
-    assert_ne!(chat(&first), chat(&answered(&slack, "Start over")));
+    assert_eq!(chat(&first), chat(&second), "a reply in the thread goes on in the same chat");
+    deliver(&mut socket, &dm("Ev3", "1.3", None, "new"));
+    let new = slack.post();
+    assert!(new["text"].as_str().unwrap().starts_with("Each message you send me outside a thread starts a new conversation."), "{new}");
+    assert_eq!(new["thread_ts"], Value::Null);
+    deliver(&mut socket, &dm("Ev4", "1.4", None, "Start over"));
+    let third = answered(&slack, "Start over");
+    assert_eq!(third["thread_ts"], "1.4");
+    assert_ne!(chat(&first), chat(&third), "a message outside a thread starts a new chat");
+    core.retire();
+}
+
+#[test]
+fn the_answer_shows_while_it_is_written_and_ends_as_the_stored_answer() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    let looked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = looked.clone();
+    agent(&core, Box::new(move |core, session, _| {
+        delta(core, session, "think", "reasoning.delta", "a private thought ");
+        delta(core, session, "m1", "message.delta", "Let me look.");
+        delta(core, session, "m2", "message.delta", "The limit is <@U2> ghp_abcdefghij");
+        let start = std::time::Instant::now();
+        while !seen.load(std::sync::atomic::Ordering::SeqCst) && start.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        delta(core, session, "m2", "message.delta", "klmnopqrstuvwxyz0123456789 is the token, and 40 ");
+        Some("The limit is <@U2> ghp_abcdefghijklmnopqrstuvwxyz0123456789 is the token, and 40.".into())
+    }));
+    deliver(&mut socket, &mention("Ev1", "U1", "5.1", None, "What is the limit?"));
+    let post = slack.post();
+    assert_eq!((&post["method"], &post["thread_ts"]), (&json!("chat.startStream"), &json!("5.1")));
+    assert_eq!((&post["recipient_user_id"], &post["recipient_team_id"]), (&json!("U1"), &json!("T1")), "a channel names who asked");
+    let ts = post["posted"].as_str().unwrap().to_owned();
+    eventually("text shows before the answer is complete", || streaming(&slack, &ts).is_some_and(|text| text.contains("The limit is &lt;@U2&gt; ")));
+    let early = streaming(&slack, &ts).unwrap();
+    assert!(!early.contains("ghp_"), "a word that may be a secret waits: {early}");
+    looked.store(true, std::sync::atomic::Ordering::SeqCst);
+    let end = settled(&slack, &ts, "40.");
+    assert_eq!(end, format!("Let me look.\n\n{}", format::live(&crate::history_tools::scrub("The limit is <@U2> ghp_abcdefghijklmnopqrstuvwxyz0123456789 is the token, and 40."))));
+    assert!(!end.contains("private thought") && !end.contains("abcdefgh"), "{end}");
+    let card = slack.finished(&ts).unwrap().card.unwrap();
+    assert_eq!(card.1, "complete");
+    assert!(written(&slack, "chat.update").is_empty(), "nothing is edited");
+    core.retire();
+}
+
+#[test]
+fn a_refused_stream_answers_as_before_and_settings_say_why() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    agent(&core, Box::new(|_, _, _| Some("The limit is 40.".into())));
+    slack.refuse.lock().unwrap().push(("chat.startStream", "not_allowed"));
+    deliver(&mut socket, &dm("Ev1", "1.1", None, "What is the claim limit?"));
+    let post = slack.post();
+    assert_eq!((&post["text"], &post["thread_ts"]), (&json!(answers::WORKING), &json!("1.1")));
+    settled(&slack, post["posted"].as_str().unwrap(), "The limit is 40.");
+    let why = status(&core).unwrap().stream_error.unwrap();
+    assert!(why.contains("not_allowed"), "{why}");
+    slack.refuse.lock().unwrap().clear();
+    deliver(&mut socket, &dm("Ev2", "1.2", None, "And again?"));
+    answered(&slack, "The limit is 40.");
+    assert_eq!(status(&core).unwrap().stream_error, None, "a stream that works again clears it");
+    core.retire();
+}
+
+#[test]
+fn a_slack_out_of_reach_in_the_middle_gets_the_stored_answer_when_it_is_back() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = step.clone();
+    let wait = move |until: usize| {
+        let start = std::time::Instant::now();
+        while seen.load(std::sync::atomic::Ordering::SeqCst) < until && start.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    agent(&core, Box::new(move |core, session, _| {
+        delta(core, session, "m1", "message.delta", "Looking at the claims ");
+        wait(1);
+        delta(core, session, "m1", "message.delta", "and the limits ");
+        wait(2);
+        Some("The limit is 40.".into())
+    }));
+    deliver(&mut socket, &dm("Ev1", "1.1", None, "Where is the limit?"));
+    let ts = slack.post()["posted"].as_str().unwrap().to_owned();
+    eventually("the text shows", || streaming(&slack, &ts).is_some_and(|text| text.contains("claims")));
+    slack.refuse.lock().unwrap().push(("chat.appendStream", "internal_error"));
+    step.store(1, std::sync::atomic::Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert!(!streaming(&slack, &ts).unwrap().contains("limits"), "nothing went through while Slack was away");
+    slack.refuse.lock().unwrap().clear();
+    step.store(2, std::sync::atomic::Ordering::SeqCst);
+    let end = settled(&slack, &ts, "The limit is 40.");
+    assert!(end.starts_with("The limit is 40."), "the stored answer replaces the cut-off text: {end}");
+    core.retire();
+}
+
+#[test]
+fn stop_adds_stopped_to_what_the_agent_wrote() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    agent(&core, Box::new(|core, session, _| {
+        delta(core, session, "m1", "message.delta", "Looking at the claims ");
+        None
+    }));
+    deliver(&mut socket, &dm("Ev1", "1.1", None, "Where is the limit?"));
+    let ts = slack.post()["posted"].as_str().unwrap().to_owned();
+    eventually("the text shows", || streaming(&slack, &ts).is_some_and(|text| text.contains("claims")));
+    deliver(&mut socket, &dm("Ev2", "1.2", Some("1.1"), "stop"));
+    assert_eq!(slack.post()["text"], "Stopping the answer.");
+    assert_eq!(settled(&slack, &ts, "Stopped."), "Looking at the claims \n\nStopped.");
+    assert_eq!(slack.finished(&ts).unwrap().card.unwrap().1, "complete");
+    core.retire();
+}
+
+#[test]
+fn in_a_direct_message_stop_in_a_thread_stops_only_that_thread() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    agent(&core, Box::new(|_, _, _| None));
+    deliver(&mut socket, &dm("Ev1", "1.1", None, "First question"));
+    deliver(&mut socket, &dm("Ev2", "1.2", None, "Second question"));
+    let first = slack.post()["posted"].as_str().unwrap().to_owned();
+    let second = slack.post()["posted"].as_str().unwrap().to_owned();
+    eventually("both run", || locked(&core.slack.turns).len() == 2);
+    deliver(&mut socket, &dm("Ev3", "1.3", Some("1.2"), "stop"));
+    assert_eq!(slack.post()["text"], "Stopping the answer.");
+    eventually("one stops", || locked(&core.slack.turns).len() == 1);
+    let stopped = [&first, &second].into_iter().filter(|ts| slack.finished(ts).is_some()).count();
+    assert_eq!(stopped, 1);
+    deliver(&mut socket, &dm("Ev4", "1.4", None, "stop"));
+    let all = slack.post();
+    assert_eq!((&all["text"], &all["thread_ts"]), (&json!("Stopping the answer."), &Value::Null), "stop outside a thread stops all and is answered there");
+    eventually("all stop", || locked(&core.slack.turns).is_empty());
+    core.retire();
+}
+
+#[test]
+fn a_second_try_ends_the_old_stream_and_answers_in_the_same_message() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    agent(&core, Box::new(|_, _, _| Some("The limit is 40.".into())));
+    slack.shown.lock().unwrap().insert("8.8".into(), super::tests::Shown { text: "Half an ans".into(), streaming: true, ..Default::default() });
+    {
+        let db = core.db.lock().unwrap();
+        let event::Frame::Envelope { ask: Some(ask), .. } = event::decode(&dm("Ev1", "1.1", None, "Limit?").to_string()) else { panic!() };
+        assert!(store::take(&db, &ask, chrono::Utc::now()).unwrap());
+        store::set_reply(&db, "Ev1", "8.8").unwrap();
+    }
+    raise(&core.slack.arrived, &core.slack.arrival);
+    assert_eq!(settled(&slack, "8.8", "The limit is 40."), "The limit is 40.[]");
+    assert_eq!(written(&slack, "chat.stopStream")[0]["ts"], "8.8");
+    drop(socket.close(None));
     core.retire();
 }
 
@@ -853,9 +1041,8 @@ fn live_claude_answers_from_the_project_and_offers_a_plan() {
     let answer = |post: &Value| {
         let ts = post["posted"].as_str().unwrap().to_owned();
         for _ in 0..1200 {
-            let last = written(&slack, "chat.update").into_iter().rev().find(|fields| fields["ts"] == ts.as_str());
-            if let Some(text) = last.and_then(|fields| fields["text"].as_str().map(str::to_owned)).filter(|text| !text.ends_with('…')) {
-                return text;
+            if let Some(message) = slack.finished(&ts) {
+                return message.text;
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
@@ -888,7 +1075,7 @@ fn an_answer_slack_does_not_let_into_its_message_is_posted_after_it() {
     let slack = slack();
     agent(&core, Box::new(|_, _, _| Some("The limit is 40.".into())));
     let mut socket = linked(&core, &slack);
-    slack.refuse.lock().unwrap().push(("chat.update", "message_not_found"));
+    slack.refuse.lock().unwrap().extend([("chat.startStream", "not_allowed"), ("chat.update", "message_not_found")]);
     deliver(&mut socket, &direct("Ev1", "U1", "What is the claim limit?"));
     assert_eq!(slack.post()["text"], answers::WORKING);
     assert_eq!(slack.post()["text"], "The limit is 40.");

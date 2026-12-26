@@ -6,8 +6,9 @@ use super::event::{plain_text, Ask};
 use super::links::{self, Link, Plan};
 use super::store::{self, Connected};
 use super::tools::{self, Bot};
-use super::turn::{self, Agent, End};
+use super::turn::{self, Agent, End, Watch};
 use super::web::{SlackError, Web};
+use super::reply::{Outcome, Reply};
 use super::{chats, format, locked, raise, wait, work};
 use crate::cloud_sync::engine::{backoff, jitter};
 use crate::events::CoreEvent;
@@ -36,6 +37,7 @@ pub(super) const LINKED: &str = "Connected. This bot now obeys only you. Ask me 
 pub(super) const CONNECTED: &str = "Connected. Bridge is running on your Mac. Ask me a question, or send `help` to see what I can do.";
 pub(super) const SEND_CODE: &str = "Send me the code shown in Bridge, in Settings, Slack.";
 pub(super) const WORKING: &str = "Working on it…";
+const NEW_OUTSIDE: &str = "Each message you send me outside a thread starts a new conversation. Reply in its thread to go on.";
 
 /// What is being answered now.
 #[derive(Default)]
@@ -66,7 +68,7 @@ fn command(text: &str) -> Option<Command> {
 /// The messages that must be answered in order. `None`: at once.
 fn conversation(ask: &Ask) -> Option<String> {
     let quick = ask.press.is_some() || matches!(command(&plain_text(&strip_mention(&ask.text), "")), Some(Command::Stop | Command::Help | Command::Greeting));
-    (!quick).then(|| format!("{} {}", ask.channel, ask.reply_thread().unwrap_or_default()))
+    (!quick).then(|| format!("{} {}", ask.channel, ask.thread()))
 }
 
 /// The text after the mention that opens it.
@@ -301,10 +303,7 @@ fn answer(core: &Arc<BridgeCore>, call: &Call<'_>) -> Result<(), SlackError> {
         Some(Command::Greeting) => call.say(CONNECTED),
         Some(Command::Help) => call.say(&help(core, call, team)?),
         Some(Command::Stop) => call.say(&stop(core, call, team)?),
-        Some(Command::New) if ask.reply_thread().is_none() => {
-            core.try_db().and_then(|db| links::rest(&db, &ask.channel, team)).map_err(whole)?;
-            call.say("New conversation. I will not use the messages above. What do you need?")
-        }
+        Some(Command::New) if ask.reply_thread().is_none() => call.say(NEW_OUTSIDE),
         Some(Command::New) => call.say("A thread is one conversation. Mention me outside this thread to start a new one."),
         None => question(core, call, team, text),
     }
@@ -332,9 +331,10 @@ fn link_owner(core: &Arc<BridgeCore>, call: &Call<'_>) -> Result<(), SlackError>
     call.say(LINKED)
 }
 
-/// The conversation as a link, before it has a chat of its own.
+/// The conversation as a link, before it has a chat of its own. Each question
+/// outside a thread starts one, which goes on in its thread.
 fn here(ask: &Ask, team: bool) -> Link {
-    let thread = ask.reply_thread().unwrap_or_default().to_owned();
+    let thread = ask.thread().to_owned();
     Link { session_id: String::new(), channel: ask.channel.clone(), thread, direct: ask.direct, team, seen_ts: None }
 }
 
@@ -364,13 +364,14 @@ fn help(core: &BridgeCore, call: &Call<'_>, team: bool) -> Result<String, SlackE
     });
     lines.push(String::new());
     lines.push(reads);
-    lines.push(if link.direct { "Send `stop` to stop the current work, or `new` to start a new conversation.".into() } else { "Mention me with `stop` to stop the current work.".into() });
+    lines.push(if link.direct { "Each message outside a thread starts a new conversation; reply in its thread to go on. Send `stop` to stop the current work.".into() } else { "Mention me with `stop` to stop the current work.".into() });
     Ok(lines.join("\n"))
 }
 
-/// Stop what runs in this conversation. Only the owner stops a job.
+/// Stop what runs in this conversation: in a direct message outside a thread,
+/// all of it. Only the owner stops a job.
 fn stop(core: &Arc<BridgeCore>, call: &Call<'_>, team: bool) -> Result<String, SlackError> {
-    let here = here(call.ask, team);
+    let here = Link { thread: call.ask.reply_thread().unwrap_or_default().to_owned(), ..here(call.ask, team) };
     let running: Vec<String> = locked(&core.slack.turns).keys().cloned().collect();
     let (answers, jobs) = {
         let db = core.try_db().map_err(whole)?;
@@ -404,28 +405,79 @@ fn question(core: &Arc<BridgeCore>, call: &Call<'_>, team: bool, text: &str) -> 
     if team && store::read_team_key(&connected.id).is_none() {
         return call.say(&format!("I cannot answer teammates yet: <@{}> has to add a Claude API key in Bridge, in Settings, Slack.", call.owner()));
     }
-    // A second try goes on in the same message.
-    let reply = match core.try_db().and_then(|db| store::reply(&db, &ask.event_id)).map_err(whole)? {
-        Some(ts) => ts,
+    let saved = core.try_db().and_then(|db| store::reply(&db, &ask.event_id)).map_err(whole)?;
+    let mut live = None;
+    let reply = match saved {
+        // A second try goes on in the same message, which no longer streams.
+        Some(ts) => {
+            call.web.stop_stream(call.token, &ask.channel, &ts, None).ok();
+            ts
+        }
         None => {
-            let ts = call.web.post(call.token, &ask.channel, ask.reply_thread(), WORKING)?;
+            let ts = match Reply::start(core, call)? {
+                Ok(reply) => {
+                    let ts = reply.first().to_owned();
+                    live = Some(reply);
+                    refused_stream(core, None);
+                    ts
+                }
+                Err(code) => {
+                    refused_stream(core, Some(&code));
+                    call.web.post(call.token, &ask.channel, Some(ask.thread()), WORKING)?
+                }
+            };
             core.try_db().and_then(|db| store::set_reply(&db, &ask.event_id, &ts)).map_err(whole)?;
             ts
         }
     };
-    let said = match converse(core, call, team, text, &reply) {
-        Ok((link, said)) => {
-            deliver(core, call, &reply, &said)?;
-            return work::post_offer(core, call, &link.session_id);
-        }
-        Err(error) => unable(&error),
+    let ended = match &mut live {
+        Some(live) => converse(core, call, team, text, live),
+        None => converse(core, call, team, text, &mut edits(call, &reply)),
     };
-    deliver(core, call, &reply, &said)
+    let (session, said, outcome) = match ended {
+        Ok((link, End::Answered(said))) => (Some(link.session_id), live.as_ref().map_or_else(|| said.clone(), |live| live.text.answer(&said)), Outcome::Done),
+        Ok((_, end)) => {
+            let outcome = if end == End::Stopped { Outcome::Done } else { Outcome::Failed };
+            let note = ending(end);
+            (None, live.as_ref().map_or_else(|| note.clone(), |live| live.text.noted(&note)), outcome)
+        }
+        Err(error) => (None, unable(&error), Outcome::Failed),
+    };
+    match live {
+        Some(live) => live.finish(&said, outcome)?,
+        None => deliver(core, call, &reply, &said)?,
+    }
+    session.map_or(Ok(()), |session| work::post_offer(core, call, &session))
+}
+
+/// Show in Settings why answers stop appearing while they are written.
+fn refused_stream(core: &BridgeCore, code: Option<&str>) {
+    let error = code.map(|code| format!("Slack does not show answers while they are written ({code}). Each answer shows once it is complete."));
+    let changed = {
+        let mut shown = locked(&core.slack.stream_error);
+        let changed = *shown != error;
+        *shown = error;
+        changed
+    };
+    if changed {
+        core.events.publish(CoreEvent::StateChanged);
+    }
+}
+
+/// Progress for an answer that shows only once it is complete: its message
+/// says what the agent does.
+fn edits<'a>(call: &'a Call<'_>, reply: &'a str) -> impl FnMut(&str) + 'a {
+    let mut pace = Pace(Some(Instant::now()));
+    move |doing: &str| {
+        if pace.may_show() {
+            call.web.update(call.token, &call.ask.channel, reply, &format!("{}…", format::escape(doing)), "").ok();
+        }
+    }
 }
 
 /// Replace the progress message with the answer; what does not fit follows. An
 /// answer Slack does not let into that message is posted after it.
-fn deliver(core: &BridgeCore, call: &Call<'_>, reply: &str, markdown: &str) -> Result<(), SlackError> {
+pub(super) fn deliver(core: &BridgeCore, call: &Call<'_>, reply: &str, markdown: &str) -> Result<(), SlackError> {
     let mut parts = format::messages(markdown).into_iter();
     let first = parts.next().unwrap_or_else(|| "The agent gave an empty answer. Ask again.".into());
     match insist(core, || call.web.update(call.token, &call.ask.channel, reply, &first, "")) {
@@ -452,24 +504,23 @@ fn unable(error: &BridgeError) -> String {
     format!("I could not answer, because Bridge could not start Claude Code: {said}")
 }
 
-fn converse(core: &Arc<BridgeCore>, call: &Call<'_>, team: bool, text: &str, reply: &str) -> Result<(Link, String), BridgeError> {
+fn converse(core: &Arc<BridgeCore>, call: &Call<'_>, team: bool, text: &str, progress: &mut dyn Watch) -> Result<(Link, End), BridgeError> {
     let ask = call.ask;
     let mut link = here(ask, team);
-    let known = links::find(&*core.try_db()?, &link.channel, &link.thread, team, Utc::now())?;
+    let known = links::find(&*core.try_db()?, &link.channel, &link.thread, team)?;
     link = match known {
         Some(link) => link,
         None => chats::open(core, &link.channel, &link.thread, link.direct, team, text)?,
     };
     let prompt = prompt(core, call, &link, text)?;
-    let mut pace = Pace(Some(Instant::now()));
-    let mut progress = |doing: &str| {
-        if pace.may_show() {
-            call.web.update(call.token, &ask.channel, reply, &format!("{}…", format::escape(doing)), "").ok();
-        }
-    };
-    let end = turn::run(core, &link.session_id, prompt, Agent::Own, QUESTION_LIMIT, ask.search_token.clone(), &mut progress)?;
+    let end = turn::run(core, &link.session_id, prompt, Agent::Own, QUESTION_LIMIT, ask.search_token.clone(), progress)?;
     links::seen(&*core.try_db()?, &link.session_id, &ask.ts, Utc::now())?;
-    let said = match end {
+    Ok((link, end))
+}
+
+/// What Slack says when a turn ends without an answer.
+fn ending(end: End) -> String {
+    match end {
         End::Answered(said) => said,
         End::Failed(Some(said)) if crate::provider_limit::detect(&said).is_some_and(|limit| limit.kind == crate::provider_limit::LimitKind::Usage) => {
             format!("Claude has reached its usage limit, so I have no answer yet. It said: {said}\nAsk again after the limit resets.")
@@ -478,8 +529,7 @@ fn converse(core: &Arc<BridgeCore>, call: &Call<'_>, team: bool, text: &str, rep
         End::Failed(None) => "Claude stopped before it answered. Ask again. If it happens again, open this chat in Bridge to see the error.".into(),
         End::Stopped => "Stopped.".into(),
         End::TimedOut => "I stopped after 15 minutes without an answer. Ask about one part of it, or name the file or thread to look at.".into(),
-    };
-    Ok((link, said))
+    }
 }
 
 /// What the agent gets: the question last, and before it what it cannot know,

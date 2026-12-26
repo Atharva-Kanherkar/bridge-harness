@@ -22,9 +22,124 @@ pub(super) struct Slack {
     pub(super) writes: Arc<Mutex<Vec<(String, Value)>>>,
     /// What the reading methods answer.
     pub(super) reads: Arc<Mutex<std::collections::HashMap<&'static str, Value>>>,
+    /// What each message shows now, by its timestamp.
+    pub(super) shown: Arc<Mutex<std::collections::HashMap<String, Shown>>>,
 }
 
-pub(super) fn slack() -> Slack {
+/// One of the bot's messages as Slack shows it.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Shown {
+    pub text: String,
+    pub blocks: String,
+    /// Still being written with `chat.appendStream`.
+    pub streaming: bool,
+    /// The title and status of the task card, in a streamed message.
+    pub card: Option<(String, String)>,
+}
+
+/// Slack's limit on Markdown in one stream.
+const STREAM_CHARS: usize = 12_000;
+
+/// Apply a stream's chunks to what the message shows, as Slack does. A
+/// mention written raw would call that person.
+fn stream(shown: &mut Shown, chunks: Option<&String>) -> Result<(), &'static str> {
+    let Some(chunks) = chunks else { return Ok(()) };
+    let Ok(Value::Array(chunks)) = serde_json::from_str::<Value>(chunks) else { return Err("invalid_chunks") };
+    for chunk in chunks {
+        match chunk["type"].as_str() {
+            Some("markdown_text") => {
+                let text = chunk["text"].as_str().ok_or("invalid_chunks")?;
+                let mut whole = shown.text.clone();
+                whole.push_str(text);
+                let (prose, code) = prose_and_code(&whole);
+                if prose.contains("<@") || prose.contains("<!") {
+                    return Err("bridge_test_raw_mention");
+                }
+                if ["&lt;", "&gt;", "&amp;"].iter().any(|escape| code.contains(escape)) {
+                    return Err("bridge_test_escape_shown_in_code");
+                }
+                shown.text = whole;
+                if shown.text.chars().count() > STREAM_CHARS {
+                    return Err("msg_too_long");
+                }
+            }
+            Some("task_update") => {
+                let title = chunk["title"].as_str().unwrap_or_default();
+                if ["&lt;", "&gt;", "&amp;"].iter().any(|escape| title.contains(escape)) {
+                    return Err("bridge_test_escape_shown_in_title");
+                }
+                shown.card = Some((title.to_owned(), chunk["status"].as_str().unwrap_or_default().to_owned()));
+            }
+            _ => return Err("invalid_chunks"),
+        }
+    }
+    Ok(())
+}
+
+/// Streamed Markdown split as Slack reads it: code blocks and closed code
+/// spans are code, and Slack shows them as written.
+fn prose_and_code(text: &str) -> (String, String) {
+    let (mut prose, mut code, mut fenced) = (String::new(), String::new(), false);
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            code.push_str(line);
+            continue;
+        }
+        let mut parts = line.split('`').peekable();
+        let mut inside = false;
+        while let Some(part) = parts.next() {
+            let closed = parts.peek().is_some();
+            if inside && closed { code.push_str(part) } else { prose.push_str(part) }
+            inside = !inside;
+        }
+        prose.push('\n');
+    }
+    (prose, code)
+}
+
+/// Why Slack refuses a call whatever its method does.
+fn malformed(method: &str, bearer: &str, wanted: &str, fields: &std::collections::HashMap<String, String>) -> Option<&'static str> {
+    if bearer != format!("Bearer {wanted}") {
+        Some("invalid_auth")
+    } else if method == "chat.update" && fields.get("parse").map(String::as_str) != Some("none") {
+        // Without it Slack turns `main.rs:2` into an address and breaks the code around it.
+        Some("bridge_test_parse_missing")
+    } else if fields.contains_key("markdown_text") && fields.contains_key("chunks") {
+        Some("streaming_mode_mismatch")
+    } else if fields.get("blocks").is_some_and(|blocks| !matches!(serde_json::from_str(blocks), Ok(Value::Array(_)))) {
+        Some("invalid_blocks_format")
+    } else {
+        None
+    }
+}
+
+/// Apply a write to message `ts`, as Slack does.
+fn change(all: &mut std::collections::HashMap<String, Shown>, method: &str, ts: &str, fields: &std::collections::HashMap<String, String>) -> Result<(), &'static str> {
+    match (method, all.get_mut(ts)) {
+        (_, None) => Err("message_not_found"),
+        ("chat.update", Some(message)) if message.streaming => Err("streaming_state_conflict"),
+        ("chat.update", Some(message)) => {
+            *message = Shown { text: fields.get("text").cloned().unwrap_or_default(), blocks: fields.get("blocks").cloned().unwrap_or_default(), ..message.clone() };
+            Ok(())
+        }
+        ("chat.delete", Some(_)) => {
+            all.remove(ts);
+            Ok(())
+        }
+        (_, Some(message)) if !message.streaming => Err("message_not_in_streaming_state"),
+        (stop, Some(message)) => {
+            message.streaming = stop != "chat.stopStream";
+            stream(message, fields.get("chunks"))
+        }
+    }
+}
+
+/// Slack's socket address, and each connection the bot opens there.
+fn socket_server() -> (String, mpsc::Receiver<WebSocket<TcpStream>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let ws = format!("ws://{}/link?ticket=secretticket", listener.local_addr().unwrap());
     let (socket_tx, sockets) = mpsc::channel();
@@ -38,6 +153,11 @@ pub(super) fn slack() -> Slack {
             }
         }
     });
+    (ws, sockets)
+}
+
+pub(super) fn slack() -> Slack {
+    let (ws, sockets) = socket_server();
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let api: &'static str = Box::leak(format!("http://{}", server.server_addr().to_ip().unwrap()).into_boxed_str());
     let (post_tx, posts) = mpsc::channel();
@@ -45,7 +165,8 @@ pub(super) fn slack() -> Slack {
     let refusals = refuse.clone();
     let writes: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
     let reads: Arc<Mutex<std::collections::HashMap<&'static str, Value>>> = Arc::default();
-    let (written, canned) = (writes.clone(), reads.clone());
+    let shown: Arc<Mutex<std::collections::HashMap<String, Shown>>> = Arc::default();
+    let (written, canned, showing) = (writes.clone(), reads.clone(), shown.clone());
     let mut posted = 0;
     std::thread::spawn(move || {
         for mut request in server.incoming_requests() {
@@ -57,15 +178,8 @@ pub(super) fn slack() -> Slack {
                 reqwest::Url::parse(&format!("http://x/?{body}")).unwrap().query_pairs().into_owned().collect();
             let wanted = if method == "apps.connections.open" { APP } else { BOT };
             let refusal = refusals.lock().unwrap().iter().find(|(name, _)| *name == method).map(|(_, error)| *error);
-            let answer = if let Some(error) = refusal {
+            let answer = if let Some(error) = refusal.or_else(|| malformed(&method, &bearer, wanted, &fields)) {
                 json!({ "ok": false, "error": error })
-            } else if bearer != format!("Bearer {wanted}") {
-                json!({ "ok": false, "error": "invalid_auth" })
-            } else if method == "chat.update" && fields.get("parse").map(String::as_str) != Some("none") {
-                // Without it Slack turns `main.rs:2` into an address and breaks the code around it.
-                json!({ "ok": false, "error": "bridge_test_parse_missing" })
-            } else if fields.get("blocks").is_some_and(|blocks| !matches!(serde_json::from_str(blocks), Ok(Value::Array(_)))) {
-                json!({ "ok": false, "error": "invalid_blocks_format" })
             } else {
                 match method.as_str() {
                     "auth.test" => json!({ "ok": true, "url": "https://acme.slack.com/", "team_id": "T1", "team": "Bridge", "user_id": "UBOT", "user": "bridge", "bot_id": "B1" }),
@@ -74,13 +188,49 @@ pub(super) fn slack() -> Slack {
                     "users.info" => json!({ "ok": true, "user": { "name": "sam", "profile": { "display_name": "Sam" } } }),
                     "chat.postMessage" => {
                         posted += 1;
+                        let ts = format!("9.{posted}");
+                        let text = fields.get("text").or(fields.get("markdown_text")).cloned().unwrap_or_default();
+                        showing.lock().unwrap().insert(ts.clone(), Shown { text, blocks: fields.get("blocks").cloned().unwrap_or_default(), ..Shown::default() });
                         let mut post = json!(fields);
-                        post["posted"] = json!(format!("9.{posted}"));
+                        post["posted"] = json!(ts);
                         post_tx.send(post).ok();
                         let to = fields["channel"].replace('U', "D");
-                        json!({ "ok": true, "ts": format!("9.{posted}"), "channel": to })
+                        json!({ "ok": true, "ts": ts, "channel": to })
                     }
-                    "chat.update" | "chat.postEphemeral" => {
+                    "chat.startStream" => {
+                        let asker = fields.contains_key("recipient_user_id") && fields.contains_key("recipient_team_id");
+                        if !fields.contains_key("thread_ts") {
+                            json!({ "ok": false, "error": "invalid_thread_ts" })
+                        } else if fields["channel"].starts_with('C') && !asker {
+                            json!({ "ok": false, "error": "missing_recipient_user_id" })
+                        } else {
+                            posted += 1;
+                            let ts = format!("9.{posted}");
+                            let mut message = Shown { streaming: true, ..Shown::default() };
+                            match stream(&mut message, fields.get("chunks")) {
+                                Ok(()) => {
+                                    showing.lock().unwrap().insert(ts.clone(), message);
+                                    let mut post = json!(fields);
+                                    post["posted"] = json!(ts);
+                                    post["method"] = json!(method);
+                                    post_tx.send(post).ok();
+                                    json!({ "ok": true, "ts": ts, "channel": fields["channel"] })
+                                }
+                                Err(error) => json!({ "ok": false, "error": error }),
+                            }
+                        }
+                    }
+                    "chat.appendStream" | "chat.stopStream" | "chat.update" | "chat.delete" => {
+                        written.lock().unwrap().push((method.clone(), json!(fields)));
+                        let mut all = showing.lock().unwrap();
+                        let ts = fields.get("ts").cloned().unwrap_or_default();
+                        let outcome = change(&mut all, &method, &ts, &fields);
+                        match outcome {
+                            Ok(()) => json!({ "ok": true }),
+                            Err(error) => json!({ "ok": false, "error": error }),
+                        }
+                    }
+                    "chat.postEphemeral" => {
                         written.lock().unwrap().push((method.clone(), json!(fields)));
                         json!({ "ok": true })
                     }
@@ -95,7 +245,7 @@ pub(super) fn slack() -> Slack {
             request.respond(tiny_http::Response::from_string(answer.to_string())).ok();
         }
     });
-    Slack { api, sockets, posts, refuse, writes, reads }
+    Slack { api, sockets, posts, refuse, writes, reads, shown }
 }
 
 impl Slack {
@@ -107,6 +257,11 @@ impl Slack {
 
     pub(super) fn post(&self) -> Value {
         self.posts.recv_timeout(LIMIT).expect("the bot posts")
+    }
+
+    /// What message `ts` shows, once it is no longer being written.
+    pub(super) fn finished(&self, ts: &str) -> Option<Shown> {
+        self.shown.lock().unwrap().get(ts).filter(|message| !message.streaming).cloned()
     }
 
     pub(super) fn silent(&self) {
@@ -344,4 +499,33 @@ fn done_messages_are_forgotten_after_two_days_and_waiting_ones_are_not() {
     assert_eq!(store::waiting(&db).unwrap()[0].event_id, "waiting");
     let left: i64 = db.query_row("SELECT COUNT(*) FROM slack_events", [], |r| r.get(0)).unwrap();
     assert_eq!(left, 1);
+}
+
+#[test]
+fn the_fake_slack_refuses_what_slack_refuses_in_a_stream() {
+    let slack = slack();
+    let web = super::web::Web::new(slack.api).unwrap();
+    let refused = |result: Result<String, SlackError>| match result {
+        Err(SlackError::Refused(code)) => code,
+        other => panic!("{other:?}"),
+    };
+    let text = |text: &str| json!([{ "type": "markdown_text", "text": text }]).to_string();
+    let call = |method: &str, fields: &[(&str, &str)]| refused(web.call(method, BOT, fields).map(|_| String::new()));
+    assert_eq!(call("chat.startStream", &[("channel", "D1"), ("chunks", &text("Hi"))]), "invalid_thread_ts");
+    assert_eq!(refused(web.start_stream(BOT, "C1", "1.1", None, &text("Hi"))), "missing_recipient_user_id");
+    assert_eq!(refused(web.start_stream(BOT, "D1", "1.1", None, &text("Hi <@U2>"))), "bridge_test_raw_mention");
+    assert_eq!(refused(web.start_stream(BOT, "D1", "1.1", None, &text("Hi `a &lt; b`"))), "bridge_test_escape_shown_in_code");
+    let card = json!([{ "type": "task_update", "id": "a", "title": "Read a &amp; b", "status": "in_progress" }]).to_string();
+    assert_eq!(refused(web.start_stream(BOT, "D1", "1.1", None, &card)), "bridge_test_escape_shown_in_title");
+    let code = web.start_stream(BOT, "D1", "2.1", None, &text("Run `git <x>")).unwrap();
+    assert_eq!(refused(web.append_stream(BOT, "D1", &code, &text(" <@U2>`, then <@U3>")).map(|()| String::new())), "bridge_test_raw_mention");
+    web.append_stream(BOT, "D1", &code, &text(" <@U2>`, then &lt;@U3&gt;")).unwrap();
+    assert_eq!(refused(web.start_stream(BOT, "D1", "1.1", None, &text(&"a".repeat(12_001)))), "msg_too_long");
+    assert_eq!(call("chat.startStream", &[("channel", "D1"), ("thread_ts", "1.1"), ("chunks", &text("Hi")), ("markdown_text", "Hi")]), "streaming_mode_mismatch");
+    let ts = web.start_stream(BOT, "C1", "1.1", Some(("U1", "T1")), &text("Hi")).unwrap();
+    assert_eq!(refused(web.update(BOT, "C1", &ts, "Edited", "[]").map(|()| String::new())), "streaming_state_conflict");
+    assert_eq!(refused(web.append_stream(BOT, "C1", &ts, &text(&"a".repeat(12_000))).map(|()| String::new())), "msg_too_long");
+    web.stop_stream(BOT, "C1", &ts, None).unwrap();
+    assert_eq!(refused(web.append_stream(BOT, "C1", &ts, &text("more")).map(|()| String::new())), "message_not_in_streaming_state");
+    web.update(BOT, "C1", &ts, "Edited", "[]").unwrap();
 }

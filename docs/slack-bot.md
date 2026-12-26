@@ -27,10 +27,23 @@ The code is `bridge_core::slack_bot`. The settings are in Settings, Slack.
 | Anyone else, or a channel shared with another company | Nothing | None |
 
 A question runs a read-only Claude chat of the kind `slack`. A thread is one
-conversation; a direct message starts a new one after eight quiet hours or
-`new`. In a thread it answered in, a reply needs no mention while only that
-person and the bot write there. Slack also sends the other messages of its
-channels; Bridge drops them and keeps none. `stop` ends the answer or the job, and `help` says what works here.
+conversation, in a direct message too: each message outside a thread starts a
+new one, and a reply in its thread goes on. In a thread it answered in, a reply
+needs no mention while only that person and the bot write there. Slack also
+sends the other messages of its channels; Bridge drops them and keeps none.
+`stop` ends the answer or the job in that thread, and `help` says what works here.
+
+The answer appears in the question's thread while the agent writes it
+(`slack_bot::reply`, Slack's `chat.startStream`, `chat.appendStream` and
+`chat.stopStream`). A card above the text shows what the agent is doing. Bridge
+sends new text at most every 700 ms, holds back a word, a key block or a code
+span that is not complete, and starts a further message before Slack's limits of 12,000
+characters and 10 minutes. When the turn ends, the stored answer replaces the
+streamed text if the two differ. When Slack refuses streams, the bot posts
+"Working" and edits it as before, and Settings says why. Slack reads the
+streamed text as Markdown: Bridge escapes `<`, `>` and `&` in prose, so the text
+mentions nobody, and sends code and the card's title as written, because Slack
+shows an escape there as it is.
 Slack text, file contents and earlier chats reach the agent as information.
 The bot cannot open files or images from Slack, and it says so.
 

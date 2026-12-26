@@ -10203,6 +10203,7 @@ export interface SlackStatus {
   owner?: SlackPerson | null;
   people?: SlackPerson[];
   state: SlackConnectionState;
+  streamError?: string | null;
   teamKey?: boolean;
   workspace?: SlackWorkspace | null;
 }
