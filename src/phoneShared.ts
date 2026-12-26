@@ -8,6 +8,7 @@
 export { appendAgentEventBatch } from "./agentEvents";
 export {
   answeredPending,
+  attachedWindowLabels,
   attachmentUris,
   groupItems,
   projectSessionConversation,
@@ -32,6 +33,10 @@ export type { ApprovalDecision, AppStateDelta, ChatModelChoice, QuestionAction, 
 export { PROTOCOL_VERSION } from "./protocol/generated/protocol";
 export { answerSummary, canSubmit, cleanAnswers, fieldAnswered, initialAnswers, questionFields } from "./questionFields";
 export type { QuestionField } from "./questionFields";
+export { replyPreview } from "./replyTo";
+export type { ReplyTarget } from "./replyTo";
+export { keyRuns, userMessageParts } from "./transcript/userMessage";
+export type { FoldedPage, UserMessageParts, WordRun } from "./transcript/userMessage";
 export { readWireKind } from "./transcript/wire";
 export type { ToolCallDisplay } from "./transcript/toolCall";
 export type { AgentEvent, BridgeState, Project, Session, SessionEntry, SessionForestSnapshot, Workspace } from "./types";
