@@ -5513,6 +5513,7 @@ function AppContent() {
               <div className={cn("flex-1 min-h-0 relative", overviewShown && "-mr-75")}>
                 <ChatEventsFeed store={liveEvents} sessionId={session.id}>{events => <AgentConversation
                   besideOverview={overviewShown}
+                  edgeFade
                   session={session}
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}
@@ -5574,10 +5575,12 @@ function AppContent() {
                   leading={memoryUsedChip}
                   onBackgroundWork={backgroundWork.publish}
                 />}</ChatEventsFeed>
-                {/* Soft bottom fade into the composer without a CSS mask-image
-                    on the scroller ancestor, which triggers WKWebView backing-
-                    store flashes when streaming lines grow the scroll height. */}
-                <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent picture:hidden" />
+                {/* Soft fades into the top bar and the composer without a CSS
+                    mask-image on the scroller ancestor, which triggers WKWebView
+                    backing-store flashes when streaming lines grow the scroll
+                    height. The top one waits until something is scrolled above. */}
+                <div aria-hidden="true" data-edge-fade="top" className="pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-background to-transparent opacity-0 transition-opacity peer-data-[scrolled-from-top]/transcript:opacity-100 picture:hidden" />
+                <div aria-hidden="true" data-edge-fade="bottom" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent picture:hidden" />
               </div>
               <div className="relative z-10 flex-none safe-bottom">
                 {/* A follow-up the provider cannot take mid-turn is held, not
