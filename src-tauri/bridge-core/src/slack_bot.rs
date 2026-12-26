@@ -34,6 +34,19 @@ use std::time::Duration;
 use web::{SlackError, Web, SLACK_API};
 
 const MAX_TOKEN: usize = 512;
+/// The bot scopes the app's manifest asks for, which Bridge needs.
+pub(crate) const SCOPES: &[&str] = &[
+    "app_mentions:read",
+    "chat:write",
+    "im:history",
+    "channels:read",
+    "channels:history",
+    "groups:read",
+    "groups:history",
+    "users:read",
+    "search:read.public",
+    "assistant:write",
+];
 pub(crate) const KEYCHAIN_REFUSED: &str = "Bridge could not read the Slack tokens from the Keychain. Connect again.";
 
 #[derive(Default)]
@@ -65,6 +78,8 @@ pub struct SlackRuntime {
     changing: Mutex<()>,
     /// Why Slack refused to show an answer while it is written.
     stream_error: Mutex<Option<String>>,
+    /// The scopes in `SCOPES` that the bot token lacks.
+    missing_scopes: Mutex<Vec<String>>,
     appends: stream::Gate,
 }
 
@@ -85,6 +100,16 @@ fn wait(count: &Mutex<u64>, signal: &Condvar, seen: u64, timeout: Duration) {
 }
 
 impl SlackRuntime {
+    /// Note which scopes the bot lacks. An app may have more than Bridge
+    /// asks for; those are not Bridge's to judge.
+    fn scopes(&self, scopes: Option<&[String]>) -> bool {
+        let missing: Vec<String> = scopes.map_or_else(Vec::new, |scopes| SCOPES.iter().filter(|scope| !scopes.iter().any(|have| have == *scope)).map(|scope| (*scope).to_owned()).collect());
+        let mut known = locked(&self.missing_scopes);
+        let moved = *known != missing;
+        *known = missing;
+        moved
+    }
+
     fn show(&self, state: SlackConnectionState, last_error: Option<String>) -> bool {
         let mut live = locked(&self.live);
         let moved = live.state != state || live.last_error != last_error;
@@ -145,6 +170,7 @@ pub fn status(core: &Arc<BridgeCore>) -> Result<SlackStatus, BridgeError> {
         link_code: connected.link_code,
         last_error: live.last_error.clone(),
         stream_error: locked(&core.slack.stream_error).clone(),
+        missing_scopes: locked(&core.slack.missing_scopes).clone(),
         ..base
     })
 }
@@ -181,6 +207,7 @@ fn connect_with(core: &Arc<BridgeCore>, params: &ConnectSlackParams, api: &str) 
 
     let web = Web::new(api).map_err(refused)?;
     let identity = web.identity(bot_token).map_err(refused)?;
+    core.slack.scopes(identity.scopes.as_deref());
     // Slack answers this only for a working app token with the right scope.
     // The address it returns expires unused.
     web.open_connection(app_token).map_err(refused)?;
@@ -239,6 +266,7 @@ pub fn disconnect(core: &Arc<BridgeCore>) -> Result<SlackStatus, BridgeError> {
     };
     core.slack.show(SlackConnectionState::Off, None);
     locked(&core.slack.stream_error).take();
+    locked(&core.slack.missing_scopes).clear();
     wake(core);
     if let Some(before) = before {
         store::delete_tokens(&before.id)?;

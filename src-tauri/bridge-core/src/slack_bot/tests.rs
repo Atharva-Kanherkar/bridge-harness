@@ -24,6 +24,8 @@ pub(super) struct Slack {
     pub(super) reads: Arc<Mutex<std::collections::HashMap<&'static str, Value>>>,
     /// What each message shows now, by its timestamp.
     pub(super) shown: Arc<Mutex<std::collections::HashMap<String, Shown>>>,
+    /// The bot token's scopes as `auth.test` names them. None: not named.
+    pub(super) scopes: Arc<Mutex<Option<String>>>,
 }
 
 /// One of the bot's messages as Slack shows it.
@@ -181,7 +183,8 @@ pub(super) fn slack() -> Slack {
     let writes: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
     let reads: Arc<Mutex<std::collections::HashMap<&'static str, Value>>> = Arc::default();
     let shown: Arc<Mutex<std::collections::HashMap<String, Shown>>> = Arc::default();
-    let (written, canned, showing) = (writes.clone(), reads.clone(), shown.clone());
+    let scopes = Arc::new(Mutex::new(Some(format!("{},reactions:write,files:read", SCOPES.join(",")))));
+    let (written, canned, showing, granted) = (writes.clone(), reads.clone(), shown.clone(), scopes.clone());
     let mut posted = 0;
     std::thread::spawn(move || {
         for mut request in server.incoming_requests() {
@@ -245,7 +248,7 @@ pub(super) fn slack() -> Slack {
                             Err(error) => json!({ "ok": false, "error": error }),
                         }
                     }
-                    "chat.postEphemeral" => {
+                    "chat.postEphemeral" | "agents.sessions.setStatus" => {
                         written.lock().unwrap().push((method.clone(), json!(fields)));
                         json!({ "ok": true })
                     }
@@ -257,10 +260,14 @@ pub(super) fn slack() -> Slack {
                     other => panic!("unexpected {other}"),
                 }
             };
-            request.respond(tiny_http::Response::from_string(answer.to_string())).ok();
+            let mut response = tiny_http::Response::from_string(answer.to_string());
+            if let Some(scopes) = granted.lock().unwrap().clone().filter(|_| method == "auth.test") {
+                response.add_header(tiny_http::Header::from_bytes("x-oauth-scopes", scopes).unwrap());
+            }
+            request.respond(response).ok();
         }
     });
-    Slack { api, sockets, posts, refuse, writes, reads, shown }
+    Slack { api, sockets, posts, refuse, writes, reads, shown, scopes }
 }
 
 impl Slack {
@@ -277,6 +284,13 @@ impl Slack {
     /// What message `ts` shows, once it is no longer being written.
     pub(super) fn finished(&self, ts: &str) -> Option<Shown> {
         self.shown.lock().unwrap().get(ts).filter(|message| !message.streaming).cloned()
+    }
+
+    /// A press of Slack's Stop button: Slack itself ends the message's stream.
+    pub(super) fn stop_button(&self, ts: &str) {
+        if let Some(message) = self.shown.lock().unwrap().get_mut(ts) {
+            message.streaming = false;
+        }
     }
 
     pub(super) fn silent(&self) {

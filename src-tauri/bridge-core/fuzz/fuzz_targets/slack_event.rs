@@ -1,5 +1,5 @@
-//! One frame from Slack's socket. No frame may panic, and a message or click
-//! that is accepted holds only plain ids and bounded text.
+//! One frame from Slack's socket. No frame may panic, and a message, click or
+//! Stop that is accepted holds only plain ids and bounded text.
 #![no_main]
 
 use bridge_core::slack_bot::event::{decode, plain_text, Frame};
@@ -20,6 +20,9 @@ fuzz_target!(|data: &[u8]| {
     assert!(ask.files.len() <= 10 && ask.files.iter().all(|name| name.chars().count() <= 120 && !name.contains(char::is_control)));
     if let Some(press) = &ask.press {
         assert!(plain(&press.plan) && ask.text.is_empty());
+    }
+    if ask.stopped {
+        assert!(ask.thread_ts.is_some() && ask.text.is_empty() && ask.press.is_none());
     }
     let _ = plain_text(&ask.text, "UBOT");
 });

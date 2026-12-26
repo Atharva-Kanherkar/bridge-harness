@@ -150,8 +150,10 @@ impl<'a> Reply<'a> {
         if self.open && self.text.close(answer) && self.drain().is_ok() && insist(self.core, || self.stopped(status)).is_ok() {
             return Ok(());
         }
-        if self.open {
-            self.close_message(status).ok();
+        // Slack's Stop button ends the stream and leaves the session in
+        // progress: the answer goes on, and only Bridge can say it ended.
+        if self.open && self.close_message(status).is_err() {
+            self.call.idle();
         }
         for extra in &self.messages[1..] {
             insist(self.core, || self.call.web.delete(self.call.token, &self.call.ask.channel, extra)).ok();

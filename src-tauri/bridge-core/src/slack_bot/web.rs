@@ -61,6 +61,12 @@ pub(super) struct Identity {
     pub bot_id: Option<String>,
     /// `https://<workspace>.slack.com/`, for links to messages.
     pub url: Option<String>,
+    /// The bot token's scopes. None when Slack did not say.
+    pub scopes: Option<Vec<String>>,
+}
+
+fn scope_list(header: &str) -> Vec<String> {
+    header.split(',').map(str::trim).filter(|scope| !scope.is_empty()).map(str::to_owned).collect()
 }
 
 pub(super) struct Web {
@@ -123,6 +129,11 @@ impl Web {
 
     /// One method, form-encoded: Slack takes a form for every method, and JSON for only some.
     pub fn call(&self, method: &str, token: &str, fields: &[(&str, &str)]) -> Result<Value, SlackError> {
+        self.send(method, token, fields).map(|(value, _)| value)
+    }
+
+    /// `call`, with the token's scopes when Slack names them.
+    fn send(&self, method: &str, token: &str, fields: &[(&str, &str)]) -> Result<(Value, Option<Vec<String>>), SlackError> {
         use std::io::Read;
         let mut form = reqwest::Url::parse("form:").map_err(|_| SlackError::Malformed)?;
         form.query_pairs_mut().extend_pairs(fields);
@@ -142,15 +153,17 @@ impl Web {
         if status >= 500 {
             return Err(SlackError::Unreachable);
         }
+        let scopes = response.headers().get("x-oauth-scopes").and_then(|value| value.to_str().ok()).map(scope_list);
         let mut body = Vec::new();
         response.take(MAX_REPLY).read_to_end(&mut body).map_err(|_| SlackError::Unreachable)?;
         let value: Value = serde_json::from_slice(&body).map_err(|_| SlackError::Malformed)?;
-        if value["ok"] == json!(true) { Ok(value) } else { Err(code(&value)) }
+        if value["ok"] == json!(true) { Ok((value, scopes)) } else { Err(code(&value)) }
     }
 
     pub fn identity(&self, bot_token: &str) -> Result<Identity, SlackError> {
-        let value = self.call("auth.test", bot_token, &[])?;
+        let (value, scopes) = self.send("auth.test", bot_token, &[])?;
         Ok(Identity {
+            scopes,
             team_id: text(&value, "team_id").ok_or(SlackError::Malformed)?,
             team: text(&value, "team").unwrap_or_else(|| "Slack".into()),
             bot_user_id: text(&value, "user_id").ok_or(SlackError::Malformed)?,
@@ -247,6 +260,12 @@ impl Web {
         let mut fields = vec![("channel", channel), ("ts", ts)];
         fields.extend(chunks.map(|chunks| ("chunks", chunks)));
         self.call("chat.stopStream", bot_token, &fields).map(drop)
+    }
+
+    /// Tell Slack the agent is ready for the next prompt in `thread`, which
+    /// ends the Stop button there.
+    pub fn idle(&self, bot_token: &str, channel: &str, thread: &str) -> Result<(), SlackError> {
+        self.call("agents.sessions.setStatus", bot_token, &[("channel_id", channel), ("thread_ts", thread), ("status", "active")]).map(drop)
     }
 
     pub fn delete(&self, bot_token: &str, channel: &str, ts: &str) -> Result<(), SlackError> {

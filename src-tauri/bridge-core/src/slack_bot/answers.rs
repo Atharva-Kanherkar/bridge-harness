@@ -67,7 +67,7 @@ fn command(text: &str) -> Option<Command> {
 
 /// The messages that must be answered in order. `None`: at once.
 fn conversation(ask: &Ask) -> Option<String> {
-    let quick = ask.press.is_some() || matches!(command(&plain_text(&strip_mention(&ask.text), "")), Some(Command::Stop | Command::Help | Command::Greeting));
+    let quick = ask.press.is_some() || ask.stopped || matches!(command(&plain_text(&strip_mention(&ask.text), "")), Some(Command::Stop | Command::Help | Command::Greeting));
     (!quick).then(|| format!("{} {}", ask.channel, ask.thread()))
 }
 
@@ -220,6 +220,14 @@ impl Call<'_> {
         self.web.post(self.token, &self.ask.channel, self.ask.reply_thread(), message).map(drop)
     }
 
+    /// Slack shows no Stop button in this conversation any more. Where Bridge
+    /// is no agent in Slack there is nothing to change.
+    pub fn idle(&self) {
+        if let Err(error) = self.web.idle(self.token, &self.ask.channel, self.ask.thread()) {
+            eprintln!("[bridge] Slack kept showing the Stop button: {}", error.message());
+        }
+    }
+
     /// Shown only to the person who wrote or clicked.
     pub fn whisper(&self, message: &str) -> Result<(), SlackError> {
         self.web.whisper(self.token, &self.ask.channel, &self.ask.user, self.ask.thread_ts.as_deref(), message)
@@ -280,7 +288,7 @@ fn answer(core: &Arc<BridgeCore>, call: &Call<'_>) -> Result<(), SlackError> {
     let Some(owner) = &connected.owner else {
         // A code posted in a channel is one others have read, so only a
         // direct message can link.
-        return if ask.direct && ask.press.is_none() { link_owner(core, call) } else { Ok(()) };
+        return if ask.direct && ask.press.is_none() && !ask.stopped { link_owner(core, call) } else { Ok(()) };
     };
     if let Some(press) = &ask.press {
         return work::press(core, call, press);
@@ -292,6 +300,11 @@ fn answer(core: &Arc<BridgeCore>, call: &Call<'_>) -> Result<(), SlackError> {
     if team && !core.try_db().and_then(|db| links::may_ask(&db, &ask.user)).map_err(whole)? {
         let message = format!("I answer only people that <@{}> has added. They can add you in Bridge, in Settings, Slack.", owner.id);
         return if ask.direct { call.say(&message) } else { call.whisper(&message) };
+    }
+    if ask.stopped {
+        let said = stop(core, call, team)?;
+        call.idle();
+        return call.say(&said);
     }
     if ask.reply && !alone(call)? {
         return Ok(());
@@ -369,24 +382,30 @@ fn help(core: &BridgeCore, call: &Call<'_>, team: bool) -> Result<String, SlackE
 }
 
 /// Stop what runs in this conversation: in a direct message outside a thread,
-/// all of it. Only the owner stops a job.
+/// all of it. A teammate stops only a teammate's answer, and only the owner
+/// stops a job.
 fn stop(core: &Arc<BridgeCore>, call: &Call<'_>, team: bool) -> Result<String, SlackError> {
     let here = Link { thread: call.ask.reply_thread().unwrap_or_default().to_owned(), ..here(call.ask, team) };
     let running: Vec<String> = locked(&core.slack.turns).keys().cloned().collect();
-    let (answers, jobs) = {
+    let (answers, refused, jobs) = {
         let db = core.try_db().map_err(whole)?;
         let ours = |channel: &str, thread: &str| channel == here.channel && (thread == here.thread || here.thread.is_empty());
-        let mut answers = Vec::new();
+        let (mut answers, mut refused) = (Vec::new(), false);
         for session in running {
             if let Some(link) = links::of_session(&db, &session).map_err(whole)? {
-                if ours(&link.channel, &link.thread) && (!team || link.team) {
+                if !ours(&link.channel, &link.thread) {
+                    continue;
+                }
+                if !team || link.team {
                     answers.push(session);
+                } else {
+                    refused = true;
                 }
             }
         }
         let mut jobs = links::running_plans(&db).map_err(whole)?;
         jobs.retain(|plan| ours(&plan.channel, &plan.thread));
-        (answers, jobs)
+        (answers, refused, jobs)
     };
     if team && !jobs.is_empty() {
         return Ok(format!("Only <@{}> can stop the job that runs here.", call.owner()));
@@ -394,6 +413,7 @@ fn stop(core: &Arc<BridgeCore>, call: &Call<'_>, team: bool) -> Result<String, S
     let stopped = answers.iter().filter(|session| turn::stop(core, session)).count();
     let names: Vec<String> = jobs.iter().filter(|plan| work::stop(core, plan)).map(|plan| format!("*{}*", format::escape(&plan.title))).collect();
     Ok(match (stopped, names.is_empty()) {
+        (0, true) if refused => format!("Only <@{}> can stop this answer. It goes on in the message above.", call.owner()),
         (0, true) => "Nothing is running in this conversation.".into(),
         (_, true) => "Stopping the answer.".into(),
         (_, false) => format!("Stopping {}.", names.join(", ")),
@@ -634,6 +654,7 @@ fn around(core: &BridgeCore, bot: &Bot, ask: &Ask, link: &Link) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::event::{Choice, Press};
 
     #[test]
     fn commands_are_whole_messages() {
@@ -644,5 +665,32 @@ mod tests {
         assert_eq!(command("Hello"), Some(Command::Greeting));
         assert_eq!(command("stop the deploy job from running twice"), None);
         assert_eq!(command("help me find the claim limit"), None);
+    }
+
+    #[test]
+    fn only_questions_wait_their_turn() {
+        let base = Ask {
+            event_id: "Ev1".into(),
+            team_id: "T1".into(),
+            user: "U1".into(),
+            channel: "D1".into(),
+            ts: "2.0".into(),
+            thread_ts: Some("1.0".into()),
+            direct: true,
+            reply: false,
+            shared: false,
+            text: "Why does the build fail?".into(),
+            files: Vec::new(),
+            search_token: None,
+            press: None,
+            stopped: false,
+        };
+        assert_eq!(conversation(&base).as_deref(), Some("D1 1.0"));
+        let press = Ask { press: Some(Press { choice: Choice::Approve, plan: "p1".into() }), ..base.clone() };
+        assert_eq!(conversation(&press), None);
+        let stopped = Ask { stopped: true, text: String::new(), ..base.clone() };
+        assert_eq!(conversation(&stopped), None);
+        let stop = Ask { text: "stop".into(), ..base };
+        assert_eq!(conversation(&stop), None);
     }
 }

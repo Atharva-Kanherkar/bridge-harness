@@ -33,6 +33,18 @@ needs no mention while only that person and the bot write there. Slack also
 sends the other messages of its channels; Bridge drops them and keeps none.
 `stop` ends the answer or the job in that thread, and `help` says what works here.
 
+Slack shows the bot as an agent (`features.agent_view` in the manifest): its
+description and four suggested prompts show in its own space in Slack, and a
+running answer has Slack's Stop button. A press arrives as
+`agent_session_stopped` (`slack_bot::event`) and follows the rules of `stop`: a
+teammate stops only a teammate's answer, and only the owner stops a job. Slack
+ends the stream itself, so an answer that goes on, because the person may not
+stop it, arrives whole in the same message at the end. Bridge then tells Slack
+the agent is ready again (`agents.sessions.setStatus`). The agent view and the
+Stop button work on Slack's Free plan. Adding `agent_view` and the
+`agent_session_stopped` event to an installed app takes effect when the manifest
+is saved; only a new scope needs the app installed again.
+
 The answer appears in the question's thread while the agent writes it
 (`slack_bot::reply`, Slack's `chat.startStream`, `chat.appendStream` and
 `chat.stopStream`). A card above the text says the agent works, and each step
@@ -81,6 +93,10 @@ in Slack first, and does not repeat it.
 
 ## Slack's rules
 
-The manifest asks only for scopes the bot uses. Slack content is read for the
+The manifest asks only for scopes the bot uses. On each new connection Bridge
+reads the bot token's scopes (`x-oauth-scopes` on `auth.test`) and lists in
+Settings the ones it needs and lacks, with the manifest to add and a request to
+install the app again. An app with more scopes than Bridge asks for keeps them;
+Bridge never reports those. Slack content is read for the
 question at hand and is not copied into an index. Search uses the short-lived
 token Slack attaches to the message, so it finds what its writer may see.

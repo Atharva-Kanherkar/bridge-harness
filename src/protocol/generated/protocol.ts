@@ -10200,6 +10200,7 @@ export interface SlackStatus {
   channels?: SlackChannelProject[];
   lastError?: string | null;
   linkCode?: string | null;
+  missingScopes?: string[];
   owner?: SlackPerson | null;
   people?: SlackPerson[];
   state: SlackConnectionState;

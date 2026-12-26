@@ -98,7 +98,15 @@ fn keep(db: &rusqlite::Connection, connected: &Connected, ask: &Ask) -> Result<b
 
 fn serve(core: &Arc<BridgeCore>, api: &str, connected: &Connected, tokens: &Tokens, seen: u64) -> End {
     let lost = |error, was_up| End::Lost { error, was_up };
-    let opened = Web::new(api).and_then(|web| web.open_connection(&tokens.app));
+    let opened = Web::new(api).and_then(|web| {
+        // A reinstall can change the scopes under the same tokens.
+        if let Ok(identity) = web.identity(&tokens.bot) {
+            if core.slack.scopes(identity.scopes.as_deref()) {
+                core.events.publish(crate::events::CoreEvent::StateChanged);
+            }
+        }
+        web.open_connection(&tokens.app)
+    });
     let url = match opened {
         Ok(url) => url,
         Err(error) => return lost(error, false),

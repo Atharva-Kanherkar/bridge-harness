@@ -3,7 +3,7 @@
 
 use super::event::tests::{direct, envelope};
 use super::event::Choice;
-use super::tests::{deliver, eventually, install, linked, slack, Slack};
+use super::tests::{deliver, eventually, install, linked, slack, tokens, Slack, APP, BOT};
 use super::*;
 use bridge_protocol::messages::SlackPerson;
 use rusqlite::params;
@@ -1217,4 +1217,114 @@ fn without_a_stream_the_message_names_the_newest_step_and_the_detail_only_for_th
         settled(&slack, &ts, "The limit is 40.");
         core.retire();
     }
+}
+
+/// A press of Slack's Stop button in `thread`, as Slack sends it after it
+/// ended the answer's stream.
+fn stop_button(slack: &Slack, event: &str, user: &str, channel: &str, thread: &str, answer: &str) -> Value {
+    slack.stop_button(answer);
+    envelope(event, json!({ "type": "agent_session_stopped", "user": user, "channel": channel, "thread_ts": thread, "event_ts": "9.9", "streaming_message_ts": [answer] }))
+}
+
+fn kim(core: &BridgeCore) {
+    links::add_person(&core.db.lock().unwrap(), &SlackPerson { id: "U2".into(), name: "Kim".into() }).unwrap();
+}
+
+#[test]
+fn slacks_stop_button_ends_the_owners_answer_and_says_so() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    agent(&core, Box::new(|core, session, _| {
+        delta(core, session, "m1", "message.delta", "Looking at the claims ");
+        None
+    }));
+    deliver(&mut socket, &dm("Ev1", "1.1", None, "Where is the limit?"));
+    let ts = slack.post()["posted"].as_str().unwrap().to_owned();
+    eventually("the text shows", || streaming(&slack, &ts).is_some_and(|text| text.contains("claims")));
+    deliver(&mut socket, &stop_button(&slack, "Ev2", "U1", "D1", "1.1", &ts));
+    let said = slack.post();
+    assert_eq!((&said["text"], &said["thread_ts"]), (&json!("Stopping the answer."), &json!("1.1")));
+    assert!(settled(&slack, &ts, "Stopped.").starts_with("Looking at the claims \n\nStopped."));
+    eventually("the turn ends", || locked(&core.slack.turns).is_empty());
+    let idle = written(&slack, "agents.sessions.setStatus");
+    assert!(!idle.is_empty());
+    assert!(idle.iter().all(|fields| fields == &json!({ "channel_id": "D1", "thread_ts": "1.1", "status": "active" })), "{idle:?}");
+    core.retire();
+}
+
+#[test]
+fn a_teammates_stop_button_does_not_end_the_owners_answer_and_the_whole_answer_arrives() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    let gate = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let open = gate.clone();
+    agent(&core, Box::new(move |core, session, _| {
+        delta(core, session, "m1", "message.delta", "Looking at the claims ");
+        opened(&open, 1);
+        Some("Looking at the claims and the limit is 40.".into())
+    }));
+    deliver(&mut socket, &mention("Ev1", "U1", "5.1", None, "Where is the limit?"));
+    let ts = slack.post()["posted"].as_str().unwrap().to_owned();
+    eventually("the text shows", || streaming(&slack, &ts).is_some_and(|text| text.contains("claims")));
+    deliver(&mut socket, &stop_button(&slack, "Ev2", "U2", "C1", "5.1", &ts));
+    eventually("a stranger is told who Bridge answers", || written(&slack, "chat.postEphemeral").len() == 1);
+    kim(&core);
+    deliver(&mut socket, &envelope("Ev3", json!({ "type": "agent_session_stopped", "user": "U2", "channel": "C1", "thread_ts": "5.1", "event_ts": "9.8", "streaming_message_ts": [] })));
+    let only = "Only <@U1> can stop this answer. It goes on in the message above.";
+    assert_eq!(slack.post()["text"], only);
+    deliver(&mut socket, &mention("Ev4", "U2", "5.4", Some("5.1"), "stop"));
+    assert_eq!(slack.post()["text"], only, "sending stop follows the same rule");
+    assert_eq!(locked(&core.slack.turns).len(), 1, "the owner's answer goes on");
+    gate.store(1, std::sync::atomic::Ordering::SeqCst);
+    let end = settled(&slack, &ts, "limit is 40");
+    assert!(end.starts_with("Looking at the claims and the limit is 40."), "the whole answer, in the same message: {end}");
+    eventually("the Stop button goes", || !written(&slack, "agents.sessions.setStatus").is_empty());
+    core.retire();
+}
+
+#[test]
+fn a_teammates_stop_button_ends_a_teammates_answer() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    kim(&core);
+    let id = store::load(&core.db.lock().unwrap()).unwrap().unwrap().id;
+    store::save_team_key(&id, "sk-ant-api03-test").unwrap();
+    agent(&core, Box::new(|core, session, _| {
+        delta(core, session, "m1", "message.delta", "Looking at the claims ");
+        None
+    }));
+    deliver(&mut socket, &mention("Ev1", "U2", "6.1", None, "Where is the limit?"));
+    let ts = slack.post()["posted"].as_str().unwrap().to_owned();
+    eventually("the text shows", || streaming(&slack, &ts).is_some_and(|text| text.contains("claims")));
+    deliver(&mut socket, &stop_button(&slack, "Ev2", "U2", "C1", "6.1", &ts));
+    assert_eq!(slack.post()["text"], "Stopping the answer.");
+    eventually("the turn ends", || locked(&core.slack.turns).is_empty());
+    store::delete_team_key(&id).unwrap();
+    core.retire();
+}
+
+#[test]
+fn connect_names_only_the_scopes_bridge_needs_and_lacks() {
+    let ((_dir, core), slack) = (install(), slack());
+    let connect = || connect_with(&core, &tokens(APP, BOT), slack.api).unwrap().missing_scopes;
+    assert!(connect().is_empty(), "scopes beyond Bridge's are never reported");
+    let fewer: Vec<&str> = SCOPES.iter().copied().filter(|scope| *scope != "assistant:write").chain(["reactions:write"]).collect();
+    *slack.scopes.lock().unwrap() = Some(fewer.join(", "));
+    assert_eq!(connect(), ["assistant:write"]);
+    *slack.scopes.lock().unwrap() = None;
+    assert!(connect().is_empty(), "nothing is missing when Slack does not say");
+    *slack.scopes.lock().unwrap() = Some(String::new());
+    assert_eq!(connect().len(), SCOPES.len());
+    disconnect(&core).unwrap();
+    assert!(status(&core).unwrap().missing_scopes.is_empty());
+    core.retire();
+}
+
+#[test]
+fn the_manifest_asks_for_the_scopes_bridge_checks() {
+    let manifest = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/slackManifest.ts"));
+    let start = manifest.find("bot: [").expect("the manifest lists bot scopes") + "bot: [".len();
+    let list = &manifest[start..start + manifest[start..].find(']').unwrap()];
+    let asked: Vec<&str> = list.split(',').map(|scope| scope.trim().trim_matches('"')).filter(|scope| !scope.is_empty()).collect();
+    assert_eq!(asked, SCOPES);
 }

@@ -120,6 +120,7 @@ export function SlackPage({ api = bridgeApi, projects = [] }: { api?: SlackApi; 
           <TextButton tone="destructive" disabled={busy} onClick={() => setLeaving(true)}>Disconnect</TextButton>
         </>}
       />
+      {status.missingScopes?.length ? <UpdateAppRow missing={status.missingScopes} /> : null}
       {replacing && <TokenForm busy={busy} onConnect={connect} />}
       {!owner && status.linkCode && <SettingsBlockRow
         anchor="slack-link"
@@ -141,7 +142,7 @@ export function SlackPage({ api = bridgeApi, projects = [] }: { api?: SlackApi; 
         <SettingsRow label="Ask a question" description={`Send @${workspace.botName} a direct message, or mention it in a channel. The answer appears in a thread while it is written. Reply in that thread to follow up. When other people write there too, mention it again.`} />
         {status.streamError && <SettingsRow label="Answers appear when complete" description={status.streamError} />}
         <SettingsRow label="Ask for a change" description="Bridge replies with a plan. After you press Approve it works in a new worktree and opens a draft pull request." />
-        <SettingsRow label="Stop or get help" description="Send stop or help. A direct message outside a thread starts a new conversation." />
+        <SettingsRow label="Stop or get help" description="Send stop or help, or press Stop on an answer. A direct message outside a thread starts a new conversation." />
       </SettingsGroup>
     </>}
 
@@ -170,6 +171,14 @@ function ManifestRow() {
   return <SettingsRow
     label="Create the Slack app"
     description={<>At <a href="https://api.slack.com/apps" target="_blank" rel="noreferrer" className="underline decoration-border underline-offset-2 hover:text-foreground">api.slack.com/apps</a>, choose Create New App, From a manifest, and paste this one. Then install it to your workspace.</>}
+    control={<CopyButton text={JSON.stringify(SLACK_MANIFEST, null, 2)} label="Copy manifest" />}
+  />;
+}
+
+function UpdateAppRow({ missing }: { missing: string[] }) {
+  return <SettingsRow
+    label="Update the Slack app"
+    description={`The app lacks the permission ${missing.join(", ")}. At api.slack.com/apps, open the app, choose App Manifest, and add what this manifest has. Keep anything else the app has. Save, install the app again, then connect again.`}
     control={<CopyButton text={JSON.stringify(SLACK_MANIFEST, null, 2)} label="Copy manifest" />}
   />;
 }

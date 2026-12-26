@@ -131,4 +131,15 @@ describe("SlackPage", () => {
     expect(host.textContent).toContain("Answers appear when complete");
     expect(host.textContent).toContain("(not_allowed)");
   });
+
+  it("asks to update and reinstall the app only while a permission is missing", async () => {
+    await mount(LINKED);
+    expect(host.textContent).not.toContain("Update the Slack app");
+    act(() => root.unmount());
+    root = createRoot(host);
+    await mount({ ...LINKED, missingScopes: ["assistant:write"] });
+    expect(host.textContent).toContain("Update the Slack app");
+    expect(host.textContent).toContain("assistant:write");
+    expect(host.textContent).toContain("install the app again");
+  });
 });
