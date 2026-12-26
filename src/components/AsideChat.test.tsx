@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptApplicationChatDefaults } from "../activeTurnSettings";
 import { AsideChat } from "./AsideChat";
+import { pickStop } from "./ui/levelSliderTestKit";
 import { asWireKind } from "../transcript/wire";
 import { bridgeApi } from "../api";
 import * as pathPicker from "../pathPicker";
@@ -163,7 +164,7 @@ describe("AsideChat", () => {
     const thinking = [{ ...adapters[0], models: adapters[0].models.map(model => ({ ...model, supportedEffortLevels: ["high", "max"] })) }];
     await mount({ working: false, adapters: thinking, onChangeEffort });
     await act(async () => dialog().querySelector<HTMLButtonElement>('[aria-label="Aside model: Claude Sonnet"]')!.click());
-    await act(async () => dialog().querySelector<HTMLButtonElement>('[data-effort="max"]')!.click());
+    await pickStop(dialog().querySelector('[role="slider"]')!, 1);
     expect(onChangeEffort).toHaveBeenCalledWith("max");
   });
 
