@@ -35,12 +35,19 @@ sends the other messages of its channels; Bridge drops them and keeps none.
 
 The answer appears in the question's thread while the agent writes it
 (`slack_bot::reply`, Slack's `chat.startStream`, `chat.appendStream` and
-`chat.stopStream`). A card above the text shows what the agent is doing. Bridge
+`chat.stopStream`). A card above the text says the agent works, and each step
+it takes, such as a file read, a search or a command, gets a card of its own
+that ends complete or failed (`slack_bot::steps`). Steps alike that follow each
+other share a card ("Reading 3 files"), and past 45 cards the rest share the
+last one. Only the owner's direct message names the file, search or command;
+a channel and a teammate see what was done and not on what. A message that
+goes on in a new one carries the steps that still run, and an answer that is
+corrected at the end keeps its cards above the text. Bridge
 sends new text at most every 700 ms, holds back a word, a key block or a code
 span that is not complete, and starts a further message before Slack's limits of 12,000
 characters and 10 minutes. When the turn ends, the stored answer replaces the
 streamed text if the two differ. When Slack refuses streams, the bot posts
-"Working" and edits it as before, and Settings says why. Slack reads the
+"Working" and edits it to name the newest step, and Settings says why. Slack reads the
 streamed text as Markdown: Bridge escapes `<`, `>` and `&` in prose, so the text
 mentions nobody, and sends code and the card's title as written, because Slack
 shows an escape there as it is.

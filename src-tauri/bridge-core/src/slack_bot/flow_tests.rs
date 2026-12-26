@@ -205,8 +205,8 @@ fn the_answer_shows_while_it_is_written_and_ends_as_the_stored_answer() {
     let end = settled(&slack, &ts, "40.");
     assert_eq!(end, format!("Let me look.\n\n{}", format::live(&crate::history_tools::scrub("The limit is <@U2> ghp_abcdefghijklmnopqrstuvwxyz0123456789 is the token, and 40."))));
     assert!(!end.contains("private thought") && !end.contains("abcdefgh"), "{end}");
-    let card = slack.finished(&ts).unwrap().card.unwrap();
-    assert_eq!(card.1, "complete");
+    let cards = slack.finished(&ts).unwrap().cards;
+    assert_eq!(cards, [("work".into(), "Working on it".into(), "complete".into())]);
     assert!(written(&slack, "chat.update").is_empty(), "nothing is edited");
     core.retire();
 }
@@ -277,7 +277,7 @@ fn stop_adds_stopped_to_what_the_agent_wrote() {
     deliver(&mut socket, &dm("Ev2", "1.2", Some("1.1"), "stop"));
     assert_eq!(slack.post()["text"], "Stopping the answer.");
     assert_eq!(settled(&slack, &ts, "Stopped."), "Looking at the claims \n\nStopped.");
-    assert_eq!(slack.finished(&ts).unwrap().card.unwrap().1, "complete");
+    assert_eq!(slack.finished(&ts).unwrap().cards[0].2, "complete");
     core.retire();
 }
 
@@ -294,8 +294,10 @@ fn in_a_direct_message_stop_in_a_thread_stops_only_that_thread() {
     deliver(&mut socket, &dm("Ev3", "1.3", Some("1.2"), "stop"));
     assert_eq!(slack.post()["text"], "Stopping the answer.");
     eventually("one stops", || locked(&core.slack.turns).len() == 1);
-    let stopped = [&first, &second].into_iter().filter(|ts| slack.finished(ts).is_some()).count();
-    assert_eq!(stopped, 1);
+    let stopped = || [&first, &second].into_iter().filter(|ts| slack.finished(ts).is_some()).count();
+    eventually("the stopped answer ends in Slack", || stopped() == 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(stopped(), 1);
     deliver(&mut socket, &dm("Ev4", "1.4", None, "stop"));
     let all = slack.post();
     assert_eq!((&all["text"], &all["thread_ts"]), (&json!("Stopping the answer."), &Value::Null), "stop outside a thread stops all and is answered there");
@@ -1079,4 +1081,140 @@ fn an_answer_slack_does_not_let_into_its_message_is_posted_after_it() {
     deliver(&mut socket, &direct("Ev1", "U1", "What is the claim limit?"));
     assert_eq!(slack.post()["text"], answers::WORKING);
     assert_eq!(slack.post()["text"], "The limit is 40.");
+}
+
+/// A read that ends well and a search that fails, as the agent records them.
+fn two_steps(core: &BridgeCore, session: &str) {
+    entry(core, session, "tool.started", &json!({ "itemId": "a", "title": "mcp__bridge__project_read", "data": { "input": { "path": "src/a.rs" } } }));
+    entry(core, session, "tool.completed", &json!({ "itemId": "a", "status": "completed" }));
+    entry(core, session, "tool.started", &json!({ "itemId": "b", "title": "mcp__bridge__project_search", "data": { "input": { "query": "limit" } } }));
+    entry(core, session, "tool.completed", &json!({ "itemId": "b", "status": "failed" }));
+}
+
+/// Waits in the agent until the test moves `gate` to `until`.
+fn opened(gate: &Arc<std::sync::atomic::AtomicUsize>, until: usize) {
+    let start = std::time::Instant::now();
+    while gate.load(std::sync::atomic::Ordering::SeqCst) < until && start.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn card(id: &str, title: &str, status: &str) -> (String, String, String) {
+    (id.into(), title.into(), status.into())
+}
+
+#[test]
+fn each_step_shows_as_a_card_with_its_detail_in_the_owners_direct_message() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    agent(&core, Box::new(|core, session, _| {
+        two_steps(core, session);
+        std::thread::sleep(Duration::from_millis(1_500));
+        Some("The limit is 40.".into())
+    }));
+    deliver(&mut socket, &dm("Ev1", "1.1", None, "Where is the limit?"));
+    let ts = answered(&slack, "The limit is 40.")["posted"].as_str().unwrap().to_owned();
+    let cards = slack.finished(&ts).unwrap().cards;
+    assert_eq!(cards, [
+        card("work", "Working on it", "complete"),
+        card("a", "Reading src/a.rs", "complete"),
+        card("b", "Searching the project for limit", "error"),
+    ]);
+    core.retire();
+}
+
+#[test]
+fn a_channel_sees_what_was_done_and_not_on_what() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    agent(&core, Box::new(|core, session, _| {
+        two_steps(core, session);
+        std::thread::sleep(Duration::from_millis(1_500));
+        Some("The limit is 40.".into())
+    }));
+    deliver(&mut socket, &mention("Ev1", "U1", "5.1", None, "Where is the limit?"));
+    let ts = answered(&slack, "The limit is 40.")["posted"].as_str().unwrap().to_owned();
+    let cards = slack.finished(&ts).unwrap().cards;
+    assert_eq!(cards[1..], [card("a", "Reading a file", "complete"), card("b", "Searching the project", "error")]);
+    core.retire();
+}
+
+#[test]
+fn a_corrected_answer_keeps_its_cards_above_the_answer() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    let gate = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let open = gate.clone();
+    agent(&core, Box::new(move |core, session, _| {
+        two_steps(core, session);
+        delta(core, session, "m1", "message.delta", "The limit is 50 ");
+        opened(&open, 1);
+        Some("The limit is 40.".into())
+    }));
+    deliver(&mut socket, &dm("Ev1", "1.1", None, "Where is the limit?"));
+    let ts = slack.post()["posted"].as_str().unwrap().to_owned();
+    eventually("the first words show", || streaming(&slack, &ts).is_some_and(|text| text.contains("50")));
+    gate.store(1, std::sync::atomic::Ordering::SeqCst);
+    let blocks = settled(&slack, &ts, "The limit is 40.");
+    let blocks: Value = serde_json::from_str(&slack.finished(&ts).unwrap().blocks).unwrap_or_else(|_| panic!("{blocks}"));
+    let kinds: Vec<_> = blocks.as_array().unwrap().iter().map(|block| (block["type"].as_str().unwrap(), block["task_id"].as_str().unwrap_or_default())).collect();
+    assert_eq!(kinds, [("task_card", "work"), ("task_card", "a"), ("task_card", "b"), ("markdown", "")]);
+    assert_eq!((&blocks[1]["title"], &blocks[2]["status"]), (&json!("Reading src/a.rs"), &json!("error")));
+    assert_eq!(blocks[3]["text"], "The limit is 40.");
+    core.retire();
+}
+
+#[test]
+fn a_new_message_carries_on_the_steps_that_still_run() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    let gate = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let open = gate.clone();
+    let long = "word ".repeat(2_400).trim_end().to_owned();
+    let answer = long.clone();
+    agent(&core, Box::new(move |core, session, _| {
+        entry(core, session, "command.started", &json!({ "itemId": "c", "title": "Bash", "data": { "input": { "command": "cargo test" } } }));
+        std::thread::sleep(Duration::from_millis(1_500));
+        delta(core, session, "m1", "message.delta", &answer);
+        opened(&open, 1);
+        entry(core, session, "command.completed", &json!({ "itemId": "c", "status": "completed" }));
+        std::thread::sleep(Duration::from_millis(1_500));
+        Some(answer.clone())
+    }));
+    deliver(&mut socket, &dm("Ev1", "1.1", None, "Run the tests"));
+    let first = slack.post()["posted"].as_str().unwrap().to_owned();
+    let next = slack.post();
+    assert_eq!(next["method"], "chat.startStream");
+    let carried: Value = serde_json::from_str(next["chunks"].as_str().unwrap()).unwrap();
+    assert!(carried.as_array().unwrap().contains(&json!({ "type": "task_update", "id": "c", "title": "Running cargo test", "status": "in_progress" })), "{carried}");
+    assert!(slack.finished(&first).unwrap().cards.contains(&card("c", "Running cargo test", "complete")), "no card is left running to fail");
+    gate.store(1, std::sync::atomic::Ordering::SeqCst);
+    let second = next["posted"].as_str().unwrap().to_owned();
+    eventually("the second message ends", || slack.finished(&second).is_some());
+    assert!(slack.finished(&second).unwrap().cards.contains(&card("c", "Running cargo test", "complete")));
+    assert!(long.starts_with(&slack.finished(&first).unwrap().text));
+    core.retire();
+}
+
+#[test]
+fn without_a_stream_the_message_names_the_newest_step_and_the_detail_only_for_the_owner() {
+    for (ask, shows, hides) in [(dm("Ev1", "1.1", None, "Where?"), "Reading src/a.rs…", ""), (mention("Ev1", "U1", "5.1", None, "Where?"), "Reading a file…", "a.rs")] {
+        let ((_dir, core), slack) = (install(), slack());
+        let mut socket = linked(&core, &slack);
+        slack.refuse.lock().unwrap().push(("chat.startStream", "not_allowed"));
+        let gate = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let open = gate.clone();
+        agent(&core, Box::new(move |core, session, _| {
+            entry(core, session, "tool.started", &json!({ "itemId": "a", "title": "mcp__bridge__project_read", "data": { "input": { "path": "src/a.rs" } } }));
+            opened(&open, 1);
+            Some("The limit is 40.".into())
+        }));
+        deliver(&mut socket, &ask);
+        let ts = slack.post()["posted"].as_str().unwrap().to_owned();
+        eventually("the step shows", || written(&slack, "chat.update").iter().any(|update| update["ts"] == ts.as_str() && update["text"] == shows));
+        assert!(hides.is_empty() || written(&slack, "chat.update").iter().all(|update| !update["text"].as_str().unwrap().contains(hides)));
+        gate.store(1, std::sync::atomic::Ordering::SeqCst);
+        settled(&slack, &ts, "The limit is 40.");
+        core.retire();
+    }
 }

@@ -6,7 +6,7 @@ use super::event::{plain_text, Ask};
 use super::links::{self, Link, Plan};
 use super::store::{self, Connected};
 use super::tools::{self, Bot};
-use super::turn::{self, Agent, End, Watch};
+use super::turn::{self, Agent, End, Step, Watch, Words};
 use super::web::{SlackError, Web};
 use super::reply::{Outcome, Reply};
 use super::{chats, format, locked, raise, wait, work};
@@ -16,7 +16,7 @@ use crate::runtime::BridgeCore;
 use crate::BridgeError;
 use bridge_protocol::messages::SlackPerson;
 use chrono::Utc;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -445,7 +445,7 @@ fn question(core: &Arc<BridgeCore>, call: &Call<'_>, team: bool, text: &str) -> 
     };
     match live {
         Some(live) => live.finish(&said, outcome)?,
-        None => deliver(core, call, &reply, &said)?,
+        None => deliver(core, call, &reply, &said, &[])?,
     }
     session.map_or(Ok(()), |session| work::post_offer(core, call, &session))
 }
@@ -465,30 +465,74 @@ fn refused_stream(core: &BridgeCore, code: Option<&str>) {
 }
 
 /// Progress for an answer that shows only once it is complete: its message
-/// says what the agent does.
-fn edits<'a>(call: &'a Call<'_>, reply: &'a str) -> impl FnMut(&str) + 'a {
-    let mut pace = Pace(Some(Instant::now()));
-    move |doing: &str| {
-        if pace.may_show() {
-            call.web.update(call.token, &call.ask.channel, reply, &format!("{}…", format::escape(doing)), "").ok();
+/// says what step the agent started last. Only the owner's own direct message
+/// names the file, search or command.
+fn edits<'a>(call: &'a Call<'_>, reply: &'a str) -> Newest<impl FnMut(&Words) + 'a> {
+    let private = call.ask.direct && call.ask.user == call.owner();
+    Newest::new(Pace(Some(Instant::now())), move |words: &Words| {
+        let doing = if private { &words.detail } else { &words.plain };
+        call.web.update(call.token, &call.ask.channel, reply, &format!("{}…", format::escape(doing)), "").ok();
+    })
+}
+
+/// A message that names the newest step, edited no more often than `pace`
+/// lets it: a step that starts too soon shows at the next look.
+pub(super) struct Newest<F> {
+    pace: Pace,
+    waiting: Option<Words>,
+    show: F,
+}
+
+impl<F: FnMut(&Words)> Newest<F> {
+    pub fn new(pace: Pace, show: F) -> Self {
+        Self { pace, waiting: None, show }
+    }
+}
+
+impl<F: FnMut(&Words)> Watch for Newest<F> {
+    fn step(&mut self, step: &Step) {
+        if let Step::Started { words, .. } = step {
+            self.waiting = Some(words.clone());
+        }
+    }
+
+    fn looked(&mut self) {
+        if self.waiting.is_some() && self.pace.may_show() {
+            if let Some(words) = self.waiting.take() {
+                (self.show)(&words);
+            }
         }
     }
 }
 
 /// Replace the progress message with the answer; what does not fit follows. An
-/// answer Slack does not let into that message is posted after it.
-pub(super) fn deliver(core: &BridgeCore, call: &Call<'_>, reply: &str, markdown: &str) -> Result<(), SlackError> {
+/// answer Slack does not let into that message is posted after it. `cards`, the
+/// steps as `task_card` blocks, stay above the answer.
+pub(super) fn deliver(core: &BridgeCore, call: &Call<'_>, reply: &str, markdown: &str, cards: &[Value]) -> Result<(), SlackError> {
     let mut parts = format::messages(markdown).into_iter();
     let first = parts.next().unwrap_or_else(|| "The agent gave an empty answer. Ask again.".into());
-    match insist(core, || call.web.update(call.token, &call.ask.channel, reply, &first, "")) {
+    let mut rest: Vec<(String, bool)> = parts.map(|part| (part, false)).collect();
+    let mut blocks = String::new();
+    if !cards.is_empty() {
+        let mut pieces = format::markdown(markdown).into_iter();
+        let mut all = cards.to_vec();
+        all.extend(pieces.next().map(|piece| json!({ "type": "markdown", "text": piece })));
+        blocks = Value::from(all).to_string();
+        rest = pieces.map(|piece| (piece, true)).collect();
+    }
+    match insist(core, || call.web.update(call.token, &call.ask.channel, reply, &first, &blocks)) {
         Err(SlackError::Refused(code)) => {
             eprintln!("[bridge] the Slack bot could not edit its message: {code}");
             insist(core, || call.say(&first))?;
         }
         other => other?,
     }
-    for part in parts {
-        insist(core, || call.web.post(call.token, &call.ask.channel, call.ask.reply_thread(), &part))?;
+    for (part, markdown) in rest {
+        if markdown {
+            insist(core, || call.web.post_markdown(call.token, &call.ask.channel, call.ask.reply_thread(), &part).map(drop))?;
+        } else {
+            insist(core, || call.web.post(call.token, &call.ask.channel, call.ask.reply_thread(), &part).map(drop))?;
+        }
     }
     Ok(())
 }
