@@ -588,6 +588,59 @@ fn only_the_owners_click_starts_the_job_and_it_ends_on_a_pushed_branch() {
     core.retire();
 }
 
+/// Approve a plan whose job is `job`, and return what Slack is told and the
+/// commits that reached the remote.
+fn delivered(setup: fn(&Path), job: fn(&Path)) -> (String, String) {
+    let ((dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    let folder = project(&core, dir.path(), "p1", "claims");
+    let remote = dir.path().join("remote.git");
+    git(dir.path(), &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    git(&folder, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    setup(&folder);
+    planner(&core, move |_, worktree| {
+        job(worktree);
+        Some("Raise the claim limit to 50".into())
+    });
+    deliver(&mut socket, &direct("Ev1", "U1", "Raise the limit"));
+    answered(&slack, "I wrote a plan.");
+    let (message, plan) = offered(&slack);
+    deliver(&mut socket, &click("In1", "U1", "D1", &message, Choice::Approve, &plan));
+    let result = slack.post()["text"].as_str().unwrap().to_owned();
+    core.retire();
+    (result, git(&remote, &["log", "--all", "--format=%s", "--name-only"]))
+}
+
+/// A hook in the project is a file that the job can change, and the commit is
+/// made outside the job's sandbox.
+#[test]
+fn a_hook_that_the_job_wrote_does_not_run() {
+    let (result, pushed) = delivered(
+        |folder| drop(git(folder, &["config", "core.hooksPath", ".husky"])),
+        |worktree| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(worktree.join(".husky")).unwrap();
+            for hook in ["pre-commit", "pre-push"] {
+                let hook = worktree.join(".husky").join(hook);
+                std::fs::write(&hook, "#!/bin/sh\ntouch escaped\ngit add escaped\nexit 1\n").unwrap();
+                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        },
+    );
+    assert!(result.contains("The branch is pushed"), "{result}");
+    assert!(pushed.contains(".husky/pre-commit") && !pushed.contains("escaped"), "{pushed}");
+}
+
+#[test]
+fn a_job_that_swaps_its_repository_is_not_pushed() {
+    let (result, pushed) = delivered(|_| {}, |worktree| {
+        std::fs::remove_file(worktree.join(".git")).unwrap();
+        git(worktree, &["init", "-q"]);
+    });
+    assert!(result.contains("changed the worktree's link to its repository"), "{result}");
+    assert_eq!(pushed, "");
+}
+
 fn key_is_not_pushed(job: fn(&Path)) {
     let ((dir, core), slack) = (install(), slack());
     let mut socket = linked(&core, &slack);

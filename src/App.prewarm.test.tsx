@@ -398,10 +398,10 @@ describe("new-chat draft prewarm", () => {
     await act(async () => byLabel("New Chat")!.click());
     await settle(700);
     expect(prewarm).toHaveBeenCalledTimes(1);
-    const menu = container!.querySelector<HTMLButtonElement>('[aria-label^="Work mode:"]')!;
+    const menu = container!.querySelector<HTMLButtonElement>('[aria-label^="Project and branch:"]')!;
     await act(async () => menu.click());
-    const isolated = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Work mode"] [role="menuitemradio"]')]
-      .find(option => option.textContent === "Isolated worktree")!;
+    const isolated = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Project and branch"] [role="menuitemcheckbox"]')]
+      .find(option => option.textContent?.startsWith("Isolated worktree"))!;
     await act(async () => isolated.click());
     await settle(700);
     expect(cancel).toHaveBeenCalledWith("reserved-1");
@@ -415,9 +415,9 @@ describe("new-chat draft prewarm", () => {
     await act(async () => byLabel("New Chat")!.click());
     await settle(700);
     expect(prewarm).toHaveBeenCalledTimes(1);
-    await act(async () => container!.querySelector<HTMLButtonElement>('[aria-label="Agent: None"]')!.click());
-    const specialist = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Agent"] [role="menuitemradio"]')]
-      .find(item => item.textContent !== "No agent")!;
+    await act(async () => container!.querySelector<HTMLButtonElement>('[data-composer-frame] button[aria-label^="Options"]')!.click());
+    const specialist = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"][aria-label="Options"] [role="group"][aria-label="Agent"] button')]
+      .find(item => item.textContent !== "No agent" && item.textContent !== "New agent…")!;
     await act(async () => specialist.click());
     await settle(700);
     expect(cancel).toHaveBeenCalledWith("reserved-1");

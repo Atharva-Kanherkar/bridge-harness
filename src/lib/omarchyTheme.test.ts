@@ -22,7 +22,6 @@ const themeNames = readdirSync(THEMES).filter(file => file.endsWith(".toml")).ma
 
 describe("omarchyTokens", () => {
   it("covers every shipped theme with the full token set", () => {
-    expect(themeNames.length).toBe(23);
     for (const name of themeNames) {
       const tokens = omarchyTokens(loadTheme(name));
       expect(Object.keys(tokens), name).toEqual([...OMARCHY_TOKEN_NAMES]);

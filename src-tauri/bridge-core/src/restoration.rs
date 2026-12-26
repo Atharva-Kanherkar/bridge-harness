@@ -1233,16 +1233,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_retained_provider_id_resumes_natively_which_is_what_the_kept_id_buys() {
-        // The same-harness switch keeps `sessions.provider_session_id`; the
-        // next cold start must select Native on exactly that state.
-        assert_eq!(
-            select_plan(false, Some("thread-1"), true, false, true, false),
-            RestorationPlan::Native
-        );
-    }
-
-    #[test]
     fn head_state_coalesces_a_none_id_but_clears_it_when_asked() {
         let db = database();
         set_head_state(

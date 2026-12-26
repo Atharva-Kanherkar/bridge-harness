@@ -317,15 +317,9 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // The account leads, so a narrow pill truncates the model rather than
   // hiding which subscription the chat bills.
   const compactLabel = activeAccountLabel ? `${activeAccountLabel} · ${modelWithHarness}` : modelWithHarness;
-  // The same words for the pill, with the harness word set apart: the mark
-  // beside it already names the harness, so a narrow composer drops the word
-  // and spends the room on the model.
-  const harnessWord = modelWithHarness === modelLabel ? null : `${baseHarnessName} · `;
-  const pillLabel = <>
-    {activeAccountLabel && `${activeAccountLabel} · `}
-    {harnessWord && <span className="@max-md/composer:hidden">{harnessWord}</span>}
-    {modelLabel}
-  </>;
+  // The pill leaves the harness word out: the mark beside it names the
+  // harness, and the accessible name and the tooltip still spell it.
+  const pillLabel = activeAccountLabel ? `${activeAccountLabel} · ${modelLabel}` : modelLabel;
   const effortLevels = effortLevelsFrom(currentModel?.supportedEffortLevels?.filter(value => !allowedEfforts || allowedEfforts.includes(value)));
   // A surface that wires neither the value nor a setter does not do effort at
   // all; one that wires either shows the current level, editable or not.
@@ -619,7 +613,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
       </span></RowButton>
       {/* The star waits for the row's hover unless it is already set. */}
       {favorite && <span className={cn("absolute right-1.5 top-1/2 -translate-y-1/2", !starred && "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100")}><Button
-        variant="text" size="icon-2xs" tabIndex={-1}
+        variant="ghost" size="icon-compact" tabIndex={-1}
         aria-label={starred ? `Remove ${label} from favorites` : `Add ${label} to favorites`}
         tooltip={starred ? "Remove from favorites" : "Add to favorites"}
         onClick={() => toggleFavorite(favorite)}
@@ -631,12 +625,12 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   };
 
   return <div ref={wrapper} className={cn("relative min-w-0", maxWidthClassName)}>
-    <Button variant={compact ? "quiet" : "ghost"} size={compact ? "sm" : "xs"} className="max-w-full" disabled={disabled} onClick={() => setOpen(value => !value)} tooltip={open ? undefined : showAwaiting ? "Loading models" : disabled ? disabledReason ?? "Model selection is temporarily unavailable" : pillTitle} aria-expanded={open} aria-haspopup="dialog" aria-busy={showAwaiting || undefined} aria-label={showAwaiting ? `${roleLabel} model: loading` : `${roleLabel} model: ${harnessName} ${modelLabel}${pillEffort ? `, ${pillEffort} thinking` : ""}`}>
+    <Button variant={compact ? "ghost" : "ghost"} size={compact ? "default" : "default"} className="max-w-full" disabled={disabled} onClick={() => setOpen(value => !value)} tooltip={open ? undefined : showAwaiting ? "Loading models" : disabled ? disabledReason ?? "Model selection is temporarily unavailable" : pillTitle} aria-expanded={open} aria-haspopup="dialog" aria-busy={showAwaiting || undefined} aria-label={showAwaiting ? `${roleLabel} model: loading` : `${roleLabel} model: ${harnessName} ${modelLabel}${pillEffort ? `, ${pillEffort} thinking` : ""}`}>
       {showAwaiting
         ? <><Skeleton className="size-3.5 shrink-0 rounded-full" /><Skeleton className="h-2.5 w-20" /></>
         // The effort sits outside the truncating label, so a narrow pill
         // shortens the model name and still says how hard it thinks.
-        : <><HarnessMark harness={activeHarness} size={14} /><span className="flex min-w-0 items-baseline"><span className="whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span>{pillEffort && <span data-pill-effort="" className="shrink-0 whitespace-pre @max-sm/composer:hidden">{` · ${pillEffort}`}</span>}</span></>}
+        : <><HarnessMark harness={activeHarness} size={14} /><span className="flex min-w-0 items-baseline"><span className="whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span>{pillEffort && <span data-pill-effort="" className="shrink-0 whitespace-pre text-muted-foreground @max-sm/composer:hidden">{` ${pillEffort}`}</span>}</span></>}
       <ChevronDown size={compact ? 14 : 12} className={cn("shrink-0 text-muted-foreground transition-transform", open && "rotate-180", disabled && "opacity-40")} aria-hidden="true" />
     </Button>
     {open && <>
@@ -656,7 +650,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
           {railItems.map(item => {
             const lit = item.section === railSection;
             return <Tip key={item.section} label={item.title} side="bottom"><Button
-              variant="quiet" size="icon-sm" data-rail={item.section}
+              variant="ghost" size="icon" data-rail={item.section}
               tabIndex={item.section === railTabStop ? 0 : -1}
               aria-label={item.label} aria-current={lit || undefined}
               onClick={() => jumpTo(item.section)}
@@ -679,7 +673,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
               placeholder="Search models…"
               aria-label="Search models"
             />
-            {onRefresh && <Button variant="quiet" size="icon-xs" disabled={refreshing} loading={refreshing} aria-label="Refresh model catalogues" tooltip="Refresh model catalogues" onClick={() => {
+            {onRefresh && <Button variant="ghost" size="icon" disabled={refreshing} loading={refreshing} aria-label="Refresh model catalogues" tooltip="Refresh model catalogues" onClick={() => {
               setRefreshing(true);
               setRefreshError(null);
               Promise.resolve().then(onRefresh).catch(() => setRefreshError("Could not refresh models. Try again.")).finally(() => setRefreshing(false));

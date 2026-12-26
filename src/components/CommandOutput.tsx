@@ -68,7 +68,7 @@ export function CappedOutput({ text, className }: { text: string; className?: st
     <div>
       <pre className={cn("select-text", className)}>{clipped ? text.slice(-OUTPUT_DISPLAY_CAP) : text}</pre>
       {clipped && (
-        <Button variant="text" size="xs" className="-ms-1"
+        <Button variant="ghost" className="-ms-1"
           onClick={() => setAll(true)}
         >
           Show earlier output
@@ -139,8 +139,8 @@ export function CommandPanel({ call, live }: { call: ToolCallDisplay; live: bool
       {views.map(view => (
         <Button
           key={view}
-          variant="quiet"
-          size="2xs"
+          variant="ghost"
+          size="compact"
           role="tab"
           aria-selected={active === view}
           onClick={() => setChosen(view)}

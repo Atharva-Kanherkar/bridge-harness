@@ -92,10 +92,10 @@ function JobRow({ job, now, onChanged }: { job: ReviewJob; now: number; onChange
       {job.status === "posted" && job.postedReviewUrl && <a href={job.postedReviewUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-meta text-foreground hover:bg-accent">
         View on GitHub <SquareArrowOutUpRight size={11} aria-hidden="true" />
       </a>}
-      {RETRYABLE.has(job.status) && <Button variant="quiet" size="2xs" disabled={busy} onClick={() => void act(() => bridgeApi.retryReview(job.id), "Couldn't retry the review.")}>
+      {RETRYABLE.has(job.status) && <Button variant="ghost" size="compact" disabled={busy} onClick={() => void act(() => bridgeApi.retryReview(job.id), "Couldn't retry the review.")}>
         <RotateCcw size={11} aria-hidden="true" /> Retry
       </Button>}
-      {!TERMINAL.has(job.status) && job.status !== "posting" && <Button variant="quiet" size="2xs" disabled={busy} onClick={() => void act(() => bridgeApi.cancelReview(job.id), job.status === "drafted" ? "Couldn't discard the draft." : "Couldn't cancel the review.")} aria-label={job.status === "drafted" ? "Discard this draft" : "Cancel this review"}>
+      {!TERMINAL.has(job.status) && job.status !== "posting" && <Button variant="ghost" size="compact" disabled={busy} onClick={() => void act(() => bridgeApi.cancelReview(job.id), job.status === "drafted" ? "Couldn't discard the draft." : "Couldn't cancel the review.")} aria-label={job.status === "drafted" ? "Discard this draft" : "Cancel this review"}>
         <X size={11} aria-hidden="true" /> {job.status === "drafted" ? "Discard" : "Cancel"}
       </Button>}
     </span>
@@ -223,7 +223,7 @@ export function ReviewJobsView({ reviews, repositoryUrl, reveal, sectionRef }: {
         {job.status === "drafted" && <ReviewDraft job={job} repositoryUrl={repositoryUrl} onPosting={update} />}
       </div>)}
     </div>
-    {hidden > 0 && <Button variant="quiet" size="2xs" className="mt-1.5" onClick={() => setShowAll(true)}>
+    {hidden > 0 && <Button variant="ghost" size="compact" className="mt-1.5" onClick={() => setShowAll(true)}>
       Show {hidden} more
     </Button>}
   </section>;
@@ -277,7 +277,7 @@ export function ReviewStatusLine({ reviews, onShow }: { reviews: PullRequestRevi
         : line.tone === "failed" ? <CircleAlert size={12} aria-hidden="true" className="shrink-0" /> : <CircleCheck size={12} aria-hidden="true" className="shrink-0 text-success" />}
       <Tip label={line.text}><span className="min-w-0 flex-1 truncate">{line.text}</span></Tip>
       {line.time && <span className="shrink-0 font-mono text-caption tabular-nums">{line.time}</span>}
-      <Button variant="quiet" size="2xs" className="shrink-0" disabled={line.tone === "failed" && busy} loading={line.tone === "failed" && busy} onClick={line.onAction}>{line.action}</Button>
+      <Button variant="ghost" size="compact" className="shrink-0" disabled={line.tone === "failed" && busy} loading={line.tone === "failed" && busy} onClick={line.onAction}>{line.action}</Button>
     </div>)}
   </div>;
 }
@@ -307,8 +307,8 @@ export function LastReviewLine({ reviews, commits, busy, onStart }: {
     <History size={12} aria-hidden="true" className="shrink-0" />
     <span className="min-w-0 flex-1">Last reviewed at <span className="font-mono text-foreground">{last.headSha.slice(0, 7)}</span> by {who}{when && ` ${when}`} · <span className="text-foreground">{sinceReview(last, commits)}</span></span>
     <span className="flex shrink-0 items-center gap-1">
-      <Button variant="outline" size="2xs" disabled={busy} onClick={() => onStart(last.harnesses, false)} tooltip={`${who} remembers the earlier review and looks at what changed`}>Re-review</Button>
-      <Button variant="quiet" size="2xs" disabled={busy} onClick={() => onStart(last.harnesses, true)} tooltip="Reviews the whole pull request with no memory of earlier reviews">Fresh review</Button>
+      <Button variant="outline" size="compact" disabled={busy} onClick={() => onStart(last.harnesses, false)} tooltip={`${who} remembers the earlier review and looks at what changed`}>Re-review</Button>
+      <Button variant="ghost" size="compact" disabled={busy} onClick={() => onStart(last.harnesses, true)} tooltip="Reviews the whole pull request with no memory of earlier reviews">Fresh review</Button>
     </span>
   </div>;
 }

@@ -42,7 +42,8 @@ export class ChatViewState {
 
 export const chatViewState = new ChatViewState();
 
-/** Where a chat's transcript records the entry its reader is on while they
- * are scrolled up (absent while they follow the newest message). History
- * retention trims the top of a long chat only from well above it. */
-export const READING_FROM = "reading-from";
+/** True while a chat's reader is scrolled up, absent while they follow the
+ * newest message. The top of a long chat is trimmed only for a reader who
+ * follows: a trim above someone reading moves their text, and WebKit loses
+ * part of a scroll that is on its way. */
+export const READING_BACK = "reading-back";

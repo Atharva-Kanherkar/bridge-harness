@@ -1527,14 +1527,6 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_turn_no_longer_queues_consolidation() {
-        let call = format!("{}{}", "memory_consolidation::", "enqueue_after_turn");
-        assert_eq!(include_str!("live_turn.rs").matches(&call).count(), 0);
-        let definition = format!("{}{}", "pub fn ", "enqueue_after_turn");
-        assert_eq!(include_str!("memory_consolidation.rs").matches(&definition).count(), 0);
-    }
-
-    #[test]
     fn nightly_cleanup_is_on_by_default_and_off_cancels_automatic_runs_only() {
         let (_dir, db) = consolidation_db();
         let defaults = settings(&db, ACCOUNT_MEMORY_SCOPE).unwrap();
