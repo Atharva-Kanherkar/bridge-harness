@@ -41,7 +41,7 @@ export function scheduleSuggestion(options: {
     return () => {};
   }
   const mine = ++generation.current;
-  const timer = window.setTimeout(() => {
+  const timer = setTimeout(() => {
     const current = () => generation.current === mine;
     const pending = options.queue ? options.queue(() => request(text), current) : request(text);
     pending
@@ -58,7 +58,7 @@ export function scheduleSuggestion(options: {
       });
   }, options.debounceMs ?? DEBOUNCE_MS);
   return () => {
-    window.clearTimeout(timer);
+    clearTimeout(timer);
     // Drop an in-flight request, not just the timer. Disabling the toggle
     // (or switching chats) used to leave `generation` unchanged, so a
     // response could still paint onto a draft the user had walked away from.

@@ -1,6 +1,6 @@
 import type { VoiceConfigResult, VoiceStartResult, VoiceProviderId } from "./protocol/generated/protocol";
 import type { VoiceTranscriptPayload as VoiceTranscriptEvent } from "./api";
-import { applyVoiceTranscriptDraft, type VoiceChunk, type VoiceDraftTranscript } from "./voiceCapture";
+import { applyVoiceTranscriptDraft, type VoiceChunk, type VoiceDraftTranscript } from "./voiceTranscript";
 import { friendlyError } from "./errors";
 import { VoiceMeter } from "./voiceMeter";
 

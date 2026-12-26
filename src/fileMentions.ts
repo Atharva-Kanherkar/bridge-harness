@@ -37,3 +37,27 @@ export function appendFileMention(text: string, path: string): string {
 export function appendFileMentions(text: string, paths: readonly string[]): string {
   return paths.reduce(appendFileMention, text);
 }
+
+export type MentionCandidate = { path: string; lowerPath: string; lowerBase: string };
+
+export function mentionCandidates(files: readonly string[]): MentionCandidate[] {
+  return files.map(path => {
+    const lowerPath = path.toLowerCase();
+    return { path, lowerPath, lowerBase: lowerPath.split("/").pop() ?? lowerPath };
+  });
+}
+
+/** The files the `@` menu offers for `query`: name or path prefixes first, then shorter paths. */
+export function rankFileMentions(candidates: readonly MentionCandidate[], query: string, limit = 50): string[] {
+  const lower = query.toLowerCase();
+  return candidates
+    .filter(file => !lower || file.lowerPath.includes(lower))
+    .sort((a, b) => {
+      const aPrefix = lower ? Number(a.lowerBase.startsWith(lower) || a.lowerPath.startsWith(lower)) : 0;
+      const bPrefix = lower ? Number(b.lowerBase.startsWith(lower) || b.lowerPath.startsWith(lower)) : 0;
+      if (aPrefix !== bPrefix) return bPrefix - aPrefix;
+      return a.path.length - b.path.length || a.path.localeCompare(b.path);
+    })
+    .slice(0, limit)
+    .map(file => file.path);
+}

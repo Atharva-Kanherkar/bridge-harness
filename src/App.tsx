@@ -15,7 +15,7 @@ import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
 import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { appendFileMention, appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
+import { appendFileMention, appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery, mentionCandidates, rankFileMentions } from "./fileMentions";
 import { useChatChangedFiles } from "./chatChangedFiles";
 import { COMPOSER_MENTION_TRIGGERS, FileMentionMenu } from "./components/FileMentionMenu";
 import { findReferences, insertMention, referenceAlias, removeReferenceToken, type ReferenceChipModel } from "./referenceChip";
@@ -2405,24 +2405,8 @@ function AppContent() {
   // @file mention: match a token being typed at the end of the composer, at the
   // start or after whitespace (so email-style name@host fragments are ignored).
   const mentionQuery = fileMentionQuery(composer);
-  const workspaceFileOptions = useMemo(() => workspaceFiles.map(path => {
-    const lowerPath = path.toLowerCase();
-    return { path, lowerPath, lowerBase: lowerPath.split("/").pop() ?? lowerPath };
-  }), [workspaceFiles]);
-  const fileMatches = useMemo(() => {
-    if (mentionQuery == null) return [];
-    const query = mentionQuery.toLowerCase();
-    return workspaceFileOptions
-      .filter(file => !query || file.lowerPath.includes(query))
-      .sort((a, b) => {
-        const aPrefix = query ? Number(a.lowerBase.startsWith(query) || a.lowerPath.startsWith(query)) : 0;
-        const bPrefix = query ? Number(b.lowerBase.startsWith(query) || b.lowerPath.startsWith(query)) : 0;
-        if (aPrefix !== bPrefix) return bPrefix - aPrefix;
-        return a.path.length - b.path.length || a.path.localeCompare(b.path);
-      })
-      .slice(0, 50)
-      .map(file => file.path);
-  }, [mentionQuery, workspaceFileOptions]);
+  const workspaceFileOptions = useMemo(() => mentionCandidates(workspaceFiles), [workspaceFiles]);
+  const fileMatches = useMemo(() => mentionQuery == null ? [] : rankFileMentions(workspaceFileOptions, mentionQuery), [mentionQuery, workspaceFileOptions]);
   const mentionOpen = !slashToken && mentionQuery != null && fileMatches.length > 0 && !mentionDismissed;
   const mentionListRef = useRef<HTMLDivElement>(null);
   // Files this chat already wrote, marked M or A in the menu. Read only while it is open.
